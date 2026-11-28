@@ -11,7 +11,7 @@ use cadence_core::{Colour, Move, generate_legal};
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
+use crate::search::{Learned, Limits, Search, Settings, sealed};
 use crate::tt::Table;
 
 /// Every variant is a rule of chess.
@@ -115,7 +115,7 @@ pub struct Played {
 pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
     tt.clear();
     let stop = AtomicBool::new(false);
-    let mut search = Search::new(&stop, tt);
+    let mut search = Search::with_settings(&stop, tt, Datagen(()));
     search.set_limits(node_limit(nodes));
     search.run(board, &mut io::sink());
     label(&search)
@@ -142,12 +142,24 @@ pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, stand_pat_fail_soft
     if stand_pat_fail_soft {
         play_with(board, nodes, tt, SoftStandPat(()))
     } else {
-        play_with(board, nodes, tt, Play)
+        play_with(board, nodes, tt, Datagen(()))
     }
 }
 
-/// Datagen's copy of the search, whose quiescence stand-pat cut answers with the stand pat. Private
-/// to this module and made from a private field, so play cannot name or make it.
+/// Datagen's copy of the search: play's, with the evaluation unscaled. Private to this module and
+/// made from a private field, so play cannot name or make it.
+#[derive(Clone, Copy, Debug)]
+struct Datagen(());
+
+impl sealed::Sealed for Datagen {}
+
+impl Settings for Datagen {
+    const SOFT_STAND_PAT: bool = false;
+    const FIFTY_MOVE_SCALING: bool = false;
+}
+
+/// Datagen's other copy, whose quiescence stand-pat cut answers with the stand pat. Private to this
+/// module and made from a private field, so play cannot name or make it.
 #[derive(Clone, Copy, Debug)]
 struct SoftStandPat(());
 
@@ -155,6 +167,7 @@ impl sealed::Sealed for SoftStandPat {}
 
 impl Settings for SoftStandPat {
     const SOFT_STAND_PAT: bool = true;
+    const FIFTY_MOVE_SCALING: bool = false;
 }
 
 /// The setting is chosen once per game, so neither copy of the search checks it.
@@ -203,6 +216,8 @@ mod tests {
 
     use super::*;
     use crate::eval;
+    use crate::score::INFINITE;
+    use crate::search::Play;
 
     /// Only the side to move's king can move and nothing can be taken, so a horizon node is its
     /// stand pat alone.
@@ -228,6 +243,58 @@ mod tests {
         let stand_pat = eval::evaluate(&board);
         let beta = stand_pat - 100;
         assert_eq!(cut(Play, beta), beta, "play's copy");
-        assert_eq!(cut(SoftStandPat(()), beta), stand_pat, "datagen's copy");
+        assert_eq!(cut(Datagen(()), beta), beta, "datagen's copy");
+        assert_eq!(
+            cut(SoftStandPat(()), beta),
+            stand_pat,
+            "datagen's soft copy"
+        );
+    }
+
+    /// The stand-pat position with its fifty-move count at `clock`.
+    fn at_clock(clock: u8) -> Board {
+        let fen = format!("7k/5q2/8/8/1p6/pP6/P7/7K w - - {clock} 60");
+        Board::from_fen(&fen).expect("a fen")
+    }
+
+    /// At depth 0 under a full window, where the value is the stand pat alone.
+    fn searched<S: Settings>(settings: S, clock: u8) -> Score {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a table");
+        let mut board = Position::new(at_clock(clock));
+        let mut search = Search::with_settings(&stop, &tt, settings);
+        search.node_window(&mut board, 0, 1, -INFINITE, INFINITE)
+    }
+
+    /// Play scales the stand pat by the fifty-move count, to half at a count of 100, and datagen's
+    /// copies do not.
+    #[test]
+    fn play_s_copy_scales_the_stand_pat_by_the_fifty_move_count_and_datagen_s_do_not() {
+        for clock in [0_u8, 40, 80] {
+            let raw = eval::evaluate(&at_clock(clock));
+            assert_ne!(raw, 0, "nothing to scale");
+            let scaled = raw * (200 - Score::from(clock)) / 200;
+            assert_eq!(searched(Play, clock), scaled, "play's copy at {clock}");
+            assert_eq!(searched(Datagen(()), clock), raw, "datagen's at {clock}");
+            assert_eq!(
+                searched(SoftStandPat(()), clock),
+                raw,
+                "the soft one's at {clock}"
+            );
+        }
+    }
+
+    /// The table's key does not carry the fifty-move count, so the evaluation it stores is unscaled.
+    #[test]
+    fn the_table_keeps_the_unscaled_evaluation() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a table");
+        let board = at_clock(80);
+        let (key, raw) = (board.key(), eval::evaluate(&board));
+        let mut position = Position::new(board);
+        let mut search = Search::with_settings(&stop, &tt, Play);
+        let _ = search.node_window(&mut position, 1, 0, -INFINITE, INFINITE);
+        let hit = tt.probe(key).expect("the node stored");
+        assert_eq!(hit.eval.map(Score::from), Some(raw));
     }
 }

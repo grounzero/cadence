@@ -104,6 +104,9 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
 pub trait Settings: sealed::Sealed + Copy {
     /// A quiescence stand-pat cut answers with the stand pat rather than beta.
     const SOFT_STAND_PAT: bool;
+    /// The evaluation shrinks toward zero as the fifty-move count rises. Datagen's labels keep the
+    /// evaluation's own scale.
+    const FIFTY_MOVE_SCALING: bool;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -114,6 +117,7 @@ impl sealed::Sealed for Play {}
 
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
+    const FIFTY_MOVE_SCALING: bool = true;
 }
 
 /// Keeps [`Settings`] to this crate's own copies.
