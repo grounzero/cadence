@@ -409,7 +409,17 @@ fn the_two_paths_agree(fen: &str, depth: u32, windows: &[(Score, Score)]) -> (us
     (compared, cut)
 }
 
-const WINDOWS: [(Score, Score); 4] = [(-INFINITE, INFINITE), (-1, 0), (99, 100), (-101, -100)];
+/// The full window and null windows just under, at and over the position's static evaluation, so
+/// some stored moves cut and some do not.
+fn windows(fen: &str) -> [(Score, Score); 4] {
+    let e = eval::evaluate(&Board::from_fen(fen).expect("a fen"));
+    [
+        (-INFINITE, INFINITE),
+        (e - 51, e - 50),
+        (e - 1, e),
+        (e + 49, e + 50),
+    ]
+}
 
 /// At depth 1 every child is quiescence, which reads no history, so the moves after the stored one
 /// are ordered alike on both paths and the whole node must agree, cut or not.
@@ -420,7 +430,7 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
         QUEEN_ENDING,
         "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
     ] {
-        let (compared, cut) = the_two_paths_agree(fen, 1, &WINDOWS);
+        let (compared, cut) = the_two_paths_agree(fen, 1, &windows(fen));
         assert!(
             compared > 0 && cut > 0,
             "{fen}: {cut} of {compared} cut on the stored move"
@@ -436,7 +446,7 @@ fn a_cut_on_the_stored_move_agrees_with_the_move_loop_at_depth_2() {
         let board = Board::from_fen(fen).expect("a fen");
         let mut cut = 0;
         for planted in generate_legal(&board).iter() {
-            for &window in &WINDOWS[1..] {
+            for &window in &windows(fen)[1..] {
                 let (first, first_entry, cuts) = planted_node(Play, fen, 2, window, planted);
                 if cuts == 0 {
                     continue;
