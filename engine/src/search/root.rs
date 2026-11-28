@@ -20,6 +20,20 @@ pub(crate) const ASPIRATION_DELTA: Score = 30;
 /// Below it the iterations are too cheap and their scores too unsettled for a window to pay.
 const ASPIRATION_DEPTH: u32 = 4;
 
+/// The most plies a run of fail highs takes off the re-search, which leaves it at least one ply.
+const FAIL_HIGH_CAP: u32 = 3;
+const _: () = assert!(FAIL_HIGH_CAP < ASPIRATION_DEPTH);
+
+/// A fail high says the move is good enough, so the re-search spends a ply less on proving it. A
+/// mate is proved at the iteration's own depth.
+fn after_fail_high(shallower: u32, score: Score) -> u32 {
+    if score::is_decisive(score) {
+        0
+    } else {
+        (shallower + 1).min(FAIL_HIGH_CAP)
+    }
+}
+
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.
 fn mate_plies(n: u32) -> Score {
@@ -219,8 +233,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let mut delta = self.tunables.get(Tunable::AspirationDelta);
         let mut alpha = centre.saturating_sub(delta).max(-INFINITE);
         let mut beta = centre.saturating_add(delta).min(INFINITE);
+        let mut shallower = 0;
         loop {
-            let (best, score) = self.search_root(board, root, depth, out, alpha, beta);
+            let (best, score) = self.search_root(board, root, depth - shallower, out, alpha, beta);
             if self.run.aborted {
                 return (best, score);
             }
@@ -230,6 +245,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 // The far bound moves halfway toward the failed one, which narrows the re-search
                 // without assuming the fail low will hold.
                 beta = alpha + (beta - alpha) / 2;
+                shallower = 0;
                 let far = score.saturating_sub(wider);
                 alpha = if score::is_decisive(score) || far <= -score::MAX_EVAL {
                     -INFINITE
@@ -237,6 +253,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     far
                 };
             } else if score >= beta && beta < INFINITE {
+                shallower = after_fail_high(shallower, score);
                 let far = score.saturating_add(wider);
                 beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
                     INFINITE
@@ -313,5 +330,28 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
         }
         (best, best_score)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_fail_high;
+    use crate::score::{self, Score};
+
+    #[test]
+    fn each_fail_high_takes_a_ply_more_up_to_the_cap_and_a_mate_takes_none() {
+        let mut shallower = 0;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            shallower = after_fail_high(shallower, 300);
+            seen.push(shallower);
+        }
+        assert_eq!(seen, [1, 2, 3, 3, 3]);
+        let mate: Score = score::MATE - 3;
+        assert_eq!(
+            after_fail_high(2, mate),
+            0,
+            "a mate is proved at full depth"
+        );
     }
 }
