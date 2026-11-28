@@ -13,12 +13,13 @@ use cadence_engine::search::Call;
 use cadence_engine::search::{Expected, Limits, Via};
 use support::table;
 
-/// Kiwipete, a quiet middlegame and a pawn endgame.
-fn positions() -> [String; 3] {
+/// Kiwipete, a quiet middlegame and a pawn endgame, each with a depth whose tree is large enough to
+/// say anything. The endgame's tree is small, so it goes deeper.
+fn positions() -> [(String, u32); 3] {
     [
-        support::standard_fen("kiwipete"),
-        MIDDLEGAME.to_string(),
-        support::PAWN_ENDGAMES[0].to_string(),
+        (support::standard_fen("kiwipete"), 8),
+        (MIDDLEGAME.to_string(), 8),
+        (support::PAWN_ENDGAMES[0].to_string(), 10),
     ]
 }
 
@@ -53,10 +54,10 @@ fn the_derivation_table() {
 #[test]
 fn every_node_of_a_search_is_pv_exactly_where_its_window_is_open() {
     let stop = AtomicBool::new(false);
-    for fen in positions() {
+    for (fen, depth) in positions() {
         let tt = table();
         let mut b = support::position(&fen);
-        let mut s = support::search(Limits::depth(8), &stop, &tt);
+        let mut s = support::search(Limits::depth(depth), &stop, &tt);
         s.run(&mut b, &mut Vec::new());
         assert!(
             s.nodes() > 10_000,
@@ -71,10 +72,10 @@ fn every_node_of_a_search_is_pv_exactly_where_its_window_is_open() {
 #[test]
 fn every_child_is_derived_from_the_kind_its_parent_was_given() {
     let stop = AtomicBool::new(false);
-    for fen in positions() {
+    for (fen, depth) in positions() {
         let tt = table();
         let mut b = support::position(&fen);
-        let mut s = support::search(Limits::depth(8), &stop, &tt);
+        let mut s = support::search(Limits::depth(depth), &stop, &tt);
         s.trace_calls();
         s.run(&mut b, &mut Vec::new());
         let mut path: Vec<Expected> = Vec::new();
