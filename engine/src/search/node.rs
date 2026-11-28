@@ -108,8 +108,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Above the sort, where the first read past the arrays would be; release has only a bounds
         // check.
         if ply >= MAX_PLY {
-            let raw = self.static_eval(board);
-            return Self::scaled(board, raw);
+            return Self::scaled(board, self.static_eval(board));
         }
 
         // Before generation: that saving is most of what the table is for.

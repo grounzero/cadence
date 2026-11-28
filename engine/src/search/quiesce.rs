@@ -29,8 +29,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
         if ply >= MAX_PLY {
-            let raw = self.static_eval(board);
-            return Self::scaled(board, raw);
+            return Self::scaled(board, self.static_eval(board));
         }
 
         let in_check = board.in_check();
