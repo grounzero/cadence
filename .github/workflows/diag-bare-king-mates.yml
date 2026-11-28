@@ -28,7 +28,7 @@ jobs:
           path: dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 39494c2a
+          ref: 39494c27435b7bc3ff27e638a8f0b5029e0b7383
           path: base
           fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +43,7 @@ jobs:
           cd merged
           git config user.email ci@invalid && git config user.name ci
           git fetch -q origin main
-          git merge --no-commit --no-ff 39494c2a || git checkout --ours bench.txt handcrafted-bench.txt
+          git merge --no-commit --no-ff 39494c27435b7bc3ff27e638a8f0b5029e0b7383 || git checkout --ours bench.txt handcrafted-bench.txt
           git log -1 --format='scaling at %h' && git -C ../base log -1 --format='main at %h %s'
 
       - name: Build both, release profile and the repository's per-target flags
