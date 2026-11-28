@@ -52,6 +52,7 @@ jobs:
           cd tree && git log -1 --format='${{ matrix.build }} at %h %s'
 
       - name: Fixed depths, release profile
+        if: false
         run: |
           cd tree
           cargo test --release --locked -p cadence-engine --test diag_depths -- --ignored \

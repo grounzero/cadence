@@ -26,6 +26,7 @@ fn net_position(fen: &str) -> Position {
 
 const CASES: &[(&str, &str, u32)] = &[
     ("KQ v K", "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1", 16),
+    ("KQ v K", "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1", 17),
     ("KR v K", "8/2k5/8/8/8/8/1R6/K7 w - - 0 1", 14),
     ("KBN v K (bench 25)", "8/8/8/8/3k4/8/8/2BNK3 w - - 0 1", 12),
     ("mate in 2, queen and bishop", "4r1k1/5ppp/8/3Q4/2B5/8/8/6K1 w - - 0 1", 10),
@@ -86,7 +87,12 @@ fn no_move_is_searched_twice_or_skipped() {
     for &(name, fen, depth) in CASES {
         let tt = Table::new(16).expect("a 16 MB table");
         let mut b = net_position(fen);
-        let mut s = support::search(Limits::depth(depth), &stop, &tt);
+        // Capped, so a tree that explodes is traced in part rather than run out of memory.
+        let limits = Limits {
+            nodes: Some(20_000_000),
+            ..Limits::depth(depth)
+        };
+        let mut s = support::search(limits, &stop, &tt);
         s.trace_calls();
         s.run(&mut b, &mut std::io::sink());
         let calls: &[Call] = s.calls();
@@ -114,8 +120,9 @@ fn no_move_is_searched_twice_or_skipped() {
         problems.sort();
         problems.dedup();
         println!(
-            "CALLS | {name} | {depth} | {} calls | {nodes} nodes checked | {} distinct problems",
+            "CALLS | {name} | {depth} | {} calls, depth {} completed | {nodes} nodes checked | {} distinct problems",
             calls.len(),
+            s.completed_depth(),
             problems.len()
         );
         for p in problems.iter().take(10) {
