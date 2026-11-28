@@ -229,6 +229,57 @@ fn a_node_failing_low_takes_its_parents_flag() {
 const DEPTH: u32 = 9;
 const BETA: Score = 300;
 
+/// White a rook up and far from any mate.
+#[cfg(debug_assertions)]
+const ROOK_UP: &str = "2bqkbnr/pppppppp/2n5/8/8/2N5/PPPPPPPP/R1BQKBNR w KQk - 0 1";
+
+/// The depth of each root search one aspiration loop ran, around `previous`.
+#[cfg(debug_assertions)]
+fn root_depths(fen: &str, depth: u32, previous: Score) -> Vec<u32> {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    let mut board = Position::new(Board::from_fen(fen).expect("a fen"));
+    let legal = generate_legal(&board);
+    let moves: Vec<Move> = legal.iter().collect();
+    search.root_depth = depth;
+    let root = (&legal, moves.as_slice());
+    let _ = search.aspirate(
+        &mut board,
+        root,
+        depth,
+        &mut std::io::sink(),
+        Some(previous),
+    );
+    at(&search, 0).iter().map(|c| c.depth).collect()
+}
+
+/// A window centred 500 below a rook-up position fails high, and each fail high searches again a
+/// ply shallower, down to three plies under the iteration's depth.
+#[cfg(debug_assertions)]
+#[test]
+fn each_aspiration_fail_high_searches_again_a_ply_shallower() {
+    let depths = root_depths(ROOK_UP, 7, -500);
+    assert!(
+        depths.len() >= 2,
+        "the window did not fail high: {depths:?}"
+    );
+    let want: Vec<u32> = (0..depths.len()).map(|i| 7 - (i as u32).min(3)).collect();
+    assert_eq!(depths, want);
+}
+
+/// A fail high on a mate searches again at the iteration's own depth, so the mate is proved there.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fail_high_on_a_mate_searches_again_at_the_iteration_s_depth() {
+    let depths = root_depths("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", 5, 0);
+    assert!(
+        depths.len() >= 2,
+        "the window did not fail high: {depths:?}"
+    );
+    assert_eq!(depths.last(), Some(&5), "{depths:?}");
+}
+
 /// A null move at ply 1 over the frame an earlier node left there, its static evaluation planted
 /// above beta: the child reads no move one ply up and the root's move two plies up.
 #[test]

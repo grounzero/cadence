@@ -203,7 +203,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// Only where the root reports one line: at `MultiPV` above one the later lines are bounded
     /// above by the first, so a window centred on the previous best would fail low on them.
-    fn aspirate(
+    pub(super) fn aspirate(
         &mut self,
         board: &mut Position,
         root: (&MoveList, &[Move]),
