@@ -29,7 +29,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
         if ply >= MAX_PLY {
-            return self.static_eval(board);
+            let raw = self.static_eval(board);
+            return Self::scaled(board, raw);
         }
 
         let in_check = board.in_check();
@@ -64,7 +65,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 .corrhist
                 .correction(&CorrectionKeys::of(board), board.side_to_move());
             self.stats.corrhist_applied.add_if(correction != 0);
-            let stand_pat = self.static_eval(board) + correction;
+            let raw = self.static_eval(board);
+            let stand_pat = Self::scaled(board, raw) + correction;
             if stand_pat >= beta {
                 // A stand-pat cut on a stalemate would score it as the evaluation.
                 return if has_legal_move(board) {

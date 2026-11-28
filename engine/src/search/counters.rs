@@ -532,7 +532,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let correction = self.heuristics.corrhist.correction(keys, side);
         self.stats.corrhist_applied.add_if(correction != 0);
-        self.heuristics.evals[ply] = Some(raw + correction);
+        self.heuristics.evals[ply] = Some(Self::scaled(board, raw) + correction);
         Some(raw)
     }
 
@@ -545,6 +545,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
             "the table's evaluation is not the board's"
         );
         eval
+    }
+
+    /// Play's copy shrinks the evaluation by the fifty-move count, after the table has kept it raw.
+    pub(super) fn scaled(board: &Position, raw: Score) -> Score {
+        if S::FIFTY_MOVE_SCALING {
+            eval::fifty_move_scaled(raw, board.halfmove_clock())
+        } else {
+            raw
+        }
     }
 
     /// The net's score where the position carries one, the handcrafted evaluation's otherwise.

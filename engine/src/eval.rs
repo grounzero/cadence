@@ -434,6 +434,17 @@ fn shield<S: Sink>(board: &Board, colour: Colour, sign: i32, sink: &mut S) {
     sink.add(SHIELD + count.min(SHIELD_LEN - 1), sign);
 }
 
+/// Twice the count's reach, so an evaluation falls to half at a fifty-move count of 100.
+const FIFTY_MOVE_SPAN: Score = 200;
+
+/// Toward zero as the fifty-move count rises, so a win the count is running out on reads as less of
+/// one. Truncation scales a score and its negation alike, and never moves one outward.
+#[must_use]
+pub fn fifty_move_scaled(eval: Score, clock: u8) -> Score {
+    let left = FIFTY_MOVE_SPAN - Score::from(clock.min(100));
+    eval * left / FIFTY_MOVE_SPAN
+}
+
 /// From the side to move's point of view, strictly inside `(-MAX_EVAL, MAX_EVAL)`.
 #[must_use]
 pub fn evaluate(board: &Board) -> Score {
@@ -597,6 +608,16 @@ mod proofs {
         let white = blend_white(mg, eg, phase);
         assert!(white > -MAX_EVAL && white < MAX_EVAL);
         assert!(blend_white(-mg, -eg, phase) == -white);
+    }
+
+    /// The scaling moves no evaluation outward or across zero, and mirrors exactly.
+    #[kani::proof]
+    fn the_fifty_move_scaling_shrinks_and_mirrors() {
+        let (eval, clock): (Score, u8) = (kani::any(), kani::any());
+        kani::assume(eval > -MAX_EVAL && eval < MAX_EVAL);
+        let scaled = fifty_move_scaled(eval, clock);
+        assert!(scaled.abs() <= eval.abs() && scaled.signum() * eval.signum() >= 0);
+        assert!(fifty_move_scaled(-eval, clock) == -scaled);
     }
 }
 
