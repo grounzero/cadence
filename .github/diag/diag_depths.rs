@@ -5,6 +5,12 @@
 
 mod support;
 
+use cadence_core::position::Board;
+use cadence_engine::position::Position;
+use cadence_engine::tt::Table;
+use cadence_nnue::AnyNetwork;
+use cadence_nnue::net::EMBEDDED;
+
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -13,6 +19,13 @@ use cadence_engine::search::Limits;
 
 /// Enough for a few minutes of search, so a tree that explodes is cut and says so.
 const NODE_CAP: u64 = 400_000_000;
+
+/// With the net this build ships, as play searches; the handcrafted evaluation answers otherwise.
+fn net_position(fen: &str) -> Position {
+    let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+    let net = AnyNetwork::shipped(EMBEDDED).expect("a build that ships a net");
+    Position::with_net(board, net.expect("the shipped net loads"))
+}
 
 const CASES: &[(&str, &str, u32)] = &[
     ("KQ v K", "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1", 16),
@@ -37,8 +50,8 @@ const CASES: &[(&str, &str, u32)] = &[
 fn fixed_depths() {
     let stop = AtomicBool::new(false);
     for &(name, fen, depth) in CASES {
-        let tt = support::table();
-        let mut b = support::position(fen);
+        let tt = Table::new(16).expect("a 16 MB table");
+        let mut b = net_position(fen);
         let limits = Limits {
             nodes: Some(NODE_CAP),
             ..Limits::depth(depth)

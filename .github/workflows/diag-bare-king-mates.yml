@@ -1,5 +1,6 @@
 # A diagnostic, run by hand: fixed-depth searches with their node counts and the stored-move
-# counters, and a check of every traced node for a move searched twice, on main and d6eaf73.
+# counters, and a check of every traced node for a move searched twice, on main and d6eaf73, with
+# the shipped net.
 
 name: diag-bare-king-mates
 

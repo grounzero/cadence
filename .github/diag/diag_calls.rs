@@ -6,13 +6,26 @@
 
 mod support;
 
+use cadence_core::position::Board;
+use cadence_engine::position::Position;
+use cadence_engine::tt::Table;
+use cadence_nnue::AnyNetwork;
+use cadence_nnue::net::EMBEDDED;
+
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::Move;
 use cadence_engine::search::{Call, Limits, Via};
 
+/// With the net this build ships, as play searches; the handcrafted evaluation answers otherwise.
+fn net_position(fen: &str) -> Position {
+    let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+    let net = AnyNetwork::shipped(EMBEDDED).expect("a build that ships a net");
+    Position::with_net(board, net.expect("the shipped net loads"))
+}
+
 const CASES: &[(&str, &str, u32)] = &[
-    ("KQ v K", "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1", 13),
+    ("KQ v K", "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1", 16),
     ("KR v K", "8/2k5/8/8/8/8/1R6/K7 w - - 0 1", 14),
     ("KBN v K (bench 25)", "8/8/8/8/3k4/8/8/2BNK3 w - - 0 1", 12),
     ("mate in 2, queen and bishop", "4r1k1/5ppp/8/3Q4/2B5/8/8/6K1 w - - 0 1", 10),
@@ -71,8 +84,8 @@ fn check(children: &[(Move, Via)], problems: &mut Vec<String>) {
 fn no_move_is_searched_twice_or_skipped() {
     let stop = AtomicBool::new(false);
     for &(name, fen, depth) in CASES {
-        let tt = support::table();
-        let mut b = support::position(fen);
+        let tt = Table::new(16).expect("a 16 MB table");
+        let mut b = net_position(fen);
         let mut s = support::search(Limits::depth(depth), &stop, &tt);
         s.trace_calls();
         s.run(&mut b, &mut std::io::sink());
