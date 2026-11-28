@@ -1,0 +1,47 @@
+# A diagnostic, run by hand: bare-king endings searched and played with no tablebases, by main's
+# build and this branch's, on one runner.
+
+name: diag-bare-king-mates
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-bare-king-mates]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mates:
+    name: x86-64 Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: base
+
+      - name: Build both, release profile and the repository's per-target flags
+        run: |
+          (cd base && git log -1 --format='main at %h %s' && cargo build --release --locked)
+          (cd dev && git log -1 --format='branch at %h %s' && cargo build --release --locked)
+
+      - name: The python-chess rules library, for legality and the game's end
+        run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
+
+      - name: Search and play each ending
+        run: |
+          venv/bin/python dev/.github/diag/bare_king_mates.py base/target/release/cadence \
+            dev/target/release/cadence | tee table.txt
+          { echo '### Bare-king endings, no tablebases'; sed -n '/^| position/,$p' table.txt; } \
+            >> "$GITHUB_STEP_SUMMARY"
