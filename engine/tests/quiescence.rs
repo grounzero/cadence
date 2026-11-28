@@ -148,7 +148,7 @@ fn best_static_reply(b: &mut Position) -> Score {
     let mut best = Score::MIN;
     for m in generate_legal(b).iter() {
         b.make_move(m);
-        best = best.max(-eval::evaluate(b));
+        best = best.max(-support::play_eval(b));
         b.unmake_move(m);
     }
     best
@@ -162,7 +162,7 @@ fn root_re_searches(b: &mut Position) -> u64 {
     let mut re_searched = 0;
     for (i, m) in generate_legal(b).iter().enumerate() {
         b.make_move(m);
-        let v = -eval::evaluate(b);
+        let v = -support::play_eval(b);
         b.unmake_move(m);
         if i > 0 && v > best {
             re_searched += 1;
@@ -359,7 +359,7 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
                 .corrhist_mut()
                 .correction(&CorrectionKeys::of(&b), leaf_side);
             corrections.push(correction);
-            expected = expected.max(-(eval::evaluate(&b) + correction));
+            expected = expected.max(-(support::play_eval(&b) + correction));
             b.unmake_move(m);
         }
         assert!(

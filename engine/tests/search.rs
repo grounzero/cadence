@@ -763,7 +763,7 @@ fn an_interior_node_at_the_ply_bound_answers_instead_of_running_off_its_arrays()
                 let score = s.node(&mut b, depth, ply);
                 assert_eq!(
                     score,
-                    eval::evaluate(&b),
+                    support::play_eval(&b),
                     "{fen}: ply {ply} depth {depth} did not stand on the evaluation"
                 );
                 assert_eq!(s.nodes(), 1, "{fen}: ply {ply} depth {depth} searched on");
@@ -979,20 +979,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 
 /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", 19),
-    ("e2a6", -40),
+    ("e2e3", 20),
+    ("e2a6", -39),
     ("b4f4", 53),
     ("c4c5", -332),
-    ("d7c8r", 490),
-    ("c3d5", 80),
-    ("e2e3", 19),
-    ("c2c4", 18),
-    ("e1d3", 61),
-    ("b2b3", 107),
-    ("h1h7", 519),
-    ("f1f5", 541),
-    ("g1g4", 541),
-    ("a1a5", 529),
+    ("d7c8r", 501),
+    ("c3d5", 78),
+    ("e2e3", 20),
+    ("b2b3", 55),
+    ("e1d3", 54),
+    ("b2b3", 101),
+    ("h1h6", 512),
+    ("f1f5", 518),
+    ("g1g4", 516),
+    ("a1a3", 518),
 ];
 
 /// With no table, the window is the only thing that can move the count. The ceiling is the

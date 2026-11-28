@@ -54,7 +54,7 @@ fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
 /// rule keyed on anything but the margin answers the same on both.
 #[test]
 fn the_margin_is_what_skips_the_move() {
-    let eval = eval::evaluate(&board(MIDDLEGAME));
+    let eval = support::play_eval(&board(MIDDLEGAME));
     let threshold = eval + futility_margin(HCE, 1);
 
     let (_, nodes_at, skipped_at, _) = one_node(MIDDLEGAME, 1, threshold);
@@ -79,7 +79,7 @@ fn the_margin_is_what_skips_the_move() {
 /// principal variation node, which every other margin rule refuses too.
 #[test]
 fn an_open_window_is_never_futile() {
-    let eval = eval::evaluate(&board(MIDDLEGAME));
+    let eval = support::play_eval(&board(MIDDLEGAME));
     let threshold = eval + futility_margin(HCE, 1);
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -94,7 +94,7 @@ fn an_open_window_is_never_futile() {
 /// from, not a wrong score.
 #[test]
 fn a_node_that_skips_everything_still_has_an_answer() {
-    let eval = eval::evaluate(&board(MIDDLEGAME));
+    let eval = support::play_eval(&board(MIDDLEGAME));
     let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 1, eval + futility_margin(HCE, 1));
     assert_eq!(nodes, 1, "the node was not admitted");
     assert!(skipped > 0, "nothing was skipped");

@@ -131,6 +131,14 @@ pub fn position(fen: &str) -> cadence_engine::position::Position {
     )
 }
 
+/// The static evaluation play's search stands on: the handcrafted one, scaled by the fifty-move
+/// count.
+#[must_use]
+pub fn play_eval(board: &cadence_core::position::Board) -> cadence_engine::score::Score {
+    use cadence_engine::eval;
+    eval::fifty_move_scaled(eval::evaluate(board), board.halfmove_clock())
+}
+
 /// With `limits` already set, which every gate would otherwise write out.
 #[must_use]
 pub fn search<'a>(

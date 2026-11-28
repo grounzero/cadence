@@ -10,7 +10,6 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::START_FEN;
 use cadence_core::position::Board;
-use cadence_engine::eval;
 use cadence_engine::score::{Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, reverse_futile, reverse_futility_margin};
 use cadence_engine::tune::Tunables;
@@ -50,7 +49,7 @@ fn one_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u6
 /// reverse_futility_margin(HCE, 1)` and then a centipawn higher.
 #[test]
 fn the_margin_is_what_returns_the_node() {
-    let eval = eval::evaluate(&board(MIDDLEGAME));
+    let eval = support::play_eval(&board(MIDDLEGAME));
     let beta = eval - reverse_futility_margin(HCE, 1);
 
     let (score, nodes, cutoffs, _) = one_node(MIDDLEGAME, 1, beta - 1, beta);
@@ -80,7 +79,7 @@ fn the_margin_is_what_returns_the_node() {
 /// alpha a hundred below, so only the window's width differs.
 #[test]
 fn a_full_window_node_that_clears_the_margin_is_searched() {
-    let eval = eval::evaluate(&board(MIDDLEGAME));
+    let eval = support::play_eval(&board(MIDDLEGAME));
     let beta = eval - reverse_futility_margin(HCE, 1);
     let (_, nodes, cutoffs, refused) = one_node(MIDDLEGAME, 1, beta - 100, beta);
     assert_eq!(cutoffs, 0, "a full-window node was returned on the margin");
