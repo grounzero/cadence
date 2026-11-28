@@ -21,6 +21,10 @@ result.
 
 ### Changed
 
+- Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
+  only once it has been published for seven days. A build from source needs
+  Rust 1.100 or later.
+
 - Install scripts: gh stays optional, and only its refusal of a build
   attestation stops an install. Any other answer, gh signed out or a gh too
   old to check, is a warning, and the checksum and the bench still hold the
