@@ -1,6 +1,5 @@
-# A diagnostic, run by hand: fixed-depth searches with their node counts and the stored-move
-# counters, and a check of every traced node for a move searched twice, on main and d6eaf73, with
-# the shipped net.
+# A diagnostic, run by hand: bare-king endings searched and played with no tablebases, by main and
+# by the fifty-move scaling merged into main, on one runner.
 
 name: diag-bare-king-mates
 
@@ -16,18 +15,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  depths:
-    name: x86-64 Linux, ${{ matrix.build }}
+  mates:
+    name: x86-64 Linux
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - build: before
-            ref: d6eaf73790ead6e2153b68baaa0956dda21f2c51
-          - build: main
-            ref: 7565e564a630ac0d3896035c6461341578e403bc
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -37,35 +28,35 @@ jobs:
           path: dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.ref }}
-          path: tree
+          ref: 39494c2a
+          path: base
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fifty-move-scaling
+          path: merged
+          fetch-depth: 0
 
-      # The build before the stored move has no stored-move counters, so their line goes.
-      - name: Add the two diagnostic test files
+      # The two bench files are the merge's only conflict, and a build does not read them.
+      - name: Merge main into the scaling
         run: |
-          cp dev/.github/diag/diag_calls.rs tree/engine/tests/
-          if [ "${{ matrix.build }}" = before ]; then
-            grep -v STORED dev/.github/diag/diag_depths.rs > tree/engine/tests/diag_depths.rs
-          else
-            cp dev/.github/diag/diag_depths.rs tree/engine/tests/
-          fi
-          cd tree && git log -1 --format='${{ matrix.build }} at %h %s'
+          cd merged
+          git config user.email ci@invalid && git config user.name ci
+          git fetch -q origin main
+          git merge --no-commit --no-ff 39494c2a || git checkout --ours bench.txt handcrafted-bench.txt
+          git log -1 --format='scaling at %h' && git -C ../base log -1 --format='main at %h %s'
 
-      - name: Fixed depths, release profile
-        if: false
+      - name: Build both, release profile and the repository's per-target flags
         run: |
-          cd tree
-          cargo test --release --locked -p cadence-engine --test diag_depths -- --ignored \
-            --nocapture --test-threads=1 | tee ../depths.txt
+          (cd base && cargo build --release --locked)
+          (cd merged && cargo build --release --locked)
 
-      - name: Every traced node, test profile with the call record
-        run: |
-          cd tree
-          cargo test --locked -p cadence-engine --test diag_calls -- --ignored --nocapture \
-            --test-threads=1 | tee ../calls.txt
+      - name: The python-chess rules library, for legality and the game's end
+        run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
 
-      - name: Summary
-        if: always()
+      - name: Search and play each ending
         run: |
-          { echo "### ${{ matrix.build }}"; grep -h '^ROW\|^CALLS' depths.txt calls.txt || true; } \
+          venv/bin/python dev/.github/diag/bare_king_mates.py base/target/release/cadence \
+            merged/target/release/cadence | tee table.txt
+          { echo '### Bare-king endings, no tablebases'; sed -n '/^| position/,$p' table.txt; } \
             >> "$GITHUB_STEP_SUMMARY"
