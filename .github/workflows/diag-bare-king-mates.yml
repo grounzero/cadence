@@ -1,5 +1,5 @@
-# A diagnostic, run by hand: one long search of a queen against a bare king, every line it prints
-# shown with its time, by three builds of main on one runner.
+# A diagnostic, run by hand: fixed-depth searches with their node counts and the stored-move
+# counters, and a check of every traced node for a move searched twice, on main and d6eaf73.
 
 name: diag-bare-king-mates
 
@@ -15,10 +15,18 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  raw:
-    name: x86-64 Linux
+  depths:
+    name: x86-64 Linux, ${{ matrix.build }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: before
+            ref: d6eaf73790ead6e2153b68baaa0956dda21f2c51
+          - build: main
+            ref: 7565e564a630ac0d3896035c6461341578e403bc
     defaults:
       run:
         shell: bash
@@ -26,27 +34,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dev
-      # Before #420 and #428, with #428 alone, and main with both.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: d6eaf73790ead6e2153b68baaa0956dda21f2c51
-          path: before
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 1dbf0bb633fd0b8290e108adca6cd4c0e5074488
-          path: ponder
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 7565e564a630ac0d3896035c6461341578e403bc
-          path: main
+          ref: ${{ matrix.ref }}
+          path: tree
 
-      - name: Build the three, release profile and the repository's per-target flags
+      # The build before the stored move has no stored-move counters, so their line goes.
+      - name: Add the two diagnostic test files
         run: |
-          for d in before ponder main; do
-            (cd "$d" && git log -1 --format="$d at %h %s" && cargo build --release --locked)
-          done
+          cp dev/.github/diag/diag_calls.rs tree/engine/tests/
+          if [ "${{ matrix.build }}" = before ]; then
+            grep -v STORED dev/.github/diag/diag_depths.rs > tree/engine/tests/diag_depths.rs
+          else
+            cp dev/.github/diag/diag_depths.rs tree/engine/tests/
+          fi
+          cd tree && git log -1 --format='${{ matrix.build }} at %h %s'
 
-      - name: Search the ending once with each, every line timed
+      - name: Fixed depths, release profile
         run: |
-          python3 dev/.github/diag/bare_king_raw.py before=before/target/release/cadence \
-            ponder=ponder/target/release/cadence main=main/target/release/cadence
+          cd tree
+          cargo test --release --locked -p cadence-engine --test diag_depths -- --ignored \
+            --nocapture --test-threads=1 | tee ../depths.txt
+
+      - name: Every traced node, test profile with the call record
+        run: |
+          cd tree
+          cargo test --locked -p cadence-engine --test diag_calls -- --ignored --nocapture \
+            --test-threads=1 | tee ../calls.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.build }}"; grep -h '^ROW\|^CALLS' depths.txt calls.txt || true; } \
+            >> "$GITHUB_STEP_SUMMARY"
