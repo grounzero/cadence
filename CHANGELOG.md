@@ -79,6 +79,10 @@ result.
   a timed search is answered at most a tenth of a second past its own
   deadline, with the move of its last completed depth, or the first legal
   move if it had none.
+- Time: a `ponderhit` is timed from when the engine reads it, stops the
+  search where a fresh search with the same times would have stopped at any
+  iteration pondered, and ends root tablebase probing at the deadline it
+  brings.
 
 ## [0.7.0] - 2026-11-24
 
