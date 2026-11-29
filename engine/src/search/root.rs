@@ -256,7 +256,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     far
                 };
             } else if score >= beta && beta < INFINITE {
-                shallower = after_fail_high(shallower, score);
+                // Datagen's copies keep the iteration's depth, so their labels are unchanged.
+                if S::SHALLOWER_AFTER_FAIL_HIGH {
+                    shallower = after_fail_high(shallower, score);
+                }
                 let far = score.saturating_add(wider);
                 beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
                     INFINITE
