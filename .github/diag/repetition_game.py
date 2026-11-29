@@ -18,7 +18,7 @@ DEPTHS = [16, 22, 28, 34]
 CAP_SECONDS = 240
 
 
-def search(path, moves, depth):
+def search(path, moves, depth, only=None):
     p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 
     def send(line):
@@ -32,7 +32,7 @@ def search(path, moves, depth):
     while not p.stdout.readline().startswith("readyok"):
         pass
     send("position startpos moves " + " ".join(moves))
-    send(f"go depth {depth}")
+    send(f"go depth {depth}" + (f" searchmoves {only}" if only else ""))
     timer = threading.Timer(CAP_SECONDS, lambda: send("stop"))
     timer.start()
     last = ""
@@ -60,7 +60,23 @@ def main():
         for u in ucis[:plies]:
             b.push_uci(u)
         print(f"POSITION | {name} | {b.fen()} | last {ucis[plies - 1]}", flush=True)
-    for arg in sys.argv[2:]:
+    # The walk's choice: after 33...Kf8 34.Qf6+, back with ...Kg8 or on with ...Ke8.
+    walk = ucis[:65] + ["g8f8", "e6f6"]
+    b = chess.Board()
+    for u in walk:
+        b.push_uci(u)
+    print(f"POSITION | after 33...Kf8 34.Qf6+ | {b.fen()}", flush=True)
+    builds = [a for a in sys.argv[2:] if "=" in a]
+    for arg in builds:
+        label, path = arg.split("=", 1)
+        for only in ["f8g8", "f8e8"]:
+            for depth in [20, 26, 32]:
+                d, score, ms, pv, best = search(path, walk, depth, only)
+                print(f"WALK | {label} | only {only} | go depth {depth} | reached {d} | {score} | "
+                      f"{ms} ms | pv {pv}", flush=True)
+    if "--walk-only" in sys.argv:
+        return
+    for arg in builds:
         label, path = arg.split("=", 1)
         for name, plies in PLIES:
             for depth in DEPTHS:

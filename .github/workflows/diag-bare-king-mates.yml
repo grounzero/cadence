@@ -25,10 +25,6 @@ jobs:
         include:
           - build: v0.7.0
             ref: e39acdb4bf6f426aa9d5389a8d155361c60b8db2
-          - build: before-fix
-            ref: fcec472007499e804bb299a45401d914f9447289
-          - build: with-fix
-            ref: df5afcd9c00dae7c7fb78c055e667173a60be264
           - build: plus8
             ref: 747529681ba9dbfde8bd871ca160e97075c976c3
     defaults:
@@ -49,5 +45,5 @@ jobs:
       - name: Search the positions after White's checks
         run: |
           venv/bin/python dev/.github/diag/repetition_game.py dev/.github/diag/eunoia.pgn \
-            ${{ matrix.build }}=tree/target/release/cadence | tee out.txt
-          grep -E '^(POSITION|ROW)' out.txt >> "$GITHUB_STEP_SUMMARY"
+            ${{ matrix.build }}=tree/target/release/cadence --walk-only | tee out.txt
+          grep -E '^(POSITION|ROW|WALK)' out.txt >> "$GITHUB_STEP_SUMMARY"
