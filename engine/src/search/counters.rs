@@ -97,6 +97,9 @@ pub(super) struct Stats {
     pub(super) probcut_cutoffs: Counter,
     pub(super) probcut_refused_window: Counter,
     pub(super) iir_nodes: Counter,
+    /// Nodes that searched a legal stored move before generating, and those it cut.
+    pub(super) stored_first: Counter,
+    pub(super) stored_first_cutoffs: Counter,
     /// The first shows the in-check horizon is reached, without which the second proves nothing.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
@@ -233,6 +236,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn lmp_nodes(&self) -> u64 {
         self.stats.lmp_nodes.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn stored_first(&self) -> u64 {
+        self.stats.stored_first.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn stored_first_cutoffs(&self) -> u64 {
+        self.stats.stored_first_cutoffs.get()
     }
 
     /// Observations folded into the correction table, and nodes that read a non-zero correction
@@ -427,15 +442,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// [`Search::iteration_roots`], so the two cannot disagree.
     #[must_use]
     pub fn stable_iterations(&self) -> usize {
-        let Some(&(last, _)) = self.run.roots.last() else {
-            return 0;
-        };
-        self.run
-            .roots
-            .iter()
-            .rev()
-            .take_while(|&&(m, _)| m == last)
-            .count()
+        run_of(&self.run.roots)
     }
 
     /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
@@ -443,10 +450,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// move to find, so it is not stretched.
     #[must_use]
     pub fn drop_scale(&self) -> u64 {
+        self.drop_scale_of(&self.run.roots)
+    }
+
+    /// The same for the first iterations only, as the rule read them when the last of these
+    /// completed.
+    pub(super) fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
         if self.run.root_count == 1 {
             return 1000;
         }
-        let roots = &self.run.roots;
         let tail = &roots[roots.len().saturating_sub(crate::time::DROP_WINDOW + 1)..];
         let mut scores: [Score; crate::time::DROP_WINDOW + 1] = [0; crate::time::DROP_WINDOW + 1];
         for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
@@ -672,6 +684,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
             nodes[worker_index].store(self.run.nodes, Ordering::Relaxed);
         }
     }
+}
+
+/// Completed iterations in a row ending on the last one's move, counting it.
+pub(super) fn run_of(roots: &[(Move, Score)]) -> usize {
+    let Some(&(last, _)) = roots.last() else {
+        return 0;
+    };
+    roots.iter().rev().take_while(|&&(m, _)| m == last).count()
 }
 
 #[cfg(test)]
