@@ -1304,7 +1304,8 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
             .transpose()
             .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
     };
-    let tt = Table::new(HASH_MB).map_err(|e| Failure::Work(format!("a table: {e}")))?;
+    let tt = Table::new(HASH_MB)
+        .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;
     let mut out = BufWriter::new(io::stdout().lock());
     for (n, line) in io::stdin().lock().lines().enumerate() {
         let line = line.map_err(|e| Failure::Work(format!("stdin: {e}")))?;
