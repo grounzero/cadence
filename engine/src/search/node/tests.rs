@@ -10,7 +10,7 @@ use crate::conthist;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in};
-use crate::search::{Play, Search, Settings, StoredInLoop};
+use crate::search::{FullReSearch, Play, Search, Settings, StoredInLoop};
 // The call record exists in a debug build alone, so the tests that read it are built there too.
 #[cfg(debug_assertions)]
 use crate::search::{Call, Expected, Via};
@@ -32,7 +32,7 @@ fn searcher<'a>(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
 
 /// Every call recorded at one ply, in order: at the ply below a call site, its children alone.
 #[cfg(debug_assertions)]
-fn at(search: &Search<'_>, ply: usize) -> Vec<Call> {
+fn at<S: Settings>(search: &Search<'_, S>, ply: usize) -> Vec<Call> {
     search
         .calls()
         .iter()
@@ -235,10 +235,11 @@ const ROOK_UP: &str = "2bqkbnr/pppppppp/2n5/8/8/2N5/PPPPPPPP/R1BQKBNR w KQk - 0 
 
 /// The depth of each root search one aspiration loop ran, around `previous`.
 #[cfg(debug_assertions)]
-fn root_depths(fen: &str, depth: u32, previous: Score) -> Vec<u32> {
+fn root_depths<S: Settings>(settings: S, fen: &str, depth: u32, previous: Score) -> Vec<u32> {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
-    let mut search = searcher(&stop, &tt);
+    let mut search = Search::with_settings(&stop, &tt, settings);
+    search.trace_calls();
     let mut board = Position::new(Board::from_fen(fen).expect("a fen"));
     let legal = generate_legal(&board);
     let moves: Vec<Move> = legal.iter().collect();
@@ -259,7 +260,7 @@ fn root_depths(fen: &str, depth: u32, previous: Score) -> Vec<u32> {
 #[cfg(debug_assertions)]
 #[test]
 fn each_aspiration_fail_high_searches_again_a_ply_shallower() {
-    let depths = root_depths(ROOK_UP, 7, -500);
+    let depths = root_depths(Play, ROOK_UP, 7, -500);
     assert!(
         depths.len() >= 2,
         "the window did not fail high: {depths:?}"
@@ -268,11 +269,24 @@ fn each_aspiration_fail_high_searches_again_a_ply_shallower() {
     assert_eq!(depths, want);
 }
 
+/// The same fail highs, with every re-search at the iteration's depth: the copy datagen's searches
+/// are compiled as.
+#[cfg(debug_assertions)]
+#[test]
+fn a_copy_without_the_shallower_re_search_keeps_the_iteration_s_depth() {
+    let depths = root_depths(FullReSearch, ROOK_UP, 7, -500);
+    assert!(
+        depths.len() >= 2,
+        "the window did not fail high: {depths:?}"
+    );
+    assert!(depths.iter().all(|&d| d == 7), "{depths:?}");
+}
+
 /// A fail high on a mate searches again at the iteration's own depth, so the mate is proved there.
 #[cfg(debug_assertions)]
 #[test]
 fn a_fail_high_on_a_mate_searches_again_at_the_iteration_s_depth() {
-    let depths = root_depths("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", 5, 0);
+    let depths = root_depths(Play, "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", 5, 0);
     assert!(
         depths.len() >= 2,
         "the window did not fail high: {depths:?}"

@@ -104,6 +104,9 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
 pub trait Settings: sealed::Sealed + Copy {
     /// A quiescence stand-pat cut answers with the stand pat rather than beta.
     const SOFT_STAND_PAT: bool;
+    /// An aspiration window's re-search after a fail high runs a ply shallower each time. Datagen
+    /// searches every re-search at the iteration's depth.
+    const SHALLOWER_AFTER_FAIL_HIGH: bool;
     /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
     /// which takes it through the move loop instead so the two can be compared.
     const STORED_FIRST: bool = true;
@@ -117,6 +120,7 @@ impl sealed::Sealed for Play {}
 
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
+    const SHALLOWER_AFTER_FAIL_HIGH: bool = true;
 }
 
 /// A test's copy whose stored move is searched first by the move loop, as one ordered first.
@@ -130,7 +134,23 @@ impl sealed::Sealed for StoredInLoop {}
 #[cfg(test)]
 impl Settings for StoredInLoop {
     const SOFT_STAND_PAT: bool = false;
+    const SHALLOWER_AFTER_FAIL_HIGH: bool = true;
     const STORED_FIRST: bool = false;
+}
+
+/// A test's copy that searches every aspiration re-search at the iteration's depth, as datagen's
+/// copies do.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FullReSearch;
+
+#[cfg(test)]
+impl sealed::Sealed for FullReSearch {}
+
+#[cfg(test)]
+impl Settings for FullReSearch {
+    const SOFT_STAND_PAT: bool = false;
+    const SHALLOWER_AFTER_FAIL_HIGH: bool = false;
 }
 
 /// Keeps [`Settings`] to this crate's own copies.
