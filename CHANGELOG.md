@@ -38,6 +38,11 @@ result.
 
 ### Added
 
+- Datagen: `cadence datagen walk` reads lines of moves on standard input and
+  searches every position of each with datagen's own search, as a packed
+  game does, printing each move and score. It is how a datagen-only setting's
+  labels are read.
+
 - Networks: a net file may name a third input layout, king buckets. Its first
   layer holds four blocks of rows, and each side reads the block its own king's
   square names (a corner pair of its back rank, the four squares between them,

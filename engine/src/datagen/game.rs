@@ -157,6 +157,52 @@ impl Settings for SoftStandPat {
     const SOFT_STAND_PAT: bool = true;
 }
 
+/// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
+/// a search: before each move of `moves` and after the last unless the game has ended there. As a
+/// game does, it clears `tt` at the start and carries the histories, and it plays the given moves.
+pub fn walk(
+    board: &mut Position,
+    moves: &[Move],
+    nodes: u64,
+    tt: &Table,
+    stand_pat_fail_soft: bool,
+) -> Vec<(Move, Option<Score>)> {
+    // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
+    if stand_pat_fail_soft {
+        walk_with(board, moves, nodes, tt, SoftStandPat(()))
+    } else {
+        walk_with(board, moves, nodes, tt, Play)
+    }
+}
+
+fn walk_with<S: Settings>(
+    board: &mut Position,
+    moves: &[Move],
+    nodes: u64,
+    tt: &Table,
+    settings: S,
+) -> Vec<(Move, Option<Score>)> {
+    tt.clear();
+    let stop = AtomicBool::new(false);
+    let mut search = Search::with_settings(&stop, tt, settings);
+    search.set_limits(node_limit(nodes));
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
+    let mut found = Vec::new();
+    for ply in 0..=moves.len() {
+        if ply == moves.len() && ending(board).is_some() {
+            break;
+        }
+        let best = search.run(board, &mut io::sink());
+        found.push((best, label(&search)));
+        if let Some(&m) = moves.get(ply) {
+            board.play(m);
+        }
+    }
+    search.swap_learned(&mut learned);
+    found
+}
+
 /// The setting is chosen once per game, so neither copy of the search checks it.
 fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings: S) -> Played {
     tt.clear();
