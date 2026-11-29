@@ -51,21 +51,12 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: cd tree && git log -1 --format='%h %s' && cargo build --release --locked -p cadence-engine --bin cadence
-      - name: Profile three benches and report by source line
+      - name: Profile a bench and report each hot line with the function it is inlined into
         run: |
           set -uo pipefail
-          for i in 1 2 3; do
-            "$PERF" record -F 1999 -o perf-$i.data tree/target/release/cadence bench > bench-$i.txt \
-              || "$PERF" record -e cpu-clock -F 1999 -o perf-$i.data tree/target/release/cadence bench > bench-$i.txt
-            tail -n 1 bench-$i.txt
-          done
-          for i in 1 2 3; do
-            "$PERF" report -i perf-$i.data --no-children --sort srcline --stdio -n -g none \
-              --percent-limit 0.15 > lines-$i.txt 2>/dev/null
-          done
-          echo "== run 1, top source lines"
-          grep -v '^#' lines-1.txt | grep -v '^$' | head -120
-          for f in picker.rs node.rs pruning.rs position.rs tt.rs quiesce.rs; do
-            echo "== $f, the three runs"
-            grep -h "$f" lines-1.txt lines-2.txt lines-3.txt | head -60
-          done
+          "$PERF" record -F 1999 -o perf.data tree/target/release/cadence bench > bench.txt \
+            || "$PERF" record -e cpu-clock -F 1999 -o perf.data tree/target/release/cadence bench > bench.txt
+          tail -n 1 bench.txt
+          "$PERF" report -i perf.data --no-children --sort sym,srcline --stdio -n -g none \
+            --percent-limit 0.4 > lines.txt 2>/dev/null || true
+          grep -v '^#' lines.txt | grep -v '^$' | head -70 || true
