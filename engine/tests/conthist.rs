@@ -31,16 +31,22 @@ fn board(fen: &str) -> Board {
     Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
-/// The middlegame searched to `ORDER_DEPTH`, and its principal variation.
+/// The middlegame searched to the first depth from `ORDER_DEPTH` whose principal variation has a
+/// reply, and that line. A table cutoff at a PV node can end the line at the root's move.
 fn searched<'a>(stop: &'a AtomicBool, tt: &'a Table) -> (Search<'a>, Vec<Move>) {
-    let mut b = support::position(MIDDLEGAME);
-    let mut s = support::search(Limits::depth(ORDER_DEPTH), stop, tt);
-    let best = s.run(&mut b, &mut Vec::new());
-    assert!(!best.is_null(), "no move");
-    assert_eq!(s.completed_depth(), ORDER_DEPTH, "depth not completed");
-    let pv = s.pv().to_vec();
-    assert!(pv.len() >= 2, "a principal variation of {} moves", pv.len());
-    (s, pv)
+    for depth in ORDER_DEPTH..ORDER_DEPTH + 4 {
+        tt.clear();
+        let mut b = support::position(MIDDLEGAME);
+        let mut s = support::search(Limits::depth(depth), stop, tt);
+        let best = s.run(&mut b, &mut Vec::new());
+        assert!(!best.is_null(), "no move");
+        assert_eq!(s.completed_depth(), depth, "depth not completed");
+        let pv = s.pv().to_vec();
+        if pv.len() >= 2 {
+            return (s, pv);
+        }
+    }
+    panic!("no depth from {ORDER_DEPTH} left a principal variation with a reply");
 }
 
 /// The search writes the row, the row separates the side's quiet moves, and a picker handed it puts
