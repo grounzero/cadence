@@ -1,0 +1,71 @@
+# A diagnostic, run by hand: the release play binary built from main and from a branch, in one
+# checkout path on one runner, with their code sections compared byte for byte.
+
+name: diag-play-text
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-play-text]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BASE: 39494c27435b7bc3ff27e638a8f0b5029e0b7383
+  DEV: e814746a69a910fc5d780228178a3d74958a7cab
+
+jobs:
+  text:
+    name: x86-64 Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          path: src
+          fetch-depth: 0
+
+      - name: Install the pinned toolchain
+        working-directory: src
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+
+      # Both builds use the same path, so no embedded path can differ between them.
+      - name: Build both play binaries
+        working-directory: src
+        run: |
+          mkdir -p ../out
+          for name in BASE DEV; do
+            git checkout --quiet --detach "${!name}"
+            echo "$name $(git rev-parse HEAD)"
+            cargo build --locked --release -p cadence-engine --quiet
+            cp target/release/cadence "../out/$name"
+            ./target/release/cadence bench 2>&1 | tail -1
+          done
+
+      - name: Compare the code sections
+        working-directory: out
+        run: |
+          for name in BASE DEV; do
+            objcopy -O binary --only-section=.text "$name" "$name.text"
+            echo "$name file $(sha256sum < "$name" | cut -c1-64)"
+            echo "$name text $(sha256sum < "$name.text" | cut -c1-64) $(stat -c %s "$name.text") bytes"
+            objdump -d --no-show-raw-insn --no-addresses "$name" > "$name.asm" 2>/dev/null \
+              || objdump -d --no-show-raw-insn "$name" | sed -E 's/^ *[0-9a-f]+:\t//' > "$name.asm"
+          done
+          size -A BASE | grep -E '^\.(text|rodata|data) '
+          size -A DEV | grep -E '^\.(text|rodata|data) '
+          if cmp -s BASE.text DEV.text; then
+            echo "TEXT IDENTICAL"
+          else
+            echo "TEXT DIFFERS"
+            echo "disassembly lines differing: $(diff BASE.asm DEV.asm | grep -c '^[<>]')"
+            diff BASE.asm DEV.asm | head -60
+          fi
