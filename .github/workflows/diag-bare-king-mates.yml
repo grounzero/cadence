@@ -1,5 +1,5 @@
-# A diagnostic, run by hand: a drawn game's positions after White's checks, searched at fixed
-# depths with the game's own history, on 0.7.0, on either side of the repetition fix, and on +8.
+# A diagnostic, run by hand: the bench's self time by source line under perf, on main with line
+# tables, so code inlined into the move picker and the main search is told apart.
 
 name: diag-bare-king-mates
 
@@ -15,35 +15,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  game:
-    name: x86-64 Linux, ${{ matrix.build }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+  lines:
+    name: lines ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - build: v0.7.0
-            ref: e39acdb4bf6f426aa9d5389a8d155361c60b8db2
-          - build: plus8
-            ref: 747529681ba9dbfde8bd871ca160e97075c976c3
+          - os: ubuntu-latest
+            name: x86-64 AVX2
+          - os: ubuntu-24.04-arm
+            name: aarch64 Linux
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: dev
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.ref }}
+          ref: b9cc62b207e4964a943793f34b94753f74668e97
           path: tree
-      - name: Build, release profile and the repository's per-target flags
-        run: cd tree && git log -1 --format='%h %s' && cargo build --release --locked
-      - name: The python-chess rules library, for the game's moves
-        run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
-      - name: Search the positions after White's checks
+      - name: Install perf
         run: |
-          venv/bin/python dev/.github/diag/repetition_game.py dev/.github/diag/eunoia.pgn \
-            ${{ matrix.build }}=tree/target/release/cadence --walk-only | tee out.txt
-          grep -E '^(POSITION|ROW|WALK)' out.txt >> "$GITHUB_STEP_SUMMARY"
+          set -uo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" \
+            || sudo apt-get install -y -q linux-tools-common linux-tools-generic || true
+          if perf --version >/dev/null 2>&1; then bin=$(command -v perf); else
+            bin=$(ls -1 /usr/lib/linux-tools*/perf /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -n 1); fi
+          "$bin" --version
+          echo "PERF=$bin" >> "$GITHUB_ENV"
+          sudo sysctl kernel.perf_event_paranoid=1
+          sudo sysctl kernel.kptr_restrict=0 || true
+      - name: Build with line tables
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+        run: cd tree && git log -1 --format='%h %s' && cargo build --release --locked -p cadence-engine --bin cadence
+      - name: Profile three benches and report by source line
+        run: |
+          set -uo pipefail
+          for i in 1 2 3; do
+            "$PERF" record -F 1999 -o perf-$i.data tree/target/release/cadence bench > bench-$i.txt \
+              || "$PERF" record -e cpu-clock -F 1999 -o perf-$i.data tree/target/release/cadence bench > bench-$i.txt
+            tail -n 1 bench-$i.txt
+          done
+          for i in 1 2 3; do
+            "$PERF" report -i perf-$i.data --no-children --sort srcline --stdio -n -g none \
+              --percent-limit 0.15 > lines-$i.txt 2>/dev/null
+          done
+          echo "== run 1, top source lines"
+          grep -v '^#' lines-1.txt | grep -v '^$' | head -120
+          for f in picker.rs node.rs pruning.rs position.rs tt.rs quiesce.rs; do
+            echo "== $f, the three runs"
+            grep -h "$f" lines-1.txt lines-2.txt lines-3.txt | head -60
+          done
