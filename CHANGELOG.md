@@ -57,6 +57,10 @@ result.
 
 ### Fixed
 
+- Pondering: `bestmove` names a ponder move where the search's line ends at
+  the move played, which a hash-table cutoff just below it can cause. The
+  reply is then the move the table holds for the position after it, when it
+  is legal there.
 - Strength levels: `UCI_Elo`'s five levels are refitted on the network's
   scale, by the rule that first chose them, with the reading taken again
   on the network. Every level now samples among eight lines within 650
