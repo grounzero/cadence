@@ -343,7 +343,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             self.moved[ply] = m;
         }
-        board.make_move(m);
+        // The child probes its bucket first, so its read starts before the accumulator's update.
+        let tt = self.tt;
+        board.make_move_then(m, |key| tt.touch(key));
     }
 
     /// A method so the counter is written where the rule runs.

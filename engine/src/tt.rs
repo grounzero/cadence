@@ -356,6 +356,15 @@ impl Table {
     }
 
     #[inline]
+    /// Reads the first slot of the bucket `key` probes and drops it, so the probe that follows finds
+    /// the bucket in cache. A plain read, which no ordering and no other thread depends on.
+    #[inline]
+    pub fn touch(&self, key: u64) {
+        if let Some(bucket) = self.bucket(key) {
+            std::hint::black_box(bucket.slots[0].read());
+        }
+    }
+
     fn bucket(&self, key: u64) -> Option<&Bucket> {
         self.buckets.get(bucket_index(key, self.buckets.len()))
     }
