@@ -1,5 +1,5 @@
 # A diagnostic, run by hand: bare-king endings searched and played with no tablebases, by main and
-# by the fifty-move scaling merged into main, on one runner.
+# by the fifty-move scaling rebased onto it, on one runner.
 
 name: diag-bare-king-mates
 
@@ -28,28 +28,17 @@ jobs:
           path: dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 39494c27435b7bc3ff27e638a8f0b5029e0b7383
+          ref: 747529681ba9dbfde8bd871ca160e97075c976c3
           path: base
-          fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: fifty-move-scaling
-          path: merged
-          fetch-depth: 0
-
-      # The two bench files are the merge's only conflict, and a build does not read them.
-      - name: Merge main into the scaling
-        run: |
-          cd merged
-          git config user.email ci@invalid && git config user.name ci
-          git fetch -q origin main
-          git merge --no-commit --no-ff 39494c27435b7bc3ff27e638a8f0b5029e0b7383 || git checkout --ours bench.txt handcrafted-bench.txt
-          git log -1 --format='scaling at %h' && git -C ../base log -1 --format='main at %h %s'
+          ref: 8a073f5a913ba64cdfeae65659058c7458e1c025
+          path: rebased
 
       - name: Build both, release profile and the repository's per-target flags
         run: |
-          (cd base && cargo build --release --locked)
-          (cd merged && cargo build --release --locked)
+          (cd base && git log -1 --format='main at %h %s' && cargo build --release --locked)
+          (cd rebased && git log -1 --format='scaling at %h %s' && cargo build --release --locked)
 
       - name: The python-chess rules library, for legality and the game's end
         run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
@@ -57,6 +46,6 @@ jobs:
       - name: Search and play each ending
         run: |
           venv/bin/python dev/.github/diag/bare_king_mates.py base/target/release/cadence \
-            merged/target/release/cadence | tee table.txt
+            rebased/target/release/cadence | tee table.txt
           { echo '### Bare-king endings, no tablebases'; sed -n '/^| position/,$p' table.txt; } \
             >> "$GITHUB_STEP_SUMMARY"
