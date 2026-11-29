@@ -108,7 +108,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if !in_check && !see::see_ge(board, m, 0) {
                 continue;
             }
-            board.make_move(m);
+            // As in the main search's `make`: the child's bucket is read before the accumulator.
+            let tt = self.tt;
+            board.make_move_then(m, |key| tt.touch(key));
             let score = -self.quiesce(board, ply + 1, -beta, -alpha);
             board.unmake_move(m);
             if self.run.aborted {
