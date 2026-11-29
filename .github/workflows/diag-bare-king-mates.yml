@@ -1,5 +1,5 @@
-# A diagnostic, run by hand: whether each bench position's bestmove names a ponder move, on four
-# builds, before and after the shallower aspiration re-search and the quiescence table.
+# A diagnostic, run by hand: a drawn game's positions after White's checks, searched at fixed
+# depths with the game's own history, on 0.7.0, on either side of the repetition fix, and on +8.
 
 name: diag-bare-king-mates
 
@@ -15,22 +15,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  ponder:
+  game:
     name: x86-64 Linux, ${{ matrix.build }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - build: plus7
-            ref: d6eaf73790ead6e2153b68baaa0956dda21f2c51
-          - build: shallower-on-plus7
-            ref: 3bad969757d7df4040be6a37b16197d11b6a4f37
+          - build: v0.7.0
+            ref: e39acdb4bf6f426aa9d5389a8d155361c60b8db2
+          - build: before-fix
+            ref: fcec472007499e804bb299a45401d914f9447289
+          - build: with-fix
+            ref: df5afcd9c00dae7c7fb78c055e667173a60be264
           - build: plus8
             ref: 747529681ba9dbfde8bd871ca160e97075c976c3
-          - build: shallower-on-plus8
-            ref: 85fed50fc388c0dc84a925c0c1ef803708cfbea4
     defaults:
       run:
         shell: bash
@@ -44,8 +44,10 @@ jobs:
           path: tree
       - name: Build, release profile and the repository's per-target flags
         run: cd tree && git log -1 --format='%h %s' && cargo build --release --locked
-      - name: Search each bench position over UCI
+      - name: The python-chess rules library, for the game's moves
+        run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
+      - name: Search the positions after White's checks
         run: |
-          python3 dev/.github/diag/ponder_moves.py tree/engine/bench_positions.txt \
+          venv/bin/python dev/.github/diag/repetition_game.py dev/.github/diag/eunoia.pgn \
             ${{ matrix.build }}=tree/target/release/cadence | tee out.txt
-          grep '^SUMMARY' out.txt >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^(POSITION|ROW)' out.txt >> "$GITHUB_STEP_SUMMARY"
