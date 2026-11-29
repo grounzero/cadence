@@ -1093,14 +1093,12 @@ fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
         3,
         "a search before each move and after the last"
     );
-    let want: String = walked
-        .iter()
-        .enumerate()
-        .map(|(ply, (m, s))| {
-            let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
-            format!("2 {ply} {} {score}\n", m.to_uci_chess960())
-        })
-        .collect();
+    let mut want = String::new();
+    for (ply, (m, s)) in walked.iter().enumerate() {
+        use std::fmt::Write as _;
+        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        writeln!(want, "2 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
+    }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
 }
 
