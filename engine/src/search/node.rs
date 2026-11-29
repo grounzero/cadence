@@ -154,7 +154,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.
-        let stored = if is_legal(board, found.tt_move) {
+        let stored = if S::STORED_FIRST && is_legal(board, found.tt_move) {
             found.tt_move
         } else {
             Move::NULL
@@ -214,7 +214,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 legal = generate_legal(board);
             }
             // The rest are keyed by the history as the stored move's search left it.
-            let (killers, mut picker) = self.order(board, &mut legal, stored, us, ply);
+            let first = if S::STORED_FIRST {
+                stored
+            } else {
+                found.tt_move
+            };
+            let (killers, mut picker) = self.order(board, &mut legal, first, us, ply);
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.

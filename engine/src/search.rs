@@ -104,6 +104,9 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
 pub trait Settings: sealed::Sealed + Copy {
     /// A quiescence stand-pat cut answers with the stand pat rather than beta.
     const SOFT_STAND_PAT: bool;
+    /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
+    /// which takes it through the move loop instead so the two can be compared.
+    const STORED_FIRST: bool = true;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -114,6 +117,20 @@ impl sealed::Sealed for Play {}
 
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
+}
+
+/// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredInLoop;
+
+#[cfg(test)]
+impl sealed::Sealed for StoredInLoop {}
+
+#[cfg(test)]
+impl Settings for StoredInLoop {
+    const SOFT_STAND_PAT: bool = false;
+    const STORED_FIRST: bool = false;
 }
 
 /// Keeps [`Settings`] to this crate's own copies.

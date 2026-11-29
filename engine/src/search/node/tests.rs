@@ -10,11 +10,11 @@ use crate::conthist;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in};
-use crate::search::Search;
+use crate::search::{Play, Search, Settings, StoredInLoop};
 // The call record exists in a debug build alone, so the tests that read it are built there too.
 #[cfg(debug_assertions)]
 use crate::search::{Call, Expected, Via};
-use crate::tt::{Bound, Table};
+use crate::tt::{Bound, Hit, Table};
 
 const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
 
@@ -361,4 +361,106 @@ fn a_null_window_is_answered_at_a_bound_and_unchanged_just_inside_it() {
     assert_eq!(mate_window(PLY, best, best + 1), Err(best));
     assert_eq!(mate_window(PLY, worst, worst + 1), Ok((worst, worst + 1)));
     assert_eq!(mate_window(PLY, best - 1, best), Ok((best - 1, best)));
+}
+
+/// A queen against a bare king, whose search is the one that stalled.
+const QUEEN_ENDING: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
+
+/// One node searched from a fresh table holding only `planted` as its move at depth 0, which no
+/// probe cuts on: its value, the entry it leaves and whether the stored move cut.
+fn planted_node<S: Settings>(
+    settings: S,
+    fen: &str,
+    depth: u32,
+    window: (Score, Score),
+    planted: Move,
+) -> (Score, Option<Hit>, u64) {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let board = Board::from_fen(fen).expect("a fen");
+    let key = board.key();
+    tt.store(key, planted, 0, 0, Bound::Upper, false);
+    let mut position = Position::new(board);
+    let mut search = Search::with_settings(&stop, &tt, settings);
+    let score = search.node_window(&mut position, depth, 0, window.0, window.1);
+    (
+        score,
+        tt.probe(key),
+        search.stats.stored_first_cutoffs.get(),
+    )
+}
+
+/// The stored move's own search against the move loop searching it first, over every legal move
+/// planted and every window: the value, the bound and the entry written.
+fn the_two_paths_agree(fen: &str, depth: u32, windows: &[(Score, Score)]) -> (usize, usize) {
+    let board = Board::from_fen(fen).expect("a fen");
+    let (mut compared, mut cut) = (0, 0);
+    for planted in generate_legal(&board).iter() {
+        for &window in windows {
+            let (first, first_entry, cuts) = planted_node(Play, fen, depth, window, planted);
+            let (looped, looped_entry, _) = planted_node(StoredInLoop, fen, depth, window, planted);
+            let at = format!("{fen}: {planted:?} stored, depth {depth}, window {window:?}");
+            assert_eq!(first, looped, "{at}: the value");
+            assert_eq!(first_entry, looped_entry, "{at}: the entry");
+            compared += 1;
+            cut += usize::from(cuts > 0);
+        }
+    }
+    (compared, cut)
+}
+
+/// The full window and null windows just under, at and over the position's static evaluation, so
+/// some stored moves cut and some do not.
+fn windows(fen: &str) -> [(Score, Score); 4] {
+    let e = eval::evaluate(&Board::from_fen(fen).expect("a fen"));
+    [
+        (-INFINITE, INFINITE),
+        (e - 51, e - 50),
+        (e - 1, e),
+        (e + 49, e + 50),
+    ]
+}
+
+/// At depth 1 every child is quiescence, which reads no history, so the moves after the stored one
+/// are ordered alike on both paths and the whole node must agree, cut or not.
+#[test]
+fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
+    for fen in [
+        MIDDLEGAME,
+        QUEEN_ENDING,
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    ] {
+        let (compared, cut) = the_two_paths_agree(fen, 1, &windows(fen));
+        assert!(
+            compared > 0 && cut > 0,
+            "{fen}: {cut} of {compared} cut on the stored move"
+        );
+    }
+}
+
+/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths, so a cut on
+/// it must agree too. Without a cut the later moves are ordered by the history it left.
+#[test]
+fn a_cut_on_the_stored_move_agrees_with_the_move_loop_at_depth_2() {
+    for fen in [MIDDLEGAME, QUEEN_ENDING] {
+        let board = Board::from_fen(fen).expect("a fen");
+        let mut cut = 0;
+        for planted in generate_legal(&board).iter() {
+            for &window in &windows(fen)[1..] {
+                let (first, first_entry, cuts) = planted_node(Play, fen, 2, window, planted);
+                if cuts == 0 {
+                    continue;
+                }
+                let (looped, looped_entry, _) = planted_node(StoredInLoop, fen, 2, window, planted);
+                let at = format!("{fen}: {planted:?} stored, depth 2, window {window:?}");
+                assert_eq!(first, looped, "{at}: the value");
+                assert_eq!(first_entry, looped_entry, "{at}: the entry");
+                cut += 1;
+            }
+        }
+        assert!(
+            cut > 0,
+            "{fen}: no stored move cut, so nothing was compared"
+        );
+    }
 }
