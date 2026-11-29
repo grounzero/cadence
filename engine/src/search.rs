@@ -40,7 +40,7 @@ pub use depth::{
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
-pub use limits::Limits;
+pub use limits::{Limits, PonderHit};
 pub(crate) use pruning::{
     FUTILITY_MARGIN, LMP_MULTIPLIER, PROBCUT_MARGIN, REVERSE_FUTILITY_MARGIN,
 };
@@ -107,6 +107,9 @@ pub trait Settings: sealed::Sealed + Copy {
     /// The evaluation shrinks toward zero as the fifty-move count rises. Datagen's labels keep the
     /// evaluation's own scale.
     const FIFTY_MOVE_SCALING: bool;
+    /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
+    /// which takes it through the move loop instead so the two can be compared.
+    const STORED_FIRST: bool = true;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -120,6 +123,21 @@ impl Settings for Play {
     const FIFTY_MOVE_SCALING: bool = true;
 }
 
+/// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredInLoop;
+
+#[cfg(test)]
+impl sealed::Sealed for StoredInLoop {}
+
+#[cfg(test)]
+impl Settings for StoredInLoop {
+    const SOFT_STAND_PAT: bool = false;
+    const FIFTY_MOVE_SCALING: bool = true;
+    const STORED_FIRST: bool = false;
+}
+
 /// Keeps [`Settings`] to this crate's own copies.
 pub(crate) mod sealed {
     pub trait Sealed {}
@@ -129,8 +147,8 @@ pub(crate) mod sealed {
 pub struct Search<'a, S: Settings = Play> {
     limits: Limits,
     stop: &'a AtomicBool,
-    /// A flag rather than new limits, because the search that must hear it is already running.
-    ponder_hit: Option<&'a AtomicBool>,
+    /// Rather than new limits, because the search that must hear it is already running.
+    ponder_hit: Option<&'a PonderHit>,
     tt: &'a Table,
     /// Shared by every thread of a `go`; `bench` and datagen never set it.
     tables: Option<&'a Tables>,
@@ -444,8 +462,8 @@ impl<'a, S: Settings> Search<'a, S> {
     }
 
     /// Without one, a `go ponder` still waits for `stop`.
-    pub fn set_ponder_hit(&mut self, flag: &'a AtomicBool) {
-        self.ponder_hit = Some(flag);
+    pub fn set_ponder_hit(&mut self, hit: &'a PonderHit) {
+        self.ponder_hit = Some(hit);
     }
 
     pub fn set_chess960(&mut self, on: bool) {
