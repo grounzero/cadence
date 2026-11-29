@@ -355,7 +355,6 @@ impl Table {
         bucket.slots[victim].write(key, fresh);
     }
 
-    #[inline]
     /// Reads the first slot of the bucket `key` probes and drops it, so the probe that follows finds
     /// the bucket in cache. A plain read, which no ordering and no other thread depends on.
     #[inline]
@@ -365,6 +364,7 @@ impl Table {
         }
     }
 
+    #[inline]
     fn bucket(&self, key: u64) -> Option<&Bucket> {
         self.buckets.get(bucket_index(key, self.buckets.len()))
     }
