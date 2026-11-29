@@ -213,12 +213,34 @@ fn sort_impl(
 }
 
 /// A move's key, its index in generation order and the band it is taken from, one per move in a
-/// buffer per ply that the search allocates once.
+/// buffer per ply that the search allocates once. Packed so the key and the index compare as one
+/// word: the key biased to unsigned on top, the index inverted under it, the band in the low byte.
 #[derive(Clone, Copy, Default)]
-pub struct Slot {
-    key: i32,
-    generated: u8,
-    band: Band,
+pub struct Slot(u64);
+
+impl Slot {
+    fn new(key: i32, generated: u8, band: Band) -> Slot {
+        let biased = u64::from(key.cast_unsigned() ^ 0x8000_0000);
+        Slot((biased << 16) | (u64::from(u8::MAX - generated) << 8) | band as u64)
+    }
+
+    fn band(self) -> Band {
+        match self.0 as u8 {
+            0 => Band::Untested,
+            1 => Band::LosingPromotion,
+            2 => Band::Quiet,
+            _ => Band::LosingCapture,
+        }
+    }
+
+    fn set_band(&mut self, band: Band) {
+        self.0 = (self.0 & !0xff) | band as u64;
+    }
+
+    /// The greater key, then the earlier generated among equals, as one unsigned word.
+    fn rank(self) -> u64 {
+        self.0 >> 8
+    }
 }
 
 // Eight bytes, so a ply's row of slots is two kilobytes.
@@ -226,8 +248,9 @@ const _: () = assert!(std::mem::size_of::<Slot>() == 8);
 // The generation index is a byte, so a list holds no more moves than it can number.
 const _: () = assert!(MAX_MOVES <= u8::MAX as usize + 1);
 
-/// A killer is found by its move among the quiet ones.
+/// A killer is found by its move among the quiet ones. Its value is a slot's low byte.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
 enum Band {
     /// A noisy move whose exchange has not been read.
     #[default]
@@ -290,21 +313,13 @@ impl Picker {
             let generated = (i - start) as u8;
             slots[i] = if m.is_noisy() {
                 noisy += 1;
-                Slot {
-                    key: noisy_key(board, m),
-                    generated,
-                    band: Band::Untested,
-                }
+                Slot::new(noisy_key(board, m), generated, Band::Untested)
             } else {
-                Slot {
-                    key: tables.quiet_key(board, m),
-                    generated,
-                    band: Band::Quiet,
-                }
+                Slot::new(tables.quiet_key(board, m), generated, Band::Quiet)
             };
         }
         insertion_sort(moves, slots, start, |s, t| {
-            s.band == Band::Untested && (t.band == Band::Quiet || outranks(s, t))
+            s.band() == Band::Untested && (t.band() == Band::Quiet || outranks(s, t))
         });
         Picker {
             next: 0,
@@ -335,7 +350,7 @@ impl Picker {
         let m = moves[self.next];
         self.lost = self.next >= self.start
             && matches!(
-                slots[self.next].band,
+                slots[self.next].band(),
                 Band::LosingPromotion | Band::LosingCapture
             );
         let place = (m, self.next, self.quiets);
@@ -377,11 +392,11 @@ impl Picker {
                         bring(moves, slots, self.next, u);
                         return true;
                     }
-                    slots[u].band = if moves[u].promotion_piece().is_some() {
+                    slots[u].set_band(if moves[u].promotion_piece().is_some() {
                         Band::LosingPromotion
                     } else {
                         Band::LosingCapture
-                    };
+                    });
                     self.demoted += 1;
                 }
                 Stage::Killer(k) => {
@@ -399,7 +414,7 @@ impl Picker {
                 }
                 Stage::LosingPromotions => {
                     let promotion = (self.next..self.noisy_end)
-                        .find(|&p| slots[p].band == Band::LosingPromotion);
+                        .find(|&p| slots[p].band() == Band::LosingPromotion);
                     if let Some(p) = promotion {
                         bring(moves, slots, self.next, p);
                         return true;
@@ -436,7 +451,7 @@ pub fn exchanges_read() -> u64 {
 
 /// The greater key first, and the earlier generated among equals.
 fn outranks(s: Slot, t: Slot) -> bool {
-    s.key > t.key || (s.key == t.key && s.generated < t.generated)
+    s.rank() > t.rank()
 }
 
 /// Moves each entry from `from` on back past every entry it goes `ahead` of, so entries that go
@@ -471,7 +486,7 @@ mod tests {
     use cadence_core::position::Board;
     use cadence_core::{MAX_MOVES, Move, START_FEN, generate_legal, parse_uci};
 
-    use super::{Band, Picker, Slot, Tables};
+    use super::{Band, Picker, Slot, Tables, outranks};
     use crate::search::order_first;
 
     /// The search reuses a ply's slots from node to node, so the table's move at the head must not
@@ -482,11 +497,7 @@ mod tests {
         let mut list = generate_legal(&board);
         let head = parse_uci(&list, "e2e4").unwrap();
         let start = usize::from(order_first(&mut list, head));
-        let left = Slot {
-            key: 0,
-            generated: 0,
-            band: Band::LosingCapture,
-        };
+        let left = Slot::new(0, 0, Band::LosingCapture);
         let mut slots = [left; MAX_MOVES];
         let mut picker = Picker::new(
             &board,
@@ -499,5 +510,49 @@ mod tests {
         let (m, index, _) = picker.next(&board, &mut list, &mut slots).unwrap();
         assert_eq!((m, index, start), (head, 0, 1));
         assert!(!picker.lost());
+    }
+
+    /// The packed rank orders as the two fields did: the greater key first, the earlier generated
+    /// among equals, across the whole range of both, whatever the band.
+    #[test]
+    fn the_packed_rank_orders_by_key_then_generation() {
+        let keys = [i32::MIN, -70_000, -1, 0, 1, 70_000, i32::MAX];
+        let indices = [0_u8, 1, 128, 254, 255];
+        let bands = [
+            Band::Untested,
+            Band::LosingPromotion,
+            Band::Quiet,
+            Band::LosingCapture,
+        ];
+        for (i, &ka) in keys.iter().enumerate() {
+            for &ga in &indices {
+                for (j, &kb) in keys.iter().enumerate() {
+                    for &gb in &indices {
+                        let want = ka > kb || (ka == kb && ga < gb);
+                        let (a, b) = (bands[i % 4], bands[(j + 1) % 4]);
+                        let got = outranks(Slot::new(ka, ga, a), Slot::new(kb, gb, b));
+                        assert_eq!(got, want, "({ka}, {ga}) against ({kb}, {gb})");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A band set on a slot reads back, and leaves its rank as it was.
+    #[test]
+    fn a_band_reads_back_and_leaves_the_rank_alone() {
+        for band in [
+            Band::Untested,
+            Band::LosingPromotion,
+            Band::Quiet,
+            Band::LosingCapture,
+        ] {
+            let mut slot = Slot::new(-1234, 17, Band::Untested);
+            let rank = slot.rank();
+            slot.set_band(band);
+            assert!(slot.band() == band);
+            assert_eq!(slot.rank(), rank);
+        }
+        assert!(Slot::default().band() == Band::Untested);
     }
 }
