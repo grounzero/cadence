@@ -1,0 +1,29 @@
+# A reading on this branch only, in release.
+
+name: share-classes
+
+on:
+  push:
+    branches: [diag-share-classes]
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [classes_with_the_net, classes_with_the_handcrafted_evaluation]
+        set: [bench, book]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain
+      - name: Read
+        env:
+          SHARE_DEPTH: '20'
+          SHARE_SET: ${{ matrix.set }}
+        run: cargo test --release --locked -p cadence-engine --test share_classes_reading -- --ignored --nocapture --exact ${{ matrix.test }}
