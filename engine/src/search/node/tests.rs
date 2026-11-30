@@ -438,12 +438,25 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
     }
 }
 
-/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths. The quiet
-/// moves after it are keyed when reached, by the history it left on both, so the node agrees too.
+/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths. None writes
+/// the history the root's side reads, so the later moves are ordered alike and the node agrees.
 #[test]
 fn the_stored_move_path_agrees_with_the_move_loop_at_depth_2() {
     for fen in [MIDDLEGAME, QUEEN_ENDING] {
         let (compared, cut) = the_two_paths_agree(fen, 2, &windows(fen));
+        assert!(
+            compared > cut && cut > 0,
+            "{fen}: {cut} of {compared} cut on the stored move"
+        );
+    }
+}
+
+/// At depth 3 the stored move's grandchildren write the history the root's quiet moves are keyed
+/// by, so the paths agree only where both key those moves after the stored move's search.
+#[test]
+fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
+    for fen in [MIDDLEGAME, QUEEN_ENDING] {
+        let (compared, cut) = the_two_paths_agree(fen, 3, &windows(fen));
         assert!(
             compared > cut && cut > 0,
             "{fen}: {cut} of {compared} cut on the stored move"
