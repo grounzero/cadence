@@ -92,7 +92,7 @@ mod tests {
         both_leave(&*wide);
     }
 
-    /// A block freed after its prefetch frees cleanly, which Miri and AddressSanitizer check.
+    /// A block freed after its prefetch frees cleanly, which Miri and `AddressSanitizer` check.
     #[test]
     fn a_prefetch_holds_nothing_past_its_return() {
         let boxed = Box::new(5_u32);
