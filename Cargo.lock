@@ -54,6 +54,7 @@ dependencies = [
  "cadence-dataset",
  "cadence-engine",
  "cadence-nnue",
+ "cadence-unsafe",
  "shakmaty",
  "shakmaty-syzygy",
 ]
