@@ -306,13 +306,11 @@ struct Run {
     iterations: Vec<u64>,
     /// Kept under every limit: it costs no clock read and decides nothing.
     roots: Vec<(Move, Score)>,
-    /// Thousandths of each completed iteration's root nodes that lay under its best move, counting
-    /// the iteration alone and then the whole search so far, beside `roots`. Kept under every
-    /// limit, and read by nothing that decides anything.
-    shares: Vec<(u32, u32)>,
-    /// The nodes under each root move in this iteration's root searches, and in the whole search's.
-    iteration_nodes: Vec<(Move, u64)>,
-    search_nodes: Vec<(Move, u64)>,
+    /// Thousandths of each completed iteration's root nodes that lay under its best move, beside
+    /// `roots`. Kept under every limit, and read by nothing that decides anything.
+    shares: Vec<u32>,
+    /// The nodes under each root move in the latest iteration's root searches, in the root's order.
+    root_nodes: Vec<(Move, u64)>,
     /// The moves the root searches, after `searchmoves` and the root's ranking; zero before it is
     /// read.
     root_count: usize,
@@ -336,8 +334,7 @@ impl Run {
             iterations: Vec::new(),
             roots: Vec::new(),
             shares: Vec::new(),
-            iteration_nodes: Vec::new(),
-            search_nodes: Vec::new(),
+            root_nodes: Vec::new(),
             root_count: 0,
             lines: Vec::new(),
             accepted: Vec::new(),
@@ -355,8 +352,7 @@ impl Run {
         self.iterations.clear();
         self.roots.clear();
         self.shares.clear();
-        self.iteration_nodes.clear();
-        self.search_nodes.clear();
+        self.root_nodes.clear();
         self.root_count = 0;
         self.lines.clear();
         self.accepted.clear();

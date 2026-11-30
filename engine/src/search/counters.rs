@@ -100,6 +100,8 @@ pub(super) struct Stats {
     /// Nodes that searched a legal stored move before generating, and those it cut.
     pub(super) stored_first: Counter,
     pub(super) stored_first_cutoffs: Counter,
+    /// Every search of the root's list, each line and each aspiration window one.
+    pub(super) root_searches: Counter,
     /// The first shows the in-check horizon is reached, without which the second proves nothing.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
@@ -248,6 +250,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn stored_first_cutoffs(&self) -> u64 {
         self.stats.stored_first_cutoffs.get()
+    }
+
+    /// Each visits the root once, so a root node is counted under no root move.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn root_searches(&self) -> u64 {
+        self.stats.root_searches.get()
     }
 
     /// Observations folded into the correction table, and nodes that read a non-zero correction
@@ -438,11 +447,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &self.run.roots
     }
 
-    /// Thousandths of each completed iteration's root nodes that lay under its best move, counting
-    /// that iteration alone and then the whole search so far, beside [`Search::iteration_roots`].
+    /// Thousandths of each completed iteration's root nodes that lay under its best move, beside
+    /// [`Search::iteration_roots`]. Under `MultiPV` the best move is the first line's.
     #[must_use]
-    pub fn iteration_shares(&self) -> &[(u32, u32)] {
+    pub fn iteration_shares(&self) -> &[u32] {
         &self.run.shares
+    }
+
+    /// The nodes under each root move in the latest iteration's root searches, completed or not,
+    /// every line and every aspiration window counted.
+    #[must_use]
+    pub fn root_nodes(&self) -> &[(Move, u64)] {
+        &self.run.root_nodes
     }
 
     /// Completed iterations in a row ending on the last one's move, counting it. Derived from

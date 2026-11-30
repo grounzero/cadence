@@ -74,7 +74,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // Each line skips the moves the lines before it took.
             let wanted = self.multipv.min(root_moves.len());
             self.run.lines.clear();
-            self.run.iteration_nodes.clear();
+            // Indexed as the root's list is, so a root child's count is found without a search.
+            self.run.root_nodes.clear();
+            self.run
+                .root_nodes
+                .extend(root_moves.iter().map(|&m| (m, 0)));
             let mut partial = (root_moves[0], -INFINITE);
             for _ in 0..wanted {
                 let (best, score) =
@@ -117,11 +121,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // Only accepted iterations reach here, so a run of equal moves is a run of completed
             // ones.
             self.run.roots.push((best, score));
-            let shares = (
-                best_share(&self.run.iteration_nodes, best),
-                best_share(&self.run.search_nodes, best),
-            );
-            self.run.shares.push(shares);
+            self.run.shares.push(best_share(&self.run.root_nodes, best));
             self.run.pv.clear();
             self.run.pv.extend_from_slice(&self.run.lines[0].pv);
             for number in 1..=self.run.lines.len().min(self.shown) {
@@ -274,6 +274,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // The root is checked and recorded as its children are.
         self.expect(0, depth, Expected::Pv, alpha, beta);
         self.visit(0);
+        self.stats.root_searches.add_one();
         self.table.clear(0);
         // The root's window is always open, and its children read the flag one ply up.
         self.tt_pv[0] = true;
@@ -306,9 +307,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 score = -self.negamax(board, child, 1, -beta, -alpha, open);
             }
             board.unmake_move(m);
-            let spent = self.run.nodes - before;
-            credit(&mut self.run.iteration_nodes, m, spent);
-            credit(&mut self.run.search_nodes, m, spent);
+            self.run.root_nodes[i].1 += self.run.nodes - before;
             searched += 1;
             if self.run.aborted {
                 break;
@@ -326,14 +325,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
         }
         (best, best_score)
-    }
-}
-
-/// Every search of a root move adds to its count, the windows an aspiration widened included.
-fn credit(counts: &mut Vec<(Move, u64)>, m: Move, nodes: u64) {
-    match counts.iter_mut().find(|(c, _)| *c == m) {
-        Some((_, n)) => *n += nodes,
-        None => counts.push((m, nodes)),
     }
 }
 
