@@ -280,6 +280,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                             self.table.update(ply, m);
                         }
                         if alpha >= beta {
+                            self.stats.diag_cuts.add_one();
+                            self.stats.diag_cut_first.add_if(searched.count() == 1);
+                            self.stats.diag_cut_searched_ahead.add(searched.count() - 1);
+                            let quiet = !m.is_noisy() && !killers.contains(&m);
+                            self.stats.diag_cut_quiet.add_if(quiet);
+                            if quiet {
+                                self.stats.diag_cut_quiet_ahead.add(quiet_index as u64);
+                            }
                             remember_killer(&mut self.heuristics.killers[ply], m);
                             // A move the margin or the count gave up was never played, so it is
                             // passed over rather than debited.
@@ -422,6 +430,11 @@ impl Searched {
 
     pub(super) fn contains(&self, index: usize) -> bool {
         self.0[index / 64] & (1 << (index % 64)) != 0
+    }
+
+    /// Diagnostic: how many moves were searched.
+    pub(super) fn count(&self) -> u64 {
+        self.0.iter().map(|w| u64::from(w.count_ones())).sum()
     }
 }
 
