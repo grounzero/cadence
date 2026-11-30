@@ -97,6 +97,13 @@ pub(super) struct Stats {
     pub(super) probcut_cutoffs: Counter,
     pub(super) probcut_refused_window: Counter,
     pub(super) iir_nodes: Counter,
+    /// Diagnostic: beta cutoffs in the move loop, those on the first move searched, those on a
+    /// quiet move that is no killer, and the quiet moves tried before each of those.
+    pub(super) diag_cuts: Counter,
+    pub(super) diag_cut_first: Counter,
+    pub(super) diag_cut_quiet: Counter,
+    pub(super) diag_cut_quiet_ahead: Counter,
+    pub(super) diag_cut_searched_ahead: Counter,
     /// Nodes that searched a legal stored move before generating, and those it cut.
     pub(super) stored_first: Counter,
     pub(super) stored_first_cutoffs: Counter,
@@ -230,6 +237,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn futility_kept_check(&self) -> u64 {
         self.stats.futility_kept_check.get()
+    }
+
+    /// Diagnostic cutoff counts, in the order the fields are declared.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn diag_cuts(&self) -> [u64; 5] {
+        [
+            self.stats.diag_cuts.get(),
+            self.stats.diag_cut_first.get(),
+            self.stats.diag_cut_quiet.get(),
+            self.stats.diag_cut_quiet_ahead.get(),
+            self.stats.diag_cut_searched_ahead.get(),
+        ]
     }
 
     #[cfg(feature = "counters")]
