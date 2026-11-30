@@ -519,6 +519,11 @@ download_once() {
     fi
     TROUBLE=$(said)
     redact < "$OUT" >> "$LOG"
+    # Each response's status line and the headers that name the server that answered, so an odd status
+    # can be traced to GitHub, a proxy or this script's reading of it.
+    [ ! -s "$OUT.headers" ] || tr -d '\r' < "$OUT.headers" \
+        | grep -iE '^(HTTP/|server:|via:|x-github-request-id:|x-cache|x-served-by:|location:)' \
+        | sed -e 's/[?].*//' -e 's/^/  response: /' | redact >> "$LOG"
     case "$TROUBLE" in " (not found)" | " (the server answered 4"*) return 1 ;; esac
     return 2
 }

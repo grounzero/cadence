@@ -624,6 +624,18 @@ function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{})
         } catch {
             $failure = $_
             $trouble = Get-DownloadTrouble $failure
+            # The status and the headers that name the server that answered, so an odd status can be
+            # traced to GitHub, a proxy or this script's reading of it.
+            try {
+                $response = $failure.Exception.Response
+                if ($response) {
+                    Write-Log "  response: $([int]$response.StatusCode) $($response.StatusDescription)"
+                    foreach ($name in @('Server', 'Via', 'X-GitHub-Request-Id', 'X-Cache', 'X-Served-By')) {
+                        $value = $response.Headers[$name]
+                        if ($value) { Write-Log "  response: ${name}: $value" }
+                    }
+                }
+            } catch { }
         }
         $refused = $trouble -eq ' (not found)' -or $trouble -like ' (the server answered 4*'
         return @{ Rc = $(if ($refused) { 1 } else { 2 }); Trouble = $trouble; Failure = $failure; Answer = $null }
