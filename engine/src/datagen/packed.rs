@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +21,7 @@ use cadence_dataset::chunk::{
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::durable::{self, Disk, Steps};
 use cadence_dataset::sha256::{Sha256, hex, sha256};
-use cadence_nnue::Network;
+use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
 use super::game::{self, Ending, Outcome};
@@ -55,24 +55,32 @@ pub fn play(
     chunk_seed: u64,
     index: u32,
     share: u8,
+    stand_pat_fail_soft: bool,
     tt: &Table,
-    net: Option<&Arc<Network>>,
+    net: Option<&AnyNetwork>,
 ) -> GameRecord {
     let probe = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
-    play_with(chunk_seed, index, share, tt, &probe, net)
+    play_with(
+        chunk_seed,
+        index,
+        share,
+        stand_pat_fail_soft,
+        tt,
+        &probe,
+        net,
+    )
 }
 
-/// The net a build ships, which every game of its runs plays with: `None` where it ships none.
+/// The net a build ships, of either width, which every game of its runs plays with: `None` where
+/// it ships none.
 ///
 /// # Errors
 ///
 /// A shipped net the loader refuses for generating data, a canary's or another dataset's.
-pub fn shipped_net() -> Result<Option<Arc<Network>>, String> {
-    match Network::shipped(EMBEDDED) {
-        None => Ok(None),
-        Some(Ok(net)) => Ok(Some(Arc::new(net))),
-        Some(Err(e)) => Err(format!("the shipped net may not generate data: {e}")),
-    }
+pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
+    AnyNetwork::shipped(EMBEDDED)
+        .transpose()
+        .map_err(|e| format!("the shipped net may not generate data: {e}"))
 }
 
 /// The SHA-256 of the net a build ships, and zero where it ships none, as a header names it.
@@ -85,7 +93,8 @@ pub fn shipped_net_sha256() -> [u8; 32] {
     }
 }
 
-/// `probe` screens a start, so a test can refuse some.
+/// `probe` screens a start, so a test can refuse some. The switch reaches the game's searches and
+/// not the screen's, so both settings draw the same starts.
 ///
 /// # Panics
 ///
@@ -94,16 +103,17 @@ pub fn play_with(
     chunk_seed: u64,
     index: u32,
     share: u8,
+    stand_pat_fail_soft: bool,
     tt: &Table,
     probe: &Probe<'_>,
-    net: Option<&Arc<Network>>,
+    net: Option<&AnyNetwork>,
 ) -> GameRecord {
     let seed = game_seed(chunk_seed, u64::from(index));
     let mut rng = Rng::new(seed);
     let kind = start_kind(&mut rng, share);
     let (mut start, refused) =
         opening::next_of_kind(&mut rng, tt, kind == KIND_STANDARD, probe, net);
-    let played = game::play(&mut start.board, NODES, tt);
+    let played = game::play_as(&mut start.board, NODES, tt, stand_pat_fail_soft);
     let label = |score: Option<i32>| {
         score.map_or(NO_SCORE, |s| {
             i16::try_from(s)
@@ -148,6 +158,8 @@ pub struct Settings {
     pub threads: usize,
     pub chunk_games: u32,
     pub standard_share: u8,
+    /// `--stand-pat fail-soft`: a quiescence stand-pat cut answers with the stand pat, not beta.
+    pub stand_pat_fail_soft: bool,
     pub host: String,
     /// Games handed out past the next to be written, at least the thread count.
     pub ahead: u32,
@@ -196,6 +208,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     }
     let (mut dir, mut run_seed, mut threads, mut chunk_games, mut share, mut host) =
         (None, None, 1, 1_000, 50, None);
+    let mut stand_pat_fail_soft = false;
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => dir = Some(PathBuf::from(value)),
@@ -211,6 +224,13 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
                 share = u8::try_from(number(name, value)?).map_err(|_| "bad --standard-share")?;
             }
             "--host" => host = Some(value.clone()),
+            "--stand-pat" => {
+                stand_pat_fail_soft = match value.as_str() {
+                    "fail-hard" => false,
+                    "fail-soft" => true,
+                    _ => return Err(format!("bad --stand-pat `{value}`: fail-hard or fail-soft")),
+                };
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -227,6 +247,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
         threads,
         chunk_games,
         standard_share: share,
+        stand_pat_fail_soft,
         host,
         ahead,
         poll: Duration::from_secs(1),
@@ -715,6 +736,7 @@ fn header(settings: &Settings, build: &Build, chunk_index: u32) -> Result<Header
         net_sha256: build.net_sha256,
         modified: u8::from(build.modified),
         cfg_sha256: sha256(build.cfg_features.as_bytes()),
+        stand_pat_fail_soft: u8::from(settings.stand_pat_fail_soft),
     })
 }
 

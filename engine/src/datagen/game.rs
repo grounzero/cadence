@@ -11,7 +11,7 @@ use cadence_core::{Colour, Move, generate_legal};
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::{Limits, Search};
+use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 use crate::tt::Table;
 
 /// Every variant is a rule of chess.
@@ -121,24 +121,100 @@ pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
     label(&search)
 }
 
-/// The same board and node count give the same game, whatever `tt` held before.
+/// The same board and node count give the same game, whatever `tt` or an earlier game left behind.
+/// One set of histories is lent to every search of the game, so each move starts from what the
+/// moves before it learned, and the first from empty tables.
 ///
 /// # Panics
 ///
 /// If the search returns an illegal move.
 pub fn play(board: &mut Position, nodes: u64, tt: &Table) -> Played {
+    play_as(board, nodes, tt, false)
+}
+
+/// As [`play`], with every search's quiescence stand-pat cut answering with the stand pat where
+/// `stand_pat_fail_soft` is set.
+///
+/// # Panics
+///
+/// If the search returns an illegal move.
+pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, stand_pat_fail_soft: bool) -> Played {
+    if stand_pat_fail_soft {
+        play_with(board, nodes, tt, SoftStandPat(()))
+    } else {
+        play_with(board, nodes, tt, Play)
+    }
+}
+
+/// Datagen's copy of the search, whose quiescence stand-pat cut answers with the stand pat. Private
+/// to this module and made from a private field, so play cannot name or make it.
+#[derive(Clone, Copy, Debug)]
+struct SoftStandPat(());
+
+impl sealed::Sealed for SoftStandPat {}
+
+impl Settings for SoftStandPat {
+    const SOFT_STAND_PAT: bool = true;
+}
+
+/// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
+/// a search: before each move of `moves` and after the last unless the game has ended there. As a
+/// game does, it clears `tt` at the start and carries the histories, and it plays the given moves.
+pub fn walk(
+    board: &mut Position,
+    moves: &[Move],
+    nodes: u64,
+    tt: &Table,
+    stand_pat_fail_soft: bool,
+) -> Vec<(Move, Option<Score>)> {
+    // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
+    if stand_pat_fail_soft {
+        walk_with(board, moves, nodes, tt, SoftStandPat(()))
+    } else {
+        walk_with(board, moves, nodes, tt, Play)
+    }
+}
+
+fn walk_with<S: Settings>(
+    board: &mut Position,
+    moves: &[Move],
+    nodes: u64,
+    tt: &Table,
+    settings: S,
+) -> Vec<(Move, Option<Score>)> {
     tt.clear();
     let stop = AtomicBool::new(false);
-    let mut search = Search::new(&stop, tt);
+    let mut search = Search::with_settings(&stop, tt, settings);
     search.set_limits(node_limit(nodes));
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
+    let mut found = Vec::new();
+    for ply in 0..=moves.len() {
+        if ply == moves.len() && ending(board).is_some() {
+            break;
+        }
+        let best = search.run(board, &mut io::sink());
+        found.push((best, label(&search)));
+        if let Some(&m) = moves.get(ply) {
+            board.play(m);
+        }
+    }
+    search.swap_learned(&mut learned);
+    found
+}
+
+/// The setting is chosen once per game, so neither copy of the search checks it.
+fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings: S) -> Played {
+    tt.clear();
+    let stop = AtomicBool::new(false);
+    let mut search = Search::with_settings(&stop, tt, settings);
+    search.set_limits(node_limit(nodes));
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
     let mut moves = Vec::new();
-    loop {
-        if let Some((ending, outcome)) = ending(board) {
-            return Played {
-                moves,
-                ending,
-                outcome,
-            };
+    let (ending, outcome) = loop {
+        if let Some(end) = ending(board) {
+            break end;
         }
         let best = search.run(board, &mut io::sink());
         assert!(
@@ -147,10 +223,16 @@ pub fn play(board: &mut Position, nodes: u64, tt: &Table) -> Played {
         );
         moves.push((best, label(&search)));
         board.play(best);
+    };
+    search.swap_learned(&mut learned);
+    Played {
+        moves,
+        ending,
+        outcome,
     }
 }
 
-fn label(search: &Search<'_>) -> Option<Score> {
+fn label<S: Settings>(search: &Search<'_, S>) -> Option<Score> {
     (search.completed_depth() > 0).then_some(search.score())
 }
 
@@ -158,5 +240,40 @@ fn node_limit(nodes: u64) -> Limits {
     Limits {
         nodes: Some(nodes),
         ..Limits::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cadence_core::generate_noisy;
+
+    use super::*;
+    use crate::eval;
+
+    /// Only the side to move's king can move and nothing can be taken, so a horizon node is its
+    /// stand pat alone.
+    const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
+
+    fn cut<S: Settings>(settings: S, beta: Score) -> Score {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let mut board = Position::new(Board::from_fen(STAND_PAT).expect("a fen"));
+        let mut search = Search::with_settings(&stop, &tt, settings);
+        search.node_window(&mut board, 0, 1, beta - 1, beta)
+    }
+
+    /// Asked with a window far below its stand pat, play's copy answers with beta and datagen's
+    /// with the stand pat.
+    #[test]
+    fn a_stand_pat_cut_answers_beta_in_play_s_copy_and_the_stand_pat_in_datagen_s() {
+        let board = Board::from_fen(STAND_PAT).expect("a fen");
+        assert!(
+            generate_noisy(&board).is_empty(),
+            "the side to move can take"
+        );
+        let stand_pat = eval::evaluate(&board);
+        let beta = stand_pat - 100;
+        assert_eq!(cut(Play, beta), beta, "play's copy");
+        assert_eq!(cut(SoftStandPat(()), beta), stand_pat, "datagen's copy");
     }
 }

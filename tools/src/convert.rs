@@ -24,9 +24,15 @@ use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
 
 const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR \
      --shuffle-seed HEX|fresh [--every 10] [--standard-share P] [--score-cap N] [--swing-cap N] \
-     [--dedup]";
+     [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
+     [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N]";
 
 /// The last band holds every ply past it, as `datagen extract`'s does.
+/// Pieces a network's output bucket spans, the first from 2.
+const BUCKET_PIECES: usize = 4;
+const OUTPUT_BUCKETS: usize = 8;
+/// One past the most pieces a board holds, so a piece count indexes a row.
+const PIECE_ROWS: usize = 33;
 const PLY_BAND: usize = 10;
 const PLY_BANDS: usize = 30;
 
@@ -40,11 +46,28 @@ const BUCKETS: usize = (2 * SPAN / BUCKET) as usize + 2;
 /// Past it the seeds are suspect and the conversion refuses.
 const REPEAT_BAR: u64 = 1_000;
 
+/// Set apart from the shuffle seed to give the capped visiting order a stream of its own.
+const VISIT_SALT: u64 = 0x7669_7369_745f_6f72;
+/// One salt a seeded choice, so the cut, the thinning and the skip draw apart from one seed.
+const CUT_SALT: u64 = 0x6375_745f_6761_6d65;
+const THIN_SALT: u64 = 0x7468_696e_5f70_6373;
+const SKIP_SALT: u64 = 0x736b_6970_5f72_6573;
+
 /// The unit published, and the line reporting it when the sync after its rename failed.
 #[derive(Debug)]
 pub struct Converted {
     pub unit: PathBuf,
     pub unconfirmed: Option<String>,
+}
+
+/// Where a game's scores decide it: this many centipawns for one side over this many plies running,
+/// or every score under the draw bound over its own run. A run of 0 plies turns its half off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Adjudication {
+    pub win_cp: i16,
+    pub win_plies: usize,
+    pub draw_cp: i16,
+    pub draw_plies: usize,
 }
 
 /// What the command line asks.
@@ -58,6 +81,20 @@ pub struct Request {
     pub score_cap: Option<i16>,
     pub swing_cap: Option<i16>,
     pub dedup: bool,
+    /// At most this many training copies of a network input, the games visited in a seeded order.
+    pub max_copies: Option<u8>,
+    /// The report's figures by key and by input read from 1 key in this many, and scaled by it.
+    pub report_sample: u32,
+    /// Games cut after the ply their scores first hold the rule, in `adjudicate_share` percent of
+    /// games; the result stays the game's own.
+    pub adjudicate: Option<Adjudication>,
+    pub adjudicate_share: u8,
+    /// The percent of positions kept at each piece count, and the table file's SHA-256.
+    pub piece_keep: Option<([u8; PIECE_ROWS], String)>,
+    /// The slope, in centipawns, at which a score is read as the mover's chance of winning.
+    pub contradiction_skip: Option<u16>,
+    /// The magnitude a mate score is kept at, where without it the position is dropped.
+    pub mate_score: Option<i16>,
 }
 
 /// # Errors
@@ -106,8 +143,15 @@ fn request_from(args: &[String]) -> Result<Request, String> {
         score_cap: None,
         swing_cap: None,
         dedup: false,
+        max_copies: None,
+        report_sample: 1,
+        adjudicate: None,
+        adjudicate_share: 100,
+        piece_keep: None,
+        contradiction_skip: None,
+        mate_score: None,
     };
-    let (mut out, mut seed) = (None, None);
+    let (mut out, mut seed, mut share) = (None, None, None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if arg == "--dedup" {
@@ -137,8 +181,40 @@ fn request_from(args: &[String]) -> Result<Request, String> {
             }
             "--score-cap" => request.score_cap = Some(value.parse().map_err(|_| bad())?),
             "--swing-cap" => request.swing_cap = Some(value.parse().map_err(|_| bad())?),
+            "--max-copies" => match value.parse::<u8>() {
+                Ok(0) => return Err("--max-copies 0 is refused: it trains on nothing".to_string()),
+                Ok(cap) => request.max_copies = Some(cap),
+                Err(_) => return Err(format!("bad {arg} `{value}`: 1 to 255")),
+            },
+            "--report-sample" => match value.parse::<u32>() {
+                Ok(n) if n >= 1 => request.report_sample = n,
+                _ => return Err(format!("bad {arg} `{value}`: 1 reads every key")),
+            },
+            "--adjudicate" => request.adjudicate = Some(parse_rule(value).ok_or_else(bad)?),
+            "--adjudicate-share" => match value.parse::<u8>() {
+                Ok(p) if (1..=100).contains(&p) => share = Some(p),
+                _ => return Err(format!("bad {arg} `{value}`: a percent of games, 1 to 100")),
+            },
+            "--piece-keep" => request.piece_keep = Some(read_piece_keep(Path::new(value))?),
+            "--contradiction-skip" => match value.parse::<u16>() {
+                Ok(k) if k >= 1 => request.contradiction_skip = Some(k),
+                _ => {
+                    return Err(format!(
+                        "bad {arg} `{value}`: a slope in centipawns, 1 or more"
+                    ));
+                }
+            },
+            "--mate-score" => match value.parse::<i16>() {
+                Ok(n) if (1..MATE_BOUND).contains(&n) => request.mate_score = Some(n),
+                _ => return Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
+            },
             other => return Err(format!("unknown flag {other}")),
         }
+    }
+    match (share, request.adjudicate) {
+        (Some(_), None) => return Err("--adjudicate-share needs --adjudicate".to_string()),
+        (Some(p), Some(_)) => request.adjudicate_share = p,
+        (None, _) => {}
     }
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());
@@ -147,6 +223,53 @@ fn request_from(args: &[String]) -> Result<Request, String> {
     request.shuffle_seed =
         seed.ok_or("--shuffle-seed is required: a hex seed, or fresh to draw one")?;
     Ok(request)
+}
+
+/// `WIN,PLIES,DRAW,PLIES`: the two bounds in centipawns, each with its run of plies.
+fn parse_rule(value: &str) -> Option<Adjudication> {
+    let fields: Vec<&str> = value.split(',').collect();
+    let [win, win_plies, draw, draw_plies] = fields.as_slice() else {
+        return None;
+    };
+    let rule = Adjudication {
+        win_cp: win.parse().ok()?,
+        win_plies: win_plies.parse().ok()?,
+        draw_cp: draw.parse().ok()?,
+        draw_plies: draw_plies.parse().ok()?,
+    };
+    (rule.win_cp > 0 && rule.draw_cp >= 0 && rule.win_plies + rule.draw_plies > 0).then_some(rule)
+}
+
+/// A table of `PIECES PERCENT` lines, a piece count it leaves out kept whole, with the file's
+/// SHA-256 for the manifest.
+fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{}: not text", path.display()))?;
+    let mut table = [100_u8; PIECE_ROWS];
+    for line in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        let mut fields = line.split_whitespace();
+        let row = (fields.next(), fields.next(), fields.next());
+        let (Some(pieces), Some(percent), None) = row else {
+            return Err(format!(
+                "{}: `{line}` is not PIECES PERCENT",
+                path.display()
+            ));
+        };
+        match (pieces.parse::<usize>(), percent.parse::<u8>()) {
+            (Ok(p), Ok(keep)) if (2..PIECE_ROWS).contains(&p) && keep <= 100 => table[p] = keep,
+            _ => {
+                return Err(format!(
+                    "{}: `{line}` is not a piece count from 2 to {} and a percent to 100",
+                    path.display(),
+                    PIECE_ROWS - 1
+                ));
+            }
+        }
+    }
+    Ok((table, hex(&sha256(&bytes))))
 }
 
 /// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process.
@@ -244,6 +367,21 @@ fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<(), String>
             ));
         }
     }
+    // A manifest names the stand pat only where it failed soft.
+    let have = if h.stand_pat_fail_soft == 0 {
+        "fail-hard"
+    } else {
+        "fail-soft"
+    };
+    let want = set
+        .provenance
+        .get("stand-pat")
+        .map_or("fail-hard", String::as_str);
+    if have != want {
+        return Err(format!(
+            "{name}: stand-pat {have} in its header, and the manifest says {want}"
+        ));
+    }
     Ok(())
 }
 
@@ -309,6 +447,7 @@ struct Counts {
     capped: u64,
     swung: u64,
     repeated_dropped: u64,
+    past_copies: u64,
     train: u64,
     holdout: u64,
     within_game: u64,
@@ -317,6 +456,21 @@ struct Counts {
     zeros: Vec<u64>,
     unscored: Vec<u64>,
     scores: Vec<u64>,
+    /// Kept positions by piece count, then by the mover's result as the record holds it.
+    results: Vec<[u64; 3]>,
+    /// The kept scores' magnitudes summed, by piece count.
+    magnitudes: Vec<u64>,
+    /// Positions dropped in check, as noisy and as mates, by piece count.
+    dropped: Vec<[u64; 3]>,
+    /// Games whose scores hold the adjudication rule as a win and as a draw, and those among them
+    /// whose own result is another.
+    rule_held: [u64; 2],
+    rule_wrong: u64,
+    cut_games: u64,
+    after_cut: u64,
+    thinned: u64,
+    contradicted: u64,
+    mates_kept: u64,
 }
 
 impl Counts {
@@ -326,6 +480,9 @@ impl Counts {
             zeros: vec![0; PLY_BANDS],
             unscored: vec![0; PLY_BANDS],
             scores: vec![0; BUCKETS],
+            results: vec![[0; 3]; PIECE_ROWS],
+            magnitudes: vec![0; PIECE_ROWS],
+            dropped: vec![[0; 3]; PIECE_ROWS],
             ..Counts::default()
         }
     }
@@ -352,10 +509,11 @@ struct Kept {
     /// By start kind and network input, a reading only: each sorted once every position is kept.
     train_inputs: [Vec<u64>; 2],
     holdout_inputs: [Vec<u64>; 2],
+    copies: CopyCounts,
 }
 
 impl Kept {
-    fn new(dir: &Path, seed: u64) -> Result<Kept, String> {
+    fn new(dir: &Path, seed: u64, copies: CopyCounts) -> Result<Kept, String> {
         Ok(Kept {
             train: Buckets::new(&dir.join("train"), TRAIN_BUCKETS, splitmix64(seed).0)?,
             holdout: Buckets::new(&dir.join("holdout"), HOLDOUT_BUCKETS, splitmix64(!seed).0)?,
@@ -363,6 +521,7 @@ impl Kept {
             holdout_keys: Vec::new(),
             train_inputs: [Vec::new(), Vec::new()],
             holdout_inputs: [Vec::new(), Vec::new()],
+            copies,
         })
     }
 }
@@ -501,6 +660,96 @@ impl KeySet {
     }
 }
 
+/// Training copies of each network input, nine bytes a slot kept under 85% full; a count stops at
+/// the cap, so 255 fits a byte.
+struct CopyCounts {
+    slots: Vec<u64>,
+    counts: Vec<u8>,
+    len: usize,
+    zero: u8,
+}
+
+impl CopyCounts {
+    fn new() -> CopyCounts {
+        CopyCounts::with_capacity(0)
+    }
+
+    /// Room for `inputs` keys under the load bar from the start, so a bound on the inputs a run can
+    /// meet means the table never doubles, the doubling holding both tables at once.
+    fn with_capacity(inputs: u64) -> CopyCounts {
+        let wanted = usize::try_from(inputs.saturating_mul(20) / 17 + 1).unwrap_or(usize::MAX);
+        let n = wanted.max(1 << 16);
+        CopyCounts {
+            slots: vec![0; n],
+            counts: vec![0; n],
+            len: 0,
+            zero: 0,
+        }
+    }
+
+    /// A key's slot by multiply-high over any table length, so the table need not round up to a
+    /// power of two.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the high half of a product with the slot count is below it, a usize"
+    )]
+    fn slot(slots: &[u64], key: u64) -> usize {
+        let n = slots.len();
+        let mut i = ((u128::from(splitmix64(key).0) * n as u128) >> 64) as usize;
+        while slots[i] != 0 && slots[i] != key {
+            i += 1;
+            if i == n {
+                i = 0;
+            }
+        }
+        i
+    }
+
+    /// Whether this copy is within `cap`, counted if it is: the count is read before it rises, so
+    /// it never needs a 256th value.
+    fn take(&mut self, key: u64, cap: u8) -> bool {
+        if key == 0 {
+            if self.zero >= cap {
+                return false;
+            }
+            self.zero = self.zero.saturating_add(1);
+            return true;
+        }
+        let mut i = CopyCounts::slot(&self.slots, key);
+        if self.slots[i] != key {
+            if (self.len + 1) * 20 > self.slots.len() * 17 {
+                self.double();
+                i = CopyCounts::slot(&self.slots, key);
+            }
+            self.slots[i] = key;
+            self.len += 1;
+        }
+        if self.counts[i] >= cap {
+            return false;
+        }
+        self.counts[i] = self.counts[i].saturating_add(1);
+        true
+    }
+
+    /// Twice the slots, every key moved; only a new key past the load bar calls it, never a repeat.
+    fn double(&mut self) {
+        let mut slots = vec![0; self.slots.len() * 2];
+        let mut counts = vec![0; self.slots.len() * 2];
+        for (&k, &n) in self
+            .slots
+            .iter()
+            .zip(&self.counts)
+            .filter(|&(&k, _)| k != 0)
+        {
+            let i = CopyCounts::slot(&slots, k);
+            slots[i] = k;
+            counts[i] = n;
+        }
+        self.slots = slots;
+        self.counts = counts;
+    }
+}
+
 /// One start kind's positions read by network input, its holdout against both kinds' training.
 #[derive(Clone, Copy, Debug, Default)]
 struct ByInput {
@@ -552,7 +801,7 @@ pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, St
     for set in &sets {
         check_listing(set)?;
     }
-    let plan = plan_games(&sets, request.standard_share)?;
+    let plan = plan_games(&sets, request.standard_share, request.every)?;
     fs::create_dir_all(&request.out).map_err(|e| format!("{}: {e}", request.out.display()))?;
     let staging = request.out.join(format!(".staging-{}", std::process::id()));
     fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
@@ -575,9 +824,19 @@ fn convert_into(
 ) -> Result<Converted, String> {
     let buckets = staging.join("buckets");
     let mut counts = vec![[Counts::new(), Counts::new()]; sets.len()];
-    let mut kept = Kept::new(&buckets, request.shuffle_seed)?;
+    let counter = if request.max_copies.is_some() {
+        CopyCounts::with_capacity(plan.train_moves)
+    } else {
+        CopyCounts::new()
+    };
+    let mut kept = Kept::new(&buckets, request.shuffle_seed, counter)?;
     let mut seen = KeySet::new();
-    for_each_game(sets, plan, |game| {
+    // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
+    // than the datasets' own, which would favour whichever was listed first.
+    let order = request
+        .max_copies
+        .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
+    for_each_game(sets, plan, order, |game| {
         positions(
             request,
             game,
@@ -618,7 +877,7 @@ fn convert_into(
             copies: copies(train),
         }
     });
-    let report = report(sets, &counts, &plan.repeats, overlap, &by_input);
+    let report = report(sets, &counts, plan, overlap, &by_input, request);
     let Kept {
         train,
         holdout,
@@ -626,8 +885,15 @@ fn convert_into(
         holdout_keys,
         train_inputs,
         holdout_inputs,
+        copies,
     } = kept;
-    drop((train_keys, holdout_keys, train_inputs, holdout_inputs));
+    drop((
+        train_keys,
+        holdout_keys,
+        train_inputs,
+        holdout_inputs,
+        copies,
+    ));
     let mut rng = Rng::new(request.shuffle_seed);
     let train_sha = train.drain(&staging.join("train.bin"), &mut rng)?;
     let holdout_sha = holdout.drain(&staging.join("holdout.bin"), &mut rng)?;
@@ -670,16 +936,23 @@ struct Repeats {
 struct GamePlan {
     chosen: Vec<bool>,
     repeats: [Repeats; 2],
+    /// The moves of the chosen training games, more than the training positions any filter keeps.
+    train_moves: u64,
+    /// Each chunk's first game in `chosen`, in reading order.
+    starts: Vec<usize>,
 }
 
 /// Every chunk read once to choose the games: no run seed and chunk index twice, and no game copied.
 /// A game repeating an earlier one from another seed is kept once, up to `REPEAT_BAR`.
-fn plan_games(sets: &[Dataset], share: Option<u8>) -> Result<GamePlan, String> {
+fn plan_games(sets: &[Dataset], share: Option<u8>, every: u32) -> Result<GamePlan, String> {
     let mut chunks: BTreeMap<(u64, u32), String> = BTreeMap::new();
     let mut names: Vec<&str> = Vec::new();
     let mut keys: BTreeMap<[u8; 16], (usize, u32, u64)> = BTreeMap::new();
     let mut repeats = [Repeats::default(); 2];
     let (mut chosen, mut kinds) = (Vec::new(), Vec::new());
+    // Each game's moves where it trains, and none where it is held out.
+    let mut trains = Vec::new();
+    let mut starts = Vec::new();
     for set in sets {
         for (name, _) in &set.chunks {
             let bytes = fs::read(set.dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
@@ -693,11 +966,15 @@ fn plan_games(sets: &[Dataset], share: Option<u8>) -> Result<GamePlan, String> {
                 ));
             }
             names.push(name.as_str());
+            starts.push(chosen.len());
             for record in &chunk.records {
                 let key = game_key(record);
                 let kind = &mut repeats[usize::from(record.kind)];
                 kind.read += 1;
                 kinds.push(record.kind);
+                let number = game_number(&chunk.header, record.index);
+                let held = every > 0 && number.is_multiple_of(u64::from(every));
+                trains.push(if held { 0 } else { record.moves.len() as u64 });
                 if let Some(&(first, index, seed)) = keys.get(&key) {
                     if seed == record.seed {
                         return Err(format!(
@@ -724,42 +1001,73 @@ fn plan_games(sets: &[Dataset], share: Option<u8>) -> Result<GamePlan, String> {
         }
     }
     subsample(&mut chosen, &kinds, share);
-    Ok(GamePlan { chosen, repeats })
+    let train_moves = chosen
+        .iter()
+        .zip(&trains)
+        .filter(|&(&c, _)| c)
+        .map(|(_, &m)| m)
+        .sum();
+    Ok(GamePlan {
+        chosen,
+        repeats,
+        train_moves,
+        starts,
+    })
 }
 
-/// The chosen games in reading order, each chunk read again, so one chunk's games are in memory at
-/// a time; a chunk whose games differ in number from the first read is refused.
+/// The chosen games, each chunk read again so one chunk's games are in memory at a time; with
+/// `order`, the chunks and each chunk's games are visited in that seed's shuffle, not as read.
 fn for_each_game(
     sets: &[Dataset],
     plan: &GamePlan,
+    order: Option<u64>,
     mut each: impl FnMut(&Game) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut at = 0;
+    let changed = || "a chunk changed between its two reads".to_string();
+    let mut visits = Vec::new();
     for (dataset, set) in sets.iter().enumerate() {
         for (name, _) in &set.chunks {
-            let bytes = fs::read(set.dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
-            let Chunk {
-                header, records, ..
-            } = Chunk::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            for record in records {
-                let chosen = *plan
-                    .chosen
-                    .get(at)
-                    .ok_or_else(|| format!("{name} changed between its two reads"))?;
-                at += 1;
-                if chosen {
-                    each(&Game {
-                        dataset,
-                        chunk: name.clone(),
-                        number: game_number(&header, record.index),
-                        record,
-                    })?;
-                }
-            }
+            let k = visits.len();
+            let start = *plan.starts.get(k).ok_or_else(changed)?;
+            let next = plan.starts.get(k + 1).copied();
+            let end = next.unwrap_or(plan.chosen.len());
+            visits.push((dataset, set, name, start, end));
         }
     }
-    if at != plan.chosen.len() {
-        return Err("a chunk changed between its two reads".into());
+    if visits.len() != plan.starts.len() {
+        return Err(changed());
+    }
+    let mut rng = order.map(Rng::new);
+    if let Some(rng) = rng.as_mut() {
+        shuffle(&mut visits, rng);
+    }
+    for (dataset, set, name, start, end) in visits {
+        let bytes = fs::read(set.dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let Chunk {
+            header, records, ..
+        } = Chunk::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        if records.len() != end - start {
+            return Err(format!("{name} changed between its two reads"));
+        }
+        let mut at: Vec<usize> = (0..records.len()).collect();
+        if let Some(rng) = rng.as_mut() {
+            shuffle(&mut at, rng);
+        }
+        let mut records: Vec<Option<GameRecord>> = records.into_iter().map(Some).collect();
+        for i in at {
+            let record = records
+                .get_mut(i)
+                .and_then(Option::take)
+                .ok_or_else(changed)?;
+            if *plan.chosen.get(start + i).ok_or_else(changed)? {
+                each(&Game {
+                    dataset,
+                    chunk: name.clone(),
+                    number: game_number(&header, record.index),
+                    record,
+                })?;
+            }
+        }
     }
     Ok(())
 }
@@ -803,6 +1111,81 @@ fn subsample(chosen: &mut [bool], kinds: &[u8], share: Option<u8>) {
     }
 }
 
+/// A position every filter passed, with what its record and the counts read of it.
+struct Passed<'a> {
+    board: &'a Board,
+    score: i16,
+    result: u8,
+    mated: bool,
+    held: bool,
+    kind: usize,
+    band: usize,
+    pieces: usize,
+}
+
+/// Writes a passed position's record to its split and counts it, unless it repeats one under
+/// `--dedup` or is past the cap on copies.
+fn keep(
+    request: &Request,
+    p: &Passed<'_>,
+    counts: &mut Counts,
+    kept: &mut Kept,
+    seen: &mut KeySet,
+    this_game: &mut BTreeSet<u64>,
+) -> Result<(), String> {
+    let key = p.board.key();
+    let again = !this_game.insert(key);
+    // Deduplication needs every key; the report alone reads its sample.
+    let tracked = request.dedup || in_sample(key, request.report_sample);
+    let before = tracked && seen.contains(key);
+    counts.within_game += u64::from(again);
+    counts.across_games += u64::from(!again && before);
+    if request.dedup && (again || before) {
+        counts.repeated_dropped += 1;
+        return Ok(());
+    }
+    if tracked {
+        seen.insert(key);
+    }
+    let bytes = trainer::encode(p.board, p.score, p.result);
+    let input = input_key(
+        &bytes,
+        p.board.side_to_move() == cadence_core::Colour::White,
+    );
+    // The cap reads training only, so validation keeps every copy it held before.
+    if !p.held
+        && request
+            .max_copies
+            .is_some_and(|cap| !kept.copies.take(copy_key(&bytes), cap))
+    {
+        counts.past_copies += 1;
+        return Ok(());
+    }
+    counts.plies[p.band] += 1;
+    counts.mates_kept += u64::from(p.mated);
+    counts.zeros[p.band] += u64::from(p.score == 0);
+    counts.scores[bucket(p.score)] += 1;
+    counts.results[p.pieces][usize::from(p.result)] += 1;
+    counts.magnitudes[p.pieces] += u64::from(p.score.unsigned_abs());
+    let n = request.report_sample;
+    let (keys, inputs) = if p.held {
+        kept.holdout.push(&bytes)?;
+        counts.holdout += 1;
+        (&mut kept.holdout_keys, &mut kept.holdout_inputs[p.kind])
+    } else {
+        kept.train.push(&bytes)?;
+        counts.train += 1;
+        (&mut kept.train_keys, &mut kept.train_inputs[p.kind])
+    };
+    if in_sample(key, n) {
+        keys.push(key);
+    }
+    if in_sample(input, n) {
+        inputs.push(input);
+    }
+    Ok(())
+}
+
 /// The positions of one game's moves that pass every filter, each before its move is played.
 fn positions(
     request: &Request,
@@ -821,62 +1204,73 @@ fn positions(
     }
     counts.games += 1;
     let held = request.every > 0 && game.number.is_multiple_of(u64::from(request.every));
+    let white_first = board.side_to_move() == cadence_core::Colour::White;
+    let cut_at = cut_ply(request, record, white_first, counts);
     let mut decided = false;
     let mut this_game = BTreeSet::new();
     for (ply, &(bits, score)) in record.moves.iter().enumerate() {
         let m = decode_move(&generate_legal(&board), bits).ok_or("a move that is not legal")?;
         counts.visited += 1;
         let band = (ply / PLY_BAND).min(PLY_BANDS - 1);
-        if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
+        let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
+        let mated = score != NO_SCORE && score.unsigned_abs() >= MATE_BOUND.unsigned_abs();
+        // A mate kept at a ceiling is labelled by it; the swing cap below still reads the score.
+        let label = match request.mate_score {
+            Some(n) if mated => n * score.signum(),
+            _ => score,
+        };
+        let mover = result_for_mover(
+            record.outcome,
+            board.side_to_move() == cadence_core::Colour::White,
+        );
+        if cut_at.is_some_and(|cut| ply > cut) {
+            counts.after_cut += 1;
+        } else if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
             counts.outside += 1;
         } else if board.in_check() {
             counts.in_check += 1;
+            counts.dropped[pieces][0] += 1;
         } else if m.is_noisy() {
             counts.noisy += 1;
+            counts.dropped[pieces][1] += 1;
         } else if score == NO_SCORE {
             counts.no_score += 1;
             counts.unscored[band] += 1;
-        } else if score.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
+        } else if label.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
             counts.mate += 1;
+            counts.dropped[pieces][2] += 1;
         } else if request
             .score_cap
-            .is_some_and(|cap| score.unsigned_abs() > cap.unsigned_abs())
+            .is_some_and(|cap| label.unsigned_abs() > cap.unsigned_abs())
         {
             counts.capped += 1;
         } else if decided {
             counts.swung += 1;
+        } else if request.piece_keep.as_ref().is_some_and(|(table, _)| {
+            chance(request, THIN_SALT, &board, record) % 100 >= u64::from(table[pieces])
+        }) {
+            counts.thinned += 1;
+        } else if request.contradiction_skip.is_some_and(|slope| {
+            contradicts(
+                slope,
+                label,
+                mover,
+                chance(request, SKIP_SALT, &board, record),
+            )
+        }) {
+            counts.contradicted += 1;
         } else {
-            let key = board.key();
-            let again = !this_game.insert(key);
-            let before = seen.contains(key);
-            counts.within_game += u64::from(again);
-            counts.across_games += u64::from(!again && before);
-            if request.dedup && (again || before) {
-                counts.repeated_dropped += 1;
-            } else {
-                seen.insert(key);
-                let result = result_for_mover(
-                    record.outcome,
-                    board.side_to_move() == cadence_core::Colour::White,
-                );
-                let bytes = trainer::encode(&board, score, result);
-                let input = input_key(&bytes, board.side_to_move() == cadence_core::Colour::White);
-                counts.plies[band] += 1;
-                counts.zeros[band] += u64::from(score == 0);
-                counts.scores[bucket(score)] += 1;
-                let kind = usize::from(record.kind);
-                if held {
-                    kept.holdout.push(&bytes)?;
-                    kept.holdout_keys.push(key);
-                    kept.holdout_inputs[kind].push(input);
-                    counts.holdout += 1;
-                } else {
-                    kept.train.push(&bytes)?;
-                    kept.train_keys.push(key);
-                    kept.train_inputs[kind].push(input);
-                    counts.train += 1;
-                }
-            }
+            let passed = Passed {
+                board: &board,
+                score: label,
+                result: mover,
+                mated,
+                held,
+                kind: usize::from(record.kind),
+                band,
+                pieces,
+            };
+            keep(request, &passed, counts, kept, seen, &mut this_game)?;
         }
         // A score past the swing cap decides the game, and the positions after it are dropped.
         decided |= request
@@ -885,6 +1279,103 @@ fn positions(
         board.play(m);
     }
     Ok(())
+}
+
+/// The ply a game is cut after, where its scores hold the rule and the seed chose it; every game
+/// the rule holds in is counted, cut or not, with whether the rule named its result.
+fn cut_ply(
+    request: &Request,
+    record: &GameRecord,
+    white_first: bool,
+    counts: &mut Counts,
+) -> Option<usize> {
+    let (ply, verdict) = rule_holds(request.adjudicate?, &record.moves, white_first)?;
+    counts.rule_held[usize::from(verdict == 2)] += 1;
+    counts.rule_wrong += u64::from(verdict != record.outcome);
+    let draw = splitmix64(request.shuffle_seed ^ CUT_SALT ^ record.seed).0;
+    let chosen = draw % 100 < u64::from(request.adjudicate_share);
+    counts.cut_games += u64::from(chosen);
+    chosen.then_some(ply)
+}
+
+/// The first ply at which the scores, each the mover's, hold a rule, and the result it names as a
+/// record does: 0 for White, 1 for Black, 2 for a draw. A move with no score ends every run.
+fn rule_holds(rule: Adjudication, moves: &[(u16, i16)], white_first: bool) -> Option<(usize, u8)> {
+    let (mut white, mut black, mut level) = (0, 0, 0);
+    for (ply, &(_, score)) in moves.iter().enumerate() {
+        if score == NO_SCORE {
+            (white, black, level) = (0, 0, 0);
+            continue;
+        }
+        let for_white = if (ply % 2 == 0) == white_first {
+            i32::from(score)
+        } else {
+            -i32::from(score)
+        };
+        white = if for_white >= i32::from(rule.win_cp) {
+            white + 1
+        } else {
+            0
+        };
+        black = if for_white <= -i32::from(rule.win_cp) {
+            black + 1
+        } else {
+            0
+        };
+        level = if score.unsigned_abs() < rule.draw_cp.unsigned_abs() {
+            level + 1
+        } else {
+            0
+        };
+        if rule.win_plies > 0 && white >= rule.win_plies {
+            return Some((ply, 0));
+        }
+        if rule.win_plies > 0 && black >= rule.win_plies {
+            return Some((ply, 1));
+        }
+        if rule.draw_plies > 0 && level >= rule.draw_plies {
+            return Some((ply, 2));
+        }
+    }
+    None
+}
+
+/// One seeded draw for a position in its game, apart for each salt.
+fn chance(request: &Request, salt: u64, board: &Board, record: &GameRecord) -> u64 {
+    splitmix64(request.shuffle_seed ^ salt ^ board.key() ^ record.seed.rotate_left(32)).0
+}
+
+/// Whether `draw` falls inside the gap between the mover's result and the chance the score gives
+/// it at `slope`, so a position is skipped the more surely the more its two labels disagree.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "53 bits of the draw against a probability scaled to 53 bits"
+)]
+fn contradicts(slope: u16, score: i16, result: u8, draw: u64) -> bool {
+    let target = match result {
+        WIN => 1.0,
+        DRAW => 0.5,
+        _ => 0.0,
+    };
+    let gap = (target - logistic(f64::from(score) / f64::from(slope))).abs();
+    (draw >> 11) < (gap * (1_u64 << 53) as f64) as u64
+}
+
+/// The logistic by arithmetic alone, a short series for the exponential raised by ten squarings.
+/// A library's `exp` may differ in its last bit between hosts, and a bit here moves a record.
+fn logistic(x: f64) -> f64 {
+    let y = -x.clamp(-40.0, 40.0) / 1024.0;
+    let (mut term, mut sum) = (1.0, 1.0);
+    for n in 1..=12 {
+        term *= y / f64::from(n);
+        sum += term;
+    }
+    for _ in 0..10 {
+        sum *= sum;
+    }
+    1.0 / (1.0 + sum)
 }
 
 /// The network's input, its 768 piece-square features and the side to move, hashed: the record's
@@ -899,6 +1390,27 @@ fn input_key(record: &[u8; RECORD_LEN], white_to_move: bool) -> u64 {
     mix(word(0) ^ mix(word(8) ^ mix(word(16) ^ u64::from(white_to_move))))
 }
 
+/// The cap's key: the network's input without the side to move, which the input's perspective
+/// already holds, so a position and its colour-flipped mirror share one count.
+fn copy_key(record: &[u8; RECORD_LEN]) -> u64 {
+    let word = |i: usize| {
+        let mut w = [0; 8];
+        w.copy_from_slice(&record[i..i + 8]);
+        u64::from_le_bytes(w)
+    };
+    let mix = |x: u64| splitmix64(x).0;
+    mix(word(0) ^ mix(word(8) ^ mix(word(16))))
+}
+
+/// Whether the report reads this key, 1 key in `n` by a hash apart from the key set's own, so a
+/// sampled key's every copy is read and a sampled key set probes no denser than a whole one.
+fn in_sample(key: u64, n: u32) -> bool {
+    n == 1
+        || splitmix64(key ^ 0x5851_f42d_4c95_7f2d)
+            .0
+            .is_multiple_of(u64::from(n))
+}
+
 /// The record stores White's result; the trainer reads the side to move's.
 fn result_for_mover(outcome: u8, white_to_move: bool) -> u8 {
     match (outcome, white_to_move) {
@@ -909,10 +1421,10 @@ fn result_for_mover(outcome: u8, white_to_move: bool) -> u8 {
 }
 
 /// Fisher-Yates from the recorded seed, so the same seed gives the same bytes.
-fn shuffle(records: &mut [[u8; RECORD_LEN]], rng: &mut Rng) {
-    for i in (1..records.len()).rev() {
+fn shuffle<T>(items: &mut [T], rng: &mut Rng) {
+    for i in (1..items.len()).rev() {
         let j = rng.below(i + 1);
-        records.swap(i, j);
+        items.swap(i, j);
     }
 }
 
@@ -923,12 +1435,20 @@ fn shuffle(records: &mut [[u8; RECORD_LEN]], rng: &mut Rng) {
 fn report(
     sets: &[Dataset],
     counts: &[[Counts; 2]],
-    repeats: &[Repeats; 2],
+    plan: &GamePlan,
     overlap: usize,
     by_input: &[ByInput; 2],
+    request: &Request,
 ) -> String {
     let mut text = String::new();
-    for (name, kind) in ["uniform", "standard"].iter().zip(repeats) {
+    let n = request.report_sample;
+    // Figures read from a sample are scaled to the whole and say so; at 1 the text is unchanged.
+    let (s, note) = if n > 1 {
+        (n as usize, format!(" (1 in {n} keys, scaled)"))
+    } else {
+        (1, String::new())
+    };
+    for (name, kind) in ["uniform", "standard"].iter().zip(&plan.repeats) {
         let _ = writeln!(
             text,
             "{name} games repeating an earlier game from another seed, dropped: {} of {}",
@@ -962,9 +1482,17 @@ fn report(
             );
             let _ = writeln!(
                 text,
-                "  {name} repeated positions within-game {} across-games {}",
-                c.within_game, c.across_games
+                "  {name} repeated positions within-game {} across-games {}{note}",
+                c.within_game,
+                c.across_games * s as u64
             );
+            if let Some(cap) = request.max_copies {
+                let _ = writeln!(
+                    text,
+                    "  {name} training positions past {cap} copies of their network input, dropped: {}",
+                    c.past_copies
+                );
+            }
             for (label, bands) in [
                 ("kept", &c.plies),
                 ("exact-zero", &c.zeros),
@@ -977,6 +1505,8 @@ fn report(
                     row.join(" ")
                 );
             }
+            by_pieces(&mut text, name, c);
+            chosen_filters(&mut text, name, c, request);
             let total: u64 = c.scores.iter().sum();
             let row: Vec<String> = c
                 .scores
@@ -990,35 +1520,136 @@ fn report(
             );
         }
     }
+    if request.max_copies.is_some() {
+        let _ = writeln!(
+            text,
+            "copy counter sized for {} training positions, the chosen training games' moves",
+            plan.train_moves
+        );
+    }
+    sampled_figures(&mut text, overlap, by_input, s, &note);
+    text
+}
+
+/// The filters a flag turns on, each row written only with its flag, so a plain run's report is
+/// what it was.
+fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) {
+    if request.adjudicate.is_some() {
+        let _ = writeln!(
+            text,
+            "  {name} adjudication rule held in games as a win {} as a draw {}, against the game's \
+             result {}; games cut {}, positions after the cut dropped {}",
+            c.rule_held[0], c.rule_held[1], c.rule_wrong, c.cut_games, c.after_cut
+        );
+    }
+    if request.piece_keep.is_some() {
+        let _ = writeln!(text, "  {name} thinned by piece count {}", c.thinned);
+    }
+    if request.contradiction_skip.is_some() {
+        let _ = writeln!(text, "  {name} contradiction-skipped {}", c.contradicted);
+    }
+    if request.mate_score.is_some() {
+        let _ = writeln!(text, "  {name} mates kept {}", c.mates_kept);
+    }
+}
+
+/// The kept positions by the output bucket their piece count picks and by the mover's result, what
+/// three filters dropped beside them, and the kept again by exact piece count.
+fn by_pieces(text: &mut String, name: &str, c: &Counts) {
+    let (win, draw, loss) = (usize::from(WIN), usize::from(DRAW), usize::from(LOSS));
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for b in 0..OUTPUT_BUCKETS {
+        let rows =
+            (2..PIECE_ROWS).filter(|&p| ((p - 2) / BUCKET_PIECES).min(OUTPUT_BUCKETS - 1) == b);
+        let (mut r, mut d, mut magnitude) = ([0_u64; 3], [0_u64; 3], 0);
+        for p in rows {
+            for i in 0..3 {
+                r[i] += c.results[p][i];
+                d[i] += c.dropped[p][i];
+            }
+            magnitude += c.magnitudes[p];
+        }
+        let n: u64 = r.iter().sum();
+        kept.push(format!(
+            "{} {} {} {}",
+            r[win],
+            r[draw],
+            r[loss],
+            magnitude.checked_div(n).unwrap_or(0)
+        ));
+        dropped.push(format!("{} {} {}", d[0], d[1], d[2]));
+    }
     let _ = writeln!(
         text,
-        "holdout positions whose key is also in training: {overlap}"
+        "  {name} kept by output bucket of {BUCKET_PIECES} pieces from 2, as win draw loss for the \
+         mover and mean score magnitude: {}",
+        kept.join("; ")
+    );
+    let _ = writeln!(
+        text,
+        "  {name} dropped by output bucket, as in-check noisy mate: {}",
+        dropped.join("; ")
+    );
+    let exact: Vec<String> = (2..PIECE_ROWS)
+        .map(|p| {
+            format!(
+                "{} {} {}",
+                c.results[p][win], c.results[p][draw], c.results[p][loss]
+            )
+        })
+        .collect();
+    let _ = writeln!(
+        text,
+        "  {name} kept by pieces from 2 to {}, as win draw loss for the mover: {}",
+        PIECE_ROWS - 1,
+        exact.join("; ")
+    );
+}
+
+/// The report's figures read by key and by network input, each scaled by `s` and marked with `note`
+/// when read from a sample.
+fn sampled_figures(
+    text: &mut String,
+    overlap: usize,
+    by_input: &[ByInput; 2],
+    s: usize,
+    note: &str,
+) {
+    let _ = writeln!(
+        *text,
+        "holdout positions whose key is also in training: {}{note}",
+        overlap * s
     );
     let input_overlap: usize = by_input.iter().map(|b| b.overlap).sum();
     let _ = writeln!(
-        text,
+        *text,
         "holdout positions whose network input (768 features and the side to move) is also in \
-         training: {input_overlap}"
+         training: {}{note}",
+        input_overlap * s
     );
     for (name, b) in ["uniform", "standard"].iter().zip(by_input) {
         let _ = writeln!(
-            text,
-            "{name} holdout positions whose network input is also in training: {} of {}",
-            b.overlap, b.holdout
+            *text,
+            "{name} holdout positions whose network input is also in training: {} of {}{note}",
+            b.overlap * s,
+            b.holdout * s
         );
         let _ = writeln!(
-            text,
-            "{name} repeats by network input within training {} of {}, within holdout {} of {}",
-            b.train_repeats, b.train, b.holdout_repeats, b.holdout
+            *text,
+            "{name} repeats by network input within training {} of {}, within holdout {} of \
+             {}{note}",
+            b.train_repeats * s,
+            b.train * s,
+            b.holdout_repeats * s,
+            b.holdout * s
         );
-        let [one, few, some, many, most] = b.copies;
+        let [one, few, some, many, most] = b.copies.map(|c| c * s as u64);
         let _ = writeln!(
-            text,
+            *text,
             "{name} training positions by copies of their network input: 1 {one} 2-8 {few} 9-64 \
-             {some} 65-512 {many} over-512 {most}"
+             {some} 65-512 {many} over-512 {most}{note}"
         );
     }
-    text
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -1069,6 +1700,39 @@ fn manifest(
     if request.dedup {
         filters.push_str(", repeated positions dropped");
     }
+    if let Some(cap) = request.max_copies {
+        let _ = write!(
+            filters,
+            ", at most {cap} training copies of a network input"
+        );
+    }
+    if let Some(rule) = request.adjudicate {
+        let _ = write!(
+            filters,
+            ", {}% of games cut after {} cp over {} plies or under {} cp over {} plies, each result \
+             its game's own",
+            request.adjudicate_share, rule.win_cp, rule.win_plies, rule.draw_cp, rule.draw_plies
+        );
+    }
+    if let Some((_, table)) = &request.piece_keep {
+        let _ = write!(filters, ", kept by piece count from the table {table}");
+    }
+    if let Some(slope) = request.contradiction_skip {
+        let _ = write!(
+            filters,
+            ", skipped by the gap between result and score at a slope of {slope}"
+        );
+    }
+    if let Some(n) = request.mate_score {
+        let _ = write!(filters, ", mate scores kept at {n}");
+    }
+    if request.report_sample > 1 {
+        let _ = write!(
+            filters,
+            "; report figures by key and input from 1 key in {}",
+            request.report_sample
+        );
+    }
     let _ = writeln!(text, "filters\t{filters}");
     for (set, kinds) in sets.iter().zip(counts) {
         let _ = writeln!(text, "source\t{}\t{}", set.manifest.display(), set.sha256);
@@ -1102,8 +1766,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        BUCKETS, Buckets, KeySet, RECORD_LEN, Request, bucket, convert, copies, game_number,
-        input_key, result_for_mover,
+        BUCKETS, Buckets, CopyCounts, KeySet, RECORD_LEN, Request, bucket, check_provenance,
+        convert, copies, copy_key, game_number, in_sample, input_key, logistic, read_manifest,
+        request_from, result_for_mover,
     };
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::generate_legal;
@@ -1112,7 +1777,22 @@ mod tests {
     use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, encode_move};
     use cadence_dataset::durable::{Logged, Step};
     use cadence_dataset::sha256::{hex, sha256};
-    use cadence_dataset::trainer::{DRAW, LOSS, WIN};
+    use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
+
+    /// The logistic is the library's to twelve places and, bit for bit, the value every host must
+    /// reach, since one bit apart skips another record.
+    #[test]
+    fn the_logistic_is_the_same_bits_on_every_host() {
+        for x in [-40.0, -3.5, -0.25, 0.0, 1.0, 7.75, 40.0] {
+            let library = 1.0 / (1.0 + f64::exp(-x));
+            assert!((logistic(x) - library).abs() < 1e-12, "{x}");
+        }
+        assert_eq!(logistic(0.0).to_bits(), 0.5_f64.to_bits());
+        assert_eq!(
+            [logistic(1.0).to_bits(), logistic(-3.5).to_bits()],
+            [4_604_760_009_829_884_550, 4_584_105_896_703_732_481]
+        );
+    }
 
     /// The header of chunk 0 of run 1, planned at two games.
     fn test_header() -> Header {
@@ -1135,6 +1815,7 @@ mod tests {
             net_sha256: [0; 32],
             modified: 0,
             cfg_sha256: [0; 32],
+            stand_pat_fail_soft: 0,
         }
     }
 
@@ -1173,6 +1854,41 @@ mod tests {
             score_cap: None,
             swing_cap: None,
             dedup: false,
+            max_copies: None,
+            report_sample: 1,
+            adjudicate: None,
+            adjudicate_share: 100,
+            piece_keep: None,
+            contradiction_skip: None,
+            mate_score: None,
+        }
+    }
+
+    /// A manifest names the stand pat only where it failed soft, and each header must agree.
+    #[test]
+    fn a_header_and_its_manifest_agree_on_the_stand_pat() {
+        let dir =
+            std::env::temp_dir().join(format!("cadence-convert-stand-pat-{}", std::process::id()));
+        let request = fixture(&dir);
+        let manifest = &request.manifests[0];
+        let hard = read_manifest(manifest).expect("reads");
+        let text = std::fs::read_to_string(manifest).expect("reads");
+        let named = text.replace("chunk-games\t", "stand-pat\tfail-soft\nchunk-games\t");
+        std::fs::write(manifest, named).expect("writes");
+        let soft = read_manifest(manifest).expect("reads");
+        let _ = std::fs::remove_dir_all(&dir);
+        let soft_header = Header {
+            stand_pat_fail_soft: 1,
+            ..test_header()
+        };
+        check_provenance(&hard, "c", &test_header()).expect("both fail hard");
+        check_provenance(&soft, "c", &soft_header).expect("both fail soft");
+        for (set, header) in [(&hard, &soft_header), (&soft, &test_header())] {
+            let refused = check_provenance(set, "c", header);
+            assert!(
+                refused.is_err_and(|e| e.contains("stand-pat")),
+                "a header and its manifest disagreeing on the stand pat were taken"
+            );
         }
     }
 
@@ -1433,5 +2149,124 @@ mod tests {
         sorted.extend(std::iter::repeat_n(4, 9));
         sorted.extend(std::iter::repeat_n(5, 600));
         assert_eq!(copies(&sorted), [1, 5, 9, 0, 600]);
+    }
+
+    /// Each input takes copies up to the cap through the table's growth, zero's too, and none past
+    /// it.
+    #[test]
+    fn copy_counts_take_each_input_up_to_the_cap_through_growth() {
+        let mut counts = CopyCounts::new();
+        for round in 1..=4u8 {
+            for key in 0..100_000u64 {
+                assert_eq!(
+                    counts.take(key * 7, 3),
+                    round <= 3,
+                    "key {} in round {round}",
+                    key * 7
+                );
+            }
+        }
+        assert!(counts.take(1, 1), "a key never taken has room for one");
+        assert!(!counts.take(1, 1));
+    }
+
+    /// At a cap of 255 the 256th copy is refused, where a count saturating at 255 would never pass
+    /// the cap.
+    #[test]
+    fn the_256th_copy_is_refused_at_a_cap_of_255() {
+        let mut counts = CopyCounts::new();
+        for key in [0, 5] {
+            assert!((0..255).all(|_| counts.take(key, 255)), "key {key}");
+            assert!(!counts.take(key, 255), "key {key}'s 256th copy");
+        }
+    }
+
+    /// A position and its colour-flipped mirror give the network one input, so they share one copy
+    /// count; the report's key still tells them apart by the side to move.
+    #[test]
+    fn a_position_and_its_colour_flipped_mirror_share_one_count() {
+        let record = |fen: &str| {
+            let board = Board::from_fen(fen).expect("a legal position");
+            trainer::encode(&board, 0, DRAW)
+        };
+        let white = record("4k3/8/8/8/8/2n5/4P3/4K3 w - - 0 1");
+        let black = record("4k3/4p3/2N5/8/8/8/8/4K3 b - - 0 1");
+        assert_eq!(
+            white[..24],
+            black[..24],
+            "the mirror's input is not the same"
+        );
+        assert_eq!(copy_key(&white), copy_key(&black));
+        assert_ne!(input_key(&white, true), input_key(&black, false));
+        let mut counts = CopyCounts::new();
+        assert!(counts.take(copy_key(&white), 1));
+        assert!(
+            !counts.take(copy_key(&black), 1),
+            "the mirror took a second copy"
+        );
+    }
+
+    /// A table sized for `n` inputs holds `n` distinct inputs without growing, each counted, and
+    /// takes about 20 slots for every 17 of them rather than a power of two's rounding.
+    #[test]
+    fn copy_counts_sized_for_their_inputs_never_grow() {
+        let n = 300_000u64;
+        let mut counts = CopyCounts::with_capacity(n);
+        let slots = counts.slots.len();
+        assert_eq!(slots as u64, n * 20 / 17 + 1);
+        for round in 1..=3u8 {
+            for key in 1..=n {
+                assert_eq!(
+                    counts.take(key * 11, 2),
+                    round <= 2,
+                    "key {} in round {round}",
+                    key * 11
+                );
+            }
+        }
+        assert_eq!(counts.slots.len(), slots, "the table grew");
+        assert_eq!(counts.len as u64, n);
+    }
+
+    /// The report's sample reads about one key in `n`, and every key at one.
+    #[test]
+    fn the_report_sample_reads_about_one_key_in_n() {
+        let read = |n: u32| (0..1_000_000u64).filter(|&k| in_sample(k, n)).count();
+        assert_eq!(read(1), 1_000_000);
+        let sixteenth = read(16);
+        assert!(
+            (61_250..=63_750).contains(&sixteenth),
+            "{sixteenth} of a million keys at 1 in 16"
+        );
+    }
+
+    /// The cap is one to 255 copies, and absent unless asked.
+    #[test]
+    fn the_copies_cap_takes_one_to_255() {
+        let ask = |cap: &str| {
+            let args: Vec<String> = [
+                "--manifest",
+                "m",
+                "--out",
+                "o",
+                "--shuffle-seed",
+                "1",
+                "--max-copies",
+                cap,
+            ]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+            request_from(&args).map(|r| r.max_copies)
+        };
+        assert_eq!(ask("32"), Ok(Some(32)));
+        assert_eq!(ask("255"), Ok(Some(255)));
+        assert!(ask("0").is_err_and(|e| e.contains("trains on nothing")));
+        assert!(ask("256").is_err_and(|e| e.contains("1 to 255")));
+        let none: Vec<String> = ["--manifest", "m", "--out", "o", "--shuffle-seed", "1"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
     }
 }

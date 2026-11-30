@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci};
 use cadence_engine::position::Position;
-use cadence_engine::search::{Limits, Search};
+use cadence_engine::score::{MATE, Score};
+use cadence_engine::search::{Limits, PonderHit, Search};
 use cadence_engine::time::{
-    Budget, MOVE_OVERHEAD_MS, STABILITY_CALLS, STABILITY_SCALE, another_iteration_fits, budget,
-    soft_for_run,
+    Budget, DROP_SCALE_MAX, DROP_STEP, DROP_WINDOW, MOVE_OVERHEAD_MS, STABILITY_CALLS,
+    STABILITY_SCALE, another_iteration_fits, budget, drop_scale, soft_for_drop, soft_for_run,
+    starts_another,
 };
 use cadence_engine::tt::Table;
 use support::Engine;
@@ -289,6 +291,108 @@ fn the_increment_is_spent() {
     let with = clock(10_000, 1000, None);
     assert!(with.soft > without.soft, "{without:?} vs {with:?}");
     assert!(with.hard >= without.hard, "{without:?} vs {with:?}");
+}
+
+fn clock_with_overhead(time: u64, inc: u64, overhead: u64) -> Budget {
+    let mut l = limits(&format!("wtime {time} btime {time} winc {inc} binc {inc}"));
+    l.move_overhead = Some(overhead);
+    budget(&l, Colour::White).expect("a clock gives a budget")
+}
+
+/// Every move pays the overhead, so an increment no larger than it adds nothing to a move's budget.
+#[test]
+fn only_the_increment_past_the_overhead_is_spent() {
+    for overhead in [0, 20, 500] {
+        for time in [10_000, 180_000] {
+            let none = clock_with_overhead(time, 0, overhead);
+            let paid = clock_with_overhead(time, overhead, overhead);
+            assert_eq!(paid, none, "{time}+{overhead}, overhead {overhead}");
+            let past = clock_with_overhead(time, overhead + 400, overhead);
+            assert_eq!(past.soft, none.soft + 300, "{time}, overhead {overhead}");
+        }
+    }
+}
+
+/// Charged on every move, the default overhead takes no more than 5 ms from a move's budget, so a
+/// fast control keeps nearly all of its increment.
+#[test]
+fn the_default_overhead_takes_little_from_a_fast_increment() {
+    for (time, inc) in [(1000, 10), (8000, 80), (60_000, 600)] {
+        let free = clock_with_overhead(time, inc, 0);
+        let default = clock(time, inc, None);
+        assert!(
+            free.soft - default.soft <= 5,
+            "{time}+{inc}: {free:?} with no overhead, {default:?} with the default"
+        );
+    }
+}
+
+/// With no `Move Overhead` set the default is charged, and the budget is the arithmetic by hand.
+#[test]
+fn the_default_overhead_is_five_milliseconds_with_exact_budgets() {
+    assert_eq!(MOVE_OVERHEAD_MS, 5);
+    let l = limits("wtime 60000 btime 60000 winc 600 binc 600");
+    assert_eq!(l.move_overhead, None);
+    // avail 59995, cap 29997; soft 59995 / 25 + (595 * 3) / 4 = 2399 + 446, hard 3 * 2845.
+    assert_eq!(
+        budget(&l, Colour::White),
+        Some(Budget {
+            soft: 2845,
+            hard: 8535
+        })
+    );
+}
+
+/// An increment of 4, 5 or 6 ms against the default overhead gains at most 1 ms, and three quarters
+/// of that rounds to zero, so each row holds for all three. The cap at half of what is left binds
+/// the hard budget at 5 moves to go and both budgets at 1, and never at 20 or in sudden death.
+#[test]
+fn increments_about_the_default_overhead_give_exact_budgets() {
+    // (time, movestogo, soft, hard); avail is time - 5 and cap is avail / 2.
+    const ROWS: [(u64, Option<u32>, u64, u64); 8] = [
+        // 59995 / 25 = 2399, hard 7197 under cap 29997.
+        (60_000, None, 2399, 7197),
+        // 59995 / 20 = 2999, hard 8997 under cap 29997.
+        (60_000, Some(20), 2999, 8997),
+        // 59995 / 5 = 11999, hard 35997 cut to cap 29997.
+        (60_000, Some(5), 11_999, 29_997),
+        // 59995 / 1 cut to cap 29997, and hard with it.
+        (60_000, Some(1), 29_997, 29_997),
+        // 995 / 25 = 39, hard 117 under cap 497.
+        (1000, None, 39, 117),
+        // 995 / 20 = 49, hard 147 under cap 497.
+        (1000, Some(20), 49, 147),
+        // 995 / 5 = 199, hard 597 cut to cap 497.
+        (1000, Some(5), 199, 497),
+        // 995 / 1 cut to cap 497, and hard with it.
+        (1000, Some(1), 497, 497),
+    ];
+    for inc in [MOVE_OVERHEAD_MS - 1, MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS + 1] {
+        for (time, mtg, soft, hard) in ROWS {
+            assert_eq!(
+                clock(time, inc, mtg),
+                Budget { soft, hard },
+                "{time}+{inc} movestogo {mtg:?}"
+            );
+        }
+    }
+}
+
+/// Where every move also costs the overhead outside the search, a game spending each soft budget
+/// settles well above the floor the cap at half the clock would hold it to.
+#[test]
+fn a_game_paying_the_overhead_every_move_settles_above_the_cap() {
+    let (overhead, inc) = (600, 2000);
+    let mut t = 180_000u64;
+    for mv in 0..200 {
+        let b = clock_with_overhead(t, inc, overhead);
+        t = t
+            .checked_sub(b.soft + overhead)
+            .expect("the cap leaves the overhead")
+            + inc;
+        assert!(t > overhead, "move {mv}: {t} left");
+    }
+    assert!(t >= 6000, "{t} left after 200 moves");
 }
 
 #[test]
@@ -612,6 +716,47 @@ fn the_rule_is_inert_where_nothing_is_saved_by_stopping() {
     ));
 }
 
+/// A search that never pondered passes no offset, so it decides as the soft budget and the
+/// prediction did before a hit could move them; a hit's offset moves both deadlines and nothing else.
+#[test]
+fn a_search_without_a_hit_decides_as_before() {
+    let ladders: [&[u64]; 5] = [
+        &[1, 2, 5, 12, 30],
+        &[0, 0, 0, 2, 9, 46, 153],
+        &[3, 8, 20, 55, 140, 380],
+        &[40, 100, 260, 700],
+        &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    ];
+    for spec in [
+        "wtime 6000 btime 6000",
+        "wtime 6000 btime 6000 winc 2000 binc 2000",
+        "movetime 200",
+    ] {
+        let l = limits(spec);
+        let b = budget(&l, Colour::White).expect("a budget");
+        for ladder in ladders {
+            for k in 1..=ladder.len() {
+                let completed = &ladder[..k];
+                for run in [1, 2, 4, 9] {
+                    let before = completed[k - 1] < soft_for_run(&l, b, run)
+                        && another_iteration_fits(completed, b);
+                    assert_eq!(
+                        starts_another(&l, b, completed, run, 1000, 0),
+                        before,
+                        "`{spec}` over {completed:?} at run {run}"
+                    );
+                    assert_eq!(
+                        starts_another(&l, b, completed, run, 1000, 500),
+                        completed[k - 1] < soft_for_run(&l, b, run) + 500
+                            && another_iteration_fits(completed, b.moved(500)),
+                        "`{spec}` over {completed:?} at run {run}, 500 ms pondered"
+                    );
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The root move and score kept across iterations
 // ---------------------------------------------------------------------------
@@ -931,34 +1076,6 @@ fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
     }
 }
 
-/// Pondered past a 20 s clock's hard limit of 2.4 s and then hit, the move still waits for a search:
-/// were the pondering counted, the limit would have passed at the hit.
-#[test]
-fn a_ponderhit_moves_the_clock_origin_to_the_hit() {
-    const PONDERED_MS: u64 = 3000;
-    const SEARCHED_MS: u64 = 150;
-
-    let after_hit = Engine::within(Duration::from_secs(30), || {
-        let mut e = Engine::spawn();
-        e.send("position startpos");
-        e.sync();
-        e.send("go ponder wtime 20000 btime 20000");
-        std::thread::sleep(Duration::from_millis(PONDERED_MS));
-        let hit = Instant::now();
-        e.send("ponderhit");
-        e.read_until("bestmove ");
-        let after_hit = u64::try_from(hit.elapsed().as_millis()).unwrap_or(u64::MAX);
-        e.quit();
-        after_hit
-    });
-
-    assert!(
-        after_hit >= SEARCHED_MS,
-        "the move came {after_hit} ms after the hit, so the clock still counts the \
-         {PONDERED_MS} ms it spent pondering"
-    );
-}
-
 /// After a hit `time` counts from the `go`, as `nodes` does, so a line's `time` exceeds the time
 /// since the hit by the pondering. The hit is absorbed after the first iteration line that follows
 /// it, so the second is the one that can tell.
@@ -999,65 +1116,6 @@ fn the_time_reported_after_a_ponderhit_counts_from_the_go() {
              the hit and not from the go"
         );
     }
-}
-
-/// The iteration a hit finds began unbudgeted and rarely finishes, so until one completes after the
-/// hit the move comes at the soft budget and not the hard one. An attempt where one does complete
-/// cannot tell, so the next ponders longer and meets an iteration at another point.
-#[test]
-fn a_ponderhit_stops_an_unfinished_iteration_at_the_soft_budget() {
-    // No increment: the soft budget is a 25th of the clock and the hard one three times that.
-    const CLOCK: &str = "wtime 6000 btime 6000";
-    // A search's timing barely varies on one machine, so a retry at the same length meets the same
-    // iteration at the same point.
-    const PONDERED_MS: [u64; 5] = [3000, 3900, 5100, 6600, 8600];
-    const SLACK_MS: u64 = 150;
-
-    let b = budget(&limits(CLOCK), Colour::White).expect("a budget");
-    assert!(
-        b.soft + SLACK_MS < b.hard,
-        "{b:?} leaves no room to tell soft from hard"
-    );
-    for pondered in PONDERED_MS {
-        let (completed, after_hit) = Engine::within(Duration::from_secs(30), move || {
-            let mut e = Engine::spawn();
-            // Sized against the handcrafted evaluation: with the net a slow debug build reads the
-            // clock too rarely, every 1,024 nodes, to answer at the soft budget.
-            e.send("setoption name Use NNUE value false");
-            e.send("position startpos");
-            e.sync();
-            e.send(&format!("go ponder {CLOCK}"));
-            std::thread::sleep(Duration::from_millis(pondered));
-            e.sync();
-            let hit = Instant::now();
-            e.send("ponderhit");
-            let mut completed = false;
-            loop {
-                let line = e.read_until("").pop().expect("a line");
-                if line.starts_with("bestmove ") {
-                    break;
-                }
-                completed |= line.starts_with("info depth ");
-            }
-            let after_hit = u64::try_from(hit.elapsed().as_millis()).unwrap_or(u64::MAX);
-            e.quit();
-            (completed, after_hit)
-        });
-        if completed {
-            continue;
-        }
-        assert!(
-            after_hit <= b.soft + SLACK_MS,
-            "no iteration completed after the hit, and the move came {after_hit} ms after it, \
-             past the soft budget of {} ms",
-            b.soft
-        );
-        return;
-    }
-    panic!(
-        "an iteration completed after the hit in each of {} attempts",
-        PONDERED_MS.len()
-    );
 }
 
 fn info_time(line: &str) -> u64 {
@@ -1206,12 +1264,12 @@ fn a_movetime_is_not_scaled() {
     }
 }
 
-/// The iterations pondered searched the same position, so the run they built survives the hit that
-/// clears the ladder; a new search clearing it is `the_entries_do_not_survive_into_the_next_search`.
+/// The iterations pondered searched the same position, so the run they built and their times survive
+/// the hit; a new search clearing them is `the_entries_do_not_survive_into_the_next_search`.
 #[test]
 fn the_run_survives_a_ponderhit() {
     let stop = AtomicBool::new(false);
-    let hit = AtomicBool::new(false);
+    let hit = PonderHit::new();
     let tt = Table::new(HASH_MB).expect("a table");
     let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
     let mut s = support::search(limits("ponder wtime 20000 btime 20000"), &stop, &tt);
@@ -1219,7 +1277,7 @@ fn the_run_survives_a_ponderhit() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(200));
-            hit.store(true, Ordering::Relaxed);
+            hit.hit();
         });
         s.run(&mut board, &mut std::io::sink());
     });
@@ -1234,11 +1292,17 @@ fn the_run_survives_a_ponderhit() {
         "the hit dropped iterations from the run: {:?}",
         s.iteration_roots()
     );
-    assert!(
-        s.iterations_ms().len() < s.iteration_roots().len(),
-        "no iteration completed before the hit, so nothing crossed it: {:?} against {:?}",
+    assert_eq!(
+        s.iterations_ms().len(),
+        s.iteration_roots().len(),
+        "the hit dropped iteration times: {:?} against {:?}",
         s.iterations_ms(),
         s.iteration_roots()
+    );
+    assert!(
+        s.iterations_ms().first().is_some_and(|&ms| ms < 200),
+        "no iteration completed before the hit, so nothing crossed it: {:?}",
+        s.iterations_ms()
     );
     assert_the_run_is_the_trailing_one(&s);
 }
@@ -1263,5 +1327,281 @@ fn the_budget_is_spent_from_the_clock_origin() {
         start.elapsed() < Duration::from_millis(100),
         "took {:?} with its clock spent",
         start.elapsed()
+    );
+}
+
+/// A score that holds or rises is no reason to think longer, at any length of search.
+#[test]
+fn a_score_that_holds_or_rises_keeps_the_budget() {
+    let cases: [&[Score]; 6] = [
+        &[],
+        &[40],
+        &[30, 30, 30, 30, 30],
+        &[0, 10, 20, 30, 40],
+        &[-200, -100, 0],
+        &[25, 25],
+    ];
+    for scores in cases {
+        assert_eq!(drop_scale(scores), 1000, "{scores:?}");
+    }
+}
+
+/// Forty centipawns under the window's average is forty steps.
+#[test]
+fn a_falling_score_stretches_the_budget_by_its_fall() {
+    assert_eq!(drop_scale(&[50, 50, 50, 50, 10]), 1000 + 40 * DROP_STEP);
+    assert_eq!(drop_scale(&[20, 40, 60, 80, 30]), 1000 + 20 * DROP_STEP);
+    assert_eq!(drop_scale(&[100, 90]), 1000 + 10 * DROP_STEP);
+}
+
+/// A collapse is bounded, so one iteration's score cannot spend the hard budget on its own.
+#[test]
+fn the_stretch_is_capped() {
+    assert_eq!(drop_scale(&[500, 500, 500, 500, -500]), DROP_SCALE_MAX);
+    assert_eq!(drop_scale(&[2000, -2000]), DROP_SCALE_MAX);
+}
+
+/// Only the window before the last iteration is the reference, so an old score left behind
+/// does not count.
+#[test]
+fn the_reference_is_the_window_before_the_last_iteration() {
+    let mut scores = vec![-1000; 3];
+    scores.extend([0; DROP_WINDOW]);
+    scores.push(0);
+    assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
+    let mut scores = vec![1000; 3];
+    scores.extend([0; DROP_WINDOW]);
+    scores.push(0);
+    assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
+}
+
+/// A mate score is not a margin on the evaluation's scale, so it stretches nothing.
+#[test]
+fn a_decisive_score_stretches_nothing() {
+    for scores in [
+        [0, 0, 0, MATE - 10],
+        [MATE - 10, MATE - 10, MATE - 10, 0],
+        [0, 0, 0, -MATE + 10],
+    ] {
+        assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
+    }
+}
+
+/// A larger fall is never given less time.
+#[test]
+fn a_larger_fall_never_gets_less() {
+    let mut last = 0;
+    for fall in 0..400 {
+        let scale = drop_scale(&[100, 100, 100, 100, 100 - fall]);
+        assert!(scale >= last, "a fall of {fall} got {scale} after {last}");
+        assert!(
+            (1000..=DROP_SCALE_MAX).contains(&scale),
+            "{scale} at a fall of {fall}"
+        );
+        last = scale;
+    }
+}
+
+/// The stretched budget gives more than the soft one where there is room, and never passes the
+/// hard one at any clock.
+#[test]
+fn the_stretched_budget_stays_under_the_hard_one() {
+    for time in TIMES {
+        for inc in INCS {
+            for mtg in MTG {
+                let l = clocked(time, inc, mtg);
+                let b = budget(&l, Colour::White).expect("a clock gives a budget");
+                for scale in [1000, 1001, 1200, DROP_SCALE_MAX] {
+                    let soft = soft_for_drop(&l, b, b.soft, scale);
+                    assert!(soft >= b.soft.min(b.hard), "{scale} shortened {time}+{inc}");
+                    assert!(
+                        soft <= b.hard,
+                        "{scale} at {time}+{inc}: {soft} over {}",
+                        b.hard
+                    );
+                }
+            }
+        }
+    }
+    let l = clocked(60_000, 0, None);
+    let b = budget(&l, Colour::White).expect("a clock gives a budget");
+    assert!(
+        soft_for_drop(&l, b, b.soft, DROP_SCALE_MAX) > b.soft,
+        "the largest stretch gave nothing over a soft budget of {}",
+        b.soft
+    );
+}
+
+/// A `movetime` is the time to spend, so no fall changes it.
+#[test]
+fn a_movetime_is_not_stretched() {
+    for spec in ["movetime 200", "wtime 60000 btime 60000 movetime 500"] {
+        let l = limits(spec);
+        let b = budget(&l, Colour::White).expect("a movetime gives a budget");
+        assert_eq!(
+            soft_for_drop(&l, b, b.soft, DROP_SCALE_MAX),
+            b.soft,
+            "`{spec}`"
+        );
+    }
+}
+
+/// What the search reads is the rule over its own recorded scores, at a hand-built middlegame.
+#[test]
+fn the_search_reads_the_scale_of_its_own_iterations() {
+    searched(MIDDLEGAME, Limits::depth(7), |s, _| {
+        let scores: Vec<Score> = s.iteration_roots().iter().map(|&(_, v)| v).collect();
+        assert_eq!(s.drop_scale(), drop_scale(&scores), "{scores:?}");
+    });
+}
+
+/// At every clock and run the decision turns where the soft budget stretched by `scale` ends, moved
+/// by the time pondered.
+#[test]
+fn starts_another_honours_the_scale() {
+    for time in TIMES {
+        for inc in INCS {
+            for mtg in MTG {
+                let l = clocked(time, inc, mtg);
+                let b = budget(&l, Colour::White).expect("a clock gives a budget");
+                for run in [1, 2, 4, 9] {
+                    for scale in [1000, 1300, DROP_SCALE_MAX] {
+                        let soft = soft_for_drop(&l, b, soft_for_run(&l, b, run), scale);
+                        for offset in [0, 500] {
+                            let at = soft + offset;
+                            assert!(
+                                at == 0 || starts_another(&l, b, &[at - 1], run, scale, offset),
+                                "{time}+{inc} at run {run}, {scale}: stopped at {}",
+                                at - 1
+                            );
+                            assert!(
+                                !starts_another(&l, b, &[at], run, scale, offset),
+                                "{time}+{inc} at run {run}, {scale}: went on at {at}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// With the same times a falling score starts the iteration a steady one stops before, and after a
+/// hit too, both deadlines moved by the time pondered.
+#[test]
+fn a_falling_score_goes_on_where_a_steady_one_stops() {
+    let l = limits("wtime 6000 btime 6000");
+    let b = budget(&l, Colour::White).expect("a clock gives a budget");
+    let scale = drop_scale(&[30, 30, 30, 30, -70]);
+    for run in [1, 2, 4, 9] {
+        let soft = soft_for_run(&l, b, run);
+        assert!(
+            soft_for_drop(&l, b, soft, scale) > soft,
+            "no room to stretch under {b:?} at run {run}"
+        );
+        for offset in [0, 150, 1500] {
+            let completed = [soft + offset];
+            assert!(
+                !starts_another(&l, b, &completed, run, 1000, offset),
+                "a steady score went on at run {run}, {offset} ms pondered"
+            );
+            assert!(
+                starts_another(&l, b, &completed, run, scale, offset),
+                "a falling score stopped at run {run}, {offset} ms pondered"
+            );
+        }
+    }
+}
+
+/// The largest stretch leaves the prediction against the hard deadline in force: an iteration
+/// predicted not to finish is not started, though the stretched soft budget would allow it.
+#[test]
+fn the_prediction_stops_the_largest_stretch() {
+    let l = limits("wtime 6000 btime 6000");
+    let b = budget(&l, Colour::White).expect("a clock gives a budget");
+    for run in [1, 2, 4, 9] {
+        let stretched = soft_for_drop(&l, b, soft_for_run(&l, b, run), DROP_SCALE_MAX);
+        for offset in [0, 500] {
+            let elapsed = soft_for_run(&l, b, run) + offset;
+            let completed = [elapsed / 100, elapsed / 10, elapsed];
+            assert!(
+                elapsed < stretched + offset,
+                "the soft budget alone stops {elapsed} at run {run}"
+            );
+            assert!(
+                !another_iteration_fits(&completed, b.moved(offset)),
+                "{completed:?} fits {b:?} moved by {offset}"
+            );
+            assert!(
+                !starts_another(&l, b, &completed, run, DROP_SCALE_MAX, offset),
+                "{completed:?} went on at run {run}, {offset} ms pondered"
+            );
+        }
+    }
+}
+
+/// Sudden death at `time` a side, the lag measured as `lag` and the game at `move_number`.
+fn sudden_death(time: u64, lag: Option<u64>, move_number: u32) -> Budget {
+    let mut l = limits(&format!("wtime {time} btime {time}"));
+    l.lag = lag;
+    l.move_number = Some(move_number);
+    budget(&l, Colour::White).expect("a clock gives a budget")
+}
+
+/// With no increment every move left pays the lag again, so a move never spends the time thirty
+/// more moves will lose to it, however late the game.
+#[test]
+fn sudden_death_keeps_back_the_lag_of_the_moves_left() {
+    for move_number in [1, 40, 80, 200] {
+        for time in [300, 1_000, 2_000, 10_000, 60_000] {
+            let b = sudden_death(time, Some(50), move_number);
+            let kept = MOVE_OVERHEAD_MS + 30 * 50;
+            assert!(
+                b.hard <= time.saturating_sub(kept),
+                "{time} ms at move {move_number}: a hard budget of {} leaves less than {kept}",
+                b.hard
+            );
+        }
+    }
+}
+
+/// More moves are likely left early in a game, so more is kept back for their lag.
+#[test]
+fn an_early_move_keeps_back_more_than_a_late_one() {
+    let early = sudden_death(10_000, Some(50), 1);
+    let late = sudden_death(10_000, Some(50), 100);
+    assert!(
+        early.soft < late.soft,
+        "{early:?} at move 1, {late:?} at move 100"
+    );
+}
+
+/// The reserve is for a clock that gains nothing back, and a lag not yet measured keeps nothing.
+#[test]
+fn an_increment_or_an_unmeasured_lag_leaves_the_budget_as_it_was() {
+    for go in [
+        "wtime 2000 btime 2000 winc 100 binc 100",
+        "wtime 2000 btime 2000",
+    ] {
+        let plain = limits(go);
+        let mut lagged = plain;
+        lagged.move_number = Some(80);
+        if go.contains("winc") {
+            lagged.lag = Some(50);
+        }
+        assert_eq!(
+            budget(&lagged, Colour::White),
+            budget(&plain, Colour::White),
+            "{go}"
+        );
+    }
+    let mut counted = limits("wtime 2000 btime 2000 movestogo 10");
+    let plain = counted;
+    counted.lag = Some(50);
+    counted.move_number = Some(80);
+    assert_eq!(
+        budget(&counted, Colour::White),
+        budget(&plain, Colour::White),
+        "movestogo"
     );
 }

@@ -5,10 +5,40 @@
 
 use cadence_core::Colour;
 
+use crate::score::{Score, is_decisive};
 use crate::search::Limits;
 
 /// For the pipe, thread scheduling and the GUI's own clock; `Move Overhead` replaces it.
-pub const MOVE_OVERHEAD_MS: u64 = 20;
+pub const MOVE_OVERHEAD_MS: u64 = 5;
+
+/// The fewest moves a game is reckoned to have left, so a long game still keeps back for its end.
+pub const MOVES_LEFT_FLOOR: u64 = 30;
+
+/// Moves reckoned left at the first move, one fewer every two moves down to the floor.
+pub const MOVES_LEFT_START: u64 = 50;
+
+/// The most one move's reading of the lag counts for, so a single stall does not empty the clock.
+pub const MAX_LAG_READING_MS: u64 = 500;
+
+/// Moves likely left at `move_number`, never under the floor; an unknown move number is the first.
+#[must_use]
+pub fn moves_left(move_number: Option<u32>) -> u64 {
+    let number = u64::from(move_number.unwrap_or(1));
+    MOVES_LEFT_START
+        .saturating_sub(number / 2)
+        .max(MOVES_LEFT_FLOOR)
+}
+
+/// The lag with one more move's reading folded in, a quarter of the way to it; the first reading
+/// is taken as it is.
+#[must_use]
+pub fn fold_lag(lag: Option<u64>, reading: u64) -> u64 {
+    let reading = reading.min(MAX_LAG_READING_MS);
+    match lag {
+        None => reading,
+        Some(lag) => (lag * 3 + reading) / 4,
+    }
+}
 
 /// Milliseconds from the start of the search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +47,17 @@ pub struct Budget {
     pub soft: u64,
     /// Stop, mid-iteration if need be.
     pub hard: u64,
+}
+
+impl Budget {
+    /// Both deadlines later by `offset`, the time pondered before a hit.
+    #[must_use]
+    pub fn moved(self, offset: u64) -> Budget {
+        Budget {
+            soft: self.soft.saturating_add(offset),
+            hard: self.hard.saturating_add(offset),
+        }
+    }
 }
 
 /// `None` with no `movetime` and no clock for either side; `movetime` wins over a clock.
@@ -37,14 +78,23 @@ pub fn budget(limits: &Limits, us: Colour) -> Option<Budget> {
     // A clock that is not ours tells nothing of our time, and the safe reading is zero: the first
     // iteration and no more.
     let (time, inc) = limits.clock(us).unwrap_or((0, 0));
-    let avail = time.saturating_sub(overhead);
+    // With no increment and no count of moves nothing comes back, and every move left loses the
+    // lag again, so that much is kept back before the share is taken.
+    let reserve = if inc == 0 && limits.movestogo.is_none() {
+        moves_left(limits.move_number).saturating_mul(limits.lag.unwrap_or(0))
+    } else {
+        0
+    };
+    let avail = time.saturating_sub(overhead).saturating_sub(reserve);
     let cap = avail / 2;
     let share = match limits.movestogo {
         Some(mtg) => avail / u64::from(mtg.max(1)),
         None => avail / 25,
     };
-    // Saturating, so a clock or increment near the limit bounds the budget rather than overflowing.
-    let soft = share.saturating_add(inc.saturating_mul(3) / 4).min(cap);
+    // Every move pays the overhead, so only the increment past it is new time. Saturating, so a
+    // clock or increment near the limit bounds the budget rather than overflowing.
+    let gained = inc.saturating_sub(overhead);
+    let soft = share.saturating_add(gained.saturating_mul(3) / 4).min(cap);
     let hard = soft.saturating_mul(3).min(cap);
     Some(Budget { soft, hard })
 }
@@ -106,6 +156,45 @@ pub fn soft_for_run(limits: &Limits, budget: Budget, run: usize) -> u64 {
     (budget.soft.saturating_mul(scale) / 1000).min(budget.hard)
 }
 
+/// How many completed iterations before the last one its score is compared with.
+pub const DROP_WINDOW: usize = 4;
+
+/// Thousandths of the soft budget added for each centipawn the score has fallen.
+pub const DROP_STEP: u64 = 5;
+
+/// The most a falling score can stretch the soft budget, in thousandths; the hard budget still
+/// bounds it.
+pub const DROP_SCALE_MAX: u64 = 1600;
+
+/// Thousandths of the soft budget for a search whose iteration scores are `scores`, oldest first.
+/// Only the last `DROP_WINDOW + 1` are read, so a caller may pass just those.
+#[must_use]
+pub fn drop_scale(scores: &[Score]) -> u64 {
+    let Some((&last, before)) = scores.split_last() else {
+        return 1000;
+    };
+    let window = &before[before.len().saturating_sub(DROP_WINDOW)..];
+    if window.is_empty() || is_decisive(last) || window.iter().any(|&s| is_decisive(s)) {
+        return 1000;
+    }
+    let sum: i64 = window.iter().map(|&s| i64::from(s)).sum();
+    let reference = sum / i64::try_from(window.len()).unwrap_or(1);
+    let fall = u64::try_from(reference - i64::from(last)).unwrap_or(0);
+    let stretch = fall.saturating_mul(DROP_STEP);
+    stretch.saturating_add(1000).min(DROP_SCALE_MAX)
+}
+
+/// The soft budget stretched by `scale` thousandths, never past `hard`. A `movetime` means exactly
+/// that time, so it is not stretched.
+#[must_use]
+pub fn soft_for_drop(limits: &Limits, budget: Budget, soft: u64, scale: u64) -> u64 {
+    if limits.movetime.is_some() {
+        return soft;
+    }
+    let stretched = soft.saturating_mul(scale) / 1000;
+    stretched.clamp(soft.min(budget.hard), budget.hard)
+}
+
 /// EBF is read over two iterations and never one; the single-ratio simplification is the bug this
 /// exists to not be.
 #[must_use]
@@ -129,6 +218,26 @@ pub fn another_iteration_fits(completed: &[u64], budget: Budget) -> bool {
     predicted <= budget.hard
 }
 
+/// Whether a search whose last completed iteration ends `completed` starts another, the soft budget
+/// stretched by `scale` thousandths and both deadlines moved by `offset`. A hit passes the time
+/// pondered and every other search zero, so a hit decides as a fresh search with the same times.
+#[must_use]
+pub fn starts_another(
+    limits: &Limits,
+    budget: Budget,
+    completed: &[u64],
+    run: usize,
+    scale: u64,
+    offset: u64,
+) -> bool {
+    let Some(&elapsed) = completed.last() else {
+        return true;
+    };
+    let soft = soft_for_drop(limits, budget, soft_for_run(limits, budget, run), scale);
+    let soft = soft.saturating_add(offset);
+    elapsed < soft && another_iteration_fits(completed, budget.moved(offset))
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -141,6 +250,8 @@ mod proofs {
             inc: [kani::any(), kani::any()],
             movestogo: kani::any(),
             move_overhead: kani::any(),
+            lag: kani::any(),
+            move_number: kani::any(),
             ..Limits::default()
         }
     }

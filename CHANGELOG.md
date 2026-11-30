@@ -19,91 +19,107 @@ result.
 
 ## [Unreleased]
 
-### Added
-
-- Training: `cadence-train run --lr-schedule step` lowers the learning rate
-  in five equal drops, in place of the cosine decay, to the same final rate.
-
 ### Changed
 
-- Tools: `cadence-tools convert` deals the records it keeps to bucket files
-  on disk and shuffles each bucket in turn, rather than holding every record
-  in memory, and reads its chunks once to choose the games and again to
-  convert them. The same shuffle seed now gives a different order than
-  before. Its report counts the training positions by how many copies of
-  their network input the set holds.
+- Install scripts: gh stays optional, and only its refusal of a build
+  attestation stops an install. Any other answer, gh signed out or a gh too
+  old to check, is a warning, and the checksum and the bench still hold the
+  file. Without `--version` the scripts take the latest stable release and no
+  longer look for a pre-release.
 
-## [0.7.0-rc.2] - 2026-11-19
-
-A release candidate for 0.7.0, with a retrained network.
-
-### Changed
-
-- Evaluation: the built-in network is retrained on positions from games the
-  first network played, together with the positions the first was trained on.
-- Search: the tunable search options act only on the search that plays with
-  the network; with `Use NNUE` off, the search keeps 0.6.0's values.
-- Tools: `datagen run` plays its games, the opening screen included, with
-  the network built into the engine, and every chunk's header names that
-  network's SHA-256. `datagen verify` regenerates such a chunk with it and
-  refuses a chunk naming another network.
-
-Test 86, for the network: +105.30 (between +85.76 and +125.50), a
-self-play estimate against the build before it at the short control, from
-a sequential test stopped at its first crossing, so it leans high. At 40
-seconds plus 0.4, test 87: +109.38 (between +94.13 and +125.06). In
-Chess960 and double Chess960 at the short control, test 88: +132.75
-(between +111.51 and +154.99). This was a non-regression test, which asks
-only whether the network costs strength there, and it passed at 620 games.
-They are not a rating.
-
-## [0.7.0-rc.1] - 2026-11-18
-
-A release candidate for 0.7.0, and the first version to play with a neural
-network evaluation.
+- Search: a node the search visits again takes its static evaluation from
+  the hash table, where the entry holds it, rather than evaluating the
+  position again. Every evaluation is the same, so play is unchanged.
+- Speed: a move's accumulator update is written into its slot of the search's
+  stack, 128 lanes at a time: each block of the parent's sums is read once,
+  every piece the move changed is applied to it, and it is written once. Before,
+  the update was returned and stored, and each changed piece made its own pass
+  over the sums. The search is unchanged, node for node.
 
 ### Added
 
-- Evaluation: a neural network (NNUE), trained on positions from Cadence's
-  own games, scores positions, and the engine is built with it inside.
-  `Use NNUE`, on by default, plays with the handcrafted evaluation when
-  switched off, and `EvalFile` loads another network file in place of the
-  built-in one.
-- Tools: `datagen run`, `datagen repair` and `datagen verify`, built only
-  with the `packed-datagen` feature, write games as packed chunks, close a
-  chunk a killed run left, and check chunks against their sidecars and the
-  build's settings, regenerating every Nth game.
-- Tools: `cadence-tools convert` turns datasets of packed chunks into the
-  trainer's records, and `cadence-tools forward` compares a network file's
-  quantised evaluation with an `f32` one.
-- Training: `cadence-train`, a third binary from `train/`, outside the
-  workspace, trains the network with bullet, exports a checkpoint as the
-  file `EvalFile` loads and reads a checkpoint's validation loss.
-- Tests: CI stresses the UCI loop at one thread and at four.
+- Datagen: `cadence datagen walk` reads lines of moves on standard input and
+  searches every position of each with datagen's own search, as a packed
+  game does, printing each move and score. It is how a datagen-only setting's
+  labels are read.
+
+- Networks: a net file may name a third input layout, king buckets. Its first
+  layer holds four blocks of rows, and each side reads the block its own king's
+  square names (a corner pair of its back rank, the four squares between them,
+  its second rank, or anywhere else) on a board flipped left to right as a
+  mirrored net's is. No net of this layout ships, so play is unchanged, and an
+  earlier build refuses such a file by its length.
+- Training: `cadence-train run --inputs mirrored` trains a network with mirrored inputs, and `export` writes the layout into the file's header.
+- Tools: `cadence-tools forward` prints the offset rounding leaves between a net and its unquantised weights; `--correct-bias OUT` writes the net with its output bias moved against it, and `--fens FILE` reads the positions from a file.
+- Data generation: `cadence datagen run --stand-pat fail-soft` answers a quiescence stand-pat cut with the stand pat rather than beta, and records it in each chunk's header and the dataset's manifest. It is off by default, and play and the bench are unchanged.
+- Releases: each release publishes `SOURCE`, the commit its tag names, listed in `SHA256SUMS` and attested as the binaries are.
+- Releases: a static build for 64-bit ARM Linux, `linux-aarch64-musl`, which needs no glibc and so runs on Android and on musl Linux, beside the glibc build, so a release has ten binaries. The install scripts still take the glibc build.
 
 ### Changed
 
-- Search: the transposition table is cleared when the evaluation in use
-  changes.
-- Version: a build from a modified tree adds `-dirty` to its version.
-- Tools: `datagen play` needs its seed, `datagen extract` checks its input
-  for repeated seeds and games and an edited header, a move with no
-  finished search is recorded with no score, and a run ends on a panic.
-  Each file datagen publishes is followed by a sync of its directory, and
-  a sync that fails is reported.
-- The README gives the macOS steps for a downloaded binary and lists
-  0.6.0's strength.
+- Install scripts: a build from source checks the source against the commit the release's annotated tag names, against the release's `bench.txt` and, where the release publishes one, against its attested `SOURCE`. Nothing reads the release notes any more.
+- Install scripts: the latest stable release is found through GitHub's redirect to it rather than its API, which is asked only for pre-releases.
 
-Test 83, for the network: +445.58 (between +395.93 and +511.52), a
-self-play estimate against the build before it at the short control, from
-a sequential test stopped at its first crossing, so it leans high. At 40
-seconds plus 0.4, test 84: +458.10 (between +419.67 and +505.70). In
-Chess960 and double Chess960 at the short control, test 85: +448.95
-(between +398.90 and +515.67). This was a non-regression test, which asks
-only whether the network costs strength there, and it passed at 392 games.
-They are not a rating.
+### Fixed
 
-## [0.6.0] - 2026-11-13
+- Pondering: `bestmove` names a ponder move where the search's line ends at
+  the move played, which a hash-table cutoff just below it can cause. The
+  reply is then the move the table holds for the position after it, when it
+  is legal there.
+- Strength levels: `UCI_Elo`'s five levels are refitted on the network's
+  scale, by the rule that first chose them, with the reading taken again
+  on the network. Every level now samples among eight lines within 650
+  centipawns of the best, and the levels are spaced by expected loss a
+  move, from 110 centipawns at 1000 to 2 at 1800. They were fitted on the
+  handcrafted evaluation, whose centipawns the network does not share.
+- Install scripts: an earlier install the user keeps when installing into
+  another folder stays in the install record, with the PATH entry the
+  installer added for it, so a later `--uninstall` offers to remove both.
+  Until now only the new install was recorded and the kept copy had to be
+  removed by hand.
+- Tablebases: the engine holds at most 128 table files open at once,
+  closing the one read longest ago and opening it again when it is next
+  read. A 6-piece set, about 1,300 files, no longer runs past the
+  operating system's open-file limit and stops being used part way
+  through a session, and the 3-4-5 piece set no longer needs the limit
+  raised on macOS.
+- Tablebases: a table read held up by a stalled drive no longer holds up
+  the answer. `stop` and `quit` wait at most a second for the search, and
+  a timed search is answered at most a tenth of a second past its own
+  deadline, with the move of its last completed depth, or the first legal
+  move if it had none.
+- Time: a `ponderhit` is timed from when the engine reads it, stops the
+  search where a fresh search with the same times would have stopped at any
+  iteration pondered, and ends root tablebase probing at the deadline it
+  brings.
+
+## [0.7.0] - 2026-11-24
+
+### Added
+
+- A neural network evaluation (NNUE), trained only on Cadence's own games and built into the engine.
+- `Use NNUE` switches back to the handcrafted evaluation; `EvalFile` loads another network.
+- AVX-512 builds for Windows and Linux x86-64, so a release has nine binaries.
+- Networks with mirrored inputs load as well as plain ones; the built-in network is plain.
+- Tools to generate games, convert them and train a network: `datagen`, `cadence-tools`, `cadence-train`.
+
+### Changed
+
+- Five search margins are tuned for the network; the handcrafted evaluation keeps its own.
+- The search keeps its histories through a game and thinks longer when its score falls.
+- A move's budget counts only the increment past `Move Overhead`, which now defaults to 5 ms.
+- Install scripts stop on any checksum, attestation or bench mismatch and build from source only when asked or when no binary fits.
+
+### Fixed
+
+- After `ponderhit`, the search keeps its iteration timing and decides whether to continue on the new clock.
+- Chess960 position keys name each castling right's rook, and en passant counts only when legal.
+- The transposition table no longer cuts off near the fifty-move draw.
+- Futility pruning no longer applies at an open window, and every window is bounded by the reachable mate scores.
+- UCI input: a leading BOM, `searchmoves` with no legal move, `UCI_LimitStrength` in any order and an oversized `position` line are handled.
+- `EvalFile` checks a file's header and size before reading the rest.
+
+## [0.6.0] - 2026-11-14
 
 Everything since 0.5.23, published first as four release candidates, each
 a pre-release: 0.6.0-rc.1 (2026-11-06), 0.6.0-rc.2 (2026-11-08),
@@ -142,9 +158,9 @@ the tablebases and ponders.
   and git ignores `worker.json` and `credentials.cadence`. The Makefile
   clears an inherited `RUSTFLAGS`, and with it `CARGO_ENCODED_RUSTFLAGS`
   and every `CARGO_TARGET_<triple>_RUSTFLAGS`.
-- The README gives a table of strength estimates from our own gauntlets
-  against rated engines, and `docs/calibration/strength.md` publishes each
-  gauntlet's games and fit, and how to check them.
+- The README gives a table of strength estimates from the project's own
+  gauntlets against rated engines, and `docs/calibration/strength.md`
+  publishes each gauntlet's games and fit, and how to check them.
 - Tools: the pre-commit hook rebuilds its boundary checker when any file
   the checker is built from is newer than it, not only its main source.
 - The README is shorter. Getting started offers a release's binaries first,
@@ -486,7 +502,7 @@ Test 46: +17.55 (between +8.78 and +26.34).
 - King safety: the evaluation now scores attacks near each king and the
   pawns sheltering it. The king's square table was retuned alongside it.
 
-Test 45: +28.46 (between +16.86 and +40.06).
+Test 45: +28.46 (between +16.92 and +40.06).
 
 ### Changed
 
@@ -500,7 +516,7 @@ Test 45: +28.46 (between +16.86 and +40.06).
 - Mobility: the evaluation now rewards pieces that have more squares to
   move to. The four piece tables were retuned alongside it.
 
-Test 44: +50.67 (between +35.01 and +66.33).
+Test 44: +50.67 (between +35.22 and +66.33).
 
 ## [0.5.3] - 2026-10-02
 
@@ -509,7 +525,7 @@ Test 44: +50.67 (between +35.01 and +66.33).
 - The piece values and the queen's square table were retuned on
   Cadence's own games.
 
-Test 43: +19.68 (between +10.29 and +29.10).
+Test 43: +19.68 (between +10.28 and +29.10).
 
 ## [0.5.2] - 2026-10-02
 
@@ -518,8 +534,8 @@ Test 43: +19.68 (between +10.29 and +29.10).
 - Pawn structure: the evaluation now scores pawn weaknesses and strengths.
   The pawn square table was retuned alongside it.
 
-Test 41: +34.53 (between +21.14 and +47.92). At 40 seconds plus 0.4,
-test 42: +52.04 (between +39.53 and +64.55).
+Test 41: +34.53 (between +21.25 and +47.92). At 40 seconds plus 0.4,
+test 42: +52.04 (between +39.66 and +64.56).
 
 ## [0.5.1] - 2026-09-30
 
@@ -661,9 +677,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.0-rc.2...main
-[0.7.0-rc.2]: https://github.com/grounzero/cadence/compare/0.7.0-rc.1...0.7.0-rc.2
-[0.7.0-rc.1]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0-rc.1
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.0...main
+[0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/grounzero/cadence/compare/0.5.23...0.6.0
 [0.5.23]: https://github.com/grounzero/cadence/compare/0.5.22...0.5.23
 [0.5.22]: https://github.com/grounzero/cadence/compare/0.5.21...0.5.22

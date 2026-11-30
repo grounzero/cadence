@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
@@ -38,14 +40,17 @@ pub use depth::{
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
-pub use limits::Limits;
-pub(crate) use pruning::{LMP_MULTIPLIER, REVERSE_FUTILITY_MARGIN};
+pub use limits::{Limits, PonderHit};
+pub(crate) use pruning::{
+    FUTILITY_MARGIN, LMP_MULTIPLIER, PROBCUT_MARGIN, REVERSE_FUTILITY_MARGIN,
+};
 pub use pruning::{
     PROBCUT_REDUCTION, futile_node, futility_margin, futility_skips, has_non_pawn_material,
     improving, lmp_count, lmp_index, lmp_skips, probcut_bound, reverse_futile,
     reverse_futility_margin,
 };
 use pv::PvTable;
+pub(crate) use root::ASPIRATION_DELTA;
 
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
@@ -94,12 +99,51 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
     killers[0] = m;
 }
 
+/// What a copy of the search is compiled with, so no setting is checked in its hot path. Only
+/// [`Play`] can be made outside datagen, which keeps every other copy out of play's reach.
+pub trait Settings: sealed::Sealed + Copy {
+    /// A quiescence stand-pat cut answers with the stand pat rather than beta.
+    const SOFT_STAND_PAT: bool;
+    /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
+    /// which takes it through the move loop instead so the two can be compared.
+    const STORED_FIRST: bool = true;
+}
+
+/// Play's and `bench`'s copy, the default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Play;
+
+impl sealed::Sealed for Play {}
+
+impl Settings for Play {
+    const SOFT_STAND_PAT: bool = false;
+}
+
+/// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredInLoop;
+
+#[cfg(test)]
+impl sealed::Sealed for StoredInLoop {}
+
+#[cfg(test)]
+impl Settings for StoredInLoop {
+    const SOFT_STAND_PAT: bool = false;
+    const STORED_FIRST: bool = false;
+}
+
+/// Keeps [`Settings`] to this crate's own copies.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
 /// Per thread; nothing is global.
-pub struct Search<'a> {
+pub struct Search<'a, S: Settings = Play> {
     limits: Limits,
     stop: &'a AtomicBool,
-    /// A flag rather than new limits, because the search that must hear it is already running.
-    ponder_hit: Option<&'a AtomicBool>,
+    /// Rather than new limits, because the search that must hear it is already running.
+    ponder_hit: Option<&'a PonderHit>,
     tt: &'a Table,
     /// Shared by every thread of a `go`; `bench` and datagen never set it.
     tables: Option<&'a Tables>,
@@ -107,6 +151,9 @@ pub struct Search<'a> {
     probing: Option<&'a Tables>,
     /// What the tables read at the root, which the report prints in place of the search's score.
     root_rank: Option<Rank>,
+    /// Given each completed iteration's best move, for the session to answer with if this thread
+    /// is held up past where it should answer.
+    standing: Option<&'a Mutex<Move>>,
     /// Spelling in `info` lines only.
     chess960: bool,
     /// What this run reads: [`Tunables::HCE`] unless a net scores the position, and then `given`.
@@ -131,6 +178,8 @@ pub struct Search<'a> {
     pawns: PawnCache,
     /// The check extension's ply cap is a multiple of it.
     root_depth: u32,
+    /// Made from a value of `S`, so only code that can make one has this copy.
+    settings: PhantomData<S>,
     /// Each node's ttPv flag, written once its probe has answered, so a child reads its parent's.
     tt_pv: [bool; MAX_PLY],
     /// The move made at each ply of the current path, which each call's entry takes.
@@ -159,7 +208,8 @@ struct RootLine {
 }
 
 /// What a run learns, and the per-ply stacks it learns from, cleared together in `begin` so a
-/// reused search starts where a fresh one would.
+/// reused search starts where a fresh one would. While a game's tables are lent in, `begin` clears
+/// the per-ply stacks and the killers only.
 struct Heuristics {
     killers: [[Move; 2]; MAX_PLY],
     /// On the heap: `Search` is returned by value.
@@ -170,6 +220,9 @@ struct Heuristics {
     corrhist: CorrectionHistory,
     /// `None` in check: a position under attack has no quiet reading worth comparing.
     evals: [Option<Score>; MAX_PLY],
+    /// True while [`Search::swap_learned`] has a caller's tables lent in, false once they are
+    /// handed back; never set where `bench` runs.
+    kept: bool,
 }
 
 impl Heuristics {
@@ -181,16 +234,57 @@ impl Heuristics {
             frames: [None; MAX_PLY],
             corrhist: CorrectionHistory::new(),
             evals: [None; MAX_PLY],
+            kept: false,
         }
     }
 
     fn clear(&mut self) {
         self.killers = [[Move::NULL; 2]; MAX_PLY];
-        self.history.clear();
-        self.conthist.clear();
         self.frames = [None; MAX_PLY];
         self.evals = [None; MAX_PLY];
+        if !self.kept {
+            self.history.clear();
+            self.conthist.clear();
+            self.corrhist.clear();
+        }
+    }
+}
+
+/// The tables a run learns that a UCI session keeps from one `go` to the next, one set per thread,
+/// and a datagen game from one move to the next.
+/// Emptied where the transposition table is, so a new game starts as a fresh engine does.
+pub struct Learned {
+    history: History,
+    conthist: ContinuationHistory,
+    corrhist: CorrectionHistory,
+}
+
+impl Learned {
+    #[must_use]
+    pub fn new() -> Learned {
+        Learned {
+            history: History::new(),
+            conthist: ContinuationHistory::new(),
+            corrhist: CorrectionHistory::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.history.clear();
+        self.conthist.clear();
         self.corrhist.clear();
+    }
+
+    /// For the gates: the correction table, so a test can seed a known correction.
+    #[cfg(feature = "counters")]
+    pub fn corrhist_mut(&mut self) -> &mut CorrectionHistory {
+        &mut self.corrhist
+    }
+}
+
+impl Default for Learned {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -207,7 +301,8 @@ struct Run {
     pv: Vec<Move>,
     /// Read by nothing that decides anything.
     seldepth: usize,
-    /// Empty without a budget, and taken from the soft-budget reading, so it adds no clock read.
+    /// Empty without a budget or a ponder's clock, and timed from the run's start through a hit.
+    /// Taken from the soft-budget reading, so it adds no clock read.
     iterations: Vec<u64>,
     /// Kept under every limit: it costs no clock read and decides nothing.
     roots: Vec<(Move, Score)>,
@@ -218,6 +313,9 @@ struct Run {
     /// The nodes under each root move in this iteration's root searches, and in the whole search's.
     iteration_nodes: Vec<(Move, u64)>,
     search_nodes: Vec<(Move, u64)>,
+    /// The moves the root searches, after `searchmoves` and the root's ranking; zero before it is
+    /// read.
+    root_count: usize,
     /// Best first once the iteration is accepted.
     lines: Vec<RootLine>,
     /// What a level samples among; separate from `lines`, which an aborted iteration leaves
@@ -240,6 +338,7 @@ impl Run {
             shares: Vec::new(),
             iteration_nodes: Vec::new(),
             search_nodes: Vec::new(),
+            root_count: 0,
             lines: Vec::new(),
             accepted: Vec::new(),
         }
@@ -258,6 +357,7 @@ impl Run {
         self.shares.clear();
         self.iteration_nodes.clear();
         self.search_nodes.clear();
+        self.root_count = 0;
         self.lines.clear();
         self.accepted.clear();
     }
@@ -278,9 +378,8 @@ struct Clock {
     pondering: bool,
     /// Derived up front: the hit is absorbed where no board is at hand.
     budget_on_hit: Option<Budget>,
-    /// From a hit absorbed inside an iteration until that or a later one completes: it began with
-    /// no budget and rarely finishes in the one the hit brings, so the soft budget ends it.
-    unbudgeted_iteration: bool,
+    /// Milliseconds pondered before the hit, by which both deadlines move; zero without one.
+    hit_at: u64,
 }
 
 impl Clock {
@@ -293,7 +392,7 @@ impl Clock {
             budget: None,
             pondering: false,
             budget_on_hit: None,
-            unbudgeted_iteration: false,
+            hit_at: 0,
         }
     }
 
@@ -302,7 +401,7 @@ impl Clock {
         self.start = self.origin.take().unwrap_or_else(Instant::now);
         self.reported_from = self.start;
         self.pondering = limits.ponder;
-        self.unbudgeted_iteration = false;
+        self.hit_at = 0;
         self.budget = if limits.infinite {
             None
         } else {
@@ -313,8 +412,17 @@ impl Clock {
 }
 
 impl<'a> Search<'a> {
+    /// Play's search, and `bench`'s: the default copy.
     #[must_use]
     pub fn new(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
+        Search::with_settings(stop, tt, Play)
+    }
+}
+
+impl<'a, S: Settings> Search<'a, S> {
+    /// The copy compiled for `settings`, which only datagen can make other than [`Play`].
+    #[must_use]
+    pub fn with_settings(stop: &'a AtomicBool, tt: &'a Table, _settings: S) -> Self {
         Search {
             limits: Limits::default(),
             stop,
@@ -323,6 +431,7 @@ impl<'a> Search<'a> {
             tables: None,
             probing: None,
             root_rank: None,
+            standing: None,
             chess960: false,
             tunables: Tunables::HCE,
             given: Tunables::DEFAULT,
@@ -336,6 +445,7 @@ impl<'a> Search<'a> {
             slots: vec![[Slot::default(); MAX_MOVES]; MAX_PLY].into_boxed_slice(),
             pawns: PawnCache::new(),
             root_depth: 0,
+            settings: PhantomData,
             tt_pv: [false; MAX_PLY],
             #[cfg(debug_assertions)]
             moved: [Move::NULL; MAX_PLY],
@@ -360,8 +470,8 @@ impl<'a> Search<'a> {
     }
 
     /// Without one, a `go ponder` still waits for `stop`.
-    pub fn set_ponder_hit(&mut self, flag: &'a AtomicBool) {
-        self.ponder_hit = Some(flag);
+    pub fn set_ponder_hit(&mut self, hit: &'a PonderHit) {
+        self.ponder_hit = Some(hit);
     }
 
     pub fn set_chess960(&mut self, on: bool) {
@@ -426,14 +536,35 @@ impl<'a> Search<'a> {
         self.root_rank = rank;
     }
 
+    /// Written once an iteration, so the search decides nothing differently for it.
+    pub fn set_standing(&mut self, standing: &'a Mutex<Move>) {
+        self.standing = Some(standing);
+    }
+
+    /// Stands until the next iteration completes.
+    fn publish_standing(&self, best: Move) {
+        if let Some(standing) = self.standing {
+            *standing.lock().unwrap_or_else(PoisonError::into_inner) = best;
+        }
+    }
+
     /// From the next run on; a move not legal at the root is never searched.
     pub fn set_root_filter(&mut self, moves: &[Move]) {
         self.root_filter = moves.to_vec();
     }
 
-    /// The clock origin is set here and moved only by a `ponderhit`. The settings, the pawn cache
-    /// and the scratch rows outlive a run, and every other field is reset here or written before it
-    /// is read.
+    /// Trades the search's learned tables for `learned`, by pointer: the first call lends them in,
+    /// where no run clears them, and the next call with the same set hands them back.
+    pub fn swap_learned(&mut self, learned: &mut Learned) {
+        std::mem::swap(&mut self.heuristics.history, &mut learned.history);
+        std::mem::swap(&mut self.heuristics.conthist, &mut learned.conthist);
+        std::mem::swap(&mut self.heuristics.corrhist, &mut learned.corrhist);
+        self.heuristics.kept = !self.heuristics.kept;
+    }
+
+    /// The clock origin is set here and moved only by a `ponderhit`. The settings, the pawn cache,
+    /// the scratch rows and any swapped-in learned tables outlive a run, and every other field is
+    /// reset here or written before it is read.
     fn begin(&mut self, board: &Position) {
         self.choose_tunables(board);
         self.clock.begin(&self.limits, board.side_to_move());

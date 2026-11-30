@@ -5,81 +5,140 @@
 [![Latest release](https://img.shields.io/github/v/release/grounzero/cadence?label=latest%20release)](https://github.com/grounzero/cadence/releases/latest)
 [![Pre-release](https://img.shields.io/github/v/release/grounzero/cadence?include_prereleases&label=pre-release)](https://github.com/grounzero/cadence/releases)
 
-Cadence is a UCI chess engine written in Rust, for standard chess, Chess960
-and double Chess960 (DFRC), using a classical alpha-beta search and a neural
-network evaluation (NNUE) trained on positions from its own games, which are
-not published; its hand-written evaluation stays behind an option. It reads
-Syzygy endgame tablebases through the `shakmaty-syzygy` and `shakmaty`
-crates, which with the crates they use are its only outside dependencies.
+Cadence is a chess engine written in Rust. It plays standard chess, Chess960
+and double Chess960 (DFRC), using an alpha-beta search and a neural network
+(NNUE) trained only on its own games. The handcrafted evaluation it started
+with is still available as an option.
 
-You can play it on Lichess as the bot
-[Mithandros](https://lichess.org/@/Mithandros). The bot also chats: a small
-language model beside it answers messages and remarks on its thinking, with no
-say in the moves.
+Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros). The bot
+also chats: a small language model answers messages and remarks on its
+thinking, with no say in its moves.
 
 ## Strength
 
 | Version | Estimate (own gauntlet) | CCRL Blitz | CCRL 40/15 | Released |
 | --- | --- | --- | --- | --- |
-| [0.6.0](https://github.com/grounzero/cadence/releases/tag/0.6.0) (measured on 0.6.0-rc.3) | 2796 ± 9 | - | - | 2026-11-14 |
+| [0.7.0](https://github.com/grounzero/cadence/releases/tag/0.7.0) | 3418 ± 9 | - | - | 2026-11-25 |
+| [0.6.0](https://github.com/grounzero/cadence/releases/tag/0.6.0) | - | [2801 ± 23](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit) | - | 2026-11-14 |
+| [0.6.0-rc.3](https://github.com/grounzero/cadence/releases/tag/0.6.0-rc.3) | 2796 ± 9 | - | - | - |
 | [0.4.8](https://github.com/grounzero/cadence/tree/0.4.8) | 2289 ± 14 | - | - | 2026-09-04 |
 
-Estimates are from gauntlets against rated engines, not official
-ratings. Method, games and caveats:
-[docs/calibration/strength.md](docs/calibration/strength.md).
+Estimates are from gauntlets against rated engines. CCRL columns are CCRL's official ratings.
+
+Details: [docs/calibration/strength.md](docs/calibration/strength.md).
 
 ## Getting started
 
-Or download a binary from the
-[latest release](https://github.com/grounzero/cadence/releases/latest): the
-AVX2 build for x86-64 machines from about 2015 on, the generic build if it
-won't start. On macOS, make the downloaded binary executable and clear its
-quarantine flag before running it:
+Cadence has no board of its own: you play it inside a free chess GUI such as
+[En Croissant](https://encroissant.org),
+[Cute Chess](https://github.com/cutechess/cutechess),
+[Arena](http://www.playwitharena.de) or
+[BanksiaGUI](https://banksiagui.com).
 
-```sh
-chmod +x <file>
-xattr -d com.apple.quarantine <file>
+### Download
+
+Download the file for your system from the
+[latest release](https://github.com/grounzero/cadence/releases/latest).
+Each is named `cadence-<version>-` followed by the ending below.
+
+- **Windows**: the file ending `windows-x86-64-avx2.exe`, or
+  `windows-x86-64-generic.exe` if it won't start (older processors), or
+  `windows-x86-64-avx512.exe` on a processor with AVX-512. The file isn't
+  signed, so Windows SmartScreen may stop it the first time: click "More
+  info", then "Run anyway".
+- **macOS**: the file ending `macos-arm64` (Apple silicon) or
+  `macos-x86-64` (Intel). Make it executable and clear its quarantine flag
+  before running it:
+
+  ```sh
+  chmod +x cadence-<version>-macos-arm64
+  xattr -d com.apple.quarantine cadence-<version>-macos-arm64
+  ```
+
+  For the Intel file:
+
+  ```sh
+  chmod +x cadence-<version>-macos-x86-64
+  xattr -d com.apple.quarantine cadence-<version>-macos-x86-64
+  ```
+
+  The Intel build needs a processor with AVX2.
+- **Linux**: the file ending `linux-x86-64-avx2`, or `linux-x86-64-generic`
+  if it won't start (older processors), or `linux-x86-64-avx512` on a
+  processor with AVX-512, or `linux-aarch64` for 64-bit ARM.
+  On Android or musl Linux on 64-bit ARM, use `linux-aarch64-musl`.
+  The Linux builds need glibc 2.34 or later. Make the file executable:
+
+  ```sh
+  chmod +x cadence-<version>-linux-x86-64-avx2
+  ```
+
+Then add the file to your GUI as a new engine.
+
+### Install with a script
+
+Under WSL the script installs a Linux binary, which a Windows GUI can't load;
+for a Windows GUI, use the PowerShell script.
+
+The install script picks the right build for your system, checks its
+checksum and bench, and can update or uninstall it later.
+
+It installs to `~/.local/bin` (`%LOCALAPPDATA%\Cadence` on Windows). If a
+download does not match the release's checksum, attestation or bench, it
+stops and builds nothing in its place. It builds from source only with
+`--source`, or where the release has no binary for your system, such as
+Windows on ARM64. It asks before anything big: building, installing Rust,
+changing your PATH or downloading tablebases. If a run fails, attach the
+log it names to a GitHub issue.
+
+#### Windows (PowerShell)
+
+```powershell
+Invoke-WebRequest https://github.com/grounzero/cadence/releases/latest/download/install.ps1 -OutFile install.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-### With an install script
-
-`install.sh` works on Linux, macOS, and Windows under Git Bash or WSL.
-`install.ps1` works in Windows PowerShell.
+#### Linux, macOS, or Windows with Git Bash or WSL
 
 ```sh
 curl -fsSLO https://github.com/grounzero/cadence/releases/latest/download/install.sh
 bash install.sh
 ```
 
-```powershell
-Invoke-WebRequest https://github.com/grounzero/cadence/releases/latest/download/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+#### Install script options
 
-It downloads the latest release binary, checks its checksum and
-bench, and installs it to `~/.local/bin` (`%LOCALAPPDATA%\Cadence` on
-Windows), or offers to build from source if none fits. It asks before anything
-big: building, installing Rust, changing your PATH or downloading tablebases.
+Both scripts take the same flags.
 
-Options: `--version X.Y.Z`, `--dir DIR`, `--generic`, `--source`, `--update`,
-`--uninstall`, `--tables` and `--yes`. If a run fails, attach the log it
-names to a GitHub issue.
+| Flag | What it does |
+|---|---|
+| `--version X.Y.Z` | Installs that release instead of the latest. |
+| `--dir DIR` | Installs into `DIR` instead of the default folder. |
+| `--generic` | On x86-64, installs the generic build, for processors without AVX2. |
+| `--source` | Builds from source even where a release binary fits. |
+| `--update` | Upgrades an existing install, replacing the file even if this script did not put it there (it asks first). |
+| `--uninstall` | Removes Cadence, and the PATH entry and tablebases if the script added them, and names any compiler or Rust it installed. |
+| `--tables` | Downloads the 3-4-5 piece tablebases without asking. |
+| `--yes` | Takes every default without asking. |
 
 ### Building from source
 
 ```sh
 git clone https://github.com/grounzero/cadence.git
 cd cadence
+git checkout <version>   # optional: a release instead of main
 cargo build --release
 ```
 
-You need Git and Rust from [rustup](https://rustup.rs), which fetches the
-pinned toolchain. Add `target/release/cadence` to your GUI as a UCI engine. On
+You need Git, a C linker (on macOS the Xcode Command Line Tools, on Linux
+`gcc` or `clang`, on Windows the Visual Studio C++ build tools) and Rust from
+[rustup](https://rustup.rs), which fetches the pinned toolchain. Add `target/release/cadence` to your GUI as a UCI engine. On
 x86-64 Linux, Windows and Intel Macs it needs AVX2; for an older processor,
-add `--config .cargo/x86-64-generic.toml` (POPCNT only). Build from the
-repository's root, where Cargo finds `.cargo/config.toml`.
+add `--config .cargo/x86-64-generic.toml` (POPCNT only). On Linux or Windows
+with AVX-512, `--config .cargo/x86-64-avx512.toml` adds AVX-512F and
+AVX-512BW. Build from the repository's root, where Cargo finds
+`.cargo/config.toml`.
 
-### Options
+### UCI options
 
 | Option | Default | What it does |
 |---|---|---|
@@ -87,33 +146,39 @@ repository's root, where Cargo finds `.cargo/config.toml`.
 | `Threads` | 1 | Search threads. Only one thread gives the same result every time. |
 | `MultiPV` | 1 | How many best lines to show. More lines cost search time. |
 | `Ponder` | off | Think on the opponent's time. Rating lists turn this off. |
-| `Move Overhead` | 20 | Milliseconds kept back from every move for the GUI and the connection (0 to 5000). |
+| `Move Overhead` | 5 | Milliseconds kept back from every move for the GUI and the connection (0 to 5000). |
 | `Clear Hash` | button | Empties the search table. |
 | `UCI_LimitStrength` | off | Play weaker, at the level set by `UCI_Elo`. |
-| `UCI_Elo` | 1800 | The level to play at when `UCI_LimitStrength` is on (1000 to 1800). |
+| `UCI_Elo` | 1800 | The level to play at when `UCI_LimitStrength` is on (1000 to 1800). The levels are approximate, not yet measured against rated play. |
 | `UCI_Chess960` | off | Chess960 castling. GUIs set this for you. |
 | `SyzygyPath` | empty | Folders of Syzygy tablebase files, separated by `:` (`;` on Windows). Empty means no tablebases. |
 | `SyzygyProbeLimit` | 7 | The most pieces a position can have for the search to look it up (0 to 7). |
 | `Use NNUE` | on | Score positions with a network instead of the handcrafted evaluation: the one `EvalFile` loaded, or else the one built into the engine. Off plays with the handcrafted evaluation. |
 | `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256 or 512 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
-| `reverse_futility_margin`, `lmp_multiplier` | 150, 0.500 | Search constants offered to tuners (50 to 300, 0 to 2). Leave them alone for play. |
+| `reverse_futility_margin`, `lmp_multiplier`, `futility_margin`, `probcut_margin`, `aspiration_delta` | 81, 0.878, 144, 62, 30 | Search constants offered to tuners (50 to 400, 0 to 2, 50 to 400, 25 to 250, 8 to 64). Leave them alone for play. |
 
-On macOS, raise the open-file limit with `ulimit -n` before starting the
-engine or the GUI: the 3-4-5 piece tables are 290 files, and macOS allows 256.
+The engine holds at most 128 table files open at once, closing the one read
+longest ago, so no open-file limit needs raising for any set. Keep the tables
+on a local disk: if a stalled drive holds a read, `stop` is answered within a
+second and a timed search just past its deadline, with the move of its last
+completed depth.
 
 ### Unusual commands
 
-- `go searchmoves` searches only the listed legal moves, or every move if none is legal.
+- `go searchmoves` searches only the listed legal moves, and answers
+  `bestmove 0000` if none of them is legal or the list is empty.
 - `setoption name Hash` during a search stops that search first, so `bestmove` comes at once.
-- After a `position` command fails, `go` answers `bestmove 0000` until a valid `position`.
+- After a `position` command fails, or is longer than 1 MiB and discarded,
+  `go` answers `bestmove 0000` until a valid `position`.
 
 ## How it is tested
 
 Every strength change is played against the current
 version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually for
-thousands of games, until it is clear whether it helps. It is kept only if it
-wins. Every SPRT, passed or failed, is in
+thousands of games, until it is clear whether it helps. A change is kept if it
+wins its test; a correctness fix can be kept on evidence that it costs no
+strength. Every SPRT, passed or failed, is in
 [docs/testing/sprt-log.csv](docs/testing/sprt-log.csv). Each result is
 measured against the previous version, so the gains do not add up to a
 rating; the [strength page](docs/calibration/strength.md) has the ratings.
@@ -136,24 +201,10 @@ The worker setup is in `openbench/`; run
 ```sh
 cargo test --workspace
 cargo test --workspace --release -- --ignored
-cargo fmt --all -- --check
-cargo fmt --manifest-path xtask/Cargo.toml -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo clippy --workspace -- -D warnings
-cargo clippy --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path xtask/Cargo.toml
-cargo xtask check-headers
-cargo xtask check-boundary
-cargo xtask check-changelog
-cargo fmt --manifest-path train/Cargo.toml -- --check
-cargo clippy --manifest-path train/Cargo.toml --all-targets -- -D warnings
-cargo build -p cadence-tools
-CADENCE_TOOLS=target/debug/cadence-tools cargo test --manifest-path train/Cargo.toml
 ```
 
-The second line runs the slow tests, the deep perft runs among them. The rest
-are CI's checks; `xtask` and `train` are separate crates, so they have lines of
-their own, and `train`'s tests run the `cadence-tools` built before them.
+The second line runs the slow tests, the deep perft runs among them.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) has CI's full set of checks.
 
 ### Benchmark and perft
 
@@ -169,25 +220,32 @@ ends with a `Bench: <n>` line. The tests check perft against the
 
 ### Tools
 
-| Command | What it does |
+Engine commands, from `cadence`:
+
+| Command | What it is for |
 |---|---|
-| `cadence bench` | The fixed benchmark. |
-| `cadence perft [--divide] [--threads N] <fen \| startpos> <depth>` | Counts the legal moves to a depth. |
-| `cadence spsa` | Prints an SPSA tuner's input, one line per tuning option above. |
-| `cadence datagen play --games N --seed S [--threads N] [--out PATH]` | Plays games against itself; the same seed and game count give the same file at any thread count. |
-| `cadence datagen extract <games> --train PATH --holdout PATH [--every N]` | Cuts games into positions, every Nth game to the holdout set. |
-| `cadence datagen run --out DIR --run-seed HEX\|fresh [--threads N] [--chunk-games N] [--standard-share P] [--host NAME]` | Writes packed chunks of games until a `STOP` file appears in `DIR`; a `PAUSE` file pauses it. The games are played with the network built into the engine, whose SHA-256 every chunk's header names. Built only with the `packed-datagen` feature. |
-| `cadence datagen repair CHUNK.tmp` | Closes a chunk a killed run left, keeping its whole records. Built only with the `packed-datagen` feature. |
-| `cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest]` | Checks chunks against their sidecars, this build's settings and network and the rules, regenerating every Nth game; `--manifest` writes a directory's `MANIFEST.tsv` once every chunk in it passes. Built only with the `packed-datagen` feature. |
-| `cadence texel <data> [--holdout N \| --holdout-file PATH] [--iterations N] [--rate R] ...` | Fits the evaluation's weights to positions, each a FEN, a `\|` and the result. |
-| `cadence-tools magics [seed]` | A second binary, from `tools/`: finds the sliding-attack magics and prints them as Rust. |
-| `cadence-tools convert --manifest FILE... --out DIR --shuffle-seed HEX\|fresh [--every 10] [--standard-share P] [--score-cap N] [--swing-cap N] [--dedup]` | Turns datasets of packed chunks into the trainer's position records, split by game and shuffled, published under `DIR` as one directory named by its contents. |
-| `cadence-tools forward --net FILE [--raw FILE [--against FILE]] [--positions N] [--seed HEX]` | Scores at least 1,000 random legal positions with a net file's quantised evaluation and with an `f32` one written from the same file, and passes when no position differs by more than 5 centipawns and the mean by no more than 1. `--raw` also compares the trainer's unquantised weights, a reading for training time that decides nothing, and `--against` compares them with the trainer's own scores as `cadence-train eval` prints them, another such reading. |
-| `cadence-train run --data FILE... --manifest FILE... --holdout FILE --out DIR --id NAME [--superbatches N] [--batches N] [--result-share F] [--validation-positions N] [--hidden 256\|512]` | A third binary, from `train/`, outside the workspace: trains the network on those records with [bullet](https://github.com/jw1912/bullet). Each data file must hash to the training file a manifest names, `cadence-tools convert`'s or `cadence-train book`'s, or the run stops before it starts; two files with the same records are refused, the holdout must be the holdout split of a manifest a data file matched, and a run never shares its directory with another's. The manifests it verified are listed by SHA-256 in `verified-manifests` beside the checkpoints. After training, each saved checkpoint is scored over the holdout's first 20,000 records by the trainer's own forward pass, and its validation loss printed beside the training loss it logged. The defaults are the net's recipe: 40 superbatches of 6,104 batches, the target half result and half score, 256 units a perspective. `--hidden 512` trains the wider network, its output weights clipped to 1.0 so that the engine can load it. It needs a GPU and the `cuda` feature. |
-| `cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE` | Writes one checkpoint as the file `EvalFile` loads, naming the data's manifest and the commit that trained it; the manifest must be one its run verified. |
-| `cadence-train book --in FILE --out FILE --seed HEX [--every N]` | Turns a tuning set's text, one position a line as a FEN and White's result in brackets, into the trainer's records, scored zero, every Nth line (by default the tenth) held out to `FILE.holdout`, each part shuffled from the seed, with a manifest beside them naming both that an export hashes into the net's header. |
-| `cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE... [--validation-positions N] [--result-share F]` | The validation loss `run` prints, for checkpoints already saved. It needs a GPU and the `cuda` feature. |
-| `cadence-train eval --checkpoint DIR --fens FILE` | Prints the trainer's own score for each FEN in the file, in centipawns, from one saved checkpoint, the same network `run` builds. It needs a GPU and the `cuda` feature. |
+| `cadence bench` | The fixed benchmark whose node count must match `bench.txt`. |
+| `cadence perft` | Counting the legal move tree, to check move generation. |
+| `cadence spsa` | Printing the input an SPSA tuner needs. |
+| `cadence datagen` | Playing self-play games and cutting them into training positions. |
+
+Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the workspace):
+
+| Command | What it is for |
+|---|---|
+| `cadence-tools magics` | Finding the sliding-attack magic numbers. |
+| `cadence-tools convert` | Turning game datasets into the trainer's records. |
+| `cadence-tools forward` | Checking a network file's quantised evaluation. |
+| `cadence-train run` | Training a network (needs a GPU). |
+| `cadence-train validate` | Scoring saved checkpoints on the holdout (needs a GPU). |
+| `cadence-train export` | Writing a checkpoint as a network file. |
+| `cadence-train book` | Turning a tuning set into the trainer's records. |
+| `cadence-train eval` | Printing a checkpoint's scores for positions (needs a GPU). |
+| `cadence-train overfit` | Checking a training setup before a full run. |
+
+Run any of them with `--help` for its options.
+`cadence texel`, which fitted the handcrafted evaluation's weights, is still
+there but no longer part of the workflow.
 
 ### Git hooks
 
@@ -209,6 +267,7 @@ included.
   which plays the games.
 - [Ordo](https://github.com/michiguel/Ordo), which fits the ratings on the
   strength page.
+- [Bullet](https://github.com/jw1912/bullet), which trains the networks.
 - [shakmaty](https://github.com/niklasf/shakmaty) and
   [shakmaty-syzygy](https://github.com/niklasf/shakmaty/tree/main/shakmaty-syzygy),
   which read the Syzygy endgame tablebases.

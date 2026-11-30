@@ -12,9 +12,10 @@ use crate::level;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::time;
+use crate::tune::Tunable;
 
 /// Centipawns either side of the last completed iteration's score; doubled on each failure.
-const ASPIRATION_DELTA: Score = 24;
+pub(crate) const ASPIRATION_DELTA: Score = 30;
 
 /// Below it the iterations are too cheap and their scores too unsettled for a window to pay.
 const ASPIRATION_DEPTH: u32 = 4;
@@ -26,7 +27,7 @@ fn mate_plies(n: u32) -> Score {
     Score::try_from(plies).unwrap_or(Score::MAX)
 }
 
-impl Search<'_> {
+impl<S: crate::search::Settings> Search<'_, S> {
     /// `Move::NULL` when there is none. Under `infinite` or an unhit ponder it returns only on
     /// `stop`.
     pub fn run(&mut self, board: &mut Position, out: &mut dyn Write) -> Move {
@@ -62,6 +63,7 @@ impl Search<'_> {
         // The list is not empty, so the remainder is safe.
         let root_count = root_moves.len();
         root_moves.rotate_left(self.worker_index % root_count);
+        self.run.root_count = root_count;
 
         let max_depth = self.limits.depth.unwrap_or(u32::MAX).clamp(1, MAX_DEPTH);
         let mut previous: Option<Score> = None;
@@ -111,6 +113,7 @@ impl Search<'_> {
             previous = Some(score);
             self.run.best = best;
             self.run.score = score;
+            self.publish_standing(best);
             // Only accepted iterations reach here, so a run of equal moves is a run of completed
             // ones.
             self.run.roots.push((best, score));
@@ -136,19 +139,30 @@ impl Search<'_> {
             {
                 break;
             }
-            // Before the budget is read, so the first clocked decision uses the new clock.
-            self.absorb_ponder_hit();
-            // An iteration has completed, so none is left running unbudgeted from a hit.
-            self.clock.unbudgeted_iteration = false;
-            if let Some(b) = self.clock.budget {
+            // A clocked ponder times its iterations too, so a hit decides on the whole record.
+            if self.clock.budget.or(self.clock.budget_on_hit).is_some() {
                 let elapsed = self.elapsed_ms();
                 self.run.iterations.push(elapsed);
-                // The soft budget, scaled by how long the move has stood, says this move has had
-                // its share; the prediction says the next iteration would not finish.
-                let soft = time::soft_for_run(&self.limits, b, self.stable_iterations());
-                if elapsed >= soft || !time::another_iteration_fits(&self.run.iterations, b) {
-                    break;
-                }
+            }
+            // Before the budget is read, so the first clocked decision uses the hit's budget, and
+            // each iteration pondered is decided again under it.
+            if self.absorb_ponder_hit() && !self.would_have_started() {
+                break;
+            }
+            // The soft budget, scaled by how long the move has stood and how far its score has
+            // fallen, says this move has had its share; the prediction says the next iteration
+            // would not finish.
+            if let Some(b) = self.clock.budget
+                && !time::starts_another(
+                    &self.limits,
+                    b,
+                    &self.run.iterations,
+                    self.stable_iterations(),
+                    self.drop_scale(),
+                    self.clock.hit_at,
+                )
+            {
+                break;
             }
         }
         self.wait_if_open_ended();
@@ -211,7 +225,7 @@ impl Search<'_> {
         let Some(centre) = centre else {
             return self.search_root(board, root, depth, out, -INFINITE, INFINITE);
         };
-        let mut delta = ASPIRATION_DELTA;
+        let mut delta = self.tunables.get(Tunable::AspirationDelta);
         let mut alpha = centre.saturating_sub(delta).max(-INFINITE);
         let mut beta = centre.saturating_add(delta).min(INFINITE);
         loop {
