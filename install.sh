@@ -493,20 +493,20 @@ said() {
     esac
 }
 
-# Runs an attempt, and once more after 3 seconds where it failed with any status but 1, a refusal a
-# second try would not change; 2 is a failure twice. WHAT, where given, tells the user of the retry.
+# Runs an attempt up to four times, 3, 10 and 30 seconds apart, while it fails with any status but 1, a
+# refusal another try would not change; 2 is a failure all four times. WHAT, where given, tells the user.
 retry_once() {
-    local what=$1 rc=0
+    local what=$1 rc=0 wait
     shift
-    "$@" || rc=$?
-    [ "$rc" != 0 ] || return 0
-    [ "$rc" != 1 ] || return 1
-    log "trying again in 3 seconds"
-    [ -z "$what" ] || say "$what failed, so it is tried once more in 3 seconds."
-    sleep 3
-    rc=0
-    "$@" || rc=$?
-    case "$rc" in 0 | 1) return "$rc" ;; *) return 2 ;; esac
+    for wait in 3 10 30 last; do
+        rc=0
+        "$@" || rc=$?
+        case "$rc" in 0 | 1) return "$rc" ;; esac
+        [ "$wait" != last ] || return 2
+        log "trying again in $wait seconds"
+        [ -z "$what" ] || say "$what failed, so it is tried again in $wait seconds."
+        sleep "$wait"
+    done
 }
 
 # One download, the reason it failed left in TROUBLE: 1 is the server's refusal, 2 the network's.
@@ -523,16 +523,16 @@ download_once() {
     return 2
 }
 
-# A download tried a second time where the first failed for the network rather than for the server's
-# answer, the reason left in TROUBLE: 1 is the server's refusal, and 2 the network's failure, twice.
+# A download tried again, up to four times, where it failed for the network rather than for the server's
+# answer, the reason left in TROUBLE: 1 is the server's refusal, and 2 the network's failure every time.
 fetch() {
     TROUBLE=""
     retry_once "" download_once "$1" "$2"
 }
 
-# A download the install needs, failed twice for the network, stops the run.
+# A download the install needs, failed four times for the network, stops the run.
 offline() {
-    fail "could not download $1$TROUBLE, after trying twice. $NETWORK_HINT"
+    fail "could not download $1$TROUBLE, after trying four times. $NETWORK_HINT"
 }
 
 NETWORK_HINT="Check the network connection, or a proxy or firewall in the way, then run this again"
@@ -1116,7 +1116,7 @@ check_rust() {
 resolve_tag() {
     local tags
     retry_once "Listing the releases at $REPO_URL" list_tags \
-        || fail "could not list the releases at $REPO_URL, after trying twice. $NETWORK_HINT"
+        || fail "could not list the releases at $REPO_URL, after trying four times. $NETWORK_HINT"
     tags=$(sed -n 's#.*refs/tags/##p' "$WORK/tags")
     if ! printf '%s\n' "$tags" | grep -Fqx -- "$VERSION"; then
         case "$VERSION" in
@@ -1153,7 +1153,7 @@ fetch_source() {
     run git -C "$SRC" remote add origin "$REPO_URL" || fail "could not name the repository in $SRC"
     # A release names itself from its annotated tag, so the tag is fetched as itself.
     retry_once "Fetching Cadence $VERSION" fetch_tag \
-        || fail "could not fetch Cadence $VERSION, after trying twice. $NETWORK_HINT"
+        || fail "could not fetch Cadence $VERSION, after trying four times. $NETWORK_HINT"
     run git -C "$SRC" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$VERSION" \
         || fail "could not check out Cadence $VERSION"
 }

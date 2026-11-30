@@ -26,6 +26,9 @@ result.
   old to check, is a warning, and the checksum and the bench still hold the
   file. Without `--version` the scripts take the latest stable release and no
   longer look for a pre-release.
+- Install scripts: a download that fails for the network is tried up to four
+  times, 3, 10 and 30 seconds apart, where it was tried twice. The checksum,
+  attestation and bench checks are unchanged.
 
 - Search: a node the search visits again takes its static evaluation from
   the hash table, where the entry holds it, rather than evaluating the

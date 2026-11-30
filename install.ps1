@@ -608,8 +608,8 @@ function Get-DownloadTrouble($Failure) {
     return ' (the log has the details)'
 }
 
-# A download tried a second time where the first failed for the network rather than for the server's
-# answer, Rc 1 being the server's refusal and 2 the network's failure twice, with the reason in Trouble.
+# A download tried again, up to four times, where it failed for the network rather than for the server's
+# answer, Rc 1 being the server's refusal and 2 the network's failure every time, with the reason in Trouble.
 # Without OutFile the answer is read as Invoke-RestMethod reads it, into Answer.
 function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{}) {
     return Invoke-RetryOnce '' {
@@ -630,22 +630,22 @@ function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{})
     }
 }
 
-# Runs an attempt, and once more after 3 seconds where its Rc is anything but 1, a refusal a second
-# try would not change; Rc 2 is a failure twice. What, where given, tells the user of the retry.
+# Runs an attempt up to four times, 3, 10 and 30 seconds apart, while its Rc is anything but 1, a refusal
+# another try would not change; Rc 2 is a failure all four times. What, where given, tells the user.
 function Invoke-RetryOnce([string]$What, [scriptblock]$Attempt) {
-    $result = & $Attempt
-    if ($result.Rc -eq 0 -or $result.Rc -eq 1) { return $result }
-    Write-Log 'trying again in 3 seconds'
-    if ($What) { Say "$What failed, so it is tried once more in 3 seconds." }
-    Start-Sleep -Seconds 3
-    $result = & $Attempt
-    if ($result.Rc -ne 0 -and $result.Rc -ne 1) { $result.Rc = 2 }
-    return $result
+    foreach ($wait in @(3, 10, 30, 0)) {
+        $result = & $Attempt
+        if ($result.Rc -eq 0 -or $result.Rc -eq 1) { return $result }
+        if ($wait -eq 0) { $result.Rc = 2; return $result }
+        Write-Log "trying again in $wait seconds"
+        if ($What) { Say "$What failed, so it is tried again in $wait seconds." }
+        Start-Sleep -Seconds $wait
+    }
 }
 
-# A download the install needs, failed twice for the network, stops the run.
+# A download the install needs, failed four times for the network, stops the run.
 function Stop-Offline([string]$What, [string]$Trouble) {
-    Fail "could not download $What$Trouble, after trying twice. $NetworkHint"
+    Fail "could not download $What$Trouble, after trying four times. $NetworkHint"
 }
 
 $NetworkHint = 'Check the network connection, or a proxy or firewall in the way, then run this again'
@@ -983,7 +983,7 @@ function Resolve-Tag {
         foreach ($line in $listing) { Write-Log "$line" }
         return @{ Rc = 2; Lines = @() }
     }
-    if ($listed.Rc -ne 0) { Fail "could not list the releases at $RepoUrl, after trying twice. $NetworkHint" }
+    if ($listed.Rc -ne 0) { Fail "could not list the releases at $RepoUrl, after trying four times. $NetworkHint" }
     $tags = @($listed.Lines | ForEach-Object { "$_" -replace '^.*refs/tags/', '' })
     if ($tags -notcontains $script:Version) {
         if ($script:Version.Contains('+')) { Fail "there is no test base $script:Version at $RepoUrl" }
@@ -1015,7 +1015,7 @@ function Get-Source {
             "+refs/tags/$($script:Version):refs/tags/$($script:Version)")
         return @{ Rc = $(if ($code -eq 0) { 0 } else { 2 }) }
     }
-    if ($fetched.Rc -ne 0) { Fail "could not fetch Cadence $script:Version, after trying twice. $NetworkHint" }
+    if ($fetched.Rc -ne 0) { Fail "could not fetch Cadence $script:Version, after trying four times. $NetworkHint" }
     $code = Invoke-Logged 'git' @('-C', $script:Src, '-c', 'advice.detachedHead=false', 'checkout', '--quiet',
         '--detach', "refs/tags/$($script:Version)")
     if ($code -ne 0) { Fail "could not check out Cadence $script:Version" }
