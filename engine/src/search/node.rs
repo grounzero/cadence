@@ -228,7 +228,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
             while let Some((m, i, quiet_index)) =
                 picker.next(board, &mut legal, &mut self.slots[ply], || {
-                    self.heuristics.quiet_tables(us, &contexts)
+                    self.heuristics.quiet_tables(us, contexts)
                 })
             {
                 // Searched above, and the first: no rule below skips or reduces the first move.
@@ -427,7 +427,7 @@ impl Searched {
 
 impl Heuristics {
     /// The quiet moves' keys as the history stands when the picker reaches them.
-    fn quiet_tables(&self, us: Colour, contexts: &[Frame; OFFSETS.len()]) -> Tables<'_> {
+    fn quiet_tables(&self, us: Colour, contexts: [Frame; OFFSETS.len()]) -> Tables<'_> {
         Tables {
             butterfly: self.history.side(us),
             continuation: contexts.map(|context| context.map(|c| self.conthist.row(c))),
