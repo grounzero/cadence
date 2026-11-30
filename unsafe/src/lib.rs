@@ -2,7 +2,7 @@
 
 //! The one crate of Cadence's own that may hold `unsafe` code, only for primitives offered through
 //! safe functions, each with a stated contract, a safe twin its tests compare it with, Miri and
-//! AddressSanitizer runs in CI, and a Kani proof of its contract with the instruction stubbed. CI
+//! `AddressSanitizer` runs in CI, and a Kani proof of its contract with the instruction stubbed. CI
 //! refuses `unsafe` anywhere else in the tree, and a prefetch, which takes no data, has no fuzzing.
 
 #![deny(
@@ -23,20 +23,20 @@ pub fn prefetch<T>(value: &T) {
         // SAFETY: PREFETCHT0 is a hint that reads no memory and cannot fault at any address. Its
         // target feature, SSE, is in every x86-64 build.
         unsafe {
-            core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast())
-        };
+            core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+        }
     }
     #[cfg(all(target_arch = "aarch64", not(any(kani, miri))))]
     {
-        // SAFETY: PRFM is a hint that reads no memory, cannot fault and writes no register or flag.
-        // The address comes from a reference, though any address would be safe.
+        // SAFETY: PRFM is a hint that writes no memory, register or flag, and cannot fault at any
+        // address. The address comes from a reference, though any address would be safe.
         unsafe {
             core::arch::asm!(
                 "prfm pldl1keep, [{p}]",
                 p = in(reg) p,
-                options(nostack, nomem, preserves_flags),
+                options(nostack, readonly, preserves_flags),
             );
-        };
+        }
     }
     #[cfg(any(kani, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
     prefetch_twin(value);
@@ -73,7 +73,9 @@ mod tests {
     /// the addresses are unaligned for anything wider and straddle a line's end.
     #[test]
     fn a_prefetch_inside_a_heap_block_leaves_it_alone() {
-        let block: Vec<u64> = (0..4096).map(|i| i * 0x9e37_79b9_7f4a_7c15).collect();
+        let block: Vec<u64> = (0..4096_u64)
+            .map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .collect();
         both_leave(&block[0]);
         both_leave(&block[block.len() - 1]);
         let bytes: Vec<u8> = (0..=255).collect();
