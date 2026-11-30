@@ -3906,6 +3906,53 @@ jobs:
           done
           true
 
+  # The crate that holds every unsafe line: that it is the only one, then its tests under Miri and
+  # under AddressSanitizer, both on a pinned nightly, the only toolchain that has them.
+  unsafe-crate:
+    name: the unsafe crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NIGHTLY: nightly-2026-11-12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: No unsafe outside the unsafe crate
+        run: bash .github/check-unsafe.sh .
+
+      # One block planted outside the crate and one inside: the check must fail, naming the first
+      # and not the second, or its clean read above proves nothing.
+      - name: The check refuses unsafe planted outside the crate
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/planted"
+          mkdir -p "$dir/engine/src" "$dir/unsafe/src"
+          printf 'fn f() {\n    unsafe { g() }\n}\n' > "$dir/engine/src/planted.rs"
+          printf 'fn g() {\n    unsafe { h() }\n}\n' > "$dir/unsafe/src/lib.rs"
+          git -C "$dir" init -q && git -C "$dir" add -A
+          if out=$(bash .github/check-unsafe.sh "$dir"); then
+            echo "$out"
+            echo "::error::the check passed a tree with unsafe outside the crate"
+            exit 1
+          fi
+          echo "$out"
+          grep -q '^engine/src/planted.rs:2:' <<< "$out" || { echo "::error::the planted block was not named"; exit 1; }
+          ! grep -q '^unsafe/' <<< "$out" || { echo "::error::the crate's own block was named"; exit 1; }
+
+      - name: Install the pinned nightly with Miri and the standard library's source
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+
+      - name: Miri on the crate's tests
+        run: cargo +"$NIGHTLY" miri test --locked -p cadence-unsafe --lib
+
+      # The standard library is rebuilt with the sanitizer too, since a sanitized crate may not link
+      # an unsanitized one. A command-line config, not RUSTFLAGS, which no build here inherits.
+      - name: AddressSanitizer on the crate's tests
+        run: >-
+          cargo +"$NIGHTLY" test --locked -Zbuild-std -p cadence-unsafe --lib
+          --target x86_64-unknown-linux-gnu
+          --config 'target.x86_64-unknown-linux-gnu.rustflags=["-Zsanitizer=address"]'
+
   # The `#[cfg(kani)]` proofs, by bounded model checking at one pinned Kani release, which brings its
   # own toolchain. A gate: a failed proof fails the run.
   kani:
@@ -3929,4 +3976,4 @@ jobs:
       # Each proof gets ten minutes, so one that cannot finish fails by name and the rest still run.
       - name: The proofs
         if: env.PROVE == 'true'
-        run: cargo kani -p cadence-core -p cadence-engine -Z unstable-options --harness-timeout 10m
+        run: cargo kani -p cadence-core -p cadence-engine -p cadence-unsafe -Z unstable-options --harness-timeout 10m

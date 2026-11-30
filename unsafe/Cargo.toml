@@ -1,0 +1,16 @@
+[package]
+name         = "cadence-unsafe"
+description  = "The only crate of Cadence's own holding unsafe code: primitives with safe interfaces"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "cadence_unsafe"
+
+[dependencies]
+
+[lints]
+workspace = true
