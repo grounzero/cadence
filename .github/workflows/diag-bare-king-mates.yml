@@ -1,5 +1,5 @@
-# A diagnostic, run by hand: the bench's self time by source line under perf, on main with line
-# tables, so code inlined into the move picker and the main search is told apart.
+# A diagnostic, run by hand: bare-king endings searched and played with no tablebases, by main and
+# by staged generation's first step, on one runner.
 
 name: diag-bare-king-mates
 
@@ -15,48 +15,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lines:
-    name: lines ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  mates:
+    name: x86-64 Linux
+    runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: x86-64 AVX2
-          - os: ubuntu-24.04-arm
-            name: aarch64 Linux
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: b9cc62b207e4964a943793f34b94753f74668e97
-          path: tree
-      - name: Install perf
+          path: dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a99e46a78a469abbf58507fb23b5180a27aa0cfa
+          path: base
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a442e52c95fc759996d49cf53d691a4bffa08fa9
+          path: rebased
+
+      - name: Build both, release profile and the repository's per-target flags
         run: |
-          set -uo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" \
-            || sudo apt-get install -y -q linux-tools-common linux-tools-generic || true
-          if perf --version >/dev/null 2>&1; then bin=$(command -v perf); else
-            bin=$(ls -1 /usr/lib/linux-tools*/perf /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -n 1); fi
-          "$bin" --version
-          echo "PERF=$bin" >> "$GITHUB_ENV"
-          sudo sysctl kernel.perf_event_paranoid=1
-          sudo sysctl kernel.kptr_restrict=0 || true
-      - name: Build with line tables
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-        run: cd tree && git log -1 --format='%h %s' && cargo build --release --locked -p cadence-engine --bin cadence
-      - name: Profile a bench and report each hot line with the function it is inlined into
+          (cd base && git log -1 --format='main at %h %s' && cargo build --release --locked)
+          (cd rebased && git log -1 --format='step 1 at %h %s' && cargo build --release --locked)
+
+      - name: The python-chess rules library, for legality and the game's end
+        run: python3 -m venv venv && venv/bin/pip install chess==1.11.2
+
+      - name: Search and play each ending
         run: |
-          set -uo pipefail
-          "$PERF" record -F 1999 -o perf.data tree/target/release/cadence bench > bench.txt \
-            || "$PERF" record -e cpu-clock -F 1999 -o perf.data tree/target/release/cadence bench > bench.txt
-          tail -n 1 bench.txt
-          "$PERF" report -i perf.data --no-children --sort sym,srcline --stdio -n -g none \
-            --percent-limit 0.4 > lines.txt 2>/dev/null || true
-          grep -v '^#' lines.txt | grep -v '^$' | head -70 || true
+          venv/bin/python dev/.github/diag/bare_king_mates.py base/target/release/cadence \
+            rebased/target/release/cadence | tee table.txt
+          { echo '### Bare-king endings, no tablebases'; sed -n '/^| position/,$p' table.txt; } \
+            >> "$GITHUB_STEP_SUMMARY"
