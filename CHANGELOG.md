@@ -62,6 +62,11 @@ result.
 
 ### Fixed
 
+- Time: with no increment, each move keeps back the connection's measured
+  delay for every move still to come before move 150, and never for fewer
+  than 60 moves, rather than for the 30 to 50 moves a game was reckoned to
+  have left. A long game no longer runs out of time once that shorter
+  reserve is spent.
 - Pondering: `bestmove` names a ponder move where the search's line ends at
   the move played, which a hash-table cutoff just below it can cause. The
   reply is then the move the table holds for the position after it, when it
