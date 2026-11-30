@@ -234,6 +234,23 @@ impl<S: crate::search::Settings> Search<'_, S> {
         true
     }
 
+    /// The soft budget, scaled by how long the move has stood, how much of the root it took and how
+    /// far its score has fallen, says this move has had its share; the prediction says the next
+    /// iteration would not finish. Without a budget every iteration starts.
+    pub(super) fn starts_another(&self) -> bool {
+        self.clock.budget.is_none_or(|b| {
+            time::starts_another_by_share(
+                &self.limits,
+                b,
+                &self.run.iterations,
+                self.stable_iterations(),
+                self.share_scale(),
+                self.drop_scale(),
+                self.clock.hit_at,
+            )
+        })
+    }
+
     /// The decisions skipped while pondering, taken in order at each completed iteration as a
     /// fresh search with the same times takes them, so the first refusal stops it. With none, the
     /// iteration running is the first and goes on.

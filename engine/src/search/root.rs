@@ -11,7 +11,6 @@ use super::{Expected, MAX_DEPTH, Search, Via};
 use crate::level;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
-use crate::time;
 use crate::tune::Tunable;
 
 /// Centipawns either side of the last completed iteration's score; doubled on each failure.
@@ -149,20 +148,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if self.absorb_ponder_hit() && !self.would_have_started() {
                 break;
             }
-            // The soft budget, scaled by how long the move has stood, how much of the root it took
-            // and how far its score has fallen, says this move has had its share; the prediction
-            // says the next iteration would not finish.
-            if let Some(b) = self.clock.budget
-                && !time::starts_another_by_share(
-                    &self.limits,
-                    b,
-                    &self.run.iterations,
-                    self.stable_iterations(),
-                    self.share_scale(),
-                    self.drop_scale(),
-                    self.clock.hit_at,
-                )
-            {
+            if !self.starts_another() {
                 break;
             }
         }
