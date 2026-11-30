@@ -12,8 +12,8 @@ use cadence_core::{
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
 use super::pruning::{futile_node, lmp_index};
-use super::{Expected, Search, Via, bound_for, order_first, remember_killer};
-use crate::conthist::{self, OFFSETS};
+use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
@@ -219,7 +219,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             } else {
                 found.tt_move
             };
-            let (killers, mut picker) = self.order(board, &mut legal, first, us, ply);
+            let (killers, mut picker, contexts) = self.order(board, &mut legal, first, ply);
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
@@ -227,7 +227,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =
-                picker.next(board, &mut legal, &mut self.slots[ply])
+                picker.next(board, &mut legal, &mut self.slots[ply], || {
+                    self.heuristics.quiet_tables(us, &contexts)
+                })
             {
                 // Searched above, and the first: no rule below skips or reduces the first move.
                 if i == 0 && !stored.is_null() {
@@ -309,31 +311,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board: &Board,
         legal: &mut MoveList,
         tt_move: Move,
-        us: Colour,
         ply: usize,
-    ) -> ([Move; 2], Picker) {
+    ) -> ([Move; 2], Picker, [Frame; OFFSETS.len()]) {
         let ordered = usize::from(order_first(legal, tt_move));
         let killers = self.heuristics.killers[ply];
-        let mut continuation = [None; OFFSETS.len()];
-        for (row, &offset) in continuation.iter_mut().zip(OFFSETS.iter()) {
-            match conthist::context(&self.heuristics.frames, ply, offset) {
-                Some(context) => *row = Some(self.heuristics.conthist.row(context)),
-                None => self.stats.continuation_absent.add_one(),
-            }
+        // The frames above this ply, which no child's move rewrites.
+        let contexts =
+            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        for context in contexts {
+            self.stats.continuation_absent.add_if(context.is_none());
         }
-        let tables = Tables {
-            butterfly: self.heuristics.history.side(us),
-            continuation,
-        };
-        let picker = Picker::new(
-            board,
-            legal,
-            ordered,
-            killers,
-            &tables,
-            &mut self.slots[ply],
-        );
-        (killers, picker)
+        let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply]);
+        (killers, picker, contexts)
     }
 
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
@@ -433,6 +422,16 @@ impl Searched {
 
     pub(super) fn contains(&self, index: usize) -> bool {
         self.0[index / 64] & (1 << (index % 64)) != 0
+    }
+}
+
+impl Heuristics {
+    /// The quiet moves' keys as the history stands when the picker reaches them.
+    fn quiet_tables(&self, us: Colour, contexts: &[Frame; OFFSETS.len()]) -> Tables<'_> {
+        Tables {
+            butterfly: self.history.side(us),
+            continuation: contexts.map(|context| context.map(|c| self.conthist.row(c))),
+        }
     }
 }
 
