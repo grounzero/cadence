@@ -490,6 +490,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
         crate::time::drop_scale(&scores[..tail.len()])
     }
 
+    /// Thousandths of the soft budget the last completed iteration's share earns at its run.
+    #[must_use]
+    pub fn share_scale(&self) -> u64 {
+        self.share_scale_of(self.run.roots.len())
+    }
+
+    /// The same as the rule read it when the first `completed` iterations had completed. A root
+    /// with one move to search splits no nodes, so it is neutral, as before any iteration.
+    pub(super) fn share_scale_of(&self, completed: usize) -> u64 {
+        if self.run.root_count == 1 {
+            return 1000;
+        }
+        let share = completed
+            .checked_sub(1)
+            .and_then(|last| self.run.shares.get(last))
+            .copied();
+        crate::time::share_scale(run_of(&self.run.roots[..completed]), share)
+    }
+
     /// Zero before any iteration completes.
     #[must_use]
     pub fn completed_depth(&self) -> u32 {

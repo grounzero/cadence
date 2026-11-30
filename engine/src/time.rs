@@ -156,6 +156,84 @@ pub fn soft_for_run(limits: &Limits, budget: Budget, run: usize) -> u64 {
     (budget.soft.saturating_mul(scale) / 1000).min(budget.hard)
 }
 
+/// The share's run classes: 1, 2 to 4, and 5 or more completed iterations on one move.
+const fn share_class(run: usize) -> usize {
+    match run {
+        0..=1 => 0,
+        2..=4 => 1,
+        _ => 2,
+    }
+}
+
+/// Thousandths of the root's nodes under the best move about which each run class is neutral: its
+/// mean in a reading, moved so the railed scale averages one over that reading's calls.
+pub const SHARE_PIVOT: [u64; 3] = [365, 511, 713];
+
+/// The reading's calls by share, in buckets of 50 thousandths about each multiple of 50, per class.
+pub const SHARE_CALLS: [[u64; 21]; 3] = [
+    [
+        1, 1, 5, 13, 10, 20, 23, 22, 18, 12, 16, 10, 3, 6, 7, 2, 0, 1, 0, 0, 0,
+    ],
+    [
+        1, 1, 3, 10, 15, 17, 29, 25, 38, 32, 31, 24, 28, 26, 26, 15, 13, 14, 16, 7, 2,
+    ],
+    [
+        0, 0, 3, 19, 19, 21, 31, 28, 30, 47, 46, 59, 54, 57, 57, 72, 76, 90, 98, 103, 60,
+    ],
+];
+
+/// The least and most the share can scale the soft budget, in thousandths.
+pub const SHARE_SCALE_MIN: u64 = 750;
+pub const SHARE_SCALE_MAX: u64 = 1250;
+
+/// A thousandth of the soft budget for each thousandth of share under the pivot, then the rails.
+const fn railed(pivot: u64, share: u64) -> u64 {
+    let scale = (1000 + pivot).saturating_sub(share);
+    if scale < SHARE_SCALE_MIN {
+        SHARE_SCALE_MIN
+    } else if scale > SHARE_SCALE_MAX {
+        SHARE_SCALE_MAX
+    } else {
+        scale
+    }
+}
+
+// Within half a thousandth in each class, so the stability table's bins each spend as they did.
+const _: () = {
+    let mut class = 0;
+    while class < SHARE_CALLS.len() {
+        let (mut spent, mut calls, mut bucket) = (0, 0, 0);
+        while bucket < SHARE_CALLS[class].len() {
+            let n = SHARE_CALLS[class][bucket];
+            spent += n * railed(SHARE_PIVOT[class], 50 * bucket as u64);
+            calls += n;
+            bucket += 1;
+        }
+        assert!(spent.abs_diff(1000 * calls) * 2 <= calls);
+        class += 1;
+    }
+};
+
+/// Thousandths of the soft budget for a last completed iteration whose best move held `share`
+/// thousandths of its root nodes, at a run of `run`. Less of them than its class holds earns more
+/// time; `None`, before any iteration completes, is neutral.
+#[must_use]
+pub fn share_scale(run: usize, share: Option<u32>) -> u64 {
+    share.map_or(1000, |share| {
+        railed(SHARE_PIVOT[share_class(run)], u64::from(share))
+    })
+}
+
+/// The soft budget scaled by `scale` thousandths, never past `hard`. A `movetime` means exactly
+/// that time, so it is not scaled.
+#[must_use]
+pub fn soft_for_share(limits: &Limits, budget: Budget, soft: u64, scale: u64) -> u64 {
+    if limits.movetime.is_some() {
+        return soft;
+    }
+    (soft.saturating_mul(scale) / 1000).min(budget.hard)
+}
+
 /// How many completed iterations before the last one its score is compared with.
 pub const DROP_WINDOW: usize = 4;
 
@@ -230,10 +308,26 @@ pub fn starts_another(
     scale: u64,
     offset: u64,
 ) -> bool {
+    starts_another_by_share(limits, budget, completed, run, 1000, scale, offset)
+}
+
+/// The same, the run's budget first scaled by `share` thousandths from [`share_scale`]. The drop's
+/// stretch applies to that product and never shortens it.
+#[must_use]
+pub fn starts_another_by_share(
+    limits: &Limits,
+    budget: Budget,
+    completed: &[u64],
+    run: usize,
+    share: u64,
+    scale: u64,
+    offset: u64,
+) -> bool {
     let Some(&elapsed) = completed.last() else {
         return true;
     };
-    let soft = soft_for_drop(limits, budget, soft_for_run(limits, budget, run), scale);
+    let soft = soft_for_share(limits, budget, soft_for_run(limits, budget, run), share);
+    let soft = soft_for_drop(limits, budget, soft, scale);
     let soft = soft.saturating_add(offset);
     elapsed < soft && another_iteration_fits(completed, budget.moved(offset))
 }
@@ -318,5 +412,18 @@ mod proofs {
         };
         kani::assume(b.soft <= b.hard);
         assert!(soft_for_run(&limits(), b, kani::any()) <= b.hard);
+    }
+
+    /// The share's scale stays on its rails, and the budget it scales never passes the hard one.
+    #[kani::proof]
+    fn the_share_scale_stays_on_its_rails_and_under_the_hard_budget() {
+        let b = Budget {
+            soft: kani::any(),
+            hard: kani::any(),
+        };
+        kani::assume(b.soft <= b.hard);
+        let scale = share_scale(kani::any(), kani::any());
+        assert!((SHARE_SCALE_MIN..=SHARE_SCALE_MAX).contains(&scale));
+        assert!(soft_for_share(&limits(), b, b.soft, scale) <= b.hard);
     }
 }

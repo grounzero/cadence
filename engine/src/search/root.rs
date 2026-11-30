@@ -149,15 +149,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if self.absorb_ponder_hit() && !self.would_have_started() {
                 break;
             }
-            // The soft budget, scaled by how long the move has stood and how far its score has
-            // fallen, says this move has had its share; the prediction says the next iteration
-            // would not finish.
+            // The soft budget, scaled by how long the move has stood, how much of the root it took
+            // and how far its score has fallen, says this move has had its share; the prediction
+            // says the next iteration would not finish.
             if let Some(b) = self.clock.budget
-                && !time::starts_another(
+                && !time::starts_another_by_share(
                     &self.limits,
                     b,
                     &self.run.iterations,
                     self.stable_iterations(),
+                    self.share_scale(),
                     self.drop_scale(),
                     self.clock.hit_at,
                 )

@@ -246,11 +246,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let older = roots.len().saturating_sub(times.len());
         (1..=times.len()).all(|k| {
             let roots = &roots[..older + k];
-            time::starts_another(
+            time::starts_another_by_share(
                 &self.limits,
                 b,
                 &times[..k],
                 run_of(roots),
+                self.share_scale_of(older + k),
                 self.drop_scale_of(roots),
                 self.clock.hit_at,
             )

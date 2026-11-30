@@ -14,7 +14,8 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, PonderHit};
 use cadence_engine::time::{
-    Budget, another_iteration_fits, drop_scale, hit_budget, soft_for_drop, soft_for_run,
+    Budget, another_iteration_fits, drop_scale, hit_budget, share_scale, soft_for_drop,
+    soft_for_run, soft_for_share,
 };
 use cadence_engine::tt::Table;
 
@@ -72,6 +73,9 @@ struct Hit {
     reported: Vec<u64>,
     /// Completed iterations in a row on one move, at each completed iteration.
     runs: Vec<usize>,
+    /// Thousandths of the soft budget the iteration's share earns at its run, at each completed
+    /// iteration.
+    shares: Vec<u64>,
     /// Thousandths of the soft budget the scores so far earn, at each completed iteration.
     scales: Vec<u64>,
     /// When the flag was raised, in ms from the origin.
@@ -105,11 +109,16 @@ fn reproduce(ponder: &str, pondered: u64) -> Hit {
         "the test raised stop, so this measured nothing"
     );
     let roots = s.iteration_roots();
-    let runs = (1..=roots.len())
+    let runs: Vec<usize> = (1..=roots.len())
         .map(|k| {
             let last = roots[k - 1].0;
             roots[..k].iter().rev().take_while(|r| r.0 == last).count()
         })
+        .collect();
+    let shares = runs
+        .iter()
+        .zip(s.iteration_shares())
+        .map(|(&run, &share)| share_scale(run, Some(share)))
         .collect();
     let scores: Vec<_> = roots.iter().map(|r| r.1).collect();
     let scales = (1..=scores.len())
@@ -119,6 +128,7 @@ fn reproduce(ponder: &str, pondered: u64) -> Hit {
         ladder: s.iterations_ms().to_vec(),
         reported: info_times(&out),
         runs,
+        shares,
         scales,
         raised,
         returned,
@@ -143,6 +153,7 @@ fn fresh(
     clocked: &Limits,
     ladder: &[u64],
     runs: &[usize],
+    shares: &[u64],
     scales: &[u64],
     b: Budget,
     offset: u64,
@@ -153,6 +164,7 @@ fn fresh(
     };
     let goes_on = |k: usize| {
         let soft = soft_for_run(clocked, b, runs[k - 1]);
+        let soft = soft_for_share(clocked, b, soft, shares[k - 1]);
         let soft = soft_for_drop(clocked, b, soft, scales[k - 1]) + offset;
         ladder[k - 1] < soft && another_iteration_fits(&ladder[..k], moved)
     };
@@ -212,8 +224,17 @@ fn a_ponderhit_stops_where_and_when_a_fresh_search_with_the_same_times_would() {
                  iterations",
                 hit.ladder.len()
             );
-            let ends =
-                |offset: u64| fresh(&clocked, &hit.ladder, &hit.runs, &hit.scales, b, offset);
+            let ends = |offset: u64| {
+                fresh(
+                    &clocked,
+                    &hit.ladder,
+                    &hit.runs,
+                    &hit.shares,
+                    &hit.scales,
+                    b,
+                    offset,
+                )
+            };
             let matches =
                 (hit.raised.saturating_sub(TIMED_WITHIN_MS)..=hit.raised).any(|offset| match ends(
                     offset,
