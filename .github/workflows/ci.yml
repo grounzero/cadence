@@ -3188,6 +3188,11 @@ jobs:
               echo "$rc" > "earlier-$kind-plain.rc"
             fi
           done
+          # The published installer's own output on every run, not only when it exits non-zero.
+          # A binary it built from source instead of downloading fails the check below, and this says why.
+          for kind in same older other; do
+            echo "::group::the published installer, $kind"; cat "earlier-$kind-0.txt"; echo "::endgroup::"
+          done
           said earlier-same.txt "without recording its version; its SHA-256 is release $v's cadence-$v-" \
             "install.sh did not know the published installer's $v by its SHA-256"
           said earlier-same.txt "Cadence $v is already installed at" "install.sh did not find the published installer's $v up to date"
@@ -3629,7 +3634,10 @@ jobs:
               New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA | Out-Null
               $dir = Join-Path $env:LOCALAPPDATA 'bin'
               $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $published --yes --version $want --dir $dir 2>&1 | Out-String
-              if ($LASTEXITCODE -ne 0) { Write-Host $out; throw "the published installer could not install $want" }
+              $code = $LASTEXITCODE
+              # The published installer's own output on every run, not only when it exits non-zero.
+              Write-Host "::group::the published installer, $kind"; Write-Host $out; Write-Host "::endgroup::"
+              if ($code -ne 0) { throw "the published installer could not install $want" }
               $recorded = @(Get-Content (Join-Path $env:LOCALAPPDATA 'Cadence\install-state'))
               if (-not ($recorded -match '^binary=') -or ($recorded -match '^version=')) { throw 'the published installer recorded more than the path' }
               if ($kind -eq 'other') { Set-Content -Encoding ascii -Path (Join-Path $dir 'cadence.exe') -Value 'put here by hand' }
