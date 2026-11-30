@@ -1,0 +1,51 @@
+# A diagnostic on this branch only: the installer 0.6.0-rc.4 published, installing 0.7.0, with its
+# whole output and the SHA-256 of what it installed against the release's.
+
+name: diag-old-installer
+
+on:
+  push:
+    branches: [diag-old-installer]
+
+permissions:
+  contents: read
+
+jobs:
+  old:
+    name: ${{ matrix.os }} try ${{ matrix.try }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        try: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install 0.7.0 with 0.6.0-rc.4's installer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          curl -fsSL -o old.sh https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.sh
+          curl -fsSL -o SHA256SUMS https://github.com/grounzero/cadence/releases/download/0.7.0/SHA256SUMS
+          home=$RUNNER_TEMP/home
+          mkdir -p "$home"
+          lad=$home
+          [ "$RUNNER_OS" != Windows ] || lad=$(cygpath -w "$home")
+          start=$(date +%s)
+          rc=0
+          env HOME="$home" LOCALAPPDATA="$lad" bash old.sh --yes --version 0.7.0 --dir "$home/bin" > old.txt 2>&1 || rc=$?
+          echo "exit $rc after $(( $(date +%s) - start )) s"
+          cat old.txt
+          for f in "$home"/bin/cadence*; do
+            if command -v sha256sum > /dev/null; then s=$(sha256sum "$f" | cut -c1-64); else s=$(shasum -a 256 "$f" | cut -c1-64); fi
+            echo "installed $f $s"
+            grep "$s" SHA256SUMS || echo "not in 0.7.0's SHA256SUMS"
+          done
+          for log in "$home"/.cache/cadence/install-*.log "$lad"/Cadence/install-*.log; do
+            [ -f "$log" ] && { echo "== $log"; cat "$log"; }
+          done
+          true
