@@ -10,6 +10,7 @@ use cadence_core::{Colour, Move};
 use super::node::Searched;
 use super::{Limits, NODE_PUBLISH_INTERVAL, Search};
 use crate::conthist::{self, ContinuationHistory, OFFSETS};
+use crate::corrhist::CorrectionKeys;
 use crate::eval;
 use crate::history::{self, History};
 use crate::position::Position;
@@ -96,6 +97,9 @@ pub(super) struct Stats {
     pub(super) probcut_cutoffs: Counter,
     pub(super) probcut_refused_window: Counter,
     pub(super) iir_nodes: Counter,
+    /// Nodes that searched a legal stored move before generating, and those it cut.
+    pub(super) stored_first: Counter,
+    pub(super) stored_first_cutoffs: Counter,
     /// The first shows the in-check horizon is reached, without which the second proves nothing.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
@@ -108,9 +112,11 @@ pub(super) struct Stats {
     pub(super) static_evals: Counter,
     /// Static evaluations taken from the table in place of a reading.
     pub(super) table_evals: Counter,
+    /// Quiescence nodes the table answered before their stand pat.
+    pub(super) quiescence_table_cutoffs: Counter,
 }
 
-impl Search<'_> {
+impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn nodes(&self) -> u64 {
         self.run.nodes
@@ -126,6 +132,12 @@ impl Search<'_> {
     #[must_use]
     pub fn table_evals(&self) -> u64 {
         self.stats.table_evals.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn quiescence_table_cutoffs(&self) -> u64 {
+        self.stats.quiescence_table_cutoffs.get()
     }
 
     #[cfg(feature = "counters")]
@@ -224,6 +236,18 @@ impl Search<'_> {
     #[must_use]
     pub fn lmp_nodes(&self) -> u64 {
         self.stats.lmp_nodes.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn stored_first(&self) -> u64 {
+        self.stats.stored_first.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn stored_first_cutoffs(&self) -> u64 {
+        self.stats.stored_first_cutoffs.get()
     }
 
     /// Observations folded into the correction table, and nodes that read a non-zero correction
@@ -418,15 +442,7 @@ impl Search<'_> {
     /// [`Search::iteration_roots`], so the two cannot disagree.
     #[must_use]
     pub fn stable_iterations(&self) -> usize {
-        let Some(&(last, _)) = self.run.roots.last() else {
-            return 0;
-        };
-        self.run
-            .roots
-            .iter()
-            .rev()
-            .take_while(|&&(m, _)| m == last)
-            .count()
+        run_of(&self.run.roots)
     }
 
     /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
@@ -434,10 +450,15 @@ impl Search<'_> {
     /// move to find, so it is not stretched.
     #[must_use]
     pub fn drop_scale(&self) -> u64 {
+        self.drop_scale_of(&self.run.roots)
+    }
+
+    /// The same for the first iterations only, as the rule read them when the last of these
+    /// completed.
+    pub(super) fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
         if self.run.root_count == 1 {
             return 1000;
         }
-        let roots = &self.run.roots;
         let tail = &roots[roots.len().saturating_sub(crate::time::DROP_WINDOW + 1)..];
         let mut scores: [Score; crate::time::DROP_WINDOW + 1] = [0; crate::time::DROP_WINDOW + 1];
         for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
@@ -517,7 +538,7 @@ impl Search<'_> {
         board: &Position,
         ply: usize,
         in_check: bool,
-        pawn_key: u64,
+        keys: &CorrectionKeys,
         side: Colour,
         stored: Option<Score>,
     ) -> Option<Score> {
@@ -529,14 +550,14 @@ impl Search<'_> {
             Some(eval) => self.table_eval(board, eval),
             None => self.static_eval(board),
         };
-        let correction = self.heuristics.corrhist.correction(pawn_key, side);
+        let correction = self.heuristics.corrhist.correction(keys, side);
         self.stats.corrhist_applied.add_if(correction != 0);
         self.heuristics.evals[ply] = Some(raw + correction);
         Some(raw)
     }
 
     /// A debug build reads the board again, so a stored evaluation that is not the board's fails.
-    fn table_eval(&mut self, board: &Position, eval: Score) -> Score {
+    pub(super) fn table_eval(&mut self, board: &Position, eval: Score) -> Score {
         self.stats.table_evals.add_one();
         debug_assert_eq!(
             eval,
@@ -558,11 +579,11 @@ impl Search<'_> {
     /// pointing against the difference.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing the pawn key and side measured +0.23% faster than reading them from the board (pull request 231 timing, 2026-11-08)"
+        reason = "passing the keys and side follows pull request 231, where passing the pawn key measured +0.23% faster than reading it from the board (2026-11-08)"
     )]
     pub(super) fn remember_correction(
         &mut self,
-        pawn_key: u64,
+        keys: &CorrectionKeys,
         side: Colour,
         ply: usize,
         best: Score,
@@ -584,7 +605,7 @@ impl Search<'_> {
         if usable {
             self.heuristics
                 .corrhist
-                .update(pawn_key, side, best - eval, depth);
+                .update(keys, side, best - eval, depth);
             self.stats.corrhist_updates.add_one();
         }
     }
@@ -663,6 +684,14 @@ impl Search<'_> {
             nodes[worker_index].store(self.run.nodes, Ordering::Relaxed);
         }
     }
+}
+
+/// Completed iterations in a row ending on the last one's move, counting it.
+pub(super) fn run_of(roots: &[(Move, Score)]) -> usize {
+    let Some(&(last, _)) = roots.last() else {
+        return 0;
+    };
+    roots.iter().rev().take_while(|&&(m, _)| m == last).count()
 }
 
 #[cfg(test)]

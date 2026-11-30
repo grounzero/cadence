@@ -18,6 +18,7 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("datagen"), Some("run")) => Some(DATAGEN_RUN),
         (Some("datagen"), Some("repair")) => Some(DATAGEN_REPAIR),
         (Some("datagen"), Some("verify")) => Some(DATAGEN_VERIFY),
+        (Some("datagen"), Some("walk")) => Some(DATAGEN_WALK),
         (Some("datagen"), _) => Some(DATAGEN),
         _ => None,
     }
@@ -69,7 +70,7 @@ Fits the handcrafted evaluation's weights to positions, one a line: a FEN, a
   --tune PREFIX          fit only the weights whose names start with PREFIX";
 
 const DATAGEN: &str = "\
-usage: cadence datagen <play | extract | run | repair | verify> ...
+usage: cadence datagen <play | extract | run | repair | verify | walk> ...
 
 Self-play games and their positions. Run `cadence datagen <command> --help` for
 each command. run, repair and verify are built only with the packed-datagen
@@ -90,7 +91,8 @@ refuses an input with repeated seeds or games, or an edited header.";
 
 const DATAGEN_RUN: &str = "\
 usage: cadence datagen run --out DIR --run-seed HEX|fresh [--threads N]
-                           [--chunk-games N] [--standard-share P] [--host NAME]
+                           [--chunk-games N] [--standard-share P]
+                           [--stand-pat fail-hard|fail-soft] [--host NAME]
 
 Writes packed chunks of games into DIR until a STOP file appears there; a PAUSE
 file pauses it. The games are played with the network built into the engine,
@@ -102,6 +104,9 @@ packed-datagen feature.
   --chunk-games N        games in each chunk
   --standard-share P     the percent of games from standard-chess openings,
                          0 to 100
+  --stand-pat fail-soft  a quiescence stand-pat cut answers with the stand pat
+                         rather than beta; recorded in each chunk's header, and
+                         off (fail-hard) by default
   --host NAME            the machine name recorded with the run, by default
                          the hostname";
 
@@ -121,6 +126,22 @@ packed-datagen feature.
   --replay 1/N   regenerate every Nth game and compare it move for move
   --threads N    threads to use
   --manifest     write a directory's MANIFEST.tsv once every chunk in it passes";
+
+const DATAGEN_WALK: &str = "\
+usage: cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft] [--handcrafted]
+
+Reads lines from standard input, each a FEN optionally followed by `moves` and
+a line of moves, and searches every position of the line with datagen's own
+search, as a game of the packed writer does: the table cleared at the line's
+start, the histories carried from move to move, and the given moves played.
+Prints `<line> <ply> <move> <score>` for each search, castling as the king
+taking its rook, and the score `none` where no depth finished.
+
+  --nodes N            nodes a search, datagen's count by default
+  --stand-pat fail-soft
+                       datagen's fail-soft stand pat, off (fail-hard) by
+                       default
+  --handcrafted        the handcrafted evaluation, not the shipped network";
 
 #[cfg(test)]
 mod tests {
@@ -143,6 +164,7 @@ mod tests {
             "datagen run",
             "datagen repair",
             "datagen verify",
+            "datagen walk",
         ] {
             let help = text(&words(line)).unwrap_or_else(|| panic!("no help for {line}"));
             assert!(

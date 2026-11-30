@@ -8,11 +8,12 @@ use cadence_core::position::Board;
 use cadence_core::{Colour, Move, MoveList, generate_legal, parse_uci, to_uci};
 use cadence_nnue::AnyNetwork;
 
+use super::answer::{self, Answer, DEADLINE_GRACE, Finishing, Gated, STOP_WAIT};
 use super::say::say;
 use super::{Played, Running, Session, Thinking};
 use crate::level;
 use crate::position::Position;
-use crate::search::{Learned, Limits, Search};
+use crate::search::{Learned, Limits, PonderHit, Search};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
 use crate::tt::Table;
@@ -44,20 +45,8 @@ impl Session {
         self.stop_search();
         let tokens: Vec<&str> = tokens.collect();
         let (limits, thinking) = self.limits_for(&tokens, received);
-        // A clock not ours reads as zero, which returns the first iteration and looks like a broken
-        // engine from the pipe, so say which it is.
-        if !limits.infinite
-            && limits.movetime.is_none()
-            && limits.is_clocked()
-            && limits.clock(self.board.side_to_move()).is_none()
-        {
-            say(format_args!(
-                "info string go: no clock for the side to move; treating it \
-                 as none left rather than as unlimited"
-            ));
-        }
         let stop = Arc::new(AtomicBool::new(false));
-        let ponder_hit = Arc::new(AtomicBool::new(false));
+        let ponder_hit = Arc::new(PonderHit::new());
         let mut board = self.board.duplicate();
         let Some(root_filter) = search_moves(&tokens, &generate_legal(&board)) else {
             say(format_args!(
@@ -68,6 +57,14 @@ impl Session {
         };
         // Owed whatever happens next, so spelled before anything can fail to start.
         let fallback = first_answer(&board, &root_filter, self.chess960);
+        let answer = Arc::new(Answer::new(
+            generate_legal(&board),
+            self.chess960,
+            fallback.clone(),
+        ));
+        let us = board.side_to_move();
+        let hard = time::budget(&limits, us).map(|b| Duration::from_millis(b.hard));
+        let hit_hard = time::hit_budget(&limits, us).map(|b| Duration::from_millis(b.hard));
         let (tables, net) = (self.tables.clone(), self.active_net());
         let chess960 = self.chess960;
         let level = self.level();
@@ -84,16 +81,17 @@ impl Session {
             // Its own handle, so a `setoption name Hash` mid-search replaces the session's table
             // without pulling this one from the thread.
             let tt = Arc::clone(&self.tt);
+            let answer = Arc::clone(&answer);
             // The default stack for a spawned thread is not something to rely on across platforms
             // and profiles.
             std::thread::Builder::new()
                 .name("search".to_string())
                 .stack_size(SEARCH_STACK_BYTES)
                 .spawn(move || {
+                    let _finishing = Finishing(&answer);
                     let legal = generate_legal(&board);
-                    let hard = time::budget(&limits, board.side_to_move())
-                        .map(|b| Duration::from_millis(b.hard));
-                    let go_on = || probing_allowed(&stop, received, hard);
+                    let on_hit = hit_hard.map(|hard| (&*ponder_hit, hard));
+                    let go_on = || probing_allowed(&stop, received, hard, on_hit);
                     let (root_filter, decided, rank) =
                         tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
                     let mut pos = position_for(board, net);
@@ -115,6 +113,7 @@ impl Session {
                         decided,
                         rank,
                         learned: &mut learned,
+                        answer: &answer,
                     };
                     let (best, pv) = if threads == 1 {
                         single_search(go)
@@ -125,22 +124,27 @@ impl Session {
                     // Only when the GUI said it ponders; otherwise the line is the one it always
                     // read.
                     match ponder
-                        .then(|| ponder_move(&mut pos, best, &pv, chess960))
+                        .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
                         .flatten()
                     {
-                        Some(reply) => say(format_args!("bestmove {spelled} ponder {reply}")),
-                        None => say(format_args!("bestmove {spelled}")),
+                        Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
+                        None => answer.give(&format!("bestmove {spelled}")),
                     }
                     (learned, Instant::now())
                 })
         };
         match thread {
             Ok(thread) => {
+                if let Some(hard) = hard {
+                    answer::watch(&answer, &stop, received + hard + DEADLINE_GRACE);
+                }
                 self.search = Some(Running {
                     stop,
                     ponder_hit,
                     thread,
                     thinking,
+                    answer,
+                    hit_hard,
                 });
             }
             Err(e) => not_started(&e, &fallback),
@@ -162,15 +166,20 @@ impl Session {
         (1, 1)
     }
 
-    /// The search keeps its tree and spends the clock from here. A flag, because the search that
-    /// must hear it is already running.
+    /// The search keeps its tree and spends the clock from when the line was read. Told rather than
+    /// restarted, because the search that must hear it is already running.
     pub(super) fn ponderhit(&mut self) {
+        let read = Instant::now();
         if let Some(running) = &mut self.search {
-            running.ponder_hit.store(true, Ordering::Relaxed);
+            running.ponder_hit.hit_at(read);
             // The move is ours from here, and so is the clock.
             if let Some(thinking) = &mut running.thinking {
-                thinking.from = Instant::now();
+                thinking.from = read;
                 thinking.pondering = false;
+            }
+            if let Some(hard) = running.hit_hard.take() {
+                let deadline = read + hard + DEADLINE_GRACE;
+                answer::watch(&running.answer, &running.stop, deadline);
             }
         }
     }
@@ -184,6 +193,18 @@ impl Session {
         self.read_lag(&limits, us);
         limits.lag = self.lag;
         limits.move_number = Some(u32::from(self.board.fullmove_number()));
+        // A clock not ours reads as zero, which returns the first iteration and looks like a broken
+        // engine from the pipe, so say which it is.
+        if !limits.infinite
+            && limits.movetime.is_none()
+            && limits.is_clocked()
+            && limits.clock(us).is_none()
+        {
+            say(format_args!(
+                "info string go: no clock for the side to move; treating it \
+                 as none left rather than as unlimited"
+            ));
+        }
         let thinking = if limits.infinite || limits.movetime.is_some() {
             None
         } else {
@@ -214,13 +235,22 @@ impl Session {
     }
 
     /// The search thread prints its `bestmove` on the way out and returns the histories it was
-    /// lent. One that failed to start or panicked took them with it, so the next `go` starts empty.
+    /// lent. One that failed to start, panicked or was left held up took them with it, so the next
+    /// `go` starts empty.
     pub(super) fn stop_search(&mut self) {
         if let Some(running) = self.search.take() {
             running.stop.store(true, Ordering::Relaxed);
+            if !running.answer.wait(STOP_WAIT) {
+                running
+                    .answer
+                    .give_standing("the search did not stop when asked");
+                return;
+            }
             // The panic hook has already reported a panic in the search thread.
-            if let Ok((learned, answered)) = running.thread.join() {
+            if let Ok((learned, printed)) = running.thread.join() {
                 self.learned = learned;
+                // The session may have answered for a thread held up, and the clock ran from then.
+                let answered = running.answer.given_at().unwrap_or(printed);
                 // A ponder never hit was not a move played.
                 self.played = running.thinking.filter(|t| !t.pondering).map(|t| Played {
                     side: t.side,
@@ -268,7 +298,7 @@ struct ParallelGo<'a> {
     stop: &'a Arc<AtomicBool>,
     /// Given to every worker: a helper without it ponders all search long, and a primary without it
     /// never answers a `ponderhit`.
-    ponder_hit: &'a Arc<AtomicBool>,
+    ponder_hit: &'a Arc<PonderHit>,
     tt: &'a Arc<Table>,
     chess960: bool,
     threads: usize,
@@ -286,6 +316,8 @@ struct ParallelGo<'a> {
     /// One set per thread, the primary's first; each worker searches with its own, moved to it and
     /// back without a replacement being built.
     learned: &'a mut Vec<Learned>,
+    /// The primary publishes each iteration's move to it and writes through it.
+    answer: &'a Answer,
 }
 
 /// One thread, which reports and samples a level's move itself.
@@ -306,10 +338,15 @@ fn single_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         decided,
         rank,
         learned,
+        answer,
         ..
     } = go;
-    let mut out = std::io::stdout();
+    let mut out = Gated {
+        answer,
+        out: std::io::stdout(),
+    };
     let mut search = Search::new(stop, tt);
+    search.set_standing(&answer.standing);
     search.swap_learned(&mut learned[0]);
     search.set_limits(limits);
     search.set_clock_origin(received);
@@ -350,6 +387,7 @@ fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         decided,
         rank,
         learned,
+        answer,
     } = go;
     tt.new_search();
     let nodes: Arc<[AtomicU64]> = (0..threads)
@@ -399,8 +437,12 @@ fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         }
     }
 
-    let mut out = std::io::stdout();
+    let mut out = Gated {
+        answer,
+        out: std::io::stdout(),
+    };
     let mut search = Search::new(stop, tt);
+    search.set_standing(&answer.standing);
     search.swap_learned(&mut learned[0]);
     search.set_limits(limits);
     search.set_clock_origin(received);
@@ -454,8 +496,20 @@ fn report_given(worker_index: usize, search: &Search<'_>) {
 
 /// Asked before each of the root's probes, so a stop or a spent budget waits for one probe at most.
 /// A read the operating system has blocked finishes before the next question is asked.
-fn probing_allowed(stop: &AtomicBool, received: Instant, hard: Option<Duration>) -> bool {
-    !stop.load(Ordering::Relaxed) && hard.is_none_or(|hard| received.elapsed() < hard)
+fn probing_allowed(
+    stop: &AtomicBool,
+    received: Instant,
+    hard: Option<Duration>,
+    on_hit: Option<(&PonderHit, Duration)>,
+) -> bool {
+    if stop.load(Ordering::Relaxed) {
+        return false;
+    }
+    // A ponder probes on until it is hit, and from the hit as a fresh search would.
+    if let Some((hit, hard)) = on_hit {
+        return hit.received().is_none_or(|at| at.elapsed() < hard);
+    }
+    hard.is_none_or(|hard| received.elapsed() < hard)
 }
 
 /// The root's ranking narrows `filter`, the `searchmoves` list or empty for every move, and says
@@ -514,18 +568,27 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     (!moves.is_empty()).then_some(moves)
 }
 
-/// Spelled in the position it is played in, not at the root. `None` where an aborted first
-/// iteration left no line.
-fn ponder_move(board: &mut Position, best: Move, pv: &[Move], chess960: bool) -> Option<String> {
+/// Spelled in the position it is played in, not at the root. Where a table cutoff below `best`
+/// ended the line there, the reply is the move the table holds for the position after it.
+fn ponder_move(
+    board: &mut Position,
+    best: Move,
+    pv: &[Move],
+    tt: &Table,
+    chess960: bool,
+) -> Option<String> {
     if pv.first() != Some(&best) {
         return None;
     }
-    let reply = *pv.get(1)?;
     board.make_move(best);
     let legal = generate_legal(board);
-    let spelled = legal
-        .contains(reply)
-        .then(|| to_uci(reply, &legal, chess960));
+    let reply = pv
+        .get(1)
+        .copied()
+        .or_else(|| tt.probe(board.key()).map(|hit| hit.mv));
+    let spelled = reply
+        .filter(|&m| legal.contains(m))
+        .map(|m| to_uci(m, &legal, chess960));
     board.unmake_move(best);
     spelled
 }
@@ -535,5 +598,107 @@ fn position_for(board: Board, net: Option<AnyNetwork>) -> Position {
     match net {
         Some(net) => Position::with_net(board, net),
         None => Position::new(board),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use cadence_core::position::Board;
+    use cadence_core::{generate_legal, parse_uci};
+
+    use super::{ponder_move, probing_allowed};
+    use crate::position::Position;
+    use crate::search::{Limits, PonderHit, Search};
+    use crate::tt::{Bound, Table};
+
+    /// White takes a queen, and the position after it holds a deep exact entry for Black's reply,
+    /// so the search's line stops at the capture where that entry cuts.
+    const QUEEN_TAKEN: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
+
+    /// The line ends at the root's move, and the ponder move is the reply the table holds for the
+    /// position after it; with no entry, or an entry whose move is not legal there, there is none.
+    #[test]
+    fn a_line_cut_after_the_root_s_move_takes_its_reply_from_the_table() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let root = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+        let take = parse_uci(&generate_legal(&root), "e4d5").expect("a legal move");
+        let mut after = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+        after.play(take);
+        let reply = parse_uci(&generate_legal(&after), "e8d7").expect("a legal reply");
+        tt.store(after.key(), reply, -900, 60, Bound::Exact, true);
+
+        let mut board = Position::new(root);
+        let mut search = Search::new(&stop, &tt);
+        search.set_limits(Limits::depth(4));
+        let best = search.run(&mut board, &mut std::io::sink());
+        let pv = search.pv().to_vec();
+        assert_eq!(best, take, "the capture was not chosen");
+        assert_eq!(pv, vec![take], "the line did not stop at the capture");
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &tt, false).as_deref(),
+            Some("e8d7"),
+            "the table's reply"
+        );
+
+        let empty = Table::new(1).expect("a one mebibyte table");
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &empty, false),
+            None,
+            "no entry"
+        );
+        let elsewhere = Board::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").expect("a fen");
+        let illegal = parse_uci(&generate_legal(&elsewhere), "a1a8").expect("a legal move there");
+        let wrong = Table::new(1).expect("a one mebibyte table");
+        wrong.store(after.key(), illegal, 0, 60, Bound::Exact, true);
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &wrong, false),
+            None,
+            "an illegal move"
+        );
+
+        let line = [take, reply];
+        assert_eq!(
+            ponder_move(&mut board, best, &line, &empty, false).as_deref(),
+            Some("e8d7"),
+            "the line's own reply comes first"
+        );
+    }
+
+    /// A ponder probes the root until it is hit, and from then only until the hard deadline the hit
+    /// brings, counted from when the hit was read.
+    #[test]
+    fn root_probing_stops_at_the_deadline_a_hit_brings() {
+        let stop = AtomicBool::new(false);
+        let received = Instant::now();
+        let late = PonderHit::new();
+        let on_late = Some((&late, Duration::from_millis(50)));
+        assert!(
+            probing_allowed(&stop, received, None, on_late),
+            "a ponder not yet hit probes on"
+        );
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(100))
+            .expect("an instant 100 ms back");
+        late.hit_at(past);
+        assert!(
+            !probing_allowed(&stop, received, None, on_late),
+            "a hit 100 ms back, with 50 ms to spend, probed on"
+        );
+        let early = PonderHit::new();
+        early.hit();
+        let on_early = Some((&early, Duration::from_secs(60)));
+        assert!(
+            probing_allowed(&stop, received, None, on_early),
+            "inside the hit's deadline"
+        );
+        stop.store(true, Ordering::Relaxed);
+        assert!(
+            !probing_allowed(&stop, received, None, on_early),
+            "stop still ends it"
+        );
     }
 }

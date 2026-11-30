@@ -21,6 +21,12 @@ result.
 
 ### Changed
 
+- Install scripts: gh stays optional, and only its refusal of a build
+  attestation stops an install. Any other answer, gh signed out or a gh too
+  old to check, is a warning, and the checksum and the bench still hold the
+  file. Without `--version` the scripts take the latest stable release and no
+  longer look for a pre-release.
+
 - Search: a node the search visits again takes its static evaluation from
   the hash table, where the entry holds it, rather than evaluating the
   position again. Every evaluation is the same, so play is unchanged.
@@ -32,9 +38,22 @@ result.
 
 ### Added
 
+- Datagen: `cadence datagen walk` reads lines of moves on standard input and
+  searches every position of each with datagen's own search, as a packed
+  game does, printing each move and score. It is how a datagen-only setting's
+  labels are read.
+
+- Networks: a net file may name a third input layout, king buckets. Its first
+  layer holds four blocks of rows, and each side reads the block its own king's
+  square names (a corner pair of its back rank, the four squares between them,
+  its second rank, or anywhere else) on a board flipped left to right as a
+  mirrored net's is. No net of this layout ships, so play is unchanged, and an
+  earlier build refuses such a file by its length.
 - Training: `cadence-train run --inputs mirrored` trains a network with mirrored inputs, and `export` writes the layout into the file's header.
 - Tools: `cadence-tools forward` prints the offset rounding leaves between a net and its unquantised weights; `--correct-bias OUT` writes the net with its output bias moved against it, and `--fens FILE` reads the positions from a file.
+- Data generation: `cadence datagen run --stand-pat fail-soft` answers a quiescence stand-pat cut with the stand pat rather than beta, and records it in each chunk's header and the dataset's manifest. It is off by default, and play and the bench are unchanged.
 - Releases: each release publishes `SOURCE`, the commit its tag names, listed in `SHA256SUMS` and attested as the binaries are.
+- Releases: a static build for 64-bit ARM Linux, `linux-aarch64-musl`, which needs no glibc and so runs on Android and on musl Linux, beside the glibc build, so a release has ten binaries. The install scripts still take the glibc build.
 
 ### Changed
 
@@ -48,6 +67,10 @@ result.
   than 60 moves, rather than for the 30 to 50 moves a game was reckoned to
   have left. A long game no longer runs out of time once that shorter
   reserve is spent.
+- Pondering: `bestmove` names a ponder move where the search's line ends at
+  the move played, which a hash-table cutoff just below it can cause. The
+  reply is then the move the table holds for the position after it, when it
+  is legal there.
 - Strength levels: `UCI_Elo`'s five levels are refitted on the network's
   scale, by the rule that first chose them, with the reading taken again
   on the network. Every level now samples among eight lines within 650
@@ -65,6 +88,15 @@ result.
   operating system's open-file limit and stops being used part way
   through a session, and the 3-4-5 piece set no longer needs the limit
   raised on macOS.
+- Tablebases: a table read held up by a stalled drive no longer holds up
+  the answer. `stop` and `quit` wait at most a second for the search, and
+  a timed search is answered at most a tenth of a second past its own
+  deadline, with the move of its last completed depth, or the first legal
+  move if it had none.
+- Time: a `ponderhit` is timed from when the engine reads it, stops the
+  search where a fresh search with the same times would have stopped at any
+  iteration pondered, and ends root tablebase probing at the deadline it
+  brings.
 
 ## [0.7.0] - 2026-11-24
 

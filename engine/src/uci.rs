@@ -13,12 +13,13 @@ use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
 use crate::level;
-use crate::search::Learned;
+use crate::search::{Learned, PonderHit};
 use crate::syzygy::{self, Tables};
 use crate::time;
 use crate::tt::{self, Table};
 use crate::tune::{self, Tunables};
 
+mod answer;
 mod go;
 mod options;
 pub(crate) mod say;
@@ -125,10 +126,13 @@ type Shipped = (AnyNetwork, [u8; 32]);
 
 struct Running {
     stop: Arc<AtomicBool>,
-    ponder_hit: Arc<AtomicBool>,
+    ponder_hit: Arc<PonderHit>,
     /// The histories it was lent, and when it printed its `bestmove`.
     thread: JoinHandle<(Vec<Learned>, Instant)>,
     thinking: Option<Thinking>,
+    answer: Arc<answer::Answer>,
+    /// The hard budget a `ponderhit` brings, taken by the first one.
+    hit_hard: Option<std::time::Duration>,
 }
 
 impl Default for Session {

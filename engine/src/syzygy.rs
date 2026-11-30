@@ -84,6 +84,14 @@ impl Filesystem for OpenOnce {
         if !first {
             return Err(io::Error::other("failed before, so not opened again"));
         }
+        // Test builds only: a first open held this long stands in for a stalled drive.
+        #[cfg(feature = "counters")]
+        if let Some(ms) = std::env::var("CADENCE_TABLE_OPEN_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         match Pool::add(&self.pool, path) {
             Ok(file) => Ok(Box::new(file)),
             Err(e) => {
@@ -153,7 +161,7 @@ impl Pool {
             return Ok(file);
         }
         let mut open: Vec<&Arc<Slot>> = slots.iter().filter(|s| lock(&s.file).is_some()).collect();
-        open.sort_by_key(|s| s.read.load(Ordering::Relaxed));
+        oldest_first(&mut open, |s| s.read.load(Ordering::Relaxed));
         for closing in open
             .iter()
             .take((open.len() + 1).saturating_sub(self.limit))
@@ -171,6 +179,12 @@ impl Pool {
             .filter(|s| lock(&s.file).is_some())
             .count()
     }
+}
+
+/// Puts the open files read longest ago first, reading each one's last read once. Another thread
+/// stamps a read without the lock on `slots`, and a key that moves mid-sort breaks the total order.
+fn oldest_first<T>(open: &mut [T], last_read: impl FnMut(&T) -> u64) {
+    open.sort_by_cached_key(last_read);
 }
 
 impl RandomAccessFile for Pooled {
@@ -628,10 +642,14 @@ fn to_chess(board: &Board) -> Option<Chess> {
 mod tests {
     use cadence_core::FenStyle;
     use cadence_core::position::Board;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+
     use shakmaty::EnPassantMode;
     use shakmaty::fen::Fen;
+    use shakmaty_syzygy::filesystem::{RandomAccessFile, ReadHint};
 
-    use super::to_chess;
+    use super::{Pool, Pooled, oldest_first, to_chess};
 
     /// The move counter is left out: the conversion never carries it, since no table reads it.
     fn first_five(fen: &str) -> String {
@@ -655,6 +673,68 @@ mod tests {
                 "{fen}"
             );
         }
+    }
+
+    /// A file read on another thread mid-sort changes its key, so each key is read once per sort
+    /// and the sort never sees two answers for one file.
+    #[test]
+    fn each_open_file_s_last_read_is_read_once_per_sort() {
+        let mut open: Vec<u64> = (0..200).rev().collect();
+        let mut reads = 0;
+        // Every read of a key moves it, as a read stamped meanwhile does.
+        oldest_first(&mut open, |&tick| {
+            reads += 1;
+            if reads % 2 == 0 {
+                u64::MAX - tick
+            } else {
+                tick
+            }
+        });
+        assert_eq!(reads, 200);
+        let mut still: Vec<u64> = (0..200).rev().collect();
+        oldest_first(&mut still, |&tick| tick);
+        assert_eq!(still, (0..200).collect::<Vec<_>>());
+    }
+
+    /// Eight threads read 96 files through a pool that holds 64, so files close and reopen while
+    /// other threads stamp their reads. A sort on keys read as it ran panicked here.
+    #[test]
+    fn threads_reading_past_the_pool_s_limit_read_every_file_and_never_panic() {
+        const FILES: usize = 96;
+        const LIMIT: usize = 64;
+        let dir = std::env::temp_dir().join(format!("cadence-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = Arc::new(Pool {
+            limit: LIMIT,
+            clock: AtomicU64::new(0),
+            slots: Mutex::new(Vec::new()),
+        });
+        let files: Vec<Pooled> = (0..FILES)
+            .map(|i| {
+                let path = dir.join(format!("{i}.bin"));
+                std::fs::write(&path, [u8::try_from(i).unwrap(); 4]).unwrap();
+                Pool::add(&pool, &path).unwrap()
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let files = &files;
+                scope.spawn(move || {
+                    let mut byte = [0; 1];
+                    // An odd stride per thread, so each thread cycles through every file.
+                    for n in 0..5_000 {
+                        let i = (n * (2 * thread + 1) + thread) % FILES;
+                        files[i].read_at(&mut byte, 0, ReadHint::Data).unwrap();
+                        assert_eq!(usize::from(byte[0]), i);
+                    }
+                });
+            }
+        });
+        assert!(pool.held() <= LIMIT, "{} held", pool.held());
+        // Closed first, since Windows deletes no file that is still open.
+        drop(files);
+        drop(pool);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The crate validates more than the FEN parser does: two knights cannot both have given the
