@@ -54,6 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           awk -v wide='${{ matrix.wide }}' -v narrow='${{ matrix.narrow }}' '
+            /^\.L/ { next }
             /^[A-Za-z0-9_.$]+:/ {
               name = ""
               if (match($0, /(form_[a-z0-9_]+|block_pairs|pairs_out)/)) name = substr($0, RSTART, RLENGTH)
@@ -64,7 +65,7 @@ jobs:
               if ($0 ~ wide) w[name]++
               else if ($0 ~ narrow) n[name]++
               if ($1 ~ /^v?pmaddwd$/) { if ($0 ~ /ymm/) mw[name]++; else mn[name]++ }
-              if ($1 ~ /^(call|bl)$/) calls[name]++
+              if ($1 ~ /^(callq?|bl)$/) calls[name]++
             }
             END {
               printf "%-18s %6s %6s %6s %10s %10s %6s\n", "function", "lines", "wide", "narrow", "madd wide", "madd narrow", "calls"
@@ -74,12 +75,13 @@ jobs:
         run: |
           set -euo pipefail
           awk '
+            /^\.L/ { if (on) print; next }
             /^[A-Za-z0-9_.$]+:/ {
-              on = match($0, /(form_block_local|form_two_pass|form_now|block_pairs)/)
+              on = match($0, /(form_block_local|form_now|block_pairs)/)
               if (on) print
               next
             }
-            on && /^[ \t]+[a-z]/ { print }' forms.s | head -400
+            on && /^[ \t]+[a-z]/ && ++shown <= 260 { print }' forms.s
       - name: Time every form, twice
         run: |
           set -euo pipefail
