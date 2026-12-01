@@ -13,16 +13,6 @@ const HEADER: &str = "// SPDX-License-Identifier: GPL-3.0-or-later";
 /// A shell script's tag, on line 2 because the interpreter line must be first.
 const SCRIPT_HEADER: &str = "# SPDX-License-Identifier: GPL-3.0-or-later";
 
-/// The shell scripts the tree ships, named because nothing marks a script as one.
-const SCRIPTS: &[&str] = &[
-    ".githooks/check-bench-declaration",
-    ".githooks/check-message-metadata",
-    ".githooks/commit-msg",
-    ".githooks/pre-commit",
-    ".github/check-features.sh",
-    "install.sh",
-];
-
 /// `__pycache__` embeds the compiling machine's absolute paths.
 const SKIP_DIRS: &[&str] = &[".git", "target", "__pycache__"];
 
@@ -41,7 +31,7 @@ const DEFAULT_PAIRS: usize = 5;
 
 /// What `check-headers` leaves unread, printed after its verdict whatever the verdict.
 const HEADERS_NOT_EXAMINED: &[&str] = &[
-    "files other than Rust and the shell scripts in SCRIPTS, which nothing reads for a licence line",
+    "files other than Rust and those opening with an interpreter line or named `.sh`, which nothing reads for a licence line",
     "the directories in SKIP_DIRS",
 ];
 
@@ -166,18 +156,27 @@ fn check_headers() -> ExitCode {
         }
     }
 
-    for rel in SCRIPTS {
-        let path = root.join(rel);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                if let Some(reason) = script_header_defect(&text) {
-                    bad.push((path, reason));
-                }
-            }
-            Err(e) => bad.push((path, format!("unreadable: {e}"))),
+    let scripts = match scripts(&root) {
+        Ok(scripts) => scripts,
+        Err(e) => {
+            eprintln!("xtask check-headers: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The tree ships its hooks, so a read that finds no script looked in the wrong place.
+    if scripts.is_empty() {
+        eprintln!(
+            "check-headers: DID NOT RUN: found no script under {}",
+            root.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    for (path, text) in &scripts {
+        if let Some(reason) = script_header_defect(&String::from_utf8_lossy(text)) {
+            bad.push((path.clone(), reason));
         }
     }
-    let total = files.len() + SCRIPTS.len();
+    let total = files.len() + scripts.len();
 
     if bad.is_empty() {
         println!("check-headers: {total} file(s) OK");
@@ -194,9 +193,32 @@ fn check_headers() -> ExitCode {
     );
     eprintln!("\nEvery .rs file must open with this exact line:\n");
     eprintln!("{HEADER}");
-    eprintln!("\nand every script in SCRIPTS must carry this one as its line 2:\n");
+    eprintln!("\nand every script must carry this one as its line 2:\n");
     eprintln!("{SCRIPT_HEADER}");
     ExitCode::FAILURE
+}
+
+/// A script is marked by its interpreter line or by its `.sh` name, so none is listed by hand.
+/// A Rust file is never one: its inner attribute opens the same way.
+fn is_script(rel: &str, text: &[u8]) -> bool {
+    let rust = Path::new(rel).extension().is_some_and(|e| e == "rs");
+    let shell = Path::new(rel).extension().is_some_and(|e| e == "sh");
+    !rust && (shell || (text.starts_with(b"#!") && !text.starts_with(b"#![")))
+}
+
+/// Every script among the files the boundary check reads, each with its bytes.
+fn scripts(root: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let mut found = Vec::new();
+    for path in working_paths(root)? {
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let text = std::fs::read(&path).map_err(|e| format!("{rel}: unreadable: {e}"))?;
+        if is_script(&rel, &text) {
+            found.push((path, text));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn header_defect(text: &str) -> Option<String> {
@@ -379,6 +401,42 @@ fn md_paths(line: &str) -> Vec<&str> {
         }
     }
     out
+}
+
+/// `path` read from the directory `dir`, its `.` and `..` folded away; `None` where it climbs
+/// out of the tree.
+fn within_tree(dir: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// A root document's name under a directory names a file, here or in a tree beside this one.
+/// It stands only where it is a file from the root or from the directory of `rel`, which cites it.
+fn names_a_root_document_elsewhere(
+    rel: &str,
+    named: &str,
+    resolves: &impl Fn(&str) -> bool,
+) -> bool {
+    let Some((_, file)) = named.rsplit_once('/') else {
+        return false;
+    };
+    if !ROOT_DOCUMENTS.contains(&file) {
+        return false;
+    }
+    let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+    ![within_tree("", named), within_tree(dir, named)]
+        .into_iter()
+        .flatten()
+        .any(|path| resolves(&path))
 }
 
 fn c_len(s: &str, i: usize) -> usize {
@@ -702,9 +760,7 @@ fn working_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         "-z",
     ];
     let Ok(listed) = git(root, &args) else {
-        let mut paths = Vec::new();
-        collect_all(root, &mut paths).map_err(|e| e.to_string())?;
-        return Ok(paths);
+        return walked_paths(root);
     };
     Ok(nul_separated(&listed)
         .into_iter()
@@ -712,6 +768,17 @@ fn working_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         .map(|rel| root.join(rel))
         .filter(|path| path.is_file())
         .collect())
+}
+
+/// The tree where git cannot answer, less what is not source, as the listed routes leave it out.
+fn walked_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    collect_all(root, &mut paths).map_err(|e| e.to_string())?;
+    paths.retain(|path| {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        !not_source(&rel.to_string_lossy().replace('\\', "/"))
+    });
+    Ok(paths)
 }
 
 /// Separate from [`check_boundary`] because clippy refuses one function that long.
@@ -736,7 +803,12 @@ fn scan(rel: &str, text: &str, resolves: &impl Fn(&str) -> bool) -> Vec<(usize, 
         for token in md_paths(line) {
             let named = token.trim_start_matches("./");
             let caps = !caps_md_tokens(token).is_empty();
-            if !caps && !ROOT_DOCUMENTS.contains(&named) && !resolves(named) {
+            let missing = if caps {
+                names_a_root_document_elsewhere(rel, named, resolves)
+            } else {
+                !ROOT_DOCUMENTS.contains(&named) && !resolves(named)
+            };
+            if missing {
                 out.push((at, format!("`{token}` is not a file in this repository")));
             }
         }
@@ -2173,6 +2245,138 @@ mod tests {
             "#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-only\n".to_string(),
         ] {
             assert!(script_header_defect(&text).is_some(), "{text:?}");
+        }
+    }
+
+    fn rel_of(root: &Path, path: &Path) -> String {
+        let rel = path.strip_prefix(root).expect("a path under the root");
+        rel.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn a_script_is_one_by_its_interpreter_line_or_its_name() {
+        for (rel, text) in [
+            (".githooks/pre-commit", "#!/bin/sh\n"),
+            ("install.sh", "#!/usr/bin/env bash\n"),
+            ("tools/unmarked.sh", "echo\n"),
+            ("openbench/setup.py", "#!/usr/bin/env python3\n"),
+        ] {
+            assert!(is_script(rel, text.as_bytes()), "{rel} is not read");
+        }
+        for (rel, text) in [
+            ("core/src/lib.rs", "#![forbid(unsafe_code)]\n"),
+            ("build.rs", "#!/bin/sh\n"),
+            ("notes.txt", "#![no interpreter]\n"),
+            ("module.py", "# a module\n"),
+            ("README.md", "# Cadence\n"),
+            ("empty", ""),
+        ] {
+            assert!(
+                !is_script(rel, text.as_bytes()),
+                "{rel} is read as a script"
+            );
+        }
+    }
+
+    /// A scratch repository, since the list comes from git: no script is named anywhere.
+    #[test]
+    fn every_script_git_shows_is_found_wherever_it_sits() {
+        let root = std::env::temp_dir().join(format!("xtask-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["hooks", "ci", "src", "target"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        git(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join("hooks/check"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(root.join("ci/unmarked.sh"), "exit 0\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "#![forbid(unsafe_code)]\n").unwrap();
+        std::fs::write(root.join("target/built"), "#!/bin/sh\n").unwrap();
+        git(&root, &["add", "hooks/check", "src/lib.rs"]).unwrap();
+        let found: Vec<String> = scripts(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| rel_of(&root, &path))
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, ["ci/unmarked.sh", "hooks/check"]);
+    }
+
+    /// The scripts the build and the hooks cannot do without, so a list that lost one fails here.
+    #[test]
+    fn this_tree_s_own_scripts_are_among_those_found() {
+        let root = repo_root();
+        let found: Vec<String> = scripts(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| rel_of(&root, &path))
+            .collect();
+        for rel in [
+            ".githooks/commit-msg",
+            ".githooks/pre-commit",
+            ".github/check-vector-update.sh",
+            "install.sh",
+        ] {
+            assert!(
+                found.iter().any(|f| f == rel),
+                "{rel} is not read: {found:?}"
+            );
+        }
+    }
+
+    /// Where git cannot answer, the walk reads what the listed routes read and no more.
+    #[test]
+    fn the_walk_leaves_out_what_is_not_source() {
+        let root = std::env::temp_dir().join(format!("xtask-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["nnue", "src", "target"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(NET_FILE), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(root.join("src/kept.rs"), "kept").unwrap();
+        std::fs::write(root.join("target/built"), "built").unwrap();
+        std::fs::write(root.join(".DS_Store"), "finder").unwrap();
+        let mut read: Vec<String> = walked_paths(&root)
+            .unwrap()
+            .iter()
+            .map(|path| rel_of(&root, path))
+            .collect();
+        read.sort();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(read, ["src/kept.rs"]);
+    }
+
+    #[test]
+    fn a_path_is_folded_inside_the_tree_or_not_at_all() {
+        assert_eq!(within_tree("", "README.md").as_deref(), Some("README.md"));
+        assert_eq!(within_tree("", "./a//b/../c.md").as_deref(), Some("a/c.md"));
+        assert_eq!(
+            within_tree("engine/tests", "../../README.md").as_deref(),
+            Some("README.md")
+        );
+        assert_eq!(within_tree("engine/tests", "../../../README.md"), None);
+        assert_eq!(within_tree("", "../beside/README.md"), None);
+    }
+
+    /// The tree beside this one is invented: a real one would inventory what is withheld.
+    #[test]
+    fn a_root_document_named_under_a_directory_must_be_a_file_here() {
+        let resolves = |t: &str| t == "README.md" || t == "docs/README.md";
+        for (rel, line, refused) in [
+            ("x.rs", "README.md", false),
+            ("x.rs", "./README.md", false),
+            ("x.rs", "docs/README.md", false),
+            ("engine/tests/readme.rs", "../../README.md", false),
+            ("docs/testing/x.rs", "../README.md", false),
+            ("x.rs", "beside/README.md", true),
+            ("x.rs", "../beside/README.md", true),
+            ("x.rs", "beside/CHANGELOG.md", true),
+            ("engine/tests/readme.rs", "../../../beside/README.md", true),
+            ("engine/tests/readme.rs", "../../../README.md", true),
+        ] {
+            let found = scan(rel, line, &resolves)
+                .iter()
+                .any(|(_, r)| r.contains("is not a file"));
+            assert_eq!(found, refused, "{line} cited from {rel}");
         }
     }
 

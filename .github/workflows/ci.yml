@@ -162,6 +162,15 @@ jobs:
           cd "$export"
           expect "exported with git archive" "Cadence $version-dev-unknown"
           refuses "exported" exported "no commit known"
+          # The converter writes its commit into every manifest, so an export's refuses to
+          # convert before it reads its command line.
+          cargo build --locked --quiet --bin cadence-tools
+          if target/debug/cadence-tools convert 2> "$RUNNER_TEMP/refused-convert"; then
+            echo "::error::exported, cadence-tools convert ran"; exit 1
+          fi
+          cat "$RUNNER_TEMP/refused-convert"
+          grep -q "no commit known" "$RUNNER_TEMP/refused-convert" \
+            || { echo "::error::exported, cadence-tools convert did not say no commit known"; exit 1; }
 
   check:
     name: ${{ matrix.name }}
@@ -3164,11 +3173,41 @@ jobs:
           said nolist.txt "Replace it with Cadence 9.9.9? [y/N]: n (--yes)" "install.sh did not keep the unknown file by default"
           if grep -qF "no published release's binary" nolist.txt; then bad "install.sh called a lookup that never happened a negative"; fi
 
+          # Each download from GitHub here is tried up to four times, since the release server sometimes answers
+          # a runner with an error; every file is then checked against a pinned hash or the release's SHA256SUMS.
+          fetch() {
+            local wait
+            for wait in 3 10 30 last; do
+              curl -fsSL -o "$2" "$1" && return 0
+              [ "$wait" != last ] || return 1
+              echo "downloading $1 failed, so it is tried again in $wait seconds"
+              sleep "$wait"
+            done
+          }
           # The installer the candidates were published with, which recorded the binary's path alone.
-          curl -fsSL -o published-install.sh https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.sh
+          fetch https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.sh published-install.sh \
+            || bad "0.6.0-rc.4's install.sh could not be downloaded, after trying four times"
           if command -v sha256sum > /dev/null; then sum=$(sha256sum published-install.sh); else sum=$(shasum -a 256 published-install.sh); fi
           [ "${sum%% *}" = 8699db9c460174885ade0d81b502f3efd33ec3be97805c47f865af471127906e ] \
             || bad "0.6.0-rc.4's install.sh is not the one published"
+          # The published installer cannot retry a download and builds from source when one fails, so its
+          # downloads come from this run's server: this system's files of both releases, each checked first.
+          case "$RUNNER_OS" in macOS) os=macos ;; Windows) os=windows ;; *) os=linux ;; esac
+          for rel in "$v" "$old"; do
+            d=$tmp/releases/published/$rel
+            mkdir -p "$d"
+            fetch "https://github.com/grounzero/cadence/releases/download/$rel/SHA256SUMS" "$d/SHA256SUMS" \
+              || bad "release $rel's SHA256SUMS could not be downloaded, after trying four times"
+            files=$(awk '{print $2}' "$d/SHA256SUMS" | grep -E "^(cadence-$rel-$os-.*|bench[.]txt)$" || true)
+            [ -n "$files" ] || { cat "$d/SHA256SUMS"; bad "release $rel's SHA256SUMS names no $os binary"; }
+            for f in $files; do
+              fetch "https://github.com/grounzero/cadence/releases/download/$rel/$f" "$d/$f" \
+                || bad "release $rel's $f could not be downloaded, after trying four times"
+            done
+            grep -E " [*]?(cadence-$rel-$os-.*|bench[.]txt)$" "$d/SHA256SUMS" > "$d/checked"
+            if command -v sha256sum > /dev/null; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
+            (cd "$d" && "${check[@]}" checked) || bad "release $rel's files do not match its SHA256SUMS"
+          done
           # The same version is known by its SHA-256. A plain run replaces another release's binary by
           # default and a file put there by hand only if asked; --yes with --version replaces either.
           for kind in same older other; do
@@ -3180,16 +3219,12 @@ jobs:
             [ "$RUNNER_OS" != Windows ] || lad=$(cygpath -w "$home")
             st=$home/.local/share/cadence/install-state
             [ "$RUNNER_OS" != Windows ] || st=$home/Cadence/install-state
-            # The published installer builds from source when a download fails, and cannot be changed to retry,
-            # so its run is repeated, up to four times, until it installs the release's own binary.
-            for try in 1 2 3 4; do
-              rm -rf "$home/bin" "$home/.local/share/cadence" "$home/Cadence"
-              env HOME="$home" LOCALAPPDATA="$lad" bash published-install.sh --yes --version "$want" --dir "$home/bin" \
-                > "earlier-$kind-0.txt" 2>&1 || { cat "earlier-$kind-0.txt"; bad "the published installer could not install $want"; }
-              grep -qF 'Building from source instead' "earlier-$kind-0.txt" || break
-              echo "the published installer built from source (try $try): $(grep -F 'publishes no checksum file' "earlier-$kind-0.txt" | head -n 1)"
-              [ "$try" -lt 4 ] && sleep $(( try * 10 ))
-            done
+            env HOME="$home" LOCALAPPDATA="$lad" CADENCE_RELEASES_URL="$url/published" bash published-install.sh --yes \
+              --version "$want" --dir "$home/bin" > "earlier-$kind-0.txt" 2>&1 \
+              || { cat "earlier-$kind-0.txt"; bad "the published installer could not install $want"; }
+            if grep -qF 'Building from source' "earlier-$kind-0.txt"; then
+              cat "earlier-$kind-0.txt"; bad "the published installer built $want from source though its files were served here"
+            fi
             grep -q '^binary=' "$st" && ! grep -q '^version=' "$st" || { cat "$st"; bad "the published installer recorded more than the path"; }
             [ "$kind" != other ] || printf 'put here by hand\n' > "$home/bin/cadence$exe"
             if [ "$kind" = same ]; then
@@ -3634,9 +3669,38 @@ jobs:
             Remove-Item Env:CADENCE_RELEASES_URL, Env:CADENCE_TABLES_URL
 
             # The installer the candidates were published with, which recorded the binary's path alone.
+            # Each download from GitHub here is tried up to four times, since the release server sometimes answers
+            # a runner with an error; every file is then checked against a pinned hash or the release's SHA256SUMS.
+            function Fetch([string]$Uri, [string]$OutFile) {
+              foreach ($wait in @(3, 10, 30, 0)) {
+                try { Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -ErrorAction Stop; return } catch {
+                  if ($wait -eq 0) { throw "$Uri could not be downloaded, after trying four times: $($_.Exception.Message)" }
+                  Write-Host "downloading $Uri failed, so it is tried again in $wait seconds"
+                  Start-Sleep -Seconds $wait
+                }
+              }
+            }
             $published = Join-Path $env:RUNNER_TEMP 'published-install.ps1'
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.ps1' -OutFile $published
+            Fetch 'https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.ps1' $published
             if ((Get-FileHash -Algorithm SHA256 $published).Hash -ne '43c1658df17ae918b9fd725ab9c06e2b7ee26046f19de1ead80fbe71895f69ee') { throw "0.6.0-rc.4's install.ps1 is not the one published" }
+            # The published installer cannot retry a download and builds from source when one fails, so its
+            # downloads come from this run's server: this system's files of both releases, each checked first.
+            foreach ($rel in @($v, $old)) {
+              $d = Join-Path $releases "published\$rel"
+              New-Item -ItemType Directory -Force -Path $d | Out-Null
+              $sums = Join-Path $d 'SHA256SUMS'
+              Fetch "https://github.com/grounzero/cadence/releases/download/$rel/SHA256SUMS" $sums
+              $pattern = '^([0-9a-f]{64}) [ *]?(cadence-' + [regex]::Escape($rel) + '-windows-\S+|bench\.txt)$'
+              $lines = @(Get-Content $sums | Where-Object { $_ -match $pattern })
+              if ($lines.Count -eq 0) { throw "release $rel's SHA256SUMS names no windows binary" }
+              foreach ($line in $lines) {
+                $null = $line -match $pattern
+                $hash = $Matches[1]
+                $file = Join-Path $d $Matches[2]
+                Fetch "https://github.com/grounzero/cadence/releases/download/$rel/$($Matches[2])" $file
+                if ((Get-FileHash -Algorithm SHA256 $file).Hash -ne $hash) { throw "release $rel's $($Matches[2]) does not match its SHA256SUMS" }
+              }
+            }
             # The same version is known by its SHA-256. A plain run replaces another release's binary by
             # default and a file put there by hand only if asked; --yes with --version replaces either.
             $earlier = @{}
@@ -3646,19 +3710,14 @@ jobs:
               $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "earlier-$kind"
               New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA | Out-Null
               $dir = Join-Path $env:LOCALAPPDATA 'bin'
-              # The published installer builds from source when a download fails, and cannot be changed to retry,
-              # so its run is repeated, up to four times, until it installs the release's own binary.
-              foreach ($try in 1..4) {
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dir, (Join-Path $env:LOCALAPPDATA 'Cadence')
-                $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $published --yes --version $want --dir $dir 2>&1 | Out-String
-                $code = $LASTEXITCODE
-                if ($code -ne 0 -or -not $out.Contains('Building from source instead')) { break }
-                Write-Host "the published installer built from source (try $try)"
-                if ($try -lt 4) { Start-Sleep -Seconds (10 * $try) }
-              }
+              $env:CADENCE_RELEASES_URL = "$url/published"
+              $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $published --yes --version $want --dir $dir 2>&1 | Out-String
+              $code = $LASTEXITCODE
+              Remove-Item Env:CADENCE_RELEASES_URL
               # The published installer's own output on every run, not only when it exits non-zero.
               Write-Host "::group::the published installer, $kind"; Write-Host $out; Write-Host "::endgroup::"
               if ($code -ne 0) { throw "the published installer could not install $want" }
+              if ($out.Contains('Building from source')) { throw "the published installer built $want from source though its files were served here" }
               $recorded = @(Get-Content (Join-Path $env:LOCALAPPDATA 'Cadence\install-state'))
               if (-not ($recorded -match '^binary=') -or ($recorded -match '^version=')) { throw 'the published installer recorded more than the path' }
               if ($kind -eq 'other') { Set-Content -Encoding ascii -Path (Join-Path $dir 'cadence.exe') -Value 'put here by hand' }
@@ -3723,8 +3782,14 @@ jobs:
           bad() { echo "::error::$*"; exit 1; }
           said() { grep -qF -- "$2" "$1" || { cat "$1"; bad "$3"; }; }
           export CADENCE_RELEASES_URL="$url/good"
-          curl -fsSL -o published-install.sh https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.sh
-          curl -fsSL -o published-install.ps1 https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/install.ps1
+          # Each is tried up to four times, since the release server sometimes answers a runner with an error.
+          for f in install.sh install.ps1; do
+            for wait in 3 10 30 last; do
+              curl -fsSL -o "published-$f" "https://github.com/grounzero/cadence/releases/download/0.6.0-rc.4/$f" && break
+              [ "$wait" != last ] || bad "0.6.0-rc.4's $f could not be downloaded, after trying four times"
+              sleep "$wait"
+            done
+          done
           for pinned in published-install.sh:8699db9c460174885ade0d81b502f3efd33ec3be97805c47f865af471127906e \
             published-install.ps1:43c1658df17ae918b9fd725ab9c06e2b7ee26046f19de1ead80fbe71895f69ee; do
             [ "$(sha256sum "${pinned%%:*}" | awk '{print $1}')" = "${pinned#*:}" ] \
