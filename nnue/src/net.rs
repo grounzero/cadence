@@ -261,7 +261,9 @@ fn write_header(origin: &Origin, hidden: usize) -> [u8; HEADER_LEN] {
     out
 }
 
-fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError> {
+/// The start of a header, read alike whatever is asked of the rest: this build's magic and format,
+/// then the width and the layout byte as the file wrote them, neither yet held to anything.
+fn opening(h: &[u8; HEADER_LEN]) -> Result<(u16, u8), LoadError> {
     let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
     if h[..4] != MAGIC {
         return Err(LoadError::Magic);
@@ -269,8 +271,14 @@ fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError>
     if word(4) != FORMAT {
         return Err(LoadError::Format(word(4)));
     }
+    Ok((word(WIDTH_AT), h[INPUTS_AT]))
+}
+
+fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError> {
+    let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
+    let (_, layout) = opening(h)?;
     let activation = ("activation", ACTIVATION_AT, u16::from(SCRELU));
-    let rows = Inputs::implied(h[INPUTS_AT]).rows();
+    let rows = Inputs::implied(layout).rows();
     for (field, at, build) in architecture(rows, hidden) {
         if word(at) != build {
             return Err(LoadError::Architecture {
@@ -288,7 +296,6 @@ fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError>
             build,
         });
     }
-    let layout = h[INPUTS_AT];
     let inputs = Inputs::named(layout).ok_or(LoadError::Inputs(layout))?;
     if h[RESERVED].iter().any(|&b| b != 0) {
         return Err(LoadError::Reserved);
@@ -613,6 +620,17 @@ pub enum AnyNetwork {
     Wide(Arc<Network<WIDE>>),
 }
 
+/// One expression over the net of whichever width `$any` holds, so a width is one arm here and
+/// not one in every method.
+macro_rules! each_width {
+    ($any:expr, |$net:ident| $body:expr) => {
+        match $any {
+            AnyNetwork::Narrow($net) => $body,
+            AnyNetwork::Wide($net) => $body,
+        }
+    };
+}
+
 impl AnyNetwork {
     /// The width the header names picks the loader, once its magic and format are this build's.
     ///
@@ -664,14 +682,10 @@ impl AnyNetwork {
                 got: head.len(),
             });
         };
-        let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
-        if word(4) != FORMAT {
-            return Err(LoadError::Format(word(4)));
-        }
-        let hidden @ (WIDE | HIDDEN) = usize::from(word(WIDTH_AT)) else {
-            return Err(LoadError::Width(word(WIDTH_AT)));
+        let (width, layout) = opening(h)?;
+        let hidden @ (WIDE | HIDDEN) = usize::from(width) else {
+            return Err(LoadError::Width(width));
         };
-        let layout = h[INPUTS_AT];
         let inputs = Inputs::named(layout).ok_or(LoadError::Inputs(layout))?;
         Ok((inputs, hidden))
     }
@@ -684,26 +698,17 @@ impl AnyNetwork {
 
     #[must_use]
     pub fn provenance(&self) -> &Provenance {
-        match self {
-            AnyNetwork::Narrow(net) => net.provenance(),
-            AnyNetwork::Wide(net) => net.provenance(),
-        }
+        each_width!(self, |net| net.provenance())
     }
 
     #[must_use]
     pub fn trainer(&self) -> String {
-        match self {
-            AnyNetwork::Narrow(net) => net.trainer(),
-            AnyNetwork::Wide(net) => net.trainer(),
-        }
+        each_width!(self, |net| net.trainer())
     }
 
     #[must_use]
     pub fn manifest(&self) -> [u8; 32] {
-        match self {
-            AnyNetwork::Narrow(net) => net.manifest(),
-            AnyNetwork::Wide(net) => net.manifest(),
-        }
+        each_width!(self, |net| net.manifest())
     }
 
     /// The units a perspective, which the header names.
@@ -717,10 +722,7 @@ impl AnyNetwork {
 
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        match self {
-            AnyNetwork::Narrow(net) => net.to_bytes(),
-            AnyNetwork::Wide(net) => net.to_bytes(),
-        }
+        each_width!(self, |net| net.to_bytes())
     }
 }
 
