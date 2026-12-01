@@ -41,6 +41,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.moved[ply] = Move::NULL;
         }
         let _ = board.make_null_move();
+        // As after a move: the child probes its bucket first, so its read starts here.
+        self.tt.touch(board.key());
         // The pass hands the move over, and the null move cuts only where that child fails low.
         let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
         board.unmake_null_move();
