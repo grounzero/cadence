@@ -153,8 +153,9 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// `update_into` with a perspective whose king crossed refreshed from `cache`, not from the
-    /// board alone. The sums written are the same; a search's stack takes this route.
+    /// `update_into` for a search's stack: under king buckets a perspective whose king crossed is
+    /// refreshed from `cache`, to the same sums. Without buckets it is rebuilt from the board, as
+    /// kings then cross mostly on boards of a few pieces, where the rebuild is the cheaper.
     fn update_cached(
         &self,
         parent: &Accumulator<H>,
@@ -163,11 +164,10 @@ impl<const H: usize> Network<H> {
         child: &mut Accumulator<H>,
         cache: &mut Cache<H>,
     ) {
-        let cache = Some(cache);
         match self.inputs() {
-            Inputs::Plain => self.updated(parent, dirty, board, child, &Plain, cache),
-            Inputs::Mirrored => self.updated(parent, dirty, board, child, &Mirrored, cache),
-            Inputs::Bucketed => self.updated(parent, dirty, board, child, &Bucketed, cache),
+            Inputs::Plain => self.updated(parent, dirty, board, child, &Plain, None),
+            Inputs::Mirrored => self.updated(parent, dirty, board, child, &Mirrored, None),
+            Inputs::Bucketed => self.updated(parent, dirty, board, child, &Bucketed, Some(cache)),
         }
     }
 
