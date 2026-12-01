@@ -146,7 +146,7 @@ pub const PARAMS: &[Param] = &[
         hce: 334,
         min: 100,
         max: MILLI,
-        c_end: 0.03,
+        c_end: 0.045,
         r_end: 0.002,
     },
     Param {
@@ -168,7 +168,7 @@ pub const PARAMS: &[Param] = &[
         hce: 250,
         min: 50,
         max: MILLI,
-        c_end: 0.03,
+        c_end: 0.0475,
         r_end: 0.002,
     },
     Param {
@@ -179,7 +179,7 @@ pub const PARAMS: &[Param] = &[
         hce: 1024,
         min: 256,
         max: 8192,
-        c_end: 100.0,
+        c_end: 256.0,
         r_end: 0.002,
     },
     Param {
@@ -190,7 +190,7 @@ pub const PARAMS: &[Param] = &[
         hce: 16,
         min: 4,
         max: 64,
-        c_end: 2.0,
+        c_end: 3.0,
         r_end: 0.002,
     },
     Param {
@@ -212,7 +212,7 @@ pub const PARAMS: &[Param] = &[
         hce: 1024,
         min: 128,
         max: 2048,
-        c_end: 100.0,
+        c_end: 96.0,
         r_end: 0.002,
     },
     Param {
@@ -223,7 +223,7 @@ pub const PARAMS: &[Param] = &[
         hce: 2000,
         min: 1250,
         max: 4 * MILLI,
-        c_end: 0.2,
+        c_end: 0.1375,
         r_end: 0.002,
     },
     Param {
@@ -245,7 +245,7 @@ pub const PARAMS: &[Param] = &[
         hce: 0,
         min: -200,
         max: 100,
-        c_end: 20.0,
+        c_end: 15.0,
         r_end: 0.002,
     },
     Param {
