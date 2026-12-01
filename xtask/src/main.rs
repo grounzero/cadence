@@ -13,14 +13,6 @@ const HEADER: &str = "// SPDX-License-Identifier: GPL-3.0-or-later";
 /// A shell script's tag, on line 2 because the interpreter line must be first.
 const SCRIPT_HEADER: &str = "# SPDX-License-Identifier: GPL-3.0-or-later";
 
-/// A script is marked by its interpreter line or by its `.sh` name, so none is listed by hand.
-/// A Rust file is never one: its inner attribute opens the same way.
-fn is_script(rel: &str, text: &[u8]) -> bool {
-    let rust = Path::new(rel).extension().is_some_and(|e| e == "rs");
-    let shell = Path::new(rel).extension().is_some_and(|e| e == "sh");
-    !rust && (shell || (text.starts_with(b"#!") && !text.starts_with(b"#![")))
-}
-
 /// `__pycache__` embeds the compiling machine's absolute paths.
 const SKIP_DIRS: &[&str] = &[".git", "target", "__pycache__"];
 
@@ -204,6 +196,14 @@ fn check_headers() -> ExitCode {
     eprintln!("\nand every script must carry this one as its line 2:\n");
     eprintln!("{SCRIPT_HEADER}");
     ExitCode::FAILURE
+}
+
+/// A script is marked by its interpreter line or by its `.sh` name, so none is listed by hand.
+/// A Rust file is never one: its inner attribute opens the same way.
+fn is_script(rel: &str, text: &[u8]) -> bool {
+    let rust = Path::new(rel).extension().is_some_and(|e| e == "rs");
+    let shell = Path::new(rel).extension().is_some_and(|e| e == "sh");
+    !rust && (shell || (text.starts_with(b"#!") && !text.starts_with(b"#![")))
 }
 
 /// Every script among the files the boundary check reads, each with its bytes.
@@ -2271,7 +2271,10 @@ mod tests {
             ("README.md", "# Cadence\n"),
             ("empty", ""),
         ] {
-            assert!(!is_script(rel, text.as_bytes()), "{rel} is read as a script");
+            assert!(
+                !is_script(rel, text.as_bytes()),
+                "{rel} is read as a script"
+            );
         }
     }
 
@@ -2313,7 +2316,10 @@ mod tests {
             ".github/check-vector-update.sh",
             "install.sh",
         ] {
-            assert!(found.iter().any(|f| f == rel), "{rel} is not read: {found:?}");
+            assert!(
+                found.iter().any(|f| f == rel),
+                "{rel} is not read: {found:?}"
+            );
         }
     }
 
