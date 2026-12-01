@@ -97,10 +97,27 @@ pub struct Request {
     pub mate_score: Option<i16>,
 }
 
+const NO_COMMIT: &str =
+    "this binary was built with no commit known; convert runs only from a git checkout";
+
+/// Why this build may not convert, or `None`. A manifest names the commit of the converter that
+/// wrote it, and a build made outside a git checkout knows none.
+#[must_use]
+fn build_refusal(commit_full: &str) -> Option<&'static str> {
+    if commit_full.len() == 40 && commit_full.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(NO_COMMIT)
+}
+
 /// # Errors
 ///
-/// A command line that does not parse, or a conversion that fails; nothing is published then.
+/// A build with no commit known, a command line that does not parse, or a conversion that fails;
+/// nothing is published then.
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
+    if let Some(why) = build_refusal(env!("CADENCE_TOOLS_COMMIT_FULL")) {
+        return Err(why.to_string());
+    }
     let request = request_from(args).map_err(|e| format!("{e}\n{USAGE}"))?;
     let converted = convert(&request, &mut Disk);
     let mut stdout = io::stdout().lock();
@@ -1766,9 +1783,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        BUCKETS, Buckets, CopyCounts, KeySet, RECORD_LEN, Request, bucket, check_provenance,
-        convert, copies, copy_key, game_number, in_sample, input_key, logistic, read_manifest,
-        request_from, result_for_mover,
+        BUCKETS, Buckets, CopyCounts, KeySet, RECORD_LEN, Request, bucket, build_refusal,
+        check_provenance, convert, copies, copy_key, game_number, in_sample, input_key, logistic,
+        read_manifest, request_from, result_for_mover,
     };
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::generate_legal;
@@ -1778,6 +1795,17 @@ mod tests {
     use cadence_dataset::durable::{Logged, Step};
     use cadence_dataset::sha256::{hex, sha256};
     use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
+
+    #[test]
+    fn a_conversion_runs_only_from_a_known_commit() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(build_refusal(full), None);
+        let other = full.replace('0', "g");
+        for unknown in ["unknown", "", "0123", other.as_str()] {
+            let why = build_refusal(unknown).expect("refused");
+            assert!(why.contains("no commit known"), "{unknown:?}");
+        }
+    }
 
     /// The logistic is the library's to twelve places and, bit for bit, the value every host must
     /// reach, since one bit apart skips another record.

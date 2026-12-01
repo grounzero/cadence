@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The converter's own commit and whether its tree was modified, which its output manifest names.
-//! A tree with no `.git` names neither.
+//! A tree with no `.git` names neither, and the converter built from one refuses to run.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
