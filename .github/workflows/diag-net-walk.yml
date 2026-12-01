@@ -1,0 +1,35 @@
+# A diagnostic, run by hand and never merged: the engine's network tests, their format and their
+# lints on this branch's tree.
+
+name: diag-net-walk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-net-walk]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    name: the network tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Format
+        if: always()
+        run: cargo fmt --all -- --check
+      - name: The network tests
+        if: always()
+        run: cargo test --locked -p cadence-engine --test nnue
+      - name: Lints
+        if: always()
+        run: cargo clippy --locked -p cadence-engine --all-targets --all-features -- -D warnings
