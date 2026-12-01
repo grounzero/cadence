@@ -886,31 +886,22 @@ fn read_nothing(source: Source, files: usize) -> bool {
     source == Source::WorkingTree && files == 0
 }
 
-fn check_boundary(source: Source) -> ExitCode {
-    let root = repo_root();
-    let inputs = match boundary_inputs(&root, source) {
-        Ok(inputs) => inputs,
-        Err(e) => {
-            eprintln!("xtask check-boundary: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+/// The one file the scan does not read, because it spells out the shapes it refuses.
+const RULES_FILE: &str = "xtask/src/main.rs";
+
+/// A problem's file, line and reason.
+type Problem = (String, usize, String);
+
+/// The files read under `root` and every problem in them, or `None` where a whole-tree read found
+/// no file, which is a check that did not run.
+fn boundary_problems(root: &Path, source: Source) -> Result<Option<(usize, Vec<Problem>)>, String> {
+    let inputs = boundary_inputs(root, source)?;
     if read_nothing(source, inputs.len()) {
-        eprintln!(
-            "check-boundary: DID NOT RUN: read no file under {}",
-            root.display()
-        );
-        return ExitCode::FAILURE;
+        return Ok(None);
     }
     // Against the index in a staged run, because that is what the commit publishes.
     let cached = if source == Source::Index {
-        match index_paths(&root) {
-            Ok(paths) => Some(paths),
-            Err(e) => {
-                eprintln!("xtask check-boundary: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
+        Some(index_paths(root)?)
     } else {
         None
     };
@@ -923,30 +914,47 @@ fn check_boundary(source: Source) -> ExitCode {
 
     let mut bad = Vec::new();
     for (rel_str, text) in &inputs {
-        // This file spells the rules out.
-        if rel_str == "xtask/src/main.rs" {
+        if rel_str == RULES_FILE {
             continue;
         }
         for (line, reason) in scan(rel_str, text, &resolves) {
             bad.push((rel_str.clone(), line, reason));
         }
     }
+    Ok(Some((inputs.len(), bad)))
+}
+
+fn check_boundary(source: Source) -> ExitCode {
+    let root = repo_root();
+    let (read, bad) = match boundary_problems(&root, source) {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            eprintln!(
+                "check-boundary: DID NOT RUN: read no file under {}",
+                root.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("xtask check-boundary: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let what = match source {
         Source::WorkingTree => "file(s)",
         Source::Index => "staged file(s)",
     };
     if bad.is_empty() {
-        println!("check-boundary: {} {what} OK", inputs.len());
+        println!("check-boundary: {read} {what} OK");
         return ExitCode::SUCCESS;
     }
     for (path, line, reason) in &bad {
         eprintln!("{path}:{line}: {reason}");
     }
     eprintln!(
-        "\ncheck-boundary: {} problem(s) in {} {what}.",
-        bad.len(),
-        inputs.len()
+        "\ncheck-boundary: {} problem(s) in {read} {what}.",
+        bad.len()
     );
     eprintln!("The boundary is one-way, the punctuation is ASCII outside the exempt list in");
     eprintln!("this file, and a deferral names its condition rather than a numbered step.");
@@ -2267,6 +2275,34 @@ mod tests {
     fn rel_of(root: &Path, path: &Path) -> String {
         let rel = path.strip_prefix(root).expect("a path under the root");
         rel.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Each of the checker's own files with a refused name planted in it, in a scratch tree: the
+    /// check refuses it in every file but the rules, so only what spells the rules out goes unread.
+    #[test]
+    fn a_name_planted_in_any_checker_file_but_the_rules_is_refused() {
+        let scratch = std::env::temp_dir().join(format!("xtask-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch.join("xtask/src")).unwrap();
+        let planted = ["// See NOTES", "_X.md for more.\n"].concat();
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(repo_root().join("xtask/src")).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            std::fs::write(scratch.join("xtask/src").join(&name), &planted).unwrap();
+            files.push(format!("xtask/src/{name}"));
+        }
+        let found = boundary_problems(&scratch, Source::WorkingTree);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let (read, bad) = found.unwrap().expect("the scratch tree is read");
+        assert_eq!(read, files.len());
+        assert!(
+            files.len() > 1,
+            "the checker is one file, so skipping the rules skips all of it"
+        );
+        for file in &files {
+            let refused = bad.iter().any(|(path, _, _)| path == file);
+            assert_eq!(refused, file != RULES_FILE, "{file}");
+        }
     }
 
     /// A scratch tree: the root is found from any directory inside it and from none outside it.
