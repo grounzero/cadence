@@ -43,6 +43,11 @@ result.
   every piece the move changed is applied to it, and it is written once. Before,
   the update was returned and stored, and each changed piece made its own pass
   over the sums. The search is unchanged, node for node.
+- Speed: when a king crosses the middle of the board, or changes bucket in a
+  net that has king buckets, its side's sums are refreshed from a copy saved
+  for that half and bucket and the pieces that differ, where they were rebuilt
+  from every piece on the board. Every evaluation is the same, so play is
+  unchanged.
 
 ### Added
 
