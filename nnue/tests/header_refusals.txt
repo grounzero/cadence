@@ -22,9 +22,9 @@ narrow plain | inputs 769 | length from the header | 394882
 narrow plain | inputs 769 | at the narrow width | the file's inputs is 769, where this build's is 768
 narrow plain | inputs 769 | at the wide width | 394882 bytes where a net is 789634
 narrow plain | inputs 769 | narrow, for datagen | the file's inputs is 769, where this build's is 768
-narrow plain | width 300 | either width | hidden width 300, where this build reads 256 or 512
-narrow plain | width 300 | for datagen | hidden width 300, where this build reads 256 or 512
-narrow plain | width 300 | length from the header | hidden width 300, where this build reads 256 or 512
+narrow plain | width 300 | either width | hidden width 300, where this build reads 256, 512 or 768
+narrow plain | width 300 | for datagen | hidden width 300, where this build reads 256, 512 or 768
+narrow plain | width 300 | length from the header | hidden width 300, where this build reads 256, 512 or 768
 narrow plain | width 300 | at the narrow width | the file's hidden width is 300, where this build's is 256
 narrow plain | width 300 | at the wide width | 394882 bytes where a net is 789634
 narrow plain | width 300 | narrow, for datagen | the file's hidden width is 300, where this build's is 256
@@ -40,9 +40,9 @@ narrow plain | width 512 | length from the header | 789634
 narrow plain | width 512 | at the narrow width | the file's hidden width is 512, where this build's is 256
 narrow plain | width 512 | at the wide width | 394882 bytes where a net is 789634
 narrow plain | width 512 | narrow, for datagen | the file's hidden width is 512, where this build's is 256
-narrow plain | width 768 | either width | hidden width 768, where this build reads 256 or 512
-narrow plain | width 768 | for datagen | hidden width 768, where this build reads 256 or 512
-narrow plain | width 768 | length from the header | hidden width 768, where this build reads 256 or 512
+narrow plain | width 768 | either width | 394882 bytes where a net is 1184386
+narrow plain | width 768 | for datagen | 394882 bytes where a net is 1184386
+narrow plain | width 768 | length from the header | 1184386
 narrow plain | width 768 | at the narrow width | the file's hidden width is 768, where this build's is 256
 narrow plain | width 768 | at the wide width | 394882 bytes where a net is 789634
 narrow plain | width 768 | narrow, for datagen | the file's hidden width is 768, where this build's is 256
@@ -196,9 +196,9 @@ wide plain | inputs 769 | length from the header | 789634
 wide plain | inputs 769 | at the narrow width | 789634 bytes where a net is 394882
 wide plain | inputs 769 | at the wide width | the file's inputs is 769, where this build's is 768
 wide plain | inputs 769 | narrow, for datagen | 789634 bytes where a net is 394882
-wide plain | width 300 | either width | hidden width 300, where this build reads 256 or 512
-wide plain | width 300 | for datagen | hidden width 300, where this build reads 256 or 512
-wide plain | width 300 | length from the header | hidden width 300, where this build reads 256 or 512
+wide plain | width 300 | either width | hidden width 300, where this build reads 256, 512 or 768
+wide plain | width 300 | for datagen | hidden width 300, where this build reads 256, 512 or 768
+wide plain | width 300 | length from the header | hidden width 300, where this build reads 256, 512 or 768
 wide plain | width 300 | at the narrow width | 789634 bytes where a net is 394882
 wide plain | width 300 | at the wide width | the file's hidden width is 300, where this build's is 512
 wide plain | width 300 | narrow, for datagen | 789634 bytes where a net is 394882
@@ -214,9 +214,9 @@ wide plain | width 512 | length from the header | 789634
 wide plain | width 512 | at the narrow width | 789634 bytes where a net is 394882
 wide plain | width 512 | at the wide width | loads
 wide plain | width 512 | narrow, for datagen | 789634 bytes where a net is 394882
-wide plain | width 768 | either width | hidden width 768, where this build reads 256 or 512
-wide plain | width 768 | for datagen | hidden width 768, where this build reads 256 or 512
-wide plain | width 768 | length from the header | hidden width 768, where this build reads 256 or 512
+wide plain | width 768 | either width | 789634 bytes where a net is 1184386
+wide plain | width 768 | for datagen | 789634 bytes where a net is 1184386
+wide plain | width 768 | length from the header | 1184386
 wide plain | width 768 | at the narrow width | 789634 bytes where a net is 394882
 wide plain | width 768 | at the wide width | the file's hidden width is 768, where this build's is 512
 wide plain | width 768 | narrow, for datagen | 789634 bytes where a net is 394882
@@ -370,9 +370,9 @@ wide mirrored | inputs 769 | length from the header | 789634
 wide mirrored | inputs 769 | at the narrow width | 789634 bytes where a net is 394882
 wide mirrored | inputs 769 | at the wide width | the file's inputs is 769, where this build's is 768
 wide mirrored | inputs 769 | narrow, for datagen | 789634 bytes where a net is 394882
-wide mirrored | width 300 | either width | hidden width 300, where this build reads 256 or 512
-wide mirrored | width 300 | for datagen | hidden width 300, where this build reads 256 or 512
-wide mirrored | width 300 | length from the header | hidden width 300, where this build reads 256 or 512
+wide mirrored | width 300 | either width | hidden width 300, where this build reads 256, 512 or 768
+wide mirrored | width 300 | for datagen | hidden width 300, where this build reads 256, 512 or 768
+wide mirrored | width 300 | length from the header | hidden width 300, where this build reads 256, 512 or 768
 wide mirrored | width 300 | at the narrow width | 789634 bytes where a net is 394882
 wide mirrored | width 300 | at the wide width | the file's hidden width is 300, where this build's is 512
 wide mirrored | width 300 | narrow, for datagen | 789634 bytes where a net is 394882
@@ -388,9 +388,9 @@ wide mirrored | width 512 | length from the header | 789634
 wide mirrored | width 512 | at the narrow width | 789634 bytes where a net is 394882
 wide mirrored | width 512 | at the wide width | loads
 wide mirrored | width 512 | narrow, for datagen | 789634 bytes where a net is 394882
-wide mirrored | width 768 | either width | hidden width 768, where this build reads 256 or 512
-wide mirrored | width 768 | for datagen | hidden width 768, where this build reads 256 or 512
-wide mirrored | width 768 | length from the header | hidden width 768, where this build reads 256 or 512
+wide mirrored | width 768 | either width | 789634 bytes where a net is 1184386
+wide mirrored | width 768 | for datagen | 789634 bytes where a net is 1184386
+wide mirrored | width 768 | length from the header | 1184386
 wide mirrored | width 768 | at the narrow width | 789634 bytes where a net is 394882
 wide mirrored | width 768 | at the wide width | the file's hidden width is 768, where this build's is 512
 wide mirrored | width 768 | narrow, for datagen | 789634 bytes where a net is 394882
@@ -544,9 +544,9 @@ wide bucketed | inputs 769 | length from the header | 3148930
 wide bucketed | inputs 769 | at the narrow width | 3148930 bytes where a net is 1574530
 wide bucketed | inputs 769 | at the wide width | the file's inputs is 769, where this build's is 3072
 wide bucketed | inputs 769 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | width 300 | either width | hidden width 300, where this build reads 256 or 512
-wide bucketed | width 300 | for datagen | hidden width 300, where this build reads 256 or 512
-wide bucketed | width 300 | length from the header | hidden width 300, where this build reads 256 or 512
+wide bucketed | width 300 | either width | hidden width 300, where this build reads 256, 512 or 768
+wide bucketed | width 300 | for datagen | hidden width 300, where this build reads 256, 512 or 768
+wide bucketed | width 300 | length from the header | hidden width 300, where this build reads 256, 512 or 768
 wide bucketed | width 300 | at the narrow width | 3148930 bytes where a net is 1574530
 wide bucketed | width 300 | at the wide width | the file's hidden width is 300, where this build's is 512
 wide bucketed | width 300 | narrow, for datagen | 3148930 bytes where a net is 1574530
@@ -562,9 +562,9 @@ wide bucketed | width 512 | length from the header | 3148930
 wide bucketed | width 512 | at the narrow width | 3148930 bytes where a net is 1574530
 wide bucketed | width 512 | at the wide width | loads
 wide bucketed | width 512 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | width 768 | either width | hidden width 768, where this build reads 256 or 512
-wide bucketed | width 768 | for datagen | hidden width 768, where this build reads 256 or 512
-wide bucketed | width 768 | length from the header | hidden width 768, where this build reads 256 or 512
+wide bucketed | width 768 | either width | 3148930 bytes where a net is 4723330
+wide bucketed | width 768 | for datagen | 3148930 bytes where a net is 4723330
+wide bucketed | width 768 | length from the header | 4723330
 wide bucketed | width 768 | at the narrow width | 3148930 bytes where a net is 1574530
 wide bucketed | width 768 | at the wide width | the file's hidden width is 768, where this build's is 512
 wide bucketed | width 768 | narrow, for datagen | 3148930 bytes where a net is 1574530

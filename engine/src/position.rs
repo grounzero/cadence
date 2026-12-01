@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cadence_core::position::Board;
 use cadence_core::{DirtyPieces, Move};
-use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE};
+use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
 
 use crate::score::{MAX_EVAL, Score};
 
@@ -16,15 +16,17 @@ use crate::score::{MAX_EVAL, Score};
 enum Inference {
     Narrow(Arc<Network<HIDDEN>>, AccumulatorStack<HIDDEN>),
     Wide(Arc<Network<WIDE>>, AccumulatorStack<WIDE>),
+    Wider(Arc<Network<WIDER>>, AccumulatorStack<WIDER>),
 }
 
-/// The same body for either width, so the narrow net's code is exactly what it was before the wide
+/// The same body for each width, so the narrow net's code is exactly what it was before the wide
 /// one existed.
 macro_rules! each {
     ($inference:expr, |$net:ident, $stack:ident| $body:expr) => {
         match $inference {
             Inference::Narrow($net, $stack) => $body,
             Inference::Wide($net, $stack) => $body,
+            Inference::Wider($net, $stack) => $body,
         }
     };
 }
@@ -58,6 +60,10 @@ impl Position {
                 let stack = AccumulatorStack::new(&net, &board);
                 Inference::Wide(net, stack)
             }
+            AnyNetwork::Wider(net) => {
+                let stack = AccumulatorStack::new(&net, &board);
+                Inference::Wider(net, stack)
+            }
         };
         Position {
             board,
@@ -72,6 +78,7 @@ impl Position {
         match &self.inference {
             Some(Inference::Narrow(net, _)) => Position::with_net(board, Arc::clone(net)),
             Some(Inference::Wide(net, _)) => Position::with_net(board, Arc::clone(net)),
+            Some(Inference::Wider(net, _)) => Position::with_net(board, Arc::clone(net)),
             None => Position::new(board),
         }
     }
