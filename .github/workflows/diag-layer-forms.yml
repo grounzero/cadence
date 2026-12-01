@@ -1,0 +1,89 @@
+# A diagnostic, run by hand and never merged: the output layer's forms in safe code, compiled with
+# each leg's flags, their vector widths counted from the assembly, and each timed on the runner.
+
+name: diag-layer-forms
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-layer-forms]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  forms:
+    name: layer forms, ${{ matrix.leg }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: avx2
+            os: ubuntu-latest
+            flags: -C target-feature=+avx2,+bmi1,+popcnt,+lzcnt
+            wide: ymm
+            narrow: xmm
+          - leg: neon
+            os: ubuntu-24.04-arm
+            flags: -C target-feature=+neon
+            wide: '\.8h|\.4s'
+            narrow: '\.4h|\.2s'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The machine
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)|L1d|L2|L3|Flags' | cut -c1-300
+          rustc --version
+          cat /proc/loadavg
+      - name: Build the instrument and its assembly
+        run: |
+          set -euo pipefail
+          opts="--edition 2021 -C opt-level=3 -C codegen-units=1 -C panic=abort ${{ matrix.flags }}"
+          rustc $opts -o forms .github/diag/layer_forms.rs
+          rustc $opts --emit asm -o forms.s .github/diag/layer_forms.rs
+      - name: Vector widths by form
+        run: |
+          set -euo pipefail
+          awk -v wide='${{ matrix.wide }}' -v narrow='${{ matrix.narrow }}' '
+            /^[A-Za-z0-9_.$]+:/ {
+              name = ""
+              if (match($0, /(form_[a-z0-9_]+|block_pairs|pairs_out)/)) name = substr($0, RSTART, RLENGTH)
+              next
+            }
+            name != "" && /^[ \t]+[a-z]/ {
+              total[name]++
+              if ($0 ~ wide) w[name]++
+              else if ($0 ~ narrow) n[name]++
+              if ($1 ~ /^v?pmaddwd$/) { if ($0 ~ /ymm/) mw[name]++; else mn[name]++ }
+              if ($1 ~ /^(call|bl)$/) calls[name]++
+            }
+            END {
+              printf "%-18s %6s %6s %6s %10s %10s %6s\n", "function", "lines", "wide", "narrow", "madd wide", "madd narrow", "calls"
+              for (k in total) printf "%-18s %6d %6d %6d %10d %10d %6d\n", k, total[k], w[k], n[k], mw[k], mn[k], calls[k]
+            }' forms.s | sort
+      - name: The loops themselves
+        run: |
+          set -euo pipefail
+          awk '
+            /^[A-Za-z0-9_.$]+:/ {
+              on = match($0, /(form_block_local|form_two_pass|form_now|block_pairs)/)
+              if (on) print
+              next
+            }
+            on && /^[ \t]+[a-z]/ { print }' forms.s | head -400
+      - name: Time every form, twice
+        run: |
+          set -euo pipefail
+          cat /proc/loadavg
+          ./forms
+          cat /proc/loadavg
+          ./forms
