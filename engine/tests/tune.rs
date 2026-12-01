@@ -475,13 +475,14 @@ fn a_malformed_value_is_refused_and_the_search_is_untouched() {
 /// `BOTH_ENDS` move the tree at both ends, and any other at one end at least.
 #[test]
 fn a_nets_search_reads_every_option_in_its_range() {
-    const BOTH_ENDS: [Tunable; 6] = [
+    // At the singular gates' depth a margin of 1 searches the tree 2 does, so the margin is read at
+    // one end.
+    const BOTH_ENDS: [Tunable; 5] = [
         Tunable::ReverseFutilityMargin,
         Tunable::LmpMultiplier,
         Tunable::FutilityMargin,
         Tunable::AspirationDelta,
         Tunable::SingularDepth,
-        Tunable::SingularMargin,
     ];
     // A shallow search barely reaches the probe, so its three are read at the rule instead.
     const AT_THE_RULE: [Tunable; 3] = [
