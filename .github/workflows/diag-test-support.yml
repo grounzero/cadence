@@ -1,0 +1,49 @@
+# A diagnostic, run by hand and never merged: the engine tests that talk to the binary as a
+# subprocess, with their format and lints, on this branch's tree.
+
+name: diag-test-support
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-test-support]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    name: subprocess tests, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Format
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all -- --check
+      - name: Lints
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p cadence-engine --all-targets --all-features -- -D warnings
+      - name: The tests that spawn the binary
+        if: always()
+        run: |
+          set -uo pipefail
+          tests=()
+          for f in engine/tests/*.rs; do
+            if grep -q -E 'support::(talk|Engine|bestmove)|Engine::|support::talk' "$f"; then
+              tests+=(--test "$(basename "$f" .rs)")
+            fi
+          done
+          echo "${tests[@]}"
+          cargo test --locked -p cadence-engine --no-fail-fast "${tests[@]}" 2>&1 | grep -E '^test result|FAILED|panicked|Running|failed|error' | head -150
+          exit "${PIPESTATUS[0]}"
