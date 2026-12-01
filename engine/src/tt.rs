@@ -355,12 +355,12 @@ impl Table {
         bucket.slots[victim].write(key, fresh);
     }
 
-    /// Reads the first slot of the bucket `key` probes and drops it, so the probe that follows finds
-    /// the bucket in cache. A plain read, which no ordering and no other thread depends on.
+    /// Asks the processor for the bucket `key` probes, so the probe that follows finds it in cache.
+    /// A hint, which reads and changes nothing a probe can see.
     #[inline]
     pub fn touch(&self, key: u64) {
         if let Some(bucket) = self.bucket(key) {
-            std::hint::black_box(bucket.slots[0].read());
+            cadence_unsafe::prefetch(bucket);
         }
     }
 
@@ -440,6 +440,23 @@ mod proofs {
         assert!(table.bucket(kani::any()).is_some());
         let empty = Table::with_buckets(0).expect("a table of no buckets");
         assert!(empty.bucket(kani::any()).is_none());
+    }
+
+    /// Every address the prefetch is given is a bucket inside the table's own allocation.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn every_prefetched_bucket_lies_inside_the_table() {
+        let buckets: usize = kani::any();
+        kani::assume((1..=4).contains(&buckets));
+        let table = Table::with_buckets(buckets).expect("a table of at most four buckets");
+        let bucket = table.bucket(kani::any()).expect("a bucket");
+        assert!(
+            table
+                .buckets
+                .as_ptr_range()
+                .contains(&std::ptr::from_ref(bucket))
+        );
+        table.touch(kani::any());
     }
 
     /// Every key's index is below the bucket count, for every count up to the largest table's.

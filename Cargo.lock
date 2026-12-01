@@ -54,6 +54,7 @@ dependencies = [
  "cadence-dataset",
  "cadence-engine",
  "cadence-nnue",
+ "cadence-unsafe",
  "shakmaty",
  "shakmaty-syzygy",
 ]
@@ -73,6 +74,10 @@ dependencies = [
  "cadence-dataset",
  "cadence-nnue",
 ]
+
+[[package]]
+name = "cadence-unsafe"
+version = "0.7.0"
 
 [[package]]
 name = "libc"
