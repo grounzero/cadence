@@ -50,6 +50,9 @@ result.
   layer is read by the bucket of each side's own king, as the engine's bucketed
   layout reads it. The buckets share a set of columns while training, added into
   each when a checkpoint is saved. No net of this layout ships.
+- Training: `cadence-train run --hidden 768` trains the third width the engine
+  reads, with the output weights clipped as at 512, and a checkpoint of that
+  width is validated and exported at it. No net of this width ships.
 - Datagen: `cadence datagen walk` reads lines of moves on standard input and
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's

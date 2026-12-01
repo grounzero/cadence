@@ -23,7 +23,7 @@ use bullet_lib::value::loader::DirectSequentialDataLoader;
 use cadence_core::features::{KING_BUCKET, KING_BUCKETS, NUM_INPUTS};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::net::{QA, QB, SCALE};
-use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE, WIDER};
 use cadence_train::data::{BOOK_HEADER, COMMIT_FILE};
 use cadence_train::export::BUCKETED_INPUT_CLIP;
 use cadence_train::schedule;
@@ -60,7 +60,7 @@ const DIRTY: &str = env!("CADENCE_TRAIN_DIRTY");
 const USAGE: &str =
     "usage: cadence-train run --data FILE... --manifest FILE... --holdout FILE --out DIR --id NAME
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
-           [--hidden 256|512] [--lr-schedule cosine|step] [--result-share-end F]
+           [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
            [--validation-positions N] [--result-share F] [--score-share F]
@@ -221,14 +221,14 @@ fn parsed<T: std::str::FromStr>(flags: &Flags, name: &str, default: T) -> Result
     }
 }
 
-/// `--hidden`, which is one of the two widths the engine reads.
+/// `--hidden`, which is one of the three widths the engine reads.
 fn width_flag(flags: &Flags) -> Result<usize, String> {
     let hidden = parsed(flags, "--hidden", HIDDEN)?;
-    if hidden == HIDDEN || hidden == WIDE {
+    if cadence_train::export::WIDTHS.contains(&hidden) {
         Ok(hidden)
     } else {
         Err(format!(
-            "--hidden {hidden}, where the engine reads {HIDDEN} or {WIDE}\n{USAGE}"
+            "--hidden {hidden}, where the engine reads {HIDDEN}, {WIDE} or {WIDER}\n{USAGE}"
         ))
     }
 }
@@ -886,8 +886,8 @@ mod tests {
     /// The shared columns repeat to every bucket's shape at each width, or the recipe does not
     /// build. Training itself needs a GPU and is not run here.
     #[test]
-    fn the_bucketed_recipe_builds_at_both_widths() {
-        for hidden in [HIDDEN, WIDE] {
+    fn the_bucketed_recipe_builds_at_every_width() {
+        for hidden in [HIDDEN, WIDE, WIDER] {
             drop(bucketed_recipe!(hidden));
         }
     }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cadence_core::features::NUM_INPUTS;
 use cadence_nnue::net::{HEADER_LEN, payload_len};
-use cadence_nnue::{HIDDEN, Inputs, Network, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Network, Provenance, WIDE, WIDER};
 use cadence_train::checkpoint::{OUTPUT_SUMS, check_all, check_saved, output_sum};
 use cadence_train::export::{FILL, PADDING};
 
@@ -161,4 +161,23 @@ fn a_bucketed_runs_checkpoints_are_judged_by_its_layout() {
     assert_eq!(loaded, Ok(1));
     let why = as_plain.expect_err("a bucketed file passed as a plain run's");
     assert!(why.contains("net-10"), "{why}");
+}
+
+/// A run of the third width is judged at it: a whole file of that width loads, and its output sum
+/// is read over its 1,536 output weights.
+#[test]
+fn a_third_width_runs_checkpoints_are_judged_at_its_width() {
+    let out = scratch("wider");
+    let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);
+    let good = padded(&net.to_bytes()[HEADER_LEN..]);
+    save(&out, "net-10", &good);
+    let mut seen = BTreeSet::new();
+    let checked = check_saved(&out, "net", WIDER, PLAIN, &mut seen);
+    let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
+    let _ = std::fs::remove_dir_all(&out);
+    checked.expect("a whole checkpoint of the third width loads");
+    let sum = output_sum(&outputs_of_width(WIDER, 5), PLAIN);
+    assert_eq!(sum, 5 * 2 * WIDER as u64);
+    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
+    assert_eq!(sums.expect("the sums file"), want);
 }
