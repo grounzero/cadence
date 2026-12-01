@@ -46,10 +46,6 @@ result.
 
 ### Added
 
-- Networks: the engine reads a net 768 units wide a perspective beside 256
-  and 512. Its output layer is summed in blocks of 512 lanes that add in 64
-  bits, so its output weights keep the range a 512-wide net's have.
-
 - Datagen: `cadence datagen walk` reads lines of moves on standard input and
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's
@@ -61,6 +57,9 @@ result.
   its second rank, or anywhere else) on a board flipped left to right as a
   mirrored net's is. No net of this layout ships, so play is unchanged, and an
   earlier build refuses such a file by its length.
+- Networks: the engine reads a net 768 units wide a perspective beside 256
+  and 512. Its output layer is summed in blocks of 512 lanes that add in 64
+  bits, so its output weights keep the range a 512-wide net's have.
 - Training: `cadence-train run --inputs mirrored` trains a network with mirrored inputs, and `export` writes the layout into the file's header.
 - Tools: `cadence-tools forward` prints the offset rounding leaves between a net and its unquantised weights; `--correct-bias OUT` writes the net with its output bias moved against it, and `--fens FILE` reads the positions from a file.
 - Data generation: `cadence datagen run --stand-pat fail-soft` answers a quiescence stand-pat cut with the stand pat rather than beta, and records it in each chunk's header and the dataset's manifest. It is off by default, and play and the bench are unchanged.
