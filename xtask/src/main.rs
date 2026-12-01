@@ -2481,7 +2481,10 @@ mod tests {
         let words = PLANNING_WORDS.join("|");
         assert!(pattern.contains(&format!("({words})(s|es)?")), "{pattern}");
         assert!(pattern.contains("[[:blank:]_:#-]*[0-9]"), "{pattern}");
-        let gaps: String = (0..128_u8).map(char::from).filter(|&c| is_label_gap(c)).collect();
+        let gaps: String = (0..128_u8)
+            .map(char::from)
+            .filter(|&c| is_label_gap(c))
+            .collect();
         assert_eq!(gaps, "\t #-:_", "the hook's class is a blank and `_:#-`");
     }
 
@@ -2489,10 +2492,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_hook_reads_a_label_across_a_tab_as_the_file_check_does() {
-        let label = ["Change the search\n\nSee ", PLANNING_WORDS[1], "\t4 of the plan.\n"].concat();
+        let label = [
+            "Change the search\n\nSee ",
+            PLANNING_WORDS[1],
+            "\t4 of the plan.\n",
+        ]
+        .concat();
         assert!(planning_label(&label, NOT_ALLOWED).is_some());
         assert!(!hook_passes("commit-msg", &label), "the hook passed it");
-        assert!(hook_passes("commit-msg", "Change the search\n\nA line or two.\n"));
+        assert!(hook_passes(
+            "commit-msg",
+            "Change the search\n\nA line or two.\n"
+        ));
     }
 
     /// `git commit -v` hands the hook the staged diff below a scissors line, which git drops only
