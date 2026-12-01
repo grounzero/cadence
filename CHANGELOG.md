@@ -50,6 +50,10 @@ result.
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's
   labels are read.
+- Datagen: `cadence datagen values` writes, beside chunks already made, the
+  handcrafted evaluation of the position each stored move was played from, one
+  file a chunk and tied to it by the chunk's SHA-256. It lets a conversion
+  choose positions by how far that evaluation is from the stored score.
 
 - Networks: a net file may name a third input layout, king buckets. Its first
   layer holds four blocks of rows, and each side reads the block its own king's
