@@ -1,0 +1,92 @@
+# A diagnostic, run by hand and never merged: five release binaries built on one runner, their
+# accumulator update functions sized and listed, and the fixed-depth run timed in alternated rounds.
+
+name: diag-push-shape
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-push-shape]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  shape:
+    name: the update's shape
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Build each commit
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          for rev in b762f1a 82e2c23 32aa313 62cd847; do
+            git worktree add -q "../w-$rev" "$rev"
+            ( cd "../w-$rev" && cargo build --locked --release -p cadence-engine )
+            cp "../w-$rev/target/release/cadence" "bin/$rev"
+          done
+          git worktree add -q ../w-hint b762f1a
+          cd ../w-hint
+          sed -i 's/^    fn index(&self, persp: Colour,/    #[inline]\n    fn index(\&self, persp: Colour,/' nnue/src/accumulator.rs
+          test "$(grep -c '#\[inline\]' nnue/src/accumulator.rs)" = 3
+          cargo build --locked --release -p cadence-engine
+          cp target/release/cadence "$GITHUB_WORKSPACE/bin/hint"
+      - name: The machine
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          nproc
+      - name: The update functions' sizes
+        run: |
+          set -uo pipefail
+          for b in b762f1a hint 82e2c23 32aa313 62cd847; do
+            echo "== $b"
+            nm -S -C --size-sort "bin/$b" | grep -E 'AccumulatorStack<[0-9]+>>::push|Network<512>>::(moved|refresh|rebuilt|refreshed|refreshing|updated|update_into|update_cached)' || true
+          done
+      - name: The listings
+        run: |
+          set -uo pipefail
+          mkdir -p dis
+          for b in b762f1a hint 82e2c23 32aa313 62cd847; do
+            objdump -d -C --no-show-raw-insn "bin/$b" > "dis/$b.dis"
+            wc -l "dis/$b.dis"
+          done
+      - name: The fixed-depth run, alternated
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import statistics, subprocess, time
+          names = ["b762f1a", "hint", "82e2c23", "32aa313", "62cd847"]
+          times = {n: [] for n in names}
+          for rnd in range(13):
+              order = names if rnd % 2 == 0 else names[::-1]
+              for n in order:
+                  a = time.perf_counter()
+                  out = subprocess.run([f"bin/{n}", "bench"], capture_output=True, text=True).stdout
+                  b = time.perf_counter()
+                  assert "24206504 nodes" in out, out[-200:]
+                  if rnd > 0:
+                      times[n].append(b - a)
+          for n in names:
+              print(n, "median %.3f s" % statistics.median(times[n]), " ".join("%.2f" % t for t in times[n]))
+          for n in names[1:]:
+              r = sorted((y / x - 1) * 100 for x, y in zip(times["b762f1a"], times[n]))
+              print(n, "against b762f1a: median %+.2f%%" % statistics.median(r), "from %+.2f to %+.2f" % (r[0], r[-1]))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: push-shape
+          path: |
+            bin
+            dis
+          retention-days: 3
