@@ -388,11 +388,9 @@ fn the_hash_option_changes_the_allocation() {
     // Out of range is clamped, not obeyed and not refused.
     s.handle_line("setoption name Hash value 0");
     assert_eq!(s.tt().bytes(), tt::MIN_HASH_MB << 20);
-    s.handle_line(&format!(
-        "setoption name Hash value {}",
-        tt::MAX_HASH_MB + 1
-    ));
-    assert_eq!(s.tt().bytes(), tt::MAX_HASH_MB << 20);
+    // Read at the clamp: the largest table is more than a test machine holds.
+    assert_eq!(Table::clamped_mb(tt::MAX_HASH_MB + 1), tt::MAX_HASH_MB);
+    assert_eq!(Table::clamped_mb(usize::MAX), tt::MAX_HASH_MB);
 
     // Nonsense leaves the table alone.
     s.handle_line("setoption name Hash value 8");
@@ -698,6 +696,30 @@ fn clearing_empties_the_table_and_resets_the_generation() {
     assert_eq!(t.generation(), 0, "the generation survived a clear");
     for &key in &keys {
         assert!(t.probe(key).is_none(), "a result survived a clear");
+    }
+}
+
+/// Sixteen mebibytes is four shares, so the counts below ask for one thread, fewer threads than
+/// shares, as many and more; the one-mebibyte table is too small to share at all.
+#[test]
+fn a_clear_by_several_threads_leaves_what_a_clear_by_one_does() {
+    let keys: Vec<u64> = (1..=4_000u64)
+        .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .collect();
+    for mb in [1, 16] {
+        let t = table(mb);
+        for threads in [0, 1, 2, 3, 4, 7, 64] {
+            t.new_search();
+            for &key in &keys {
+                t.store(key, Move::NULL, 7, 3, Bound::Exact, false);
+            }
+            let before = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+            assert!(before > 3_000, "only {before} of 4,000 results were stored");
+            t.clear_with(threads);
+            assert_eq!(t.generation(), 0, "{mb} MB, {threads} threads");
+            let left = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+            assert_eq!(left, 0, "{mb} MB, {threads} threads");
+        }
     }
 }
 
