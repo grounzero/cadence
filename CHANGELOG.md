@@ -46,6 +46,10 @@ result.
 
 ### Added
 
+- Training: `cadence-train run --inputs bucketed` trains a network whose first
+  layer is read by the bucket of each side's own king, as the engine's bucketed
+  layout reads it. The buckets share a set of columns while training, added into
+  each when a checkpoint is saved. No net of this layout ships.
 - Datagen: `cadence datagen walk` reads lines of moves on standard input and
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's
