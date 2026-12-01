@@ -119,12 +119,28 @@ fn usage() {
     );
 }
 
-/// Resolved at compile time, so the subcommand works from any directory.
+/// The tree this run stands in, never the one the checker was built in: a built checker copied
+/// into another worktree would otherwise read the tree it came from.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask/ always has a parent")
-        .to_path_buf()
+    let here = std::env::current_dir().expect("a current directory");
+    tree_above(&here).unwrap_or_else(|| {
+        eprintln!(
+            "xtask: DID NOT RUN: {} is in no tree holding {MANIFEST}",
+            here.display()
+        );
+        std::process::exit(2);
+    })
+}
+
+/// This crate's manifest, which marks a tree's root whether or not git can be asked.
+const MANIFEST: &str = "xtask/Cargo.toml";
+
+/// The nearest directory, from `start` up, that holds [`MANIFEST`].
+fn tree_above(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join(MANIFEST).is_file())
+        .map(Path::to_path_buf)
 }
 
 fn check_headers() -> ExitCode {
@@ -2251,6 +2267,39 @@ mod tests {
     fn rel_of(root: &Path, path: &Path) -> String {
         let rel = path.strip_prefix(root).expect("a path under the root");
         rel.to_string_lossy().replace('\\', "/")
+    }
+
+    /// A scratch tree: the root is found from any directory inside it and from none outside it.
+    #[test]
+    fn the_root_is_the_tree_a_run_stands_in() {
+        let base = std::env::temp_dir().join(format!("xtask-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let tree = base.join("tree");
+        std::fs::create_dir_all(tree.join("xtask")).unwrap();
+        std::fs::create_dir_all(tree.join("engine/src")).unwrap();
+        std::fs::write(tree.join(MANIFEST), "").unwrap();
+        let found = [
+            tree_above(&tree),
+            tree_above(&tree.join("xtask")),
+            tree_above(&tree.join("engine/src")),
+        ];
+        let outside = tree_above(&base);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(found, [Some(tree.clone()), Some(tree.clone()), Some(tree)]);
+        assert_eq!(outside, None, "a directory above the tree");
+    }
+
+    /// Cargo runs these tests from the crate's own directory, so a run in place reads the tree
+    /// it was built in.
+    #[test]
+    fn a_run_in_place_reads_the_tree_it_was_built_in() {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crate sits in the tree");
+        assert_eq!(
+            std::fs::canonicalize(repo_root()).unwrap(),
+            std::fs::canonicalize(built).unwrap()
+        );
     }
 
     #[test]
