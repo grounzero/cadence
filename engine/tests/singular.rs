@@ -28,6 +28,7 @@ fn hit(mv: Move, score: i16, depth: u8, bound: Bound) -> Hit {
         depth,
         bound,
         pv: false,
+        eval: None,
     }
 }
 
