@@ -12,7 +12,7 @@ use super::say::say;
 use super::{MAX_MOVE_OVERHEAD_MS, MAX_THREADS, NetOptions, Session};
 use crate::level;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables};
-use crate::tt::{self, Table};
+use crate::tt::Table;
 use crate::tune::{self, Param};
 
 impl NetOptions {
@@ -100,7 +100,7 @@ impl Session {
         } else if name.eq_ignore_ascii_case("Clear Hash") {
             // `ucinewgame`'s table half, under the name a GUI's button sends.
             self.stop_search();
-            self.tt.clear();
+            self.tt.clear_with(self.threads);
             self.clear_learned();
         } else if name.eq_ignore_ascii_case("SyzygyPath") {
             self.set_syzygy_path(path);
@@ -253,7 +253,7 @@ impl Session {
     fn evaluator_changed(&mut self, before: Option<[u8; 32]>) {
         if self.evaluator() != before {
             self.stop_search();
-            self.tt.clear();
+            self.tt.clear_with(self.threads);
             self.clear_learned();
         }
     }
@@ -323,7 +323,7 @@ impl Session {
             ));
             return;
         };
-        let mb = asked.clamp(tt::MIN_HASH_MB, tt::MAX_HASH_MB);
+        let mb = Table::clamped_mb(asked);
         // The running search holds the old table, so it is stopped before the new one is zeroed:
         // `bestmove` comes at once, and two tables are never resident.
         self.stop_search();

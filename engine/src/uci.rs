@@ -40,7 +40,7 @@ const ENGINE_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 pub const DEFAULT_THREADS: usize = 1;
 
 /// Each reserves `SEARCH_STACK_BYTES` of stack, so the ceiling is a real resource claim.
-pub const MAX_THREADS: usize = 64;
+pub const MAX_THREADS: usize = 1024;
 
 /// Five seconds, far beyond any pipe or network a GUI or a bridge adds.
 pub const MAX_MOVE_OVERHEAD_MS: u64 = 5_000;
@@ -319,7 +319,7 @@ impl Session {
             "ponderhit" => self.ponderhit(),
             "ucinewgame" => {
                 self.stop_search();
-                self.tt.clear();
+                self.tt.clear_with(self.threads);
                 self.clear_learned();
                 self.lag = None;
                 self.played = None;

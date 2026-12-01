@@ -142,8 +142,8 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 
 | Option | Default | What it does |
 |---|---|---|
-| `Hash` | 16 | Memory for the search table, in MB (1 to 4096). |
-| `Threads` | 1 | Search threads. Only one thread gives the same result every time. |
+| `Hash` | 16 | Memory for the search table, in MB (1 to 262144). A size the machine cannot give is refused and the table kept. |
+| `Threads` | 1 | Search threads (1 to 1024). Only one thread gives the same result every time. |
 | `MultiPV` | 1 | How many best lines to show. More lines cost search time. |
 | `Ponder` | off | Think on the opponent's time. Rating lists turn this off. |
 | `Move Overhead` | 5 | Milliseconds kept back from every move for the GUI and the connection (0 to 5000). |
