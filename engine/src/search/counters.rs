@@ -605,7 +605,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if usable {
             self.heuristics
                 .corrhist
-                .update(keys, side, best - eval, depth);
+                .update(&self.tunables, keys, side, best - eval, depth);
             self.stats.corrhist_updates.add_one();
         }
     }
@@ -629,7 +629,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let us = board.side_to_move();
         let contexts =
             OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
-        let bonus = history::bonus(depth);
+        let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
         let cut_to = conthist::piece_to(board, cut);
         for &context in contexts.iter().flatten() {
@@ -758,7 +758,7 @@ mod tests {
         search.heuristics.frames[..2].copy_from_slice(&contexts.map(Some));
         search.remember_history(&board, 2, &[tried, given_up, cutter], 2, &searched, 6);
 
-        let bonus = history::bonus(6);
+        let bonus = history::bonus(&search.tunables, 6);
         let side = board.side_to_move();
         for (m, expected) in [(tried, -bonus), (given_up, 0), (cutter, bonus)] {
             assert_eq!(

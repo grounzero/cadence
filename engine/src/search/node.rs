@@ -255,7 +255,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     self.own_window(board, child, ply, alpha, beta, kind, Via::First)
                 } else {
                     // The index decides whether to reduce, the history score by how much.
-                    let base = reduction(in_check, gives_check, m, losing, killers, depth, i);
+                    let base = reduction(
+                        &self.tunables,
+                        in_check,
+                        gives_check,
+                        m,
+                        losing,
+                        killers,
+                        depth,
+                        i,
+                    );
                     self.count_lmr_losing_capture(base, m);
                     let history = move_history(m, self.heuristics.history.get(us, m));
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)
@@ -339,7 +348,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// A method so the counter is written where the rule runs.
     fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
-        let r = iir_reduction(depth, pv, in_check, tt_move != Move::NULL, self.iir_plies);
+        let known = tt_move != Move::NULL;
+        let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
         self.stats.iir_nodes.add_if(r > 0);
         depth - r
     }

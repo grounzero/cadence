@@ -7,7 +7,7 @@ use cadence_core::generate_noisy;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
-use crate::search::pruning::{PROBCUT_REDUCTION, probcut_bound};
+use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
 use crate::see;
 
@@ -41,7 +41,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.probcut_attempts.add_one();
         let mut noisy = generate_noisy(board);
         picker::sort_noisy(board, &mut noisy);
-        let child = depth.saturating_sub(PROBCUT_REDUCTION);
+        let child = probcut_depth(&self.tunables, depth);
         for m in noisy.iter() {
             self.stats.probcut_exchanges.add_one();
             if !see::see_ge(board, m, raised - eval) {
