@@ -35,7 +35,6 @@ struct Mirrored;
 struct Bucketed;
 
 impl Layout for Plain {
-    #[inline]
     fn index(&self, persp: Colour, _: Square, piece: Piece, sq: Square) -> usize {
         feature_index(persp, piece, sq)
     }
@@ -46,7 +45,6 @@ impl Layout for Plain {
 }
 
 impl Layout for Mirrored {
-    #[inline]
     fn index(&self, persp: Colour, king: Square, piece: Piece, sq: Square) -> usize {
         mirrored_feature_index(persp, king, piece, sq)
     }
@@ -57,7 +55,6 @@ impl Layout for Mirrored {
 }
 
 impl Layout for Bucketed {
-    #[inline]
     fn index(&self, persp: Colour, king: Square, piece: Piece, sq: Square) -> usize {
         bucketed_feature_index(persp, king, piece, sq)
     }
@@ -147,10 +144,24 @@ impl<const H: usize> Network<H> {
         child: &mut Accumulator<H>,
     ) {
         match self.inputs() {
-            Inputs::Plain => self.updated(parent, dirty, board, child, &Plain, None),
-            Inputs::Mirrored => self.updated(parent, dirty, board, child, &Mirrored, None),
-            Inputs::Bucketed => self.updated(parent, dirty, board, child, &Bucketed, None),
+            Inputs::Plain => self.rebuilding(parent, dirty, board, child, &Plain),
+            Inputs::Mirrored => self.rebuilding(parent, dirty, board, child, &Mirrored),
+            Inputs::Bucketed => self.rebuilding(parent, dirty, board, child, &Bucketed),
         }
+    }
+
+    /// `update_into` under one layout, a perspective whose king crossed rebuilt from the board.
+    fn rebuilding<L: Layout>(
+        &self,
+        parent: &Accumulator<H>,
+        dirty: &DirtyPieces,
+        board: &Board,
+        child: &mut Accumulator<H>,
+        layout: &L,
+    ) {
+        self.updated(parent, dirty, board, child, layout, |persp, sums| {
+            *sums = self.rebuilt(board, persp, layout);
+        });
     }
 
     /// `update_into` for a search's stack: under king buckets a perspective whose king crossed is
@@ -164,16 +175,32 @@ impl<const H: usize> Network<H> {
         child: &mut Accumulator<H>,
         cache: &mut Cache<H>,
     ) {
-        match self.inputs() {
-            Inputs::Plain => self.updated(parent, dirty, board, child, &Plain, None),
-            Inputs::Mirrored => self.updated(parent, dirty, board, child, &Mirrored, None),
-            Inputs::Bucketed => self.updated(parent, dirty, board, child, &Bucketed, Some(cache)),
+        if self.inputs() == Inputs::Bucketed {
+            self.refreshing(parent, dirty, board, child, cache);
+        } else {
+            self.update_into(parent, dirty, board, child);
         }
     }
 
-    /// `update_into` under one layout. A perspective whose own king `crossed` is refreshed, from
-    /// `cache` where there is one and from `board` alone otherwise; any other is moved by every
-    /// subtraction before any addition, as a DFRC castle can empty and fill one square.
+    /// The bucketed layout's update with its refreshes made from `cache`. Never inlined, so a net
+    /// without buckets runs the code it ran before there was a cache.
+    #[inline(never)]
+    fn refreshing(
+        &self,
+        parent: &Accumulator<H>,
+        dirty: &DirtyPieces,
+        board: &Board,
+        child: &mut Accumulator<H>,
+        cache: &mut Cache<H>,
+    ) {
+        self.updated(parent, dirty, board, child, &Bucketed, |persp, sums| {
+            self.refreshed(board, persp, &Bucketed, cache, sums);
+        });
+    }
+
+    /// One update under one layout. A perspective whose own king `crossed` is handed to `refresh`;
+    /// any other is moved by every subtraction before any addition, as a DFRC castle can empty and
+    /// fill one square.
     fn updated<L: Layout>(
         &self,
         parent: &Accumulator<H>,
@@ -181,7 +208,7 @@ impl<const H: usize> Network<H> {
         board: &Board,
         child: &mut Accumulator<H>,
         layout: &L,
-        mut cache: Option<&mut Cache<H>>,
+        mut refresh: impl FnMut(Colour, &mut [i16; H]),
     ) {
         for persp in COLOURS {
             let sums = &mut child.sums[persp.index()];
@@ -194,10 +221,7 @@ impl<const H: usize> Network<H> {
                     )
             });
             if crossed {
-                match cache.as_deref_mut() {
-                    Some(cache) => self.refreshed(board, persp, layout, cache, sums),
-                    None => *sums = self.rebuilt(board, persp, layout),
-                }
+                refresh(persp, sums);
                 continue;
             }
             let king = board.king_square(persp);
