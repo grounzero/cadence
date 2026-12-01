@@ -97,6 +97,9 @@ pub struct Request {
     pub mate_score: Option<i16>,
 }
 
+const NO_COMMIT: &str =
+    "this binary was built with no commit known; convert runs only from a git checkout";
+
 /// Why this build may not convert, or `None`. A manifest names the commit of the converter that
 /// wrote it, and a build made outside a git checkout knows none.
 #[must_use]
@@ -104,7 +107,7 @@ fn build_refusal(commit_full: &str) -> Option<&'static str> {
     if commit_full.len() == 40 && commit_full.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some("this binary was built with no commit known; convert runs only from a git checkout")
+    Some(NO_COMMIT)
 }
 
 /// # Errors
@@ -1795,14 +1798,12 @@ mod tests {
 
     #[test]
     fn a_conversion_runs_only_from_a_known_commit() {
-        assert_eq!(build_refusal("0123456789abcdef0123456789abcdef01234567"), None);
-        for unknown in ["unknown", "", "0123456789abcdef0123456789abcdef0123456g"] {
-            assert!(
-                build_refusal(unknown)
-                    .expect("refused")
-                    .contains("no commit known"),
-                "{unknown:?}"
-            );
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(build_refusal(full), None);
+        let other = full.replace('0', "g");
+        for unknown in ["unknown", "", "0123", other.as_str()] {
+            let why = build_refusal(unknown).expect("refused");
+            assert!(why.contains("no commit known"), "{unknown:?}");
         }
     }
 
