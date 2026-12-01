@@ -6,7 +6,7 @@
 use cadence_core::Colour;
 
 use crate::accumulator::Accumulator;
-use crate::net::{Network, QA, QB, SCALE};
+use crate::net::{Network, OUTPUT_BLOCK, QA, QB, SCALE};
 
 impl<const H: usize> Network<H> {
     /// The fast form, multiplying the clamped activation by its weight in `i16` and widening only
@@ -15,7 +15,7 @@ impl<const H: usize> Network<H> {
     pub fn evaluate(&self, acc: &Accumulator<H>, stm: Colour) -> i32 {
         let us = &acc.sums[stm.index()];
         let them = &acc.sums[stm.flip().index()];
-        let sum = i64::from(layer(us, &self.output[0])) + i64::from(layer(them, &self.output[1]));
+        let sum = layer(us, &self.output[0]) + layer(them, &self.output[1]);
         let value = round_div(
             (sum / i64::from(QA) + i64::from(self.output_bias)) * i64::from(SCALE),
             i64::from(QA * QB),
@@ -56,9 +56,22 @@ fn round_div(n: i64, d: i64) -> i64 {
     }
 }
 
-/// The load check bounds each perspective's sum inside `i32` at either width, which at the wide one
-/// holds only for output weights of magnitude 64 or less.
-fn layer<const H: usize>(sums: &[i16; H], weights: &[i16; H]) -> i32 {
+/// One perspective's weighted sum: a net of `OUTPUT_BLOCK` lanes or fewer in one block, as before
+/// a wider one existed, and a wider net block by block, the blocks adding in `i64`.
+fn layer<const H: usize>(sums: &[i16; H], weights: &[i16; H]) -> i64 {
+    if H <= OUTPUT_BLOCK {
+        return i64::from(block(sums, weights));
+    }
+    sums.chunks(OUTPUT_BLOCK)
+        .zip(weights.chunks(OUTPUT_BLOCK))
+        .map(|(s, w)| i64::from(block(s, w)))
+        .sum()
+}
+
+/// The load check bounds each block's sum inside `i32`, which at a full block holds only for
+/// output weights of magnitude 64 or less.
+#[inline]
+fn block(sums: &[i16], weights: &[i16]) -> i32 {
     let ceiling = i16::try_from(QA).unwrap_or(i16::MAX);
     sums.iter()
         .zip(weights)
