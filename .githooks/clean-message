@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Prints a commit message as git keeps it, for the checks beside this file. Being written,
+# everything from `commit -v`'s scissors line down is the diff and the `#` lines go, as git drops
+# both once the hook has run; with --stored the message is one git has kept, where a `#` line is
+# part of it.
+
+set -eu
+
+if [ "${1:-}" = --stored ]; then
+    git stripspace < "${2:?usage: clean-message [--stored] <message-file>}"
+else
+    sed '/^# -* >8 -*$/,$d' "${1:?usage: clean-message [--stored] <message-file>}" |
+        git stripspace --strip-comments
+fi
