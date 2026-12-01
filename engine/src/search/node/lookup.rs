@@ -8,7 +8,7 @@ use cadence_core::position::Board;
 use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::syzygy::Wdl;
-use crate::tt::{Bound, MOVE_ONLY};
+use crate::tt::{Bound, Hit, MOVE_ONLY};
 
 /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
 /// has since cut short; only the entry's move is kept.
@@ -16,7 +16,7 @@ const CUTOFF_CLOCK: u8 = 90;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// The move comes back whatever the depth says, so the two halves return separately, and the
-    /// hit's flag and static evaluation beside them.
+    /// hit's flag, its static evaluation and the hit itself beside them.
     pub(in crate::search) fn probe(
         &self,
         board: &Board,
@@ -25,9 +25,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
-    ) -> (Move, Option<Score>, bool, Option<Score>) {
+    ) -> (Move, Option<Score>, bool, Option<Score>, Option<Hit>) {
         let Some(hit) = self.tt.probe(key) else {
-            return (Move::NULL, None, false, None);
+            return (Move::NULL, None, false, None, None);
         };
         let eval = hit.eval.map(Score::from);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
@@ -37,7 +37,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + u32::from(hit.depth) >= 100
         {
-            return (hit.mv, None, hit.pv, eval);
+            return (hit.mv, None, hit.pv, eval, Some(hit));
         }
         let score = score::from_tt(hit.score, ply);
         let cutoff = match hit.bound {
@@ -45,7 +45,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Lower => score >= beta,
             Bound::Upper => score <= alpha,
         };
-        (hit.mv, cutoff.then_some(score), hit.pv, eval)
+        (hit.mv, cutoff.then_some(score), hit.pv, eval, Some(hit))
     }
 }
 
@@ -66,6 +66,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         eval: Option<Score>,
     ) {
+        // The excluded node's value answers another question, and once stored nothing would tell
+        // the two apart.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
         // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
         debug_assert!(!self.run.aborted, "a store after the stop");
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
@@ -123,12 +128,13 @@ pub(super) enum Lookup {
     Search(Found),
 }
 
-/// The table's move to try first, the floor and ceiling the node keeps, and the static evaluation
-/// the table holds for it.
+/// The table's move to try first, the floor and ceiling the node keeps, the static evaluation the
+/// table holds for it, and the entry the move came from.
 pub(super) struct Found {
     pub(super) tt_move: Move,
     pub(super) bounds: (Score, Score),
     pub(super) eval: Option<Score>,
+    pub(super) hit: Option<Hit>,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -144,6 +150,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: &mut Score,
         beta: &mut Score,
     ) -> Lookup {
+        // The excluded node is its parent's position without one move, which neither the table, the
+        // tablebases nor a repetition through that move can answer for; its flag stays its own.
+        if !self.excluded[ply].is_null() {
+            return Lookup::Search(Found {
+                tt_move: Move::NULL,
+                bounds: (-INFINITE, INFINITE),
+                eval: None,
+                hit: None,
+            });
+        }
         // The node is worth at least the draw, and takes no cutoff from a score stored under an
         // earlier history.
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
@@ -161,7 +177,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Err(score) => return Lookup::Cutoff(score),
         };
         let (alpha, beta) = (*alpha, *beta);
-        let (tt_move, cutoff, hit_pv, eval) = self.probe(board, key, depth, ply, alpha, beta);
+        let (tt_move, cutoff, hit_pv, eval, hit) = self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
             return Lookup::Cutoff(score);
         }
@@ -175,6 +191,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 tt_move,
                 bounds,
                 eval,
+                hit,
             }),
             Err(score) => Lookup::Cutoff(score),
         }

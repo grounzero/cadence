@@ -33,6 +33,18 @@ const DEPTH: u32 = 8;
 /// A net's search at `DEPTH` costs a subprocess many times the handcrafted one's.
 const NET_DEPTH: u32 = 6;
 
+/// One past the deepest node the singular question is asked at by default, which `NET_DEPTH` is
+/// too shallow to reach.
+const SINGULAR_NET_DEPTH: u32 = 9;
+
+/// Where `p` acts on a net's search.
+fn net_depth(p: &Param) -> u32 {
+    match p.tunable {
+        Tunable::SingularDepth | Tunable::SingularMargin => SINGULAR_NET_DEPTH,
+        _ => NET_DEPTH,
+    }
+}
+
 /// A tunable spelled like one of these would be answered by the wrong handler.
 const FIXED_OPTIONS: [&str; 5] = ["UCI_Chess960", "Hash", "Threads", "MultiPV", "Ponder"];
 
@@ -103,10 +115,14 @@ fn nodes_after(setup: &[&str]) -> u64 {
 
 /// The same with the seeded net scoring, at `NET_DEPTH`.
 fn net_nodes_after(setup: &[&str]) -> u64 {
+    net_nodes_at(setup, NET_DEPTH)
+}
+
+fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
     let net = net_options();
     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
     lines.extend_from_slice(setup);
-    nodes_at(&lines, NET_DEPTH)
+    nodes_at(&lines, depth)
 }
 
 /// Of the last iteration line at `depth`.
@@ -282,6 +298,8 @@ fn the_spsa_block_is_the_declared_parameters() {
         ["futility_depth", "int", "1", "8", "0.5", "0.002"],
         ["probcut_depth", "int", "3", "9", "0.5", "0.002"],
         ["probcut_reduction", "int", "2", "6", "0.5", "0.002"],
+        ["singular_depth", "int", "0", "12", "1", "0.002"],
+        ["singular_margin", "int", "1", "8", "0.5", "0.002"],
     ];
     assert_eq!(rows.len(), expected.len(), "{block:?}");
     for (row, want) in rows.iter().zip(expected) {
@@ -453,15 +471,17 @@ fn a_malformed_value_is_refused_and_the_search_is_untouched() {
 // What a value does to the search
 // ---------------------------------------------------------------------------
 
-/// A declared, accepted option that reaches nothing is the failure a tune cannot report. The four
-/// first declared move the tree at both ends, and a later one at one end at least.
+/// A declared, accepted option that reaches nothing is the failure a tune cannot report. Those in
+/// `BOTH_ENDS` move the tree at both ends, and any other at one end at least.
 #[test]
 fn a_nets_search_reads_every_option_in_its_range() {
-    const BOTH_ENDS: [Tunable; 4] = [
+    const BOTH_ENDS: [Tunable; 6] = [
         Tunable::ReverseFutilityMargin,
         Tunable::LmpMultiplier,
         Tunable::FutilityMargin,
         Tunable::AspirationDelta,
+        Tunable::SingularDepth,
+        Tunable::SingularMargin,
     ];
     // A shallow search barely reaches the probe, so its three are read at the rule instead.
     const AT_THE_RULE: [Tunable; 3] = [
@@ -469,17 +489,23 @@ fn a_nets_search_reads_every_option_in_its_range() {
         Tunable::ProbcutDepth,
         Tunable::ProbcutReduction,
     ];
-    let untouched = net_nodes_after(&[]);
+    let untouched = |depth| net_nodes_at(&[], depth);
+    let (shallow, deep) = (untouched(NET_DEPTH), untouched(SINGULAR_NET_DEPTH));
     let mut unread = Vec::new();
     for p in PARAMS {
         if AT_THE_RULE.contains(&p.tunable) {
             continue;
         }
+        let untouched = if net_depth(p) == NET_DEPTH {
+            shallow
+        } else {
+            deep
+        };
         let moved: Vec<bool> = [p.min, p.max]
             .iter()
             .map(|&end| {
                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
-                net_nodes_after(&[&set]) != untouched
+                net_nodes_at(&[&set], net_depth(p)) != untouched
             })
             .collect();
         let read = if BOTH_ENDS.contains(&p.tunable) {
@@ -707,6 +733,8 @@ fn the_handcrafted_set_holds_its_frozen_values() {
         ("futility_depth", 3),
         ("probcut_depth", 5),
         ("probcut_reduction", 4),
+        ("singular_depth", 0),
+        ("singular_margin", 2),
     ] {
         let p = tune::find(name).unwrap_or_else(|| panic!("no `{name}`"));
         assert_eq!(Tunables::HCE.get(p.tunable), frozen, "{name}");

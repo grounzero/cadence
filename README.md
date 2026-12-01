@@ -158,6 +158,7 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
 | `reverse_futility_margin`, `lmp_multiplier`, `futility_margin`, `probcut_margin`, `aspiration_delta` | 81, 0.878, 144, 62, 30 | Search constants offered to tuners (50 to 400, 0 to 2, 50 to 400, 25 to 250, 8 to 64). Leave them alone for play. |
 | `null_base`, `null_depth_factor`, `lmr_base`, `lmr_factor`, `lmr_history_divisor`, `history_bonus_scale`, `correction_max_weight`, `correction_max_delta`, `aspiration_widening`, `aspiration_depth`, `quiescence_see_margin`, `iir_depth`, `lmp_depth`, `futility_depth`, `probcut_depth`, `probcut_reduction` | 3, 0.334, 1, 0.25, 1024, 16, 16, 1024, 2, 4, 0, 4, 8, 3, 5, 4 | More search constants offered to tuners, each with its range in the `cadence spsa` output. Leave them alone for play. |
+| `singular_depth`, `singular_margin` | 8, 2 | Search constants offered to tuners (0 to 12 with 0 off, 1 to 8). Leave them alone for play. |
 
 The engine holds at most 128 table files open at once, closing the one read
 longest ago, so no open-file limit needs raising for any set. Keep the tables

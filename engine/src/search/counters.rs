@@ -100,6 +100,13 @@ pub(super) struct Stats {
     /// Nodes that searched a legal stored move before generating, and those it cut.
     pub(super) stored_first: Counter,
     pub(super) stored_first_cutoffs: Counter,
+    /// Verifications run, those run inside another, the table moves extended as singular, the nodes
+    /// below the outermost verifications, and the nodes multicut returned from.
+    pub(super) singular_tests: Counter,
+    pub(super) singular_nested: Counter,
+    pub(super) singular_extensions: Counter,
+    pub(super) singular_nodes: Counter,
+    pub(super) multicut_cutoffs: Counter,
     /// The first shows the in-check horizon is reached, without which the second proves nothing.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
@@ -323,6 +330,40 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.iir_nodes.get()
     }
 
+    /// Verifications run, and those run inside another.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn singular_tests(&self) -> u64 {
+        self.stats.singular_tests.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn singular_nested(&self) -> u64 {
+        self.stats.singular_nested.get()
+    }
+
+    /// Table moves a singular verdict extended, and the nodes searched inside the outermost
+    /// verifications.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn singular_extensions(&self) -> u64 {
+        self.stats.singular_extensions.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn singular_nodes(&self) -> u64 {
+        self.stats.singular_nodes.get()
+    }
+
+    /// Nodes that returned the singular beta because a move other than the table's beat it.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn multicut_cutoffs(&self) -> u64 {
+        self.stats.multicut_cutoffs.get()
+    }
+
     /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
     #[cfg(feature = "counters")]
     #[must_use]
@@ -542,6 +583,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         side: Colour,
         stored: Option<Score>,
     ) -> Option<Score> {
+        // The excluded node is its parent's position, whose row was written moments before, and it
+        // stores nothing, so it needs no reading of its own.
+        if !self.excluded[ply].is_null() {
+            return None;
+        }
         if in_check {
             self.heuristics.evals[ply] = None;
             return None;
@@ -591,6 +637,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         depth: u32,
     ) {
+        // The excluded node's value answers another question.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
         let Some(eval) = self.heuristics.evals[ply] else {
             return;
         };
