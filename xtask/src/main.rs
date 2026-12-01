@@ -2468,6 +2468,33 @@ mod tests {
         out.status.success()
     }
 
+    /// The message hook and the file check spell one rule twice, so the hook's pattern is held to
+    /// this file's words and to the characters it lets stand between a word and its number.
+    #[test]
+    fn the_hook_s_planning_pattern_is_this_file_s_word_list() {
+        let hook = std::fs::read_to_string(repo_root().join(".githooks/commit-msg"))
+            .expect("read the commit-msg hook");
+        let pattern = hook
+            .lines()
+            .find(|line| line.starts_with("LABEL='"))
+            .expect("the hook's planning pattern");
+        let words = PLANNING_WORDS.join("|");
+        assert!(pattern.contains(&format!("({words})(s|es)?")), "{pattern}");
+        assert!(pattern.contains("[[:blank:]_:#-]*[0-9]"), "{pattern}");
+        let gaps: String = (0..128_u8).map(char::from).filter(|&c| is_label_gap(c)).collect();
+        assert_eq!(gaps, "\t #-:_", "the hook's class is a blank and `_:#-`");
+    }
+
+    /// A tab between the word and its number is a label to both readers of the rule.
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_reads_a_label_across_a_tab_as_the_file_check_does() {
+        let label = ["Change the search\n\nSee ", PLANNING_WORDS[1], "\t4 of the plan.\n"].concat();
+        assert!(planning_label(&label, NOT_ALLOWED).is_some());
+        assert!(!hook_passes("commit-msg", &label), "the hook passed it");
+        assert!(hook_passes("commit-msg", "Change the search\n\nA line or two.\n"));
+    }
+
     /// `git commit -v` hands the hook the staged diff below a scissors line, which git drops only
     /// once the hook has run, so nothing below it is the message.
     #[cfg(unix)]

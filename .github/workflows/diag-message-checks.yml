@@ -1,0 +1,57 @@
+# A diagnostic, run by hand and never merged: the checker's own format, lints and tests, and the
+# message checks compared with main's on the same messages.
+
+name: diag-message-checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-message-checks]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  checker:
+    name: the checker and the message checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Main's message checks against this tree's
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/old"
+          for f in check-bench-declaration check-message-metadata commit-msg; do
+            git show "origin/main:.githooks/$f" > "$RUNNER_TEMP/old/$f"
+            chmod +x "$RUNNER_TEMP/old/$f"
+          done
+          bash .github/diag/compare-hooks.sh "$RUNNER_TEMP/old" .githooks
+      - name: Format
+        if: always()
+        run: cargo fmt --manifest-path xtask/Cargo.toml -- --check
+      - name: Lints
+        if: always()
+        run: cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+      - name: Tests
+        if: always()
+        run: cargo test --locked --manifest-path xtask/Cargo.toml
+      - name: The header check
+        if: always()
+        run: cargo xtask check-headers
+      - name: The boundary check
+        if: always()
+        run: cargo xtask check-boundary
