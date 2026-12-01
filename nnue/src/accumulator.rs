@@ -161,24 +161,40 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// One perspective's lanes `BLOCK` at a time, each read from the parent, taken down by every
-    /// removed row before any added row and written once, so a lane stays within the board.
+    /// One perspective's lanes, each read from the parent, taken down by every removed row before
+    /// any added row and written once, so a lane stays within the board: in one loop where a single
+    /// row leaves and a single row arrives, and `BLOCK` at a time otherwise.
     /// Never inlined, so that CI can find it in a release binary and check that it is vector code.
     #[inline(never)]
     fn moved(&self, parent: &[i16; H], child: &mut [i16; H], removed: &[usize], added: &[usize]) {
         const { assert!(H.is_multiple_of(BLOCK), "a width of whole blocks") };
+        if let (&[out], &[into]) = (removed, added) {
+            let (out, into) = (&self.weights[out], &self.weights[into]);
+            for (((to, &from), &out), &into) in child.iter_mut().zip(parent).zip(out).zip(into) {
+                *to = from - out + into;
+            }
+            return;
+        }
+        let mut down = [&self.bias; MAX_DIRTY];
+        let mut up = [&self.bias; MAX_DIRTY];
+        for (slot, &row) in down.iter_mut().zip(removed) {
+            *slot = &self.weights[row];
+        }
+        for (slot, &row) in up.iter_mut().zip(added) {
+            *slot = &self.weights[row];
+        }
         let (from, _) = parent.as_chunks::<BLOCK>();
         let (to, _) = child.as_chunks_mut::<BLOCK>();
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
             let mut block = *from;
-            for &row in removed {
-                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
+            for row in down.iter().take(removed.len()) {
+                let (rows, _) = row.as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s -= w;
                 }
             }
-            for &row in added {
-                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
+            for row in up.iter().take(added.len()) {
+                let (rows, _) = row.as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s += w;
                 }
