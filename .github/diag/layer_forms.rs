@@ -86,6 +86,56 @@ fn form_block_local(sums: &[i16; H], weights: &[i16; H]) -> i32 {
     partial.iter().sum()
 }
 
+/// The block-local form with its two arrays built whole, so nothing is zeroed first.
+#[inline(never)]
+fn form_block_built(sums: &[i16; H], weights: &[i16; H]) -> i32 {
+    let (s64, _) = sums.as_chunks::<64>();
+    let (w64, _) = weights.as_chunks::<64>();
+    let mut partial = [0_i32; 8];
+    for (s, w) in s64.iter().zip(w64) {
+        let clamped: [i16; 64] = core::array::from_fn(|i| s[i].clamp(0, CEIL));
+        let weighted: [i16; 64] = core::array::from_fn(|i| clamped[i] * w[i]);
+        let (c16, _) = clamped.as_chunks::<16>();
+        let (p16, _) = weighted.as_chunks::<16>();
+        let (c64, _) = c16.as_chunks::<4>();
+        let (p64, _) = p16.as_chunks::<4>();
+        block_pairs(&c64[0], &p64[0], &mut partial);
+    }
+    partial.iter().sum()
+}
+
+#[inline(never)]
+fn block_sums(c: &[[i16; 16]; 4], p: &[[i16; 16]; 4]) -> [i32; 8] {
+    let m = [
+        pairs(&c[0], &p[0]),
+        pairs(&c[1], &p[1]),
+        pairs(&c[2], &p[2]),
+        pairs(&c[3], &p[3]),
+    ];
+    core::array::from_fn(|j| m[0][j] + m[1][j] + m[2][j] + m[3][j])
+}
+
+/// The built form with each block's sums returned and added by the caller, off the stack.
+#[inline(never)]
+fn form_block_returned(sums: &[i16; H], weights: &[i16; H]) -> i32 {
+    let (s64, _) = sums.as_chunks::<64>();
+    let (w64, _) = weights.as_chunks::<64>();
+    let mut partial = [0_i32; 8];
+    for (s, w) in s64.iter().zip(w64) {
+        let clamped: [i16; 64] = core::array::from_fn(|i| s[i].clamp(0, CEIL));
+        let weighted: [i16; 64] = core::array::from_fn(|i| clamped[i] * w[i]);
+        let (c16, _) = clamped.as_chunks::<16>();
+        let (p16, _) = weighted.as_chunks::<16>();
+        let (c64, _) = c16.as_chunks::<4>();
+        let (p64, _) = p16.as_chunks::<4>();
+        let m = block_sums(&c64[0], &p64[0]);
+        for j in 0..8 {
+            partial[j] += m[j];
+        }
+    }
+    partial.iter().sum()
+}
+
 #[inline(never)]
 fn pairs_out(c: &[i16; 16], p: &[i16; 16], partial: &mut [i32; 8]) {
     let m = pairs(c, p);
@@ -175,10 +225,12 @@ impl Rng {
     }
 }
 
-const FORMS: [(&str, Form); 7] = [
+const FORMS: [(&str, Form); 9] = [
     ("now", form_now),
     ("two_pass", form_two_pass),
     ("block_local", form_block_local),
+    ("block_built", form_block_built),
+    ("block_returned", form_block_returned),
     ("call_16", form_call_16),
     ("eight_sums", form_eight_sums),
     ("pair_loop", form_pair_loop),
@@ -233,6 +285,6 @@ fn main() {
     for (at, (name, _)) in FORMS.iter().enumerate() {
         let m = median(&mut times[at]);
         let (low, high) = (times[at][0], times[at][ROUNDS - 1]);
-        println!("{name:<14} {m:>10.2} {low:>8.2} {high:>8.2} {:>10.3}", m / base);
+        println!("{name:<15}{m:>10.2} {low:>8.2} {high:>8.2} {:>10.3}", m / base);
     }
 }
