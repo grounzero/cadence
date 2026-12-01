@@ -1,0 +1,50 @@
+# A diagnostic, run by hand and never merged: the checker's own format, lints and tests, and the
+# two checks it changes, run on this branch's tree.
+
+name: diag-gate-gaps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-gate-gaps]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  checker:
+    name: the checker's own gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Format
+        if: always()
+        run: cargo fmt --manifest-path xtask/Cargo.toml -- --check
+      - name: Lints
+        if: always()
+        run: cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+      - name: Tests
+        if: always()
+        run: cargo test --locked --manifest-path xtask/Cargo.toml
+      - name: The header check
+        if: always()
+        run: cargo xtask check-headers
+      - name: The boundary check
+        if: always()
+        run: cargo xtask check-boundary
+      - name: The header check where git cannot answer
+        if: always()
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          git archive HEAD | tar -x -C "$dir"
+          cd "$dir"
+          cargo run --locked --quiet --manifest-path xtask/Cargo.toml -- check-headers
+          cargo run --locked --quiet --manifest-path xtask/Cargo.toml -- check-boundary
