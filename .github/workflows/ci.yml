@@ -155,22 +155,33 @@ jobs:
             [ ! -e "$out" ] || { echo "::error::$1, the refused run made $out"; exit 1; }
           }
           refuses "with README.md edited" edited "modified tree"
-          # An export has no repository to ask, so it names no commit.
+          # An export has no repository to ask, and names its commit from the file git filled in.
           export="$RUNNER_TEMP/export"
           mkdir "$export"
           git archive HEAD | tar -x -C "$export"
           cd "$export"
-          expect "exported with git archive" "Cadence $version-dev-unknown"
-          refuses "exported" exported "no commit known"
-          # The converter writes its commit into every manifest, so an export's refuses to
-          # convert before it reads its command line.
+          expect "exported with git archive" "Cadence $version-dev-$short"
+          # The converter built from an export knows its commit, so it reads its command line.
+          cargo build --locked --quiet --bin cadence-tools
+          if target/debug/cadence-tools convert 2> "$RUNNER_TEMP/usage-convert"; then
+            echo "::error::exported, cadence-tools convert ran with no arguments"; exit 1
+          fi
+          cat "$RUNNER_TEMP/usage-convert"
+          if grep -q "no commit known" "$RUNNER_TEMP/usage-convert"; then
+            echo "::error::exported, cadence-tools convert knew no commit"; exit 1
+          fi
+          # A tree copied without its repository holds the placeholder a checkout holds, so it
+          # names no commit and neither tool runs.
+          printf '$Format:%%H$\n' > export-commit
+          expect "copied without its repository" "Cadence $version-dev-unknown"
+          refuses "copied" copied "no commit known"
           cargo build --locked --quiet --bin cadence-tools
           if target/debug/cadence-tools convert 2> "$RUNNER_TEMP/refused-convert"; then
-            echo "::error::exported, cadence-tools convert ran"; exit 1
+            echo "::error::copied, cadence-tools convert ran"; exit 1
           fi
           cat "$RUNNER_TEMP/refused-convert"
           grep -q "no commit known" "$RUNNER_TEMP/refused-convert" \
-            || { echo "::error::exported, cadence-tools convert did not say no commit known"; exit 1; }
+            || { echo "::error::copied, cadence-tools convert did not say no commit known"; exit 1; }
 
   check:
     name: ${{ matrix.name }}

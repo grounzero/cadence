@@ -1,0 +1,54 @@
+# A diagnostic, run by hand and never merged: the three build scripts on one shared source, with
+# their format, lints and tests on this branch's tree.
+
+name: diag-build-facts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-build-facts]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  facts:
+    name: the build scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Format
+        if: always()
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path train/Cargo.toml -- --check
+      - name: The shared source's tests and the version's
+        if: always()
+        run: |
+          cargo test --locked -p cadence-tools --test build_facts
+          cargo test --locked -p cadence-engine --lib version
+      - name: What each build calls itself, here and exported
+        if: always()
+        run: |
+          set -euo pipefail
+          cargo build --locked --quiet --bin cadence --bin cadence-tools
+          printf 'uci\nquit\n' | target/debug/cadence | sed -n 's/^id name //p'
+          git rev-parse HEAD
+          mkdir "$RUNNER_TEMP/export"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/export"
+          cd "$RUNNER_TEMP/export"
+          cat export-commit
+          cargo build --locked --quiet --bin cadence
+          printf 'uci\nquit\n' | target/debug/cadence | sed -n 's/^id name //p'
+      - name: Lints
+        if: always()
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --manifest-path train/Cargo.toml --all-targets -- -D warnings
