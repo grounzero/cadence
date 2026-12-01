@@ -21,6 +21,11 @@ result.
 
 ### Changed
 
+- Evaluation: the built-in network is retrained on positions from games the
+  third network played, and now reads the board mirrored, so that the
+  side's own king is always on the same half. It is the same size, 512
+  units a perspective.
+
 - Install scripts: gh stays optional, and only its refusal of a build
   attestation stops an install. Any other answer, gh signed out or a gh too
   old to check, is a warning, and the checksum and the bench still hold the
