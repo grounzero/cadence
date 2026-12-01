@@ -17,6 +17,7 @@ use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
 use super::dataset::Dataset;
 use super::plan::GamePlan;
+use super::values::{SLOPE, TOP, percentile};
 
 #[expect(
     clippy::cast_precision_loss,
@@ -117,8 +118,34 @@ pub(super) fn report(
             plan.train_moves
         );
     }
+    if request.values.is_some() {
+        disagreement(&mut text, counts, request);
+    }
     sampled_figures(&mut text, overlap, by_input, s, &note);
     text
+}
+
+/// The kept records' disagreement over every dataset and kind, as five of its percentiles; a
+/// selection's own figures are read from this row of a conversion made without it.
+fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
+    let mut all = vec![0_u64; TOP + 1];
+    for c in counts.iter().flatten() {
+        for (sum, n) in all.iter_mut().zip(&c.gaps) {
+            *sum += n;
+        }
+    }
+    let at: Vec<String> = [50, 75, 90, 95, 99]
+        .iter()
+        .map(|&p| format!("{p}% {}", percentile(&all, p)))
+        .collect();
+    let _ = writeln!(
+        text,
+        "disagreement of the kept records, in thousandths between the win chance of the score and \
+         of the value scaled by {} per mille, at a slope of {SLOPE}: {} of {} records",
+        request.values_scale,
+        at.join(" "),
+        all.iter().sum::<u64>()
+    );
 }
 
 /// The filters a flag turns on, each row written only with its flag, so a plain run's report is
@@ -140,6 +167,12 @@ fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) 
     }
     if request.mate_score.is_some() {
         let _ = writeln!(text, "  {name} mates kept {}", c.mates_kept);
+    }
+    if request.disagreement_keep.is_some() {
+        let _ = writeln!(text, "  {name} dropped as agreeing {}", c.agreed);
+    }
+    if request.disagreement_copy.is_some() {
+        let _ = writeln!(text, "  {name} second copies {}", c.second_copies);
     }
 }
 
@@ -249,36 +282,8 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.sync_all().map_err(failed)
 }
 
-/// The request, the sources, the filters, the counts and each output's SHA-256.
-pub(super) fn manifest(
-    request: &Request,
-    sets: &[Dataset],
-    counts: &[[Counts; 2]],
-    (train_len, holdout_len): (u64, u64),
-    (train_sha, holdout_sha): (&[u8; 32], &[u8; 32]),
-    report: &str,
-) -> String {
-    let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "# cadence conversion manifest, written by cadence-tools convert"
-    );
-    let _ = writeln!(
-        text,
-        "converter-commit\t{}",
-        env!("CADENCE_TOOLS_COMMIT_FULL")
-    );
-    let _ = writeln!(text, "converter-modified\t{}", env!("CADENCE_TOOLS_DIRTY"));
-    let _ = writeln!(text, "shuffle-seed\t{:016x}", request.shuffle_seed);
-    let _ = writeln!(
-        text,
-        "holdout\tgame number in its run modulo {}",
-        request.every
-    );
-    let share = request
-        .standard_share
-        .map_or_else(|| "as generated".to_string(), |s| s.to_string());
-    let _ = writeln!(text, "standard-share\t{share}");
+/// The filters a unit was made with, in the order they are applied, then what its report sampled.
+fn filters(request: &Request, values: Option<&str>) -> String {
     let mut filters =
         format!("plies {FIRST_PLY}-{LAST_PLY}, not in check, not noisy, not no-score, not mate");
     if let Some(cap) = request.score_cap {
@@ -316,6 +321,26 @@ pub(super) fn manifest(
     if let Some(n) = request.mate_score {
         let _ = write!(filters, ", mate scores kept at {n}");
     }
+    if let Some((floor, full)) = request.disagreement_keep {
+        let _ = write!(
+            filters,
+            ", kept by disagreement from {floor}% to all at {full} thousandths"
+        );
+    }
+    if let Some(bar) = request.disagreement_copy {
+        let _ = write!(
+            filters,
+            ", a second training copy at {bar} thousandths of disagreement or more"
+        );
+    }
+    if let Some(digest) = values {
+        let _ = write!(
+            filters,
+            ", disagreement read at a slope of {SLOPE} against the values {digest} scaled by {} \
+             per mille",
+            request.values_scale
+        );
+    }
     if request.report_sample > 1 {
         let _ = write!(
             filters,
@@ -323,6 +348,41 @@ pub(super) fn manifest(
             request.report_sample
         );
     }
+    filters
+}
+
+/// The request, the sources, the filters, the counts and each output's SHA-256.
+pub(super) fn manifest(
+    request: &Request,
+    sets: &[Dataset],
+    counts: &[[Counts; 2]],
+    (train_len, holdout_len): (u64, u64),
+    (train_sha, holdout_sha): (&[u8; 32], &[u8; 32]),
+    report: &str,
+    values: Option<&str>,
+) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "# cadence conversion manifest, written by cadence-tools convert"
+    );
+    let _ = writeln!(
+        text,
+        "converter-commit\t{}",
+        env!("CADENCE_TOOLS_COMMIT_FULL")
+    );
+    let _ = writeln!(text, "converter-modified\t{}", env!("CADENCE_TOOLS_DIRTY"));
+    let _ = writeln!(text, "shuffle-seed\t{:016x}", request.shuffle_seed);
+    let _ = writeln!(
+        text,
+        "holdout\tgame number in its run modulo {}",
+        request.every
+    );
+    let share = request
+        .standard_share
+        .map_or_else(|| "as generated".to_string(), |s| s.to_string());
+    let _ = writeln!(text, "standard-share\t{share}");
+    let filters = filters(request, values);
     let _ = writeln!(text, "filters\t{filters}");
     for (set, kinds) in sets.iter().zip(counts) {
         let _ = writeln!(text, "source\t{}\t{}", set.manifest.display(), set.sha256);

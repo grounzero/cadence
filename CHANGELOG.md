@@ -54,6 +54,11 @@ result.
   handcrafted evaluation of the position each stored move was played from, one
   file a chunk and tied to it by the chunk's SHA-256. It lets a conversion
   choose positions by how far that evaluation is from the stored score.
+- Tools: `cadence-tools convert --values DIR` reads those files and reports
+  how far each kept position's score is from its value, as win chances. With
+  `--disagreement-keep` it keeps fewer of the positions where the two agree,
+  and with `--disagreement-copy` it writes a second training copy of those
+  where they differ most. Without either, the records are unchanged.
 
 - Networks: a net file may name a third input layout, king buckets. Its first
   layer holds four blocks of rows, and each side reads the block its own king's
