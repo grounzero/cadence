@@ -72,7 +72,8 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-#[cfg(test)]
+/// Every test here runs a hook as a shell script, so the module is built only where one can run.
+#[cfg(all(test, unix))]
 mod tests {
     use std::path::Path;
     use std::process::Command;
@@ -82,14 +83,12 @@ mod tests {
     use crate::tree::git;
 
     /// Runs a hook on a message from the repository's root, as git does, and says if it passed.
-    #[cfg(unix)]
     fn hook_passes(hook: &str, message: &str) -> bool {
         hook_passes_at(hook, message, &repo_root(), None)
     }
 
     /// The same from `dir`, naming the commit as CI does for a stored message. Each call writes its
     /// own file, since the tests that call it run at once in one process.
-    #[cfg(unix)]
     fn hook_passes_at(hook: &str, message: &str, dir: &Path, commit: Option<&str>) -> bool {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -107,7 +106,6 @@ mod tests {
     }
 
     /// A tab between the word and its number is a label to both readers of the rule.
-    #[cfg(unix)]
     #[test]
     fn the_hook_reads_a_label_across_a_tab_as_the_file_check_does() {
         let label = [
@@ -126,7 +124,6 @@ mod tests {
 
     /// `git commit -v` hands the hook the staged diff below a scissors line, which git drops only
     /// once the hook has run, so nothing below it is the message.
-    #[cfg(unix)]
     #[test]
     fn the_hooks_read_nothing_below_the_scissors_line() {
         let message = "Change the search\n\nA line or two.\n\
@@ -140,7 +137,6 @@ mod tests {
 
     /// The handcrafted count moves only with a declaration, as the bench does: a staged change to
     /// its file needs one `Handcrafted:` trailer that agrees with it.
-    #[cfg(unix)]
     #[test]
     fn a_change_to_the_handcrafted_count_is_declared() {
         let root = std::env::temp_dir().join(format!("xtask-handcrafted-{}", std::process::id()));
@@ -163,7 +159,6 @@ mod tests {
 
     /// A commit that falls back to building the checker says so, so cargo never runs unseen; a
     /// stand-in `cargo` on the path answers for it here.
-    #[cfg(unix)]
     #[test]
     fn the_pre_commit_hook_says_when_it_builds_the_checker() {
         use std::os::unix::fs::PermissionsExt;
@@ -189,7 +184,6 @@ mod tests {
 
     /// A built checker older than any of `xtask`'s sources is rebuilt, not only one older than
     /// `main.rs`; one newer than all of them is used as it is.
-    #[cfg(unix)]
     #[test]
     fn the_pre_commit_hook_rebuilds_a_checker_older_than_any_xtask_source() {
         use std::os::unix::fs::PermissionsExt;
@@ -242,7 +236,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn set_mtime(path: &Path, when: std::time::SystemTime) {
         let file = std::fs::File::options().write(true).open(path).unwrap();
         file.set_modified(when).unwrap();
@@ -250,7 +243,6 @@ mod tests {
 
     /// A fixup is exempt only where it is written, before the rebase that folds it, so a merge
     /// without autosquash cannot land one that CI did not read.
-    #[cfg(unix)]
     #[test]
     fn a_fixup_is_read_in_full_once_a_commit_is_named() {
         let root = std::env::temp_dir().join(format!("xtask-fixup-{}", std::process::id()));
@@ -287,7 +279,6 @@ mod tests {
     }
 
     /// GitHub's merge puts the title on line 3, where it reads as a subject and not a trailer.
-    #[cfg(unix)]
     #[test]
     fn a_pull_request_title_shaped_word_colon_is_not_a_trailer() {
         let merge = "Merge pull request #12 from someone/branch\n\nSearch: null-move pruning\n";
