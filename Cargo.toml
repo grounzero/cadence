@@ -1,5 +1,5 @@
 [workspace]
-members  = ["core", "dataset", "nnue", "engine", "tools"]
+members  = ["core", "dataset", "nnue", "engine", "tools", "unsafe"]
 exclude  = ["xtask", "train"]
 resolver = "3"
 
