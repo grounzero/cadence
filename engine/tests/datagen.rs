@@ -861,6 +861,7 @@ fn the_packed_writer_is_off_by_default() {
         &["run", "--out", "x", "--run-seed", "1"][..],
         &["repair", "x.cdg.tmp"][..],
         &["verify", "x.cdg"][..],
+        &["values", "x.cdg", "--what", "handcrafted", "--out", "y"][..],
     ] {
         let out = Command::new(support::binary())
             .arg("datagen")
