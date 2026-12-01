@@ -26,6 +26,9 @@ result.
   old to check, is a warning, and the checksum and the bench still hold the
   file. Without `--version` the scripts take the latest stable release and no
   longer look for a pre-release.
+- Install scripts: a download that fails for the network is tried up to four
+  times, 3, 10 and 30 seconds apart, where it was tried twice. The checksum,
+  attestation and bench checks are unchanged.
 
 - Search: a node the search visits again takes its static evaluation from
   the hash table, where the entry holds it, rather than evaluating the
@@ -62,6 +65,11 @@ result.
 
 ### Fixed
 
+- Time: with no increment, each move keeps back the connection's measured
+  delay for every move still to come before move 150, and never for fewer
+  than 60 moves, rather than for the 30 to 50 moves a game was reckoned to
+  have left. A long game no longer runs out of time once that shorter
+  reserve is spent.
 - Pondering: `bestmove` names a ponder move where the search's line ends at
   the move played, which a hash-table cutoff just below it can cause. The
   reply is then the move the table holds for the position after it, when it
