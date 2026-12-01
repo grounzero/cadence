@@ -175,26 +175,18 @@ impl<const H: usize> Network<H> {
             }
             return;
         }
-        let mut down = [&self.bias; MAX_DIRTY];
-        let mut up = [&self.bias; MAX_DIRTY];
-        for (slot, &row) in down.iter_mut().zip(removed) {
-            *slot = &self.weights[row];
-        }
-        for (slot, &row) in up.iter_mut().zip(added) {
-            *slot = &self.weights[row];
-        }
         let (from, _) = parent.as_chunks::<BLOCK>();
         let (to, _) = child.as_chunks_mut::<BLOCK>();
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
             let mut block = *from;
-            for row in down.iter().take(removed.len()) {
-                let (rows, _) = row.as_chunks::<BLOCK>();
+            for &row in removed {
+                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s -= w;
                 }
             }
-            for row in up.iter().take(added.len()) {
-                let (rows, _) = row.as_chunks::<BLOCK>();
+            for &row in added {
+                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s += w;
                 }

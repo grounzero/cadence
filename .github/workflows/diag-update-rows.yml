@@ -1,0 +1,51 @@
+# A diagnostic, run by hand and never merged: the release binary's accumulator update read for
+# its vector width on two legs, with the listing the check refused and the fixed-depth count.
+
+name: diag-update-rows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag-update-rows]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  update:
+    name: the update, ${{ matrix.vector }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            vector: avx2
+          - os: ubuntu-24.04-arm
+            vector: neon
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the release binary
+        run: cargo build --locked --release -p cadence-engine
+      - name: The vector check
+        if: always()
+        run: |
+          set -uo pipefail
+          objdump -d --no-show-raw-insn target/release/cadence > update.dis
+          bash .github/check-vector-update.sh ${{ matrix.vector }} update.dis
+          echo "check exit $?"
+      - name: The update's listing
+        if: always()
+        run: |
+          set -uo pipefail
+          awk '/^[0-9a-f]+ <.*accumulator.*5moved.*>:$/ { on = 1; n = 0 } /^$/ { on = 0 } on && ++n <= 170 { print }' update.dis
+      - name: The count
+        if: always()
+        run: ./target/release/cadence bench | tail -n 2
