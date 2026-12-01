@@ -37,8 +37,8 @@ jobs:
           done
           git worktree add -q ../w-hint b762f1a
           cd ../w-hint
-          sed -i 's/^    fn index(&self, persp: Colour,/    #[inline]\n    fn index(\&self, persp: Colour,/' nnue/src/accumulator.rs
-          test "$(grep -c '#\[inline\]' nnue/src/accumulator.rs)" = 3
+          sed -i 's/^\(    fn index(&self, persp: Colour,.*{\)$/    #[inline]\n\1/' nnue/src/accumulator.rs
+          test "$(grep -A1 '^    #\[inline\]$' nnue/src/accumulator.rs | grep -c 'fn index(&self')" = 3
           cargo build --locked --release -p cadence-engine
           cp target/release/cadence "$GITHUB_WORKSPACE/bin/hint"
       - name: The machine
