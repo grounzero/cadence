@@ -5,9 +5,8 @@
 
 use core::fmt;
 
-use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
-use cadence_nnue::net::{PAYLOAD_LEN, QA, QB, payload_len};
+use cadence_nnue::net::{QA, QB};
 use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
 
 /// The trainer pads every quantised file to a multiple of this many bytes.
@@ -24,12 +23,17 @@ pub fn output_clip(hidden: usize) -> Option<f32> {
     (hidden == WIDE).then_some(WIDE_OUTPUT_CLIP)
 }
 
-/// The hidden width a padded quantised checkpoint of this length holds, if it is either's.
+/// The clip on a bucketed net's first-layer weights and on the columns its buckets share. A saved
+/// weight is the sum of the two, so it stays inside the 1.98 the optimiser holds any weight to.
+pub const BUCKETED_INPUT_CLIP: f32 = 0.99;
+
+/// The hidden width a padded quantised checkpoint of this length holds under `inputs`, if it is
+/// either's.
 #[must_use]
-pub fn width_of(quantised_len: usize) -> Option<usize> {
+pub fn width_of(quantised_len: usize, inputs: Inputs) -> Option<usize> {
     [HIDDEN, WIDE]
         .into_iter()
-        .find(|&h| payload_len(h).next_multiple_of(PADDING) == quantised_len)
+        .find(|&h| inputs.payload_len(h).next_multiple_of(PADDING) == quantised_len)
 }
 
 /// What the pinned trainer pads with, repeated from the first byte after the weights.
@@ -106,23 +110,28 @@ impl fmt::Display for ExportError {
 ///
 /// # Errors
 ///
-/// A checkpoint of neither width, unquantised weights of another length or that do not quantise to
-/// the checkpoint's own output layer, or a scaled word past 16 bits.
-pub fn fold(quantised: &[u8], raw: &[u8], factor: f32) -> Result<Vec<u8>, ExportError> {
-    let Some(hidden) = width_of(quantised.len()) else {
+/// A checkpoint of neither width under `inputs`, unquantised weights of another length or that do
+/// not quantise to the checkpoint's own output layer, or a scaled word past 16 bits.
+pub fn fold(
+    quantised: &[u8],
+    raw: &[u8],
+    inputs: Inputs,
+    factor: f32,
+) -> Result<Vec<u8>, ExportError> {
+    let Some(hidden) = width_of(quantised.len(), inputs) else {
         return Err(ExportError::Length {
-            want: PAYLOAD_LEN.next_multiple_of(PADDING),
+            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
             got: quantised.len(),
         });
     };
-    let want = payload_len(hidden) * 2;
+    let want = inputs.payload_len(hidden) * 2;
     if raw.len() != want {
         return Err(ExportError::RawLength {
             want,
             got: raw.len(),
         });
     }
-    let first = NUM_INPUTS * hidden + hidden;
+    let first = inputs.rows() * hidden + hidden;
     let mut folded = quantised.to_vec();
     for word in 0..=2 * hidden {
         let at = first + word;
@@ -144,8 +153,8 @@ pub fn fold(quantised: &[u8], raw: &[u8], factor: f32) -> Result<Vec<u8>, Export
     Ok(folded)
 }
 
-/// The result is what the engine loads, at the width the checkpoint's length names, refused by the
-/// same checks as a file.
+/// The result is what the engine loads, at the width the checkpoint's length names under `inputs`,
+/// refused by the same checks as a file.
 ///
 /// # Errors
 ///
@@ -158,13 +167,13 @@ pub fn export(
     trainer: &str,
     manifest: &[u8],
 ) -> Result<AnyNetwork, ExportError> {
-    let Some(hidden) = width_of(quantised.len()) else {
+    let Some(hidden) = width_of(quantised.len(), inputs) else {
         return Err(ExportError::Length {
-            want: PAYLOAD_LEN.next_multiple_of(PADDING),
+            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
             got: quantised.len(),
         });
     };
-    let (payload, pad) = quantised.split_at(payload_len(hidden));
+    let (payload, pad) = quantised.split_at(inputs.payload_len(hidden));
     if pad.iter().zip(FILL.iter().cycle()).any(|(b, f)| b != f) {
         return Err(ExportError::Padding);
     }

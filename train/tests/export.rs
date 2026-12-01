@@ -10,7 +10,7 @@ use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN, QA, QB};
 use cadence_nnue::{AnyNetwork, Inputs, LoadError, Network, Provenance, WIDE};
 use cadence_train::data::{COMMIT_FILE, INPUTS_FILE, record_inputs, record_manifests, run_inputs};
-use cadence_train::export::{CONVERTED, ExportError, FILL, PADDING, export, fold};
+use cadence_train::export::{CONVERTED, ExportError, FILL, PADDING, export, fold as fold_under};
 
 const TRAINER: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -23,6 +23,11 @@ fn checkpoint() -> Vec<u8> {
         bytes.push(fill[i % fill.len()]);
     }
     bytes
+}
+
+/// The fold under the plain layout, which every checkpoint built here has.
+fn fold(saved: &[u8], raw: &[u8], factor: f32) -> Result<Vec<u8>, ExportError> {
+    fold_under(saved, raw, Inputs::Plain, factor)
 }
 
 fn manifest() -> Vec<u8> {
@@ -285,7 +290,8 @@ fn a_scale_factor_folds_into_the_output_layer_alone() {
 }
 
 /// The export writes the layout its run recorded into the header's layout byte: plain for a run
-/// that recorded none, mirrored for one that recorded it, and nothing for a record naming neither.
+/// that recorded none, mirrored for one that recorded it. A bucketed run's checkpoint is longer, so
+/// this one is refused by its length, and a record naming no layout writes nothing.
 #[test]
 fn an_export_writes_the_layout_its_run_recorded() {
     let dir = std::env::temp_dir().join(format!("cadence-export-inputs-{}", std::process::id()));
@@ -321,12 +327,16 @@ fn an_export_writes_the_layout_its_run_recorded() {
     assert_eq!(run_inputs(&run), Ok(Inputs::Mirrored));
     let (ok, text) = export(&dir.join("mirrored.cdnn"));
     assert!(ok, "{text}");
+    record_inputs(&run, Inputs::Bucketed).expect("records");
+    assert_eq!(run_inputs(&run), Ok(Inputs::Bucketed));
+    let (short, length) = export(&dir.join("bucketed.cdnn"));
     std::fs::write(run.join(INPUTS_FILE), "sideways\n").expect("writes");
     let (refused, why) = export(&dir.join("sideways.cdnn"));
     let plain = std::fs::read(dir.join("plain.cdnn")).expect("written");
     let mirrored = std::fs::read(dir.join("mirrored.cdnn")).expect("written");
     let unwritten = !dir.join("sideways.cdnn").exists();
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(!short && length.contains("a padded checkpoint"), "{length}");
     assert_eq!((plain[18], mirrored[18]), (0, 1));
     assert_eq!(plain[..18], mirrored[..18]);
     assert_eq!(plain[19..], mirrored[19..]);
