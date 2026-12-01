@@ -438,29 +438,28 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
     }
 }
 
-/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths, so a cut on
-/// it must agree too. Without a cut the later moves are ordered by the history it left.
+/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths. None writes
+/// the history the root's side reads, so the later moves are ordered alike and the node agrees.
 #[test]
-fn a_cut_on_the_stored_move_agrees_with_the_move_loop_at_depth_2() {
+fn the_stored_move_path_agrees_with_the_move_loop_at_depth_2() {
     for fen in [MIDDLEGAME, QUEEN_ENDING] {
-        let board = Board::from_fen(fen).expect("a fen");
-        let mut cut = 0;
-        for planted in generate_legal(&board).iter() {
-            for &window in &windows(fen)[1..] {
-                let (first, first_entry, cuts) = planted_node(Play, fen, 2, window, planted);
-                if cuts == 0 {
-                    continue;
-                }
-                let (looped, looped_entry, _) = planted_node(StoredInLoop, fen, 2, window, planted);
-                let at = format!("{fen}: {planted:?} stored, depth 2, window {window:?}");
-                assert_eq!(first, looped, "{at}: the value");
-                assert_eq!(first_entry, looped_entry, "{at}: the entry");
-                cut += 1;
-            }
-        }
+        let (compared, cut) = the_two_paths_agree(fen, 2, &windows(fen));
         assert!(
-            cut > 0,
-            "{fen}: no stored move cut, so nothing was compared"
+            compared > cut && cut > 0,
+            "{fen}: {cut} of {compared} cut on the stored move"
+        );
+    }
+}
+
+/// At depth 3 the stored move's grandchildren write the history the root's quiet moves are keyed
+/// by, so the paths agree only where both key those moves after the stored move's search.
+#[test]
+fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
+    for fen in [MIDDLEGAME, QUEEN_ENDING] {
+        let (compared, cut) = the_two_paths_agree(fen, 3, &windows(fen));
+        assert!(
+            compared > cut && cut > 0,
+            "{fen}: {cut} of {compared} cut on the stored move"
         );
     }
 }

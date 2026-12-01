@@ -139,8 +139,8 @@ pub fn sort_from(
         return;
     }
     let mut slots = [Slot::default(); MAX_MOVES];
-    let mut picker = Picker::new(board, list, start, killers, tables, &mut slots);
-    while picker.next(board, list, &mut slots).is_some() {}
+    let mut picker = Picker::new(board, list, start, killers, &mut slots);
+    while picker.next(board, list, &mut slots, || *tables).is_some() {}
 }
 
 /// What the main search's quiet keys read: the mover's butterfly row, empty where there is none,
@@ -220,8 +220,12 @@ pub struct Slot(u64);
 
 impl Slot {
     fn new(key: i32, generated: u8, band: Band) -> Slot {
-        let biased = u64::from(key.cast_unsigned() ^ 0x8000_0000);
-        Slot((biased << 16) | (u64::from(u8::MAX - generated) << 8) | band as u64)
+        Slot((biased(key) << 16) | (u64::from(u8::MAX - generated) << 8) | band as u64)
+    }
+
+    /// The same move's slot under a new key, its generation index and band kept.
+    fn rekeyed(self, key: i32) -> Slot {
+        Slot((biased(key) << 16) | (self.0 & 0xffff))
     }
 
     fn band(self) -> Band {
@@ -241,6 +245,11 @@ impl Slot {
     fn rank(self) -> u64 {
         self.0 >> 8
     }
+}
+
+/// The key as an unsigned word that orders as the signed one did.
+fn biased(key: i32) -> u64 {
+    u64::from(key.cast_unsigned() ^ 0x8000_0000)
 }
 
 // Eight bytes, so a ply's row of slots is two kilobytes.
@@ -296,15 +305,13 @@ pub struct Picker {
 
 impl Picker {
     /// The first `start` moves are yielded as they stand, and the noisy moves are put ahead of the
-    /// quiet ones by key. The quiet moves are keyed by the tables as they stand now, since a
-    /// child's cutoffs can change them before they are tried.
+    /// quiet ones by key. The quiet moves are keyed later, when their stage is reached.
     #[must_use]
     pub fn new(
         board: &Board,
         list: &mut MoveList,
         start: usize,
         killers: [Move; 2],
-        tables: &Tables<'_>,
         slots: &mut [Slot],
     ) -> Picker {
         let moves = list.as_mut_slice();
@@ -315,7 +322,7 @@ impl Picker {
                 noisy += 1;
                 Slot::new(noisy_key(board, m), generated, Band::Untested)
             } else {
-                Slot::new(tables.quiet_key(board, m), generated, Band::Quiet)
+                Slot::new(0, generated, Band::Quiet)
             };
         }
         insertion_sort(moves, slots, start, |s, t| {
@@ -336,15 +343,18 @@ impl Picker {
     }
 
     /// Each move once, in order, with its index in the list and its count of the quiet moves ahead
-    /// of it, which late move pruning reads; every move yielded counts, searched or given up.
-    pub fn next(
+    /// of it, which late move pruning reads; every move yielded counts, searched or given up. The
+    /// tables are asked for once, when the quiet moves are reached, so they hold what the searches
+    /// of the moves before them learned.
+    pub fn next<'t>(
         &mut self,
         board: &Board,
         list: &mut MoveList,
         slots: &mut [Slot],
+        tables: impl FnOnce() -> Tables<'t>,
     ) -> Option<(Move, usize, usize)> {
         let moves = list.as_mut_slice();
-        if !self.place(board, moves, slots) {
+        if !self.place(board, moves, slots, tables) {
             return None;
         }
         let m = moves[self.next];
@@ -374,7 +384,14 @@ impl Picker {
     /// Puts the next move at `next`, or says there is none. SEE is computed only for noisy
     /// candidates examined while selecting the next move, in rank order, and never for lower-ranked,
     /// unvisited ones.
-    fn place(&mut self, board: &Board, moves: &mut [Move], slots: &mut [Slot]) -> bool {
+    fn place<'t>(
+        &mut self,
+        board: &Board,
+        moves: &mut [Move],
+        slots: &mut [Slot],
+        tables: impl FnOnce() -> Tables<'t>,
+    ) -> bool {
+        let mut tables = Some(tables);
         loop {
             match self.stage {
                 Stage::Head if self.next < self.start => return true,
@@ -419,9 +436,18 @@ impl Picker {
                         bring(moves, slots, self.next, p);
                         return true;
                     }
-                    // What is left of the noisy moves loses captures; the quiet moves, sorted
-                    // once, go ahead of them.
+                    // What is left of the noisy moves loses captures; the quiet moves, keyed and
+                    // sorted once, go ahead of them.
                     let captures = self.noisy_end - self.next;
+                    if self.noisy_end < moves.len()
+                        && let Some(tables) = tables.take()
+                    {
+                        let tables = tables();
+                        let quiets = self.noisy_end..moves.len();
+                        for (slot, &m) in slots[quiets.clone()].iter_mut().zip(&moves[quiets]) {
+                            *slot = slot.rekeyed(tables.quiet_key(board, m));
+                        }
+                    }
                     insertion_sort(moves, slots, self.noisy_end, outranks);
                     moves[self.next..].rotate_left(captures);
                     slots[self.next..moves.len()].rotate_left(captures);
@@ -499,15 +525,10 @@ mod tests {
         let start = usize::from(order_first(&mut list, head));
         let left = Slot::new(0, 0, Band::LosingCapture);
         let mut slots = [left; MAX_MOVES];
-        let mut picker = Picker::new(
-            &board,
-            &mut list,
-            start,
-            [Move::NULL; 2],
-            &Tables::none(),
-            &mut slots,
-        );
-        let (m, index, _) = picker.next(&board, &mut list, &mut slots).unwrap();
+        let mut picker = Picker::new(&board, &mut list, start, [Move::NULL; 2], &mut slots);
+        let (m, index, _) = picker
+            .next(&board, &mut list, &mut slots, Tables::none)
+            .unwrap();
         assert_eq!((m, index, start), (head, 0, 1));
         assert!(!picker.lost());
     }
