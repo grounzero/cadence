@@ -162,6 +162,15 @@ jobs:
           cd "$export"
           expect "exported with git archive" "Cadence $version-dev-unknown"
           refuses "exported" exported "no commit known"
+          # The converter writes its commit into every manifest, so an export's refuses to
+          # convert before it reads its command line.
+          cargo build --locked --quiet --bin cadence-tools
+          if target/debug/cadence-tools convert 2> "$RUNNER_TEMP/refused-convert"; then
+            echo "::error::exported, cadence-tools convert ran"; exit 1
+          fi
+          cat "$RUNNER_TEMP/refused-convert"
+          grep -q "no commit known" "$RUNNER_TEMP/refused-convert" \
+            || { echo "::error::exported, cadence-tools convert did not say no commit known"; exit 1; }
 
   check:
     name: ${{ matrix.name }}
