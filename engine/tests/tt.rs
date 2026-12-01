@@ -432,6 +432,27 @@ fn uci_declares_hash_and_threads() {
     }
 }
 
+/// The largest table is far more than a test machine has free, so on Linux it is refused before
+/// any of it is allocated, with the free memory named and the table kept.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hash_far_beyond_free_memory_is_refused_with_the_reason() {
+    let out = support::talk(&format!(
+        "setoption name Hash value {}\nisready\nquit\n",
+        tt::MAX_HASH_MB
+    ));
+    let refusal = out
+        .lines()
+        .find(|l| l.starts_with("info string setoption Hash: "))
+        .unwrap_or_else(|| panic!("no refusal in {out:?}"));
+    let kept = format!("keeping {} MB", tt::DEFAULT_HASH_MB);
+    assert!(
+        refusal.contains(" MB free") && refusal.ends_with(&kept),
+        "{refusal}"
+    );
+    assert!(out.contains("readyok"), "{out:?}");
+}
+
 #[test]
 fn threads_is_stored_clamped_and_case_insensitive() {
     let mut s = Session::new();

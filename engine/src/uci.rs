@@ -21,6 +21,7 @@ use crate::tune::{self, Tunables};
 
 mod answer;
 mod go;
+mod memory;
 mod options;
 pub(crate) mod say;
 
