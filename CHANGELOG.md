@@ -46,6 +46,10 @@ result.
 
 ### Added
 
+- Networks: the engine reads a net 768 units wide a perspective beside 256
+  and 512. Its output layer is summed in blocks of 512 lanes that add in 64
+  bits, so its output weights keep the range a 512-wide net's have.
+
 - Datagen: `cadence datagen walk` reads lines of moves on standard input and
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's

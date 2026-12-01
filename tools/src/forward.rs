@@ -379,6 +379,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let passed = match net {
         AnyNetwork::Narrow(net) => reading.report(&net)?,
         AnyNetwork::Wide(net) => reading.report(&net)?,
+        AnyNetwork::Wider(net) => reading.report(&net)?,
     };
     println!(
         "  not examined: positions in check or late endgames beyond a {LONGEST_WALK}-ply walk"
