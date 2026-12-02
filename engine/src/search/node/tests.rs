@@ -463,3 +463,6 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
         );
     }
 }
+
+#[cfg(debug_assertions)]
+mod singular;

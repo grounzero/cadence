@@ -348,12 +348,16 @@ const THREAD_TREE_NODES: u64 = 200_000;
 const THREAD_POSITION: &str =
     "position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-/// Fixed depth rather than time, because duplicated work scales with the workers however few
-/// cores they share.
+/// Without the singular question, whose cuts from the helpers' entries can shrink the group's tree
+/// under one thread's. Fixed depth rather than time, because duplicated work scales with the workers.
 fn nodes_at_fixed_depth(threads: usize, depth: u32) -> u64 {
     let option = format!("setoption name Threads value {threads}");
     let (_, lines) = Engine::go_within(
-        &[&option, THREAD_POSITION],
+        &[
+            &option,
+            "setoption name singular_depth value 0",
+            THREAD_POSITION,
+        ],
         &format!("go depth {depth}"),
         std::time::Duration::from_secs(60),
     );

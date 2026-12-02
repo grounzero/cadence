@@ -10,7 +10,10 @@ use cadence_core::{
 
 #[cfg(debug_assertions)]
 use super::Call;
-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+use super::depth::{
+    asks_singular, child_depth, counted, extension, granted, iir_reduction, losing_capture,
+    move_history, reduction,
+};
 use super::pruning::{futile_node, lmp_index};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
@@ -25,6 +28,7 @@ mod late_move;
 mod lookup;
 mod null_move;
 mod probcut;
+mod singular;
 
 /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
 /// is stored at depth 0, where no probe cuts with the score, and only its move is used.
@@ -71,9 +75,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Score {
-        // So the extension cap reads this depth, not what the last iteration left, and no frame or
-        // flag is read from an earlier run.
+        // So the extension caps read this depth, not what the last iteration left, and no frame,
+        // flag, count or exclusion is read from an earlier run.
         self.root_depth = depth;
+        self.extensions.fill(0);
+        self.excluded.fill(Move::NULL);
         self.heuristics.frames.fill(None);
         self.tt_pv.fill(false);
         self.choose_tunables(board);
@@ -150,7 +156,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let pv = beta > alpha + 1;
         // Last above the move loop, so the margins, the count and every child read the shortened
         // depth.
-        let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
+        let depth = self.iir_depth(depth, ply, pv, in_check, found.tt_move);
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.
@@ -171,6 +177,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if board.halfmove_clock() >= 100 {
             return DRAW;
         }
+        // Before the stored move is searched, which it may extend, and before the sort, whose row
+        // at this ply the verification's own picker takes first.
+        let listed = !stored.is_null() || legal.contains(found.tt_move);
+        let hit = found.hit.filter(|_| listed);
+        let singular = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
+            Ok(singular) => singular,
+            Err(score) => return score,
+        };
 
         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
         // so the placement saves the test at every node the null move cuts. An open window refuses
@@ -187,8 +201,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
-            let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
+            let ext = self.extend(board.in_check(), singular, ply);
+            let child = child_depth(depth, ext);
+            let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
             if self.run.aborted {
                 return ABORTED;
@@ -237,9 +252,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 // Before the move is made, which is the whole saving; above the reduction, which
                 // never sees a move given up.
-                if self.futile(board, futile, m, i)
-                    || self.given_up(board, give_up, m, killers, quiet_index)
-                {
+                if self.skipped(board, ply, futile, give_up, m, killers, i, quiet_index) {
                     continue;
                 }
                 searched.set(i);
@@ -247,8 +260,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
-                let ext = extension(gives_check, ply + 1, self.root_depth);
-                let child = depth - 1 + ext;
+                let ext = self.extend(gives_check, singular && m == found.tt_move, ply);
+                let child = child_depth(depth, ext);
                 // The first move gets the node's own window; every later one is asked the
                 // null-window question first.
                 let mut score = if i == 0 {
@@ -346,8 +359,36 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board.make_move_then(m, |key| tt.touch(key));
     }
 
-    /// A method so the counter is written where the rule runs.
-    fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
+    /// A check or a singular table move takes one ply, never two, held to the line's headroom where
+    /// the set asks. The child's count is written here, after the move is made, for its searches.
+    pub(super) fn extend(&mut self, check: bool, singular: bool, ply: usize) -> i32 {
+        let taken = self.extensions[ply];
+        let asked = extension(check || singular, ply + 1, self.root_depth).cast_signed();
+        let ext = if asks_singular(&self.tunables) {
+            granted(asked, taken, self.root_depth)
+        } else {
+            asked
+        };
+        self.stats
+            .singular_extensions
+            .add_if(singular && !check && ext > 0);
+        self.extensions[ply + 1] = counted(taken, ext);
+        ext
+    }
+
+    /// A method so the counter is written where the rule runs. The excluded node has no table move,
+    /// and its depth is already halved.
+    fn iir_depth(
+        &mut self,
+        depth: u32,
+        ply: usize,
+        pv: bool,
+        in_check: bool,
+        tt_move: Move,
+    ) -> u32 {
+        if !self.excluded[ply].is_null() {
+            return depth;
+        }
         let known = tt_move != Move::NULL;
         let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
         self.stats.iir_nodes.add_if(r > 0);
@@ -372,6 +413,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             let asked = self.asked.take();
             // Read, not indexed: a gate calls past the ply bound, and the call returns there.
+            let extensions = self.extensions.get(ply).copied().unwrap_or(0);
             let moved = ply
                 .checked_sub(1)
                 .and_then(|up| self.moved.get(up).copied())
@@ -384,6 +426,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     kind,
                     open: beta > alpha + 1,
                     moved,
+                    extensions,
+                    verifying: self.verifying,
                 });
             }
         }

@@ -13,7 +13,7 @@ use crate::search::{
     ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING, FUTILITY_DEPTH, FUTILITY_MARGIN,
     IIR_DEPTH, LMP_DEPTH, LMP_MULTIPLIER, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR,
     PROBCUT_DEPTH, PROBCUT_MARGIN, PROBCUT_REDUCTION, QUIESCENCE_SEE_MARGIN,
-    REVERSE_FUTILITY_MARGIN,
+    REVERSE_FUTILITY_MARGIN, SINGULAR_DEPTH, SINGULAR_MARGIN, SINGULAR_OFF,
 };
 
 /// The search reads integers only, so a float is converted once, here.
@@ -43,6 +43,8 @@ pub enum Tunable {
     FutilityDepth,
     ProbcutDepth,
     ProbcutReduction,
+    SingularDepth,
+    SingularMargin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +302,28 @@ pub const PARAMS: &[Param] = &[
         hce: 4,
         min: 2,
         max: 6,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::SingularDepth,
+        name: "singular_depth",
+        kind: Kind::Int,
+        default: SINGULAR_DEPTH,
+        hce: SINGULAR_OFF,
+        min: SINGULAR_OFF,
+        max: 12,
+        c_end: 1.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::SingularMargin,
+        name: "singular_margin",
+        kind: Kind::Int,
+        default: SINGULAR_MARGIN,
+        hce: SINGULAR_MARGIN,
+        min: 1,
+        max: 8,
         c_end: 0.5,
         r_end: 0.002,
     },

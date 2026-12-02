@@ -20,7 +20,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
     ) -> Option<Score> {
-        let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
+        // At the excluded node a pass would say no move is needed, where the question is whether
+        // another suffices.
+        let admitted = self.excluded[ply].is_null()
+            && self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
             && beta == alpha + 1
             && !score::is_decisive(beta)
             && board.plies_from_null() != 0
@@ -35,8 +38,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.null_attempts.add_one();
         let r = null_reduction(&self.tunables, depth);
         let reduced = depth.saturating_sub(r.saturating_add(1));
-        // No move, so the child reads none one ply up.
+        // No move, so the child reads none one ply up, and nothing is extended.
         self.heuristics.frames[ply] = None;
+        self.extensions[ply + 1] = self.extensions[ply];
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = Move::NULL;
