@@ -4,6 +4,8 @@
 
 use cadence_core::{Colour, Move};
 
+use crate::tune::{Tunable, Tunables};
+
 /// The scale everything else here is expressed against.
 pub const HISTORY_MAX: i32 = 16_384;
 
@@ -12,25 +14,24 @@ pub const SPAN: usize = 1 << 12;
 
 /// What makes the ageing term in [`apply`] carry most of a bonus away near the cap. It leaves the
 /// sort's order unchanged, multiplying every entry alike.
-const BONUS_SCALE: i64 = 16;
+pub(crate) const BONUS_SCALE: i32 = 16;
 
-/// Where the scaled square reaches [`HISTORY_MAX`]; a bonus at the cap moves an entry to the cap in
-/// one act, a killer slot with extra steps.
-const MAX_BONUS_DEPTH: u32 = 32;
-const _: () =
-    assert!(BONUS_SCALE * MAX_BONUS_DEPTH as i64 * MAX_BONUS_DEPTH as i64 == HISTORY_MAX as i64);
-
-const HISTORY_PLY: i32 = HISTORY_MAX / 16;
+/// The history a ply of reduction is worth, where no tune moves it.
+pub(crate) const HISTORY_PLY: i32 = HISTORY_MAX / 16;
 
 /// Against a base reduction of one to six plies where the search visits.
 pub const SHIFT_MAX: i32 = 2;
 
-/// Squared because a deeper cutoff stood up to more search.
+/// Squared because a deeper cutoff stood up to more search. Held at [`HISTORY_MAX`], where a bonus
+/// moves an entry to the cap in one act, a killer slot with extra steps.
 #[must_use]
-pub fn bonus(depth: u32) -> i32 {
-    let d = i64::from(depth.min(MAX_BONUS_DEPTH));
-    // The `min` above holds the product at `HISTORY_MAX`, so the fallback is never taken.
-    i32::try_from(d * d * BONUS_SCALE).unwrap_or(HISTORY_MAX)
+pub fn bonus(tunables: &Tunables, depth: u32) -> i32 {
+    let scale = u64::from(tunables.unsigned(Tunable::HistoryBonusScale));
+    let scaled = u64::from(depth)
+        .saturating_mul(u64::from(depth))
+        .saturating_mul(scale);
+    // The `min` holds the product at `HISTORY_MAX`, so the fallback is never taken.
+    i32::try_from(scaled.min(u64::from(HISTORY_MAX.unsigned_abs()))).unwrap_or(HISTORY_MAX)
 }
 
 /// The bonus less the share of the entry its size claims: an ageing update, not an accumulator.
@@ -43,8 +44,10 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
 
 /// Positive shortens the reduction; the caller subtracts. Total, so gateable without a search.
 #[must_use]
-pub fn shift(history: i32) -> i32 {
-    (history / HISTORY_PLY).clamp(-SHIFT_MAX, SHIFT_MAX)
+pub fn shift(tunables: &Tunables, history: i32) -> i32 {
+    // At least one, so the division is total whatever a range admits.
+    let ply = tunables.get(Tunable::LmrHistoryDivisor).max(1);
+    (history / ply).clamp(-SHIFT_MAX, SHIFT_MAX)
 }
 
 /// Thirty-two kibibytes, on the heap: `Search` is returned by value.
@@ -112,9 +115,13 @@ mod proofs {
     /// A bonus lies in `0..=HISTORY_MAX` and never falls as the depth rises.
     #[kani::proof]
     fn a_bonus_is_bounded_and_rises_with_depth() {
+        let param = &crate::tune::PARAMS[Tunable::HistoryBonusScale as usize];
+        let mut tunables = Tunables::DEFAULT;
+        param.set(&mut tunables, kani::any());
         let (low, high): (u32, u32) = (kani::any(), kani::any());
         kani::assume(low <= high);
-        assert!(0 <= bonus(low) && bonus(low) <= bonus(high) && bonus(high) <= HISTORY_MAX);
+        let (less, more) = (bonus(&tunables, low), bonus(&tunables, high));
+        assert!(0 <= less && less <= more && more <= HISTORY_MAX);
     }
 
     /// An update stays within `HISTORY_MAX` and never moves an entry against its bonus's sign.

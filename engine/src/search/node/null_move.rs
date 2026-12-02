@@ -33,7 +33,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return None;
         }
         self.stats.null_attempts.add_one();
-        let reduced = depth.saturating_sub(1 + null_reduction(depth));
+        let r = null_reduction(&self.tunables, depth);
+        let reduced = depth.saturating_sub(r.saturating_add(1));
         // No move, so the child reads none one ply up.
         self.heuristics.frames[ply] = None;
         #[cfg(debug_assertions)]

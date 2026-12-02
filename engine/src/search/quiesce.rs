@@ -11,8 +11,18 @@ use crate::picker;
 use crate::position::Position;
 use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
+use crate::tune::Tunable;
+
+/// The least an exchange may win for the quiescence search to try its capture, where no tune moves
+/// it.
+pub(crate) const QUIESCENCE_SEE_MARGIN: Score = 0;
 
 impl<S: crate::search::Settings> Search<'_, S> {
+    /// Whether a capture's exchange falls short of the margin this search reads.
+    fn loses_too_much(&self, board: &Position, m: Move) -> bool {
+        !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+    }
+
     /// Stands pat only out of check: a side in check must answer it.
     pub(super) fn quiesce(
         &mut self,
@@ -105,7 +115,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         for m in moves.iter() {
             self.stats.quiescence_exchanges.add_if(!in_check);
             // Out of check only: in check every move answers the check.
-            if !in_check && !see::see_ge(board, m, 0) {
+            if !in_check && self.loses_too_much(board, m) {
                 continue;
             }
             // As in the main search's `make`: the child's bucket is read before the accumulator.

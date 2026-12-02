@@ -10,6 +10,8 @@ pub mod opening;
 pub mod packed;
 pub mod record;
 #[cfg(feature = "packed-datagen")]
+pub mod values;
+#[cfg(feature = "packed-datagen")]
 pub mod verify;
 
 use std::collections::BTreeMap;
@@ -322,6 +324,8 @@ const USAGE: &str = "usage: cadence datagen play --games N --seed S [--threads N
      [--standard-share P] [--stand-pat fail-hard|fail-soft] [--host NAME] (packed-datagen \
      feature)\n       \
      cadence datagen repair CHUNK.tmp (packed-datagen feature)\n       \
+     cadence datagen values PATH... --what handcrafted --out DIR [--threads N] \
+     (packed-datagen feature)\n       \
      cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest] (packed-datagen \
      feature)\n       \
      cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft] [--handcrafted] \
@@ -345,10 +349,11 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("extract") => extract_from_args(&args[1..]),
         Some("run") => run_from_args(&args[1..]),
         Some("repair") => repair_from_args(&args[1..]),
+        Some("values") => values_from_args(&args[1..]),
         Some("verify") => verify_from_args(&args[1..]),
         Some("walk") => walk_from_args(&args[1..]),
         _ => Err(Failure::Usage(
-            "name play, extract, run, repair, verify or walk".to_string(),
+            "name play, extract, run, repair, values, verify or walk".to_string(),
         )),
     };
     match result {
@@ -554,6 +559,16 @@ fn write_manifest(dir: &Path, summaries: &[verify::Summary]) -> Result<Vec<Strin
 
 #[cfg(not(feature = "packed-datagen"))]
 fn verify_from_args(_: &[String]) -> Result<(), Failure> {
+    Err(Failure::Work(WITHOUT_PACKED.to_string()))
+}
+
+#[cfg(feature = "packed-datagen")]
+fn values_from_args(args: &[String]) -> Result<(), Failure> {
+    values::from_args(args)
+}
+
+#[cfg(not(feature = "packed-datagen"))]
+fn values_from_args(_: &[String]) -> Result<(), Failure> {
     Err(Failure::Work(WITHOUT_PACKED.to_string()))
 }
 

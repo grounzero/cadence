@@ -142,8 +142,8 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 
 | Option | Default | What it does |
 |---|---|---|
-| `Hash` | 16 | Memory for the search table, in MB (1 to 4096). |
-| `Threads` | 1 | Search threads. Only one thread gives the same result every time. |
+| `Hash` | 16 | Memory for the search table, in MB (1 to 262144). A size the machine cannot give is refused and the table kept; on Linux that is any size over twice the free memory. |
+| `Threads` | 1 | Search threads (1 to 1024). Only one thread gives the same result every time. |
 | `MultiPV` | 1 | How many best lines to show. More lines cost search time. |
 | `Ponder` | off | Think on the opponent's time. Rating lists turn this off. |
 | `Move Overhead` | 5 | Milliseconds kept back from every move for the GUI and the connection (0 to 5000). |
@@ -157,6 +157,7 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 | `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256 or 512 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
 | `reverse_futility_margin`, `lmp_multiplier`, `futility_margin`, `probcut_margin`, `aspiration_delta` | 81, 0.878, 144, 62, 30 | Search constants offered to tuners (50 to 400, 0 to 2, 50 to 400, 25 to 250, 8 to 64). Leave them alone for play. |
+| `null_base`, `null_depth_factor`, `lmr_base`, `lmr_factor`, `lmr_history_divisor`, `history_bonus_scale`, `correction_max_weight`, `correction_max_delta`, `aspiration_widening`, `aspiration_depth`, `quiescence_see_margin`, `iir_depth`, `lmp_depth`, `futility_depth`, `probcut_depth`, `probcut_reduction` | 3, 0.334, 1, 0.25, 1024, 16, 16, 1024, 2, 4, 0, 4, 8, 3, 5, 4 | More search constants offered to tuners, each with its range in the `cadence spsa` output. Leave them alone for play. |
 
 The engine holds at most 128 table files open at once, closing the one read
 longest ago, so no open-file limit needs raising for any set. Keep the tables

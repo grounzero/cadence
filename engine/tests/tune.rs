@@ -12,8 +12,12 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
+use cadence_core::MAX_PLY;
+use cadence_engine::history::{self, HISTORY_MAX};
 use cadence_engine::position::Position;
-use cadence_engine::search::{Limits, REDUCTION_INDEX, lmp_count, probcut_bound};
+use cadence_engine::search::{
+    Limits, REDUCTION_INDEX, lmp_count, lmr_reduction, null_reduction, probcut_bound, probcut_depth,
+};
 use cadence_engine::tune::{self, Kind, PARAMS, Param, Tunable, Tunables};
 use cadence_engine::uci::Session;
 use cadence_nnue::{Network, Provenance};
@@ -228,7 +232,7 @@ fn the_spsa_block_and_the_uci_declaration_agree() {
 /// By name and in order, with everything but the current value, so a row dropped from the table or
 /// declared with another range or step is seen here.
 #[test]
-fn the_spsa_block_is_the_five_declared_parameters() {
+fn the_spsa_block_is_the_declared_parameters() {
     let (block, code) = spsa(&[]);
     assert_eq!(code, Some(0));
     let rows: Vec<Vec<&str>> = block
@@ -248,6 +252,36 @@ fn the_spsa_block_is_the_five_declared_parameters() {
         ["futility_margin", "int", "50", "400", "17.5", "0.002"],
         ["probcut_margin", "int", "25", "250", "11.25", "0.002"],
         ["aspiration_delta", "int", "8", "64", "2.8", "0.002"],
+        ["null_base", "float", "1.000", "6.000", "0.25", "0.002"],
+        [
+            "null_depth_factor",
+            "float",
+            "0.100",
+            "1.000",
+            "0.045",
+            "0.002",
+        ],
+        ["lmr_base", "float", "0.000", "3.000", "0.15", "0.002"],
+        ["lmr_factor", "float", "0.050", "1.000", "0.0475", "0.002"],
+        ["lmr_history_divisor", "int", "256", "8192", "256", "0.002"],
+        ["history_bonus_scale", "int", "4", "64", "3", "0.002"],
+        ["correction_max_weight", "int", "4", "64", "2", "0.002"],
+        ["correction_max_delta", "int", "128", "2048", "96", "0.002"],
+        [
+            "aspiration_widening",
+            "float",
+            "1.250",
+            "4.000",
+            "0.1375",
+            "0.002",
+        ],
+        ["aspiration_depth", "int", "2", "8", "0.5", "0.002"],
+        ["quiescence_see_margin", "int", "-200", "100", "15", "0.002"],
+        ["iir_depth", "int", "3", "8", "0.5", "0.002"],
+        ["lmp_depth", "int", "4", "12", "0.5", "0.002"],
+        ["futility_depth", "int", "1", "8", "0.5", "0.002"],
+        ["probcut_depth", "int", "3", "9", "0.5", "0.002"],
+        ["probcut_reduction", "int", "2", "6", "0.5", "0.002"],
     ];
     assert_eq!(rows.len(), expected.len(), "{block:?}");
     for (row, want) in rows.iter().zip(expected) {
@@ -419,20 +453,112 @@ fn a_malformed_value_is_refused_and_the_search_is_untouched() {
 // What a value does to the search
 // ---------------------------------------------------------------------------
 
-/// A declared, accepted option that reaches nothing is the failure a tune cannot report.
+/// A declared, accepted option that reaches nothing is the failure a tune cannot report. The four
+/// first declared move the tree at both ends, and a later one at one end at least.
 #[test]
-fn a_nets_search_reads_every_option_at_both_ends_of_its_range() {
+fn a_nets_search_reads_every_option_in_its_range() {
+    const BOTH_ENDS: [Tunable; 4] = [
+        Tunable::ReverseFutilityMargin,
+        Tunable::LmpMultiplier,
+        Tunable::FutilityMargin,
+        Tunable::AspirationDelta,
+    ];
+    // A shallow search barely reaches the probe, so its three are read at the rule instead.
+    const AT_THE_RULE: [Tunable; 3] = [
+        Tunable::ProbcutMargin,
+        Tunable::ProbcutDepth,
+        Tunable::ProbcutReduction,
+    ];
     let untouched = net_nodes_after(&[]);
+    let mut unread = Vec::new();
     for p in PARAMS {
-        // A shallow search barely reaches the probe, so its margin is read at the bound instead.
-        if p.tunable == Tunable::ProbcutMargin {
+        if AT_THE_RULE.contains(&p.tunable) {
             continue;
         }
-        for end in [p.min, p.max] {
-            let set = format!("setoption name {} value {}", p.name, p.spell(end));
-            let nodes = net_nodes_after(&[&set]);
-            assert_ne!(nodes, untouched, "`{set}` searched the default tree");
+        let moved: Vec<bool> = [p.min, p.max]
+            .iter()
+            .map(|&end| {
+                let set = format!("setoption name {} value {}", p.name, p.spell(end));
+                net_nodes_after(&[&set]) != untouched
+            })
+            .collect();
+        let read = if BOTH_ENDS.contains(&p.tunable) {
+            moved[0] && moved[1]
+        } else {
+            moved[0] || moved[1]
+        };
+        if !read {
+            unread.push(format!("{} {moved:?}", p.name));
         }
+    }
+    assert!(unread.is_empty(), "searched the default tree: {unread:?}");
+}
+
+/// The probe's shallowest depth and its reduction, read where the rule reads them.
+#[test]
+fn the_probes_depth_and_reduction_are_read_at_both_ends() {
+    let p = param(Tunable::ProbcutDepth);
+    for end in [p.min, p.max] {
+        let mut tunables = Tunables::DEFAULT;
+        p.set(&mut tunables, end);
+        let at = u32::try_from(end).expect("a depth");
+        assert!(
+            probcut_bound(&tunables, Some(0), at, 0, 1).is_some(),
+            "depth {end}"
+        );
+        assert_eq!(
+            probcut_bound(&tunables, Some(0), at - 1, 0, 1),
+            None,
+            "depth {end}"
+        );
+    }
+    let p = param(Tunable::ProbcutReduction);
+    for end in [p.min, p.max] {
+        let mut tunables = Tunables::DEFAULT;
+        p.set(&mut tunables, end);
+        let by = u32::try_from(end).expect("a reduction");
+        assert_eq!(probcut_depth(&tunables, 10), 10 - by, "reduction {end}");
+        assert_eq!(probcut_depth(&tunables, 1), 0, "reduction {end}");
+    }
+}
+
+/// The frozen set reads the formulas the constants were written as, at every depth a search
+/// reaches, so the handcrafted tree cannot have moved.
+#[test]
+fn the_frozen_reductions_are_the_formulas_they_replaced() {
+    let deepest = u32::try_from(MAX_PLY).expect("a depth");
+    for depth in 0..=deepest {
+        assert_eq!(
+            null_reduction(&Tunables::HCE, depth),
+            3 + depth / 3,
+            "depth {depth}"
+        );
+        assert_eq!(
+            history::bonus(&Tunables::HCE, depth),
+            i32::try_from(depth * depth * 16)
+                .expect("a bonus")
+                .min(HISTORY_MAX),
+            "depth {depth}"
+        );
+        for index in 0..=MAX_PLY {
+            let want = if depth < 3 || index < REDUCTION_INDEX {
+                0
+            } else {
+                1 + depth.ilog2() * index.ilog2() / 4
+            };
+            assert_eq!(
+                lmr_reduction(&Tunables::HCE, depth, index),
+                want,
+                "depth {depth}, index {index}"
+            );
+        }
+    }
+    for h in -HISTORY_MAX..=HISTORY_MAX {
+        assert_eq!(
+            history::shift(&Tunables::HCE, h),
+            (h / 1024).clamp(-2, 2),
+            "history {h}"
+        );
     }
 }
 
@@ -565,6 +691,22 @@ fn the_handcrafted_set_holds_its_frozen_values() {
         ("futility_margin", 150),
         ("probcut_margin", 100),
         ("aspiration_delta", 24),
+        ("null_base", 3000),
+        ("null_depth_factor", 334),
+        ("lmr_base", 1000),
+        ("lmr_factor", 250),
+        ("lmr_history_divisor", 1024),
+        ("history_bonus_scale", 16),
+        ("correction_max_weight", 16),
+        ("correction_max_delta", 1024),
+        ("aspiration_widening", 2000),
+        ("aspiration_depth", 4),
+        ("quiescence_see_margin", 0),
+        ("iir_depth", 4),
+        ("lmp_depth", 8),
+        ("futility_depth", 3),
+        ("probcut_depth", 5),
+        ("probcut_reduction", 4),
     ] {
         let p = tune::find(name).unwrap_or_else(|| panic!("no `{name}`"));
         assert_eq!(Tunables::HCE.get(p.tunable), frozen, "{name}");
