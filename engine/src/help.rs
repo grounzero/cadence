@@ -17,6 +17,7 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("datagen"), Some("extract")) => Some(DATAGEN_EXTRACT),
         (Some("datagen"), Some("run")) => Some(DATAGEN_RUN),
         (Some("datagen"), Some("repair")) => Some(DATAGEN_REPAIR),
+        (Some("datagen"), Some("values")) => Some(DATAGEN_VALUES),
         (Some("datagen"), Some("verify")) => Some(DATAGEN_VERIFY),
         (Some("datagen"), Some("walk")) => Some(DATAGEN_WALK),
         (Some("datagen"), _) => Some(DATAGEN),
@@ -70,11 +71,11 @@ Fits the handcrafted evaluation's weights to positions, one a line: a FEN, a
   --tune PREFIX          fit only the weights whose names start with PREFIX";
 
 const DATAGEN: &str = "\
-usage: cadence datagen <play | extract | run | repair | verify | walk> ...
+usage: cadence datagen <play | extract | run | repair | values | verify | walk> ...
 
 Self-play games and their positions. Run `cadence datagen <command> --help` for
-each command. run, repair and verify are built only with the packed-datagen
-feature.";
+each command. run, repair, values and verify are built only with the
+packed-datagen feature.";
 
 const DATAGEN_PLAY: &str = "\
 usage: cadence datagen play --games N --seed S [--threads N] [--out PATH]
@@ -115,6 +116,19 @@ usage: cadence datagen repair CHUNK.tmp
 
 Closes a chunk a killed run left behind, keeping its whole records. Built only
 with the packed-datagen feature.";
+
+const DATAGEN_VALUES: &str = "\
+usage: cadence datagen values PATH... --what handcrafted --out DIR [--threads N]
+
+Writes one value for every stored move of each chunk into DIR, in a file named
+for the chunk and tied to it by the chunk's SHA-256, which the converter reads
+beside the chunk. The chunks are read and never changed. Built only with the
+packed-datagen feature.
+
+  --what handcrafted   the handcrafted evaluation of the position each move was
+                       played from, from the mover's side
+  --out DIR            where the files go, made if it is not there
+  --threads N          threads to use";
 
 const DATAGEN_VERIFY: &str = "\
 usage: cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest]
@@ -163,6 +177,7 @@ mod tests {
             "datagen extract",
             "datagen run",
             "datagen repair",
+            "datagen values",
             "datagen verify",
             "datagen walk",
         ] {

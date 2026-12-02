@@ -5,7 +5,6 @@
 
 use cadence_core::position::Board;
 use cadence_dataset::trainer::RECORD_LEN;
-use cadence_nnue::net::payload_len;
 use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
 
 /// A trainer commit for a load that names none, since a checkpoint is not yet given one.
@@ -157,14 +156,14 @@ pub fn quantised_check(
 ) -> Result<f64, String> {
     let unnamed = Provenance::External("checkpoint".to_string());
     let refused = |e: LoadError| format!("the engine's loader refuses it: {e}");
-    let sum = if quantised.len() >= payload_len(WIDE) {
-        let payload = &quantised[..payload_len(WIDE)];
+    let sum = if quantised.len() >= inputs.payload_len(WIDE) {
+        let payload = &quantised[..inputs.payload_len(WIDE)];
         let net = Network::<WIDE>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
             .map_err(refused)?;
         quantised_sum(&net, examples, result_share, scale)?
     } else {
         let payload = quantised
-            .get(..payload_len(HIDDEN))
+            .get(..inputs.payload_len(HIDDEN))
             .ok_or("shorter than a net's weights")?;
         let net = Network::<HIDDEN>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
             .map_err(refused)?;
