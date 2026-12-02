@@ -89,7 +89,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
         );
         for index in 0..REDUCTION_INDEX {
             assert_eq!(
-                lmr_reduction(depth, index),
+                lmr_reduction(HCE, depth, index),
                 0,
                 "depth {depth} index {index}: the reduction fired inside its own prefix"
             );

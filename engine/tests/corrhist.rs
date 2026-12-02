@@ -8,6 +8,10 @@ use cadence_core::Colour;
 use cadence_engine::corrhist::{
     CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION, MAX_DELTA, MAX_WEIGHT,
 };
+use cadence_engine::tune::Tunables;
+
+/// The frozen set, so a gate here reads the constants the rules were written with.
+const HCE: &Tunables = &Tunables::HCE;
 
 /// A key that is not any other key used here, so a test that means "a
 /// structure nobody has seen" gets one.
@@ -42,12 +46,12 @@ fn one_observation_moves_the_entry_by_its_weight_and_no_further() {
     // Each of the three tables takes it, so the correction moves three times as far; at depth 0
     // the weight is 1 of 256.
     let mut t = CorrectionHistory::new();
-    t.update(&A, Colour::White, 256, 0);
+    t.update(HCE, &A, Colour::White, 256, 0);
     assert_eq!(t.correction(&A, Colour::White), 3);
 
     // At the weight ceiling each table moves a sixteenth of the way.
     let mut t = CorrectionHistory::new();
-    t.update(&A, Colour::White, 256, 64);
+    t.update(HCE, &A, Colour::White, 256, 64);
     assert_eq!(t.correction(&A, Colour::White), 3 * 256 * MAX_WEIGHT / 256);
 }
 
@@ -55,7 +59,7 @@ fn one_observation_moves_the_entry_by_its_weight_and_no_further() {
 fn the_weight_rises_with_depth_and_then_stops() {
     let at = |depth: u32| {
         let mut t = CorrectionHistory::new();
-        t.update(&A, Colour::White, MAX_DELTA, depth);
+        t.update(HCE, &A, Colour::White, MAX_DELTA, depth);
         t.correction(&A, Colour::White)
     };
     assert!(at(0) < at(4), "a deeper observation carries more weight");
@@ -74,7 +78,7 @@ fn the_weight_rises_with_depth_and_then_stops() {
 fn a_repeated_observation_converges_and_saturates() {
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
-        t.update(&A, Colour::White, MAX_DELTA, 64);
+        t.update(HCE, &A, Colour::White, MAX_DELTA, 64);
     }
     let held = t.correction(&A, Colour::White);
     assert_eq!(
@@ -82,7 +86,7 @@ fn a_repeated_observation_converges_and_saturates() {
         "a correction is bounded whatever the stream says"
     );
     for _ in 0..10_000 {
-        t.update(&A, Colour::White, -MAX_DELTA, 64);
+        t.update(HCE, &A, Colour::White, -MAX_DELTA, 64);
     }
     assert_eq!(t.correction(&A, Colour::White), -MAX_CORRECTION);
 }
@@ -91,8 +95,8 @@ fn a_repeated_observation_converges_and_saturates() {
 fn a_delta_past_the_bound_is_clamped_rather_than_folded_whole() {
     let mut bounded = CorrectionHistory::new();
     let mut unbounded = CorrectionHistory::new();
-    bounded.update(&A, Colour::White, MAX_DELTA, 64);
-    unbounded.update(&A, Colour::White, MAX_DELTA * 100, 64);
+    bounded.update(HCE, &A, Colour::White, MAX_DELTA, 64);
+    unbounded.update(HCE, &A, Colour::White, MAX_DELTA * 100, 64);
     assert_eq!(
         bounded.correction(&A, Colour::White),
         unbounded.correction(&A, Colour::White),
@@ -103,7 +107,7 @@ fn a_delta_past_the_bound_is_clamped_rather_than_folded_whole() {
 #[test]
 fn the_two_sides_do_not_share_a_slot() {
     let mut t = CorrectionHistory::new();
-    t.update(&A, Colour::White, MAX_DELTA, 64);
+    t.update(HCE, &A, Colour::White, MAX_DELTA, 64);
     assert!(t.correction(&A, Colour::White) > 0);
     assert_eq!(
         t.correction(&A, Colour::Black),
@@ -115,8 +119,8 @@ fn the_two_sides_do_not_share_a_slot() {
 #[test]
 fn clearing_returns_it_to_fresh() {
     let mut t = CorrectionHistory::new();
-    t.update(&A, Colour::White, MAX_DELTA, 64);
-    t.update(&B, Colour::Black, -MAX_DELTA, 64);
+    t.update(HCE, &A, Colour::White, MAX_DELTA, 64);
+    t.update(HCE, &B, Colour::Black, -MAX_DELTA, 64);
     t.clear();
     assert_eq!(t.correction(&A, Colour::White), 0);
     assert_eq!(t.correction(&B, Colour::Black), 0);
@@ -128,7 +132,7 @@ fn the_correction_is_reported_in_centipawns_and_the_grain_is_internal() {
     // sees it.
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
-        t.update(&A, Colour::White, 10, 64);
+        t.update(HCE, &A, Colour::White, 10, 64);
     }
     let held = t.correction(&A, Colour::White);
     assert!(
@@ -144,7 +148,7 @@ fn the_fold_truncates_toward_zero_and_that_is_deliberate() {
     // transfers only to what was measured.
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
-        t.update(&A, Colour::White, 10, 64);
+        t.update(HCE, &A, Colour::White, 10, 64);
     }
     assert_eq!(
         t.correction(&A, Colour::White),
@@ -163,7 +167,7 @@ fn an_error_learned_with_one_set_of_pieces_is_not_read_whole_with_another() {
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
         let left = 100 - t.correction_at(&knights);
-        t.update_at(&knights, left, 64);
+        t.update_at(HCE, &knights, left, 64);
     }
     let (learned, read) = (t.correction_at(&knights), t.correction_at(&rooks));
     assert!(learned > 0, "the error was not learned with knights");
@@ -277,7 +281,7 @@ fn the_correction_is_bounded_where_the_search_reads_it() {
     // scale.
     let mut t = CorrectionHistory::new();
     for _ in 0..100_000 {
-        t.update(&A, Colour::White, MAX_DELTA, MAX_WEIGHT as u32);
+        t.update(HCE, &A, Colour::White, MAX_DELTA, MAX_WEIGHT as u32);
     }
     let c = t.correction(&A, Colour::White);
     assert!(c.abs() <= MAX_CORRECTION);

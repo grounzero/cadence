@@ -13,7 +13,10 @@ pub const DEFAULT_HASH_MB: usize = 16;
 pub const MIN_HASH_MB: usize = 1;
 
 /// Past any machine the engine is tested on; the allocation is fallible either way.
-pub const MAX_HASH_MB: usize = 4096;
+pub const MAX_HASH_MB: usize = 1 << 18;
+
+/// The fewest buckets worth a thread of their own in [`Table::clear_with`], four mebibytes.
+const CLEAR_CHUNK: usize = 1 << 16;
 
 /// Four sixteen-byte slots fill one cache line, so a whole-bucket probe costs one miss.
 const SLOTS: usize = 4;
@@ -219,6 +222,12 @@ impl Table {
         Table::with_buckets(bytes / size_of::<Bucket>())
     }
 
+    /// What a request for `asked` mebibytes is held to.
+    #[must_use]
+    pub fn clamped_mb(asked: usize) -> usize {
+        asked.clamp(MIN_HASH_MB, MAX_HASH_MB)
+    }
+
     /// Zero buckets never stores and never hits: the search with no table.
     #[must_use]
     pub fn with_buckets(buckets: usize) -> Option<Table> {
@@ -263,11 +272,29 @@ impl Table {
     /// `bench` calls this between positions, which makes its node count independent of position
     /// order.
     pub fn clear(&self) {
-        for bucket in &self.buckets {
-            for slot in &bucket.slots {
-                slot.xor_key.store(0, Ordering::Relaxed);
-                slot.data.store(0, Ordering::Relaxed);
-            }
+        self.clear_with(1);
+    }
+
+    /// The same table as [`Table::clear`] leaves, emptied by up to `threads` threads at once. A
+    /// thread that cannot be started leaves its share to the caller, so the clear never fails.
+    pub fn clear_with(&self, threads: usize) {
+        let shares = threads.min(self.buckets.len() / CLEAR_CHUNK).max(1);
+        if shares == 1 {
+            empty(&self.buckets);
+        } else {
+            let each = self.buckets.len().div_ceil(shares);
+            std::thread::scope(|scope| {
+                let mut chunks = self.buckets.chunks(each);
+                let own = chunks.next();
+                for chunk in chunks {
+                    let spawned =
+                        std::thread::Builder::new().spawn_scoped(scope, move || empty(chunk));
+                    if spawned.is_err() {
+                        empty(chunk);
+                    }
+                }
+                empty(own.unwrap_or_default());
+            });
         }
         self.generation.store(0, Ordering::Relaxed);
     }
@@ -370,6 +397,16 @@ impl Table {
     }
 }
 
+/// Every slot as a new table holds it.
+fn empty(buckets: &[Bucket]) {
+    for bucket in buckets {
+        for slot in &bucket.slots {
+            slot.xor_key.store(0, Ordering::Relaxed);
+            slot.data.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The high half of `key * buckets`, which spreads a key over any bucket count, not only a power of
 /// two.
 #[inline]
@@ -462,10 +499,10 @@ mod proofs {
     /// Every key's index is below the bucket count, for every count up to the largest table's.
     #[kani::proof]
     fn every_key_indexes_inside_a_table_of_any_size() {
-        // The largest table holds 2^26 buckets, so a count is one more than a 26-bit value; built
+        // The largest table holds 2^32 buckets, so a count is one more than a 32-bit value; built
         // that way, the multiplier is only as wide as a count can be.
-        assert!(MAX_HASH_MB * (1 << 20) / size_of::<Bucket>() == 1 << 26);
-        let buckets = (kani::any::<u32>() >> 6) as usize + 1;
+        assert!(MAX_HASH_MB * (1 << 20) / size_of::<Bucket>() == 1 << 32);
+        let buckets = kani::any::<u32>() as usize + 1;
         assert!(bucket_index(kani::any(), buckets) < buckets);
     }
 }

@@ -11,8 +11,12 @@ use cadence_core::features::{KING_BUCKETS, NUM_INPUTS};
 /// Units a perspective at the narrow width, which every width-generic type here takes unless told
 /// otherwise. The shipped net may be wider, so a caller that loads it takes `AnyNetwork`.
 pub const HIDDEN: usize = 256;
-/// The other width a net may have; its header names which of the two it is.
+/// The second width a net may have; its header names which it is.
 pub const WIDE: usize = 512;
+/// The third width, whose output layer is summed in blocks of `OUTPUT_BLOCK` lanes.
+pub const WIDER: usize = 768;
+/// The lanes of one perspective the output layer sums in 32 bits; a wider net's blocks add in 64.
+pub const OUTPUT_BLOCK: usize = 512;
 /// The activation's ceiling and the feature layer's scale.
 pub const QA: i32 = 255;
 /// The output layer's scale.
@@ -150,7 +154,7 @@ pub enum LoadError {
     },
     Magic,
     Format(u16),
-    /// A hidden width that is neither of the two this build reads.
+    /// A hidden width that is none of those this build reads.
     Width(u16),
     /// A constant of the file's architecture that is not the one this build compiles.
     Architecture {
@@ -177,7 +181,7 @@ pub enum LoadError {
         index: usize,
         weight: i16,
     },
-    /// The output layer's worst-case sum could leave `i32`.
+    /// A block of the output layer whose worst-case sum could leave `i32`.
     OutputSum {
         bound: i64,
     },
@@ -192,7 +196,7 @@ impl fmt::Display for LoadError {
             LoadError::Width(w) => {
                 write!(
                     f,
-                    "hidden width {w}, where this build reads {HIDDEN} or {WIDE}"
+                    "hidden width {w}, where this build reads {HIDDEN}, {WIDE} or {WIDER}"
                 )
             }
             LoadError::Architecture { field, file, build } => {
@@ -261,7 +265,9 @@ fn write_header(origin: &Origin, hidden: usize) -> [u8; HEADER_LEN] {
     out
 }
 
-fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError> {
+/// The start of a header, read alike whatever is asked of the rest: this build's magic and format,
+/// then the width and the layout byte as the file wrote them, neither yet held to anything.
+fn opening(h: &[u8; HEADER_LEN]) -> Result<(u16, u8), LoadError> {
     let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
     if h[..4] != MAGIC {
         return Err(LoadError::Magic);
@@ -269,8 +275,14 @@ fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError>
     if word(4) != FORMAT {
         return Err(LoadError::Format(word(4)));
     }
+    Ok((word(WIDTH_AT), h[INPUTS_AT]))
+}
+
+fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError> {
+    let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
+    let (_, layout) = opening(h)?;
     let activation = ("activation", ACTIVATION_AT, u16::from(SCRELU));
-    let rows = Inputs::implied(h[INPUTS_AT]).rows();
+    let rows = Inputs::implied(layout).rows();
     for (field, at, build) in architecture(rows, hidden) {
         if word(at) != build {
             return Err(LoadError::Architecture {
@@ -288,7 +300,6 @@ fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin, LoadError>
             build,
         });
     }
-    let layout = h[INPUTS_AT];
     let inputs = Inputs::named(layout).ok_or(LoadError::Inputs(layout))?;
     if h[RESERVED].iter().any(|&b| b != 0) {
         return Err(LoadError::Reserved);
@@ -340,7 +351,7 @@ pub struct Network<const H: usize = HIDDEN> {
 }
 
 /// The narrow width's names, so a caller that never asks for a width gets 256 units a perspective.
-/// `AnyNetwork` holds a net of either width.
+/// `AnyNetwork` holds a net of any width this build reads.
 impl Network {
     /// # Errors
     ///
@@ -554,16 +565,19 @@ impl<const H: usize> Network<H> {
             }
         }
         for (perspective, weights) in self.output.iter().enumerate() {
-            let mut sum = 0_i64;
             for (i, &weight) in weights.iter().enumerate() {
                 if !(-127..=127).contains(&weight) {
                     let index = perspective * H + i;
                     return Err(LoadError::OutputWeight { index, weight });
                 }
-                sum += i64::from(QA * QA) * i64::from(weight).abs();
             }
-            if sum > i64::from(i32::MAX) {
-                return Err(LoadError::OutputSum { bound: sum });
+            // Each block is summed in `i32` by the evaluation, so each is bounded alone.
+            for block in weights.chunks(OUTPUT_BLOCK) {
+                let magnitudes: i64 = block.iter().map(|&w| i64::from(w).abs()).sum();
+                let bound = i64::from(QA * QA) * magnitudes;
+                if bound > i64::from(i32::MAX) {
+                    return Err(LoadError::OutputSum { bound });
+                }
             }
         }
         Ok(())
@@ -606,11 +620,25 @@ impl<const H: usize> Network<H> {
     }
 }
 
-/// A net of either width, as its header names it, shared by every search that scores with it.
+/// A net of any width this build reads, as its header names it, shared by every search that
+/// scores with it.
 #[derive(Clone)]
 pub enum AnyNetwork {
     Narrow(Arc<Network<HIDDEN>>),
     Wide(Arc<Network<WIDE>>),
+    Wider(Arc<Network<WIDER>>),
+}
+
+/// One expression over the net of whichever width `$any` holds, so a width is one arm here and
+/// not one in every method.
+macro_rules! each_width {
+    ($any:expr, |$net:ident| $body:expr) => {
+        match $any {
+            AnyNetwork::Narrow($net) => $body,
+            AnyNetwork::Wide($net) => $body,
+            AnyNetwork::Wider($net) => $body,
+        }
+    };
 }
 
 impl AnyNetwork {
@@ -620,11 +648,11 @@ impl AnyNetwork {
     ///
     /// As `file_len`, then as `Network::load`.
     pub fn from_bytes(bytes: &[u8]) -> Result<AnyNetwork, LoadError> {
-        if AnyNetwork::shape(bytes)?.1 == WIDE {
-            Ok(Network::<WIDE>::load(bytes)?.into())
-        } else {
-            Ok(Network::<HIDDEN>::load(bytes)?.into())
-        }
+        Ok(match AnyNetwork::shape(bytes)?.1 {
+            WIDER => Network::<WIDER>::load(bytes)?.into(),
+            WIDE => Network::<WIDE>::load(bytes)?.into(),
+            _ => Network::<HIDDEN>::load(bytes)?.into(),
+        })
     }
 
     /// `from_bytes`, and a self-play provenance.
@@ -633,11 +661,11 @@ impl AnyNetwork {
     ///
     /// As `from_bytes`, `LoadError::Canary` and `LoadError::NotSelfPlay`.
     pub fn for_datagen(bytes: &[u8]) -> Result<AnyNetwork, LoadError> {
-        if AnyNetwork::shape(bytes)?.1 == WIDE {
-            Ok(Network::<WIDE>::load_for_datagen(bytes)?.into())
-        } else {
-            Ok(Network::<HIDDEN>::load_for_datagen(bytes)?.into())
-        }
+        Ok(match AnyNetwork::shape(bytes)?.1 {
+            WIDER => Network::<WIDER>::load_for_datagen(bytes)?.into(),
+            WIDE => Network::<WIDE>::load_for_datagen(bytes)?.into(),
+            _ => Network::<HIDDEN>::load_for_datagen(bytes)?.into(),
+        })
     }
 
     /// The length of the file whose first bytes are `head`, from its header alone, so a foreign
@@ -664,19 +692,15 @@ impl AnyNetwork {
                 got: head.len(),
             });
         };
-        let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
-        if word(4) != FORMAT {
-            return Err(LoadError::Format(word(4)));
-        }
-        let hidden @ (WIDE | HIDDEN) = usize::from(word(WIDTH_AT)) else {
-            return Err(LoadError::Width(word(WIDTH_AT)));
+        let (width, layout) = opening(h)?;
+        let hidden @ (WIDER | WIDE | HIDDEN) = usize::from(width) else {
+            return Err(LoadError::Width(width));
         };
-        let layout = h[INPUTS_AT];
         let inputs = Inputs::named(layout).ok_or(LoadError::Inputs(layout))?;
         Ok((inputs, hidden))
     }
 
-    /// The loader for the net a build ships, of either width: `None` for no bytes.
+    /// The loader for the net a build ships, of any width: `None` for no bytes.
     #[must_use]
     pub fn shipped(bytes: &[u8]) -> Option<Result<AnyNetwork, LoadError>> {
         (!bytes.is_empty()).then(|| AnyNetwork::for_datagen(bytes))
@@ -684,26 +708,17 @@ impl AnyNetwork {
 
     #[must_use]
     pub fn provenance(&self) -> &Provenance {
-        match self {
-            AnyNetwork::Narrow(net) => net.provenance(),
-            AnyNetwork::Wide(net) => net.provenance(),
-        }
+        each_width!(self, |net| net.provenance())
     }
 
     #[must_use]
     pub fn trainer(&self) -> String {
-        match self {
-            AnyNetwork::Narrow(net) => net.trainer(),
-            AnyNetwork::Wide(net) => net.trainer(),
-        }
+        each_width!(self, |net| net.trainer())
     }
 
     #[must_use]
     pub fn manifest(&self) -> [u8; 32] {
-        match self {
-            AnyNetwork::Narrow(net) => net.manifest(),
-            AnyNetwork::Wide(net) => net.manifest(),
-        }
+        each_width!(self, |net| net.manifest())
     }
 
     /// The units a perspective, which the header names.
@@ -712,15 +727,13 @@ impl AnyNetwork {
         match self {
             AnyNetwork::Narrow(_) => HIDDEN,
             AnyNetwork::Wide(_) => WIDE,
+            AnyNetwork::Wider(_) => WIDER,
         }
     }
 
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        match self {
-            AnyNetwork::Narrow(net) => net.to_bytes(),
-            AnyNetwork::Wide(net) => net.to_bytes(),
-        }
+        each_width!(self, |net| net.to_bytes())
     }
 }
 
@@ -745,6 +758,18 @@ impl From<Arc<Network<HIDDEN>>> for AnyNetwork {
 impl From<Arc<Network<WIDE>>> for AnyNetwork {
     fn from(net: Arc<Network<WIDE>>) -> AnyNetwork {
         AnyNetwork::Wide(net)
+    }
+}
+
+impl From<Network<WIDER>> for AnyNetwork {
+    fn from(net: Network<WIDER>) -> AnyNetwork {
+        AnyNetwork::Wider(Arc::new(net))
+    }
+}
+
+impl From<Arc<Network<WIDER>>> for AnyNetwork {
+    fn from(net: Arc<Network<WIDER>>) -> AnyNetwork {
+        AnyNetwork::Wider(net)
     }
 }
 

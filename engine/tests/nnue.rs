@@ -13,10 +13,12 @@ use std::time::Duration;
 
 use cadence_core::features::NUM_INPUTS;
 use cadence_core::position::Board;
+use cadence_core::rng::Rng;
+use cadence_core::{Move, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::score::MAX_EVAL;
 use cadence_engine::search::Limits;
-use cadence_nnue::net::EMBEDDED;
+use cadence_nnue::net::{EMBEDDED, Inputs};
 use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, Provenance, WIDE};
 use support::Engine;
 
@@ -256,6 +258,73 @@ fn a_wide_search_leaves_the_accumulators_at_the_root() {
         let _ = search.run(&mut pos, &mut std::io::sink());
         assert_eq!(pos.net_ply(), Some(0), "{fen}");
         assert_eq!(pos.net_eval(), fresh, "{fen}");
+    }
+}
+
+/// Positions a walk starts from, spread over the corpus so castling in both forms is among them.
+const WALK_STARTS: usize = 16;
+const WALK_STEPS: usize = 300;
+/// Well inside the accumulator stack and the board's own.
+const WALK_DEPTH: usize = 40;
+
+/// A seeded walk of moves, null moves and unmakes from `fen`, each step's net score held to a
+/// fresh refresh of the board it reached, so an update that drifts is named by step and depth.
+fn walk(net: &(impl Into<AnyNetwork> + Clone), label: &str, fen: &str, rng: &mut Rng) {
+    let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+    let mut pos = Position::with_net(board, net.clone());
+    let mut path: Vec<Option<Move>> = Vec::new();
+    for step in 0..WALK_STEPS {
+        let fresh = Position::with_net(pos.board().duplicate(), net.clone()).net_eval();
+        let at = format!("{label}, {fen}, step {step}, {} plies down", path.len());
+        assert_eq!(pos.net_eval(), fresh, "{at}");
+        assert_eq!(pos.net_ply(), Some(path.len()), "{at}");
+        let moves = generate_legal(pos.board());
+        if moves.is_empty() || path.len() == WALK_DEPTH || rng.below(6) == 0 {
+            match path.pop() {
+                Some(Some(m)) => pos.unmake_move(m),
+                Some(None) => pos.unmake_null_move(),
+                None => {}
+            }
+        } else if rng.below(5) == 0 && !pos.board().in_check() && path.last() != Some(&None) {
+            let _ = pos.make_null_move();
+            path.push(None);
+        } else {
+            let m = moves.as_slice()[rng.below(moves.len())];
+            let _ = pos.make_move(m);
+            path.push(Some(m));
+        }
+    }
+    while let Some(step) = path.pop() {
+        match step {
+            Some(m) => pos.unmake_move(m),
+            None => pos.unmake_null_move(),
+        }
+    }
+    let fresh = Position::with_net(pos.board().duplicate(), net.clone()).net_eval();
+    assert_eq!(pos.net_ply(), Some(0), "{label}, {fen}");
+    assert_eq!(pos.net_eval(), fresh, "{label}, {fen}, back at the root");
+}
+
+/// The accumulators inside a netted position, under every input layout and at both widths. A
+/// search checks them only at the root it returns to, and this checks them at every ply between.
+#[test]
+fn the_accumulators_follow_a_walk_of_moves_null_moves_and_unmakes() {
+    let fens = support::corpus_fens();
+    let stride = (fens.len() / WALK_STARTS).max(1);
+    let mut rng = Rng::new(0x77a1_6b0f);
+    let narrow = Arc::new(Network::seeded(11, Provenance::SelfPlay));
+    let wide = [Inputs::Plain, Inputs::Mirrored, Inputs::Bucketed].map(|inputs| {
+        Arc::new(Network::<WIDE>::generate_as(
+            11,
+            inputs,
+            Provenance::SelfPlay,
+        ))
+    });
+    for fen in fens.iter().step_by(stride).take(WALK_STARTS) {
+        walk(&narrow, "narrow", fen, &mut rng);
+        for net in &wide {
+            walk(net, &format!("wide {:?}", net.inputs()), fen, &mut rng);
+        }
     }
 }
 
