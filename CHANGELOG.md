@@ -55,6 +55,11 @@ result.
   layer is read by the bucket of each side's own king, as the engine's bucketed
   layout reads it. The buckets share a set of columns while training, added into
   each when a checkpoint is saved. No net of this layout ships.
+- Training: a bucketed run writes each checkpoint's `folded.bin`, its
+  unquantised weights with the columns the buckets share added in, and checks
+  that each such weight quantises to the checkpoint's own. `cadence-tools
+  forward --raw` reads it at a bucketed net's length, so the scaled check and
+  the output bias correction work on such a net.
 - Datagen: `cadence datagen walk` reads lines of moves on standard input and
   searches every position of each with datagen's own search, as a packed
   game does, printing each move and score. It is how a datagen-only setting's
