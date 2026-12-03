@@ -390,7 +390,8 @@ jobs:
       - name: test
         if: env.CI_FULL == 'true'
         shell: bash
-        timeout-minutes: 30
+        # The Intel macOS runner takes about 27 minutes here on a good night, so it gets twice the others' limit.
+        timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 60 || 30 }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The slow files run once, in the release-binary pass, which is a debug build too.
