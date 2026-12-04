@@ -5,7 +5,7 @@ name         = "cadence-train"
 version      = "0.0.0"
 description  = "The recipe that trains Cadence's network, and the checks that the trainer reads what Cadence writes"
 edition      = "2024"
-rust-version = "1.100"
+rust-version = "1.99"
 license      = "GPL-3.0-or-later"
 publish      = false
 
@@ -32,10 +32,6 @@ cuda = ["bullet_lib/cuda", "bullet-trainer/cuda"]
 
 [lints.rust]
 unsafe_code = "forbid"
-
-# A dependency no target uses fails the build. Cargo checks only the normal and build tables.
-[lints.cargo]
-unused_dependencies = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

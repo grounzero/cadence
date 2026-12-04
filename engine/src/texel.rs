@@ -466,6 +466,7 @@ pub fn read(path: &str) -> Result<Vec<Sample>, String> {
 
 /// The table is printed as `name mg eg`, every weight, rounded. A bad argument exits 2 with the
 /// usage, and a run that fails exits 1.
+#[must_use]
 pub fn run(args: &[String]) -> ExitCode {
     let args = match parse_args(args) {
         Ok(args) => args,
