@@ -2,3 +2,5 @@
 * text=auto eol=lf
 # The embedded net is weights, never text, so no platform rewrites a byte of it.
 nnue/net.cdnn -text
+# Filled with the commit by `git archive`, so a build from an export names what it was built from.
+export-commit export-subst

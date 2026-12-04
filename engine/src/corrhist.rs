@@ -8,6 +8,7 @@ use cadence_core::position::Board;
 use cadence_core::{Colour, PieceType};
 
 use crate::score::{self, Score};
+use crate::tune::{Tunable, Tunables};
 
 /// Enough that a game's pawn keys rarely collide, small enough to sit in cache beside the history.
 const TABLE_SLOTS: usize = 1 << 14;
@@ -16,7 +17,7 @@ const TABLE_SLOTS: usize = 1 << 14;
 pub const GRAIN: i32 = 256;
 
 /// The weighted mean's denominator. An observation moves an entry at most `MAX_WEIGHT /
-/// WEIGHT_UNIT` of the distance to itself.
+/// WEIGHT_UNIT` of the distance to itself, where no tune moves the ceiling.
 const WEIGHT_UNIT: i32 = 256;
 pub const MAX_WEIGHT: i32 = 16;
 
@@ -25,8 +26,15 @@ pub const MAX_WEIGHT: i32 = 16;
 pub const MAX_CORRECTION: Score = 256;
 const _: () = assert!(score::MAX_EVAL + MAX_CORRECTION < score::TB_WIN_IN_MAX_PLY);
 
-/// A larger disagreement is a tactic, not an evaluation error, and would dominate the mean.
-pub const MAX_DELTA: Score = 1024;
+/// A larger disagreement is a tactic, not an evaluation error, and would dominate the mean. A
+/// tune moves it no further than `DELTA_CEILING`.
+pub const MAX_DELTA: Score = 797;
+
+/// Holds [`fold`]'s products inside an `i32` at any weight up to [`WEIGHT_UNIT`].
+const DELTA_CEILING: Score = 4096;
+const _: () = assert!(
+    (LIMIT as i64 + DELTA_CEILING as i64 * GRAIN as i64) * (WEIGHT_UNIT as i64) < i32::MAX as i64
+);
 
 /// The pawn table, then one for each side's other pieces, each with a half per side to move.
 const TABLES: usize = 3;
@@ -108,8 +116,9 @@ impl CorrectionHistory {
 
     /// For the gates: an update at a position, from its own keys and side to move.
     #[cfg(feature = "counters")]
-    pub fn update_at(&mut self, board: &Board, delta: Score, depth: u32) {
+    pub fn update_at(&mut self, tunables: &Tunables, board: &Board, delta: Score, depth: u32) {
         self.update(
+            tunables,
             &CorrectionKeys::of(board),
             board.side_to_move(),
             delta,
@@ -130,9 +139,16 @@ impl CorrectionHistory {
 
     /// A deeper search is a better opinion, so it moves each table's entry further, up to the
     /// weight ceiling.
-    pub fn update(&mut self, keys: &CorrectionKeys, side: Colour, delta: Score, depth: u32) {
+    pub fn update(
+        &mut self,
+        tunables: &Tunables,
+        keys: &CorrectionKeys,
+        side: Colour,
+        delta: Score,
+        depth: u32,
+    ) {
         for i in Self::indices(keys, side) {
-            self.slots[i] = fold(self.slots[i], delta, depth);
+            self.slots[i] = fold(tunables, self.slots[i], delta, depth);
         }
     }
 
@@ -157,12 +173,18 @@ impl Default for CorrectionHistory {
 }
 
 /// A weighted mean of the slot and the delta, whose weight grows with depth up to the ceiling.
-fn fold(slot: i32, delta: Score, depth: u32) -> i32 {
-    let delta = delta.clamp(-MAX_DELTA, MAX_DELTA);
+fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
+    let widest = tunables
+        .get(Tunable::CorrectionMaxDelta)
+        .clamp(0, DELTA_CEILING);
+    let delta = delta.clamp(-widest, widest);
+    let ceiling = tunables
+        .get(Tunable::CorrectionMaxWeight)
+        .clamp(1, WEIGHT_UNIT);
     let weight = i32::try_from(depth)
-        .unwrap_or(MAX_WEIGHT)
+        .unwrap_or(ceiling)
         .saturating_add(1)
-        .min(MAX_WEIGHT);
+        .min(ceiling);
     let next = (slot * (WEIGHT_UNIT - weight) + delta * GRAIN * weight) / WEIGHT_UNIT;
     next.clamp(-LIMIT, LIMIT)
 }
@@ -194,9 +216,13 @@ mod proofs {
     /// An update keeps its slot within the limit, for any delta and depth.
     #[kani::proof]
     fn an_update_keeps_its_slot_in_bounds() {
+        let mut tunables = Tunables::DEFAULT;
+        for which in [Tunable::CorrectionMaxWeight, Tunable::CorrectionMaxDelta] {
+            crate::tune::PARAMS[which as usize].set(&mut tunables, kani::any());
+        }
         let slot: i32 = kani::any();
         kani::assume((-LIMIT..=LIMIT).contains(&slot));
-        let next = fold(slot, kani::any(), kani::any());
+        let next = fold(&tunables, slot, kani::any(), kani::any());
         assert!((-LIMIT..=LIMIT).contains(&next));
     }
 

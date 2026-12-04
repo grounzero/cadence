@@ -32,6 +32,7 @@ mod report;
 mod root;
 
 use counters::Stats;
+pub(crate) use depth::{IIR_DEPTH, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR};
 pub use depth::{
     REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
     lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
@@ -42,15 +43,17 @@ pub use expected::Call;
 pub use expected::{Expected, Via};
 pub use limits::{Limits, PonderHit};
 pub(crate) use pruning::{
-    FUTILITY_MARGIN, LMP_MULTIPLIER, PROBCUT_MARGIN, REVERSE_FUTILITY_MARGIN,
+    FUTILITY_DEPTH, FUTILITY_MARGIN, LMP_DEPTH, LMP_MULTIPLIER, PROBCUT_DEPTH, PROBCUT_MARGIN,
+    REVERSE_FUTILITY_MARGIN,
 };
 pub use pruning::{
     PROBCUT_REDUCTION, futile_node, futility_margin, futility_skips, has_non_pawn_material,
-    improving, lmp_count, lmp_index, lmp_skips, probcut_bound, reverse_futile,
+    improving, lmp_count, lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile,
     reverse_futility_margin,
 };
 use pv::PvTable;
-pub(crate) use root::ASPIRATION_DELTA;
+pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
+pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
 
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
@@ -104,6 +107,9 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
 pub trait Settings: sealed::Sealed + Copy {
     /// A quiescence stand-pat cut answers with the stand pat rather than beta.
     const SOFT_STAND_PAT: bool;
+    /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
+    /// which takes it through the move loop instead so the two can be compared.
+    const STORED_FIRST: bool = true;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -114,6 +120,20 @@ impl sealed::Sealed for Play {}
 
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
+}
+
+/// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredInLoop;
+
+#[cfg(test)]
+impl sealed::Sealed for StoredInLoop {}
+
+#[cfg(test)]
+impl Settings for StoredInLoop {
+    const SOFT_STAND_PAT: bool = false;
+    const STORED_FIRST: bool = false;
 }
 
 /// Keeps [`Settings`] to this crate's own copies.

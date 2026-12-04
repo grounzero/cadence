@@ -12,8 +12,8 @@ use cadence_core::{
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
 use super::pruning::{futile_node, lmp_index};
-use super::{Expected, Search, Via, bound_for, order_first, remember_killer};
-use crate::conthist::{self, OFFSETS};
+use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
@@ -154,7 +154,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.
-        let stored = if is_legal(board, found.tt_move) {
+        let stored = if S::STORED_FIRST && is_legal(board, found.tt_move) {
             found.tt_move
         } else {
             Move::NULL
@@ -214,7 +214,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 legal = generate_legal(board);
             }
             // The rest are keyed by the history as the stored move's search left it.
-            let (killers, mut picker) = self.order(board, &mut legal, stored, us, ply);
+            let first = if S::STORED_FIRST {
+                stored
+            } else {
+                found.tt_move
+            };
+            let (killers, mut picker, contexts) = self.order(board, &mut legal, first, ply);
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
@@ -222,7 +227,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =
-                picker.next(board, &mut legal, &mut self.slots[ply])
+                picker.next(board, &mut legal, &mut self.slots[ply], || {
+                    self.heuristics.quiet_tables(us, contexts)
+                })
             {
                 // Searched above, and the first: no rule below skips or reduces the first move.
                 if i == 0 && !stored.is_null() {
@@ -248,7 +255,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     self.own_window(board, child, ply, alpha, beta, kind, Via::First)
                 } else {
                     // The index decides whether to reduce, the history score by how much.
-                    let base = reduction(in_check, gives_check, m, losing, killers, depth, i);
+                    let base = reduction(
+                        &self.tunables,
+                        in_check,
+                        gives_check,
+                        m,
+                        losing,
+                        killers,
+                        depth,
+                        i,
+                    );
                     self.count_lmr_losing_capture(base, m);
                     let history = move_history(m, self.heuristics.history.get(us, m));
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)
@@ -304,31 +320,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board: &Board,
         legal: &mut MoveList,
         tt_move: Move,
-        us: Colour,
         ply: usize,
-    ) -> ([Move; 2], Picker) {
+    ) -> ([Move; 2], Picker, [Frame; OFFSETS.len()]) {
         let ordered = usize::from(order_first(legal, tt_move));
         let killers = self.heuristics.killers[ply];
-        let mut continuation = [None; OFFSETS.len()];
-        for (row, &offset) in continuation.iter_mut().zip(OFFSETS.iter()) {
-            match conthist::context(&self.heuristics.frames, ply, offset) {
-                Some(context) => *row = Some(self.heuristics.conthist.row(context)),
-                None => self.stats.continuation_absent.add_one(),
-            }
+        // The frames above this ply, which no child's move rewrites.
+        let contexts =
+            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        for context in contexts {
+            self.stats.continuation_absent.add_if(context.is_none());
         }
-        let tables = Tables {
-            butterfly: self.heuristics.history.side(us),
-            continuation,
-        };
-        let picker = Picker::new(
-            board,
-            legal,
-            ordered,
-            killers,
-            &tables,
-            &mut self.slots[ply],
-        );
-        (killers, picker)
+        let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply]);
+        (killers, picker, contexts)
     }
 
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
@@ -338,12 +341,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             self.moved[ply] = m;
         }
-        board.make_move(m);
+        // The child probes its bucket first, so its read starts before the accumulator's update.
+        let tt = self.tt;
+        board.make_move_then(m, |key| tt.touch(key));
     }
 
     /// A method so the counter is written where the rule runs.
     fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
-        let r = iir_reduction(depth, pv, in_check, tt_move != Move::NULL, self.iir_plies);
+        let known = tt_move != Move::NULL;
+        let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
         self.stats.iir_nodes.add_if(r > 0);
         depth - r
     }
@@ -426,6 +432,16 @@ impl Searched {
 
     pub(super) fn contains(&self, index: usize) -> bool {
         self.0[index / 64] & (1 << (index % 64)) != 0
+    }
+}
+
+impl Heuristics {
+    /// The quiet moves' keys as the history stands when the picker reaches them.
+    fn quiet_tables(&self, us: Colour, contexts: [Frame; OFFSETS.len()]) -> Tables<'_> {
+        Tables {
+            butterfly: self.history.side(us),
+            continuation: contexts.map(|context| context.map(|c| self.conthist.row(c))),
+        }
     }
 }
 

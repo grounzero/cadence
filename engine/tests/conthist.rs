@@ -14,7 +14,7 @@ use cadence_engine::history::HISTORY_MAX;
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, Search};
 use cadence_engine::tt::Table;
-use support::table;
+use support::{board, table};
 
 /// The butterfly's gate's depth, deep enough that the rows are well written before the last
 /// iteration orders a list.
@@ -23,13 +23,9 @@ const ORDER_DEPTH: u32 = 6;
 /// The butterfly's debit gate's depth, where a node gives up quiet moves the debit must pass over.
 const DEBIT_GATE_DEPTH: u32 = 9;
 
-/// Quiet moves recur here, so quiet cutoffs write the rows; on Kiwipete at `ORDER_DEPTH` the
-/// cutoffs are captures and the best move's rows stay empty.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// Quiet moves recur here, so quiet cutoffs write the rows; on Kiwipete at `ORDER_DEPTH` the
+// cutoffs are captures and the best move's rows stay empty.
+use support::MIDDLEGAME;
 
 /// The middlegame searched to `ORDER_DEPTH`, and its principal variation.
 fn searched<'a>(stop: &'a AtomicBool, tt: &'a Table) -> (Search<'a>, Vec<Move>) {

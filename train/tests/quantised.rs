@@ -8,7 +8,7 @@ use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN};
-use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, Network, Provenance, WIDE};
+use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, Network, Provenance, WIDE, WIDER};
 use cadence_train::validate::{Example, quantised_check};
 
 const SCALE: f32 = 400.0;
@@ -78,6 +78,18 @@ fn an_export_read_with_its_perspectives_swapped_fails_the_bar() {
 #[test]
 fn a_wide_net_read_as_trained_passes_the_bar() {
     let net = Network::<WIDE>::generate(5, Provenance::SelfPlay);
+    let examples = labelled(&net);
+    let payload = net.to_bytes()[HEADER_LEN..].to_vec();
+    let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0)
+        .expect("inside the bar");
+    assert!(loss < 1e-6, "{loss}");
+}
+
+/// A checkpoint of the third width is read at the width its length names, and passes the bar as
+/// trained.
+#[test]
+fn a_third_width_net_read_as_trained_passes_the_bar() {
+    let net = Network::<WIDER>::generate(5, Provenance::SelfPlay);
     let examples = labelled(&net);
     let payload = net.to_bytes()[HEADER_LEN..].to_vec();
     let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0)

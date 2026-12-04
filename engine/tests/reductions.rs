@@ -16,18 +16,18 @@ use cadence_engine::search::{
     move_history, pv_reduction, reduced_depth, reduction,
 };
 use cadence_engine::see::see;
-use support::table;
+use cadence_engine::tune::Tunables;
+use support::{board, table};
+
+/// The frozen set, so a gate here reads the constants the rules were written with.
+const HCE: &Tunables = &Tunables::HCE;
 
 /// Deep enough that the history-ordered sort still misjudges some late quiet moves: at eight the
 /// set re-searches 10, 1 and 45 times.
 const GATE_DEPTH: u32 = 8;
 
-/// Where a late quiet move beating alpha is ordinary, unlike the start position and Kiwipete.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// Where a late quiet move beating alpha is ordinary, unlike the start position and Kiwipete.
+use support::MIDDLEGAME;
 
 /// Reductions are asserted per position, re-searches over the set: the ordering exists so a late
 /// quiet move almost never beats alpha.
@@ -70,7 +70,7 @@ fn no_reduction_below_the_thresholds() {
     for depth in 0..3 {
         for index in 0..64 {
             assert_eq!(
-                lmr_reduction(depth, index),
+                lmr_reduction(HCE, depth, index),
                 0,
                 "depth {depth} index {index}"
             );
@@ -79,7 +79,7 @@ fn no_reduction_below_the_thresholds() {
     for depth in 0..64 {
         for index in 0..3 {
             assert_eq!(
-                lmr_reduction(depth, index),
+                lmr_reduction(HCE, depth, index),
                 0,
                 "depth {depth} index {index}"
             );
@@ -92,14 +92,14 @@ fn no_reduction_below_the_thresholds() {
 fn the_reduction_is_monotone_past_the_thresholds() {
     for depth in 3..64 {
         for index in 3..128 {
-            let r = lmr_reduction(depth, index);
+            let r = lmr_reduction(HCE, depth, index);
             assert!(r >= 1, "depth {depth} index {index}: no reduction");
             assert!(
-                lmr_reduction(depth + 1, index) >= r,
+                lmr_reduction(HCE, depth + 1, index) >= r,
                 "depth {depth} index {index}: shrank with depth"
             );
             assert!(
-                lmr_reduction(depth, index + 1) >= r,
+                lmr_reduction(HCE, depth, index + 1) >= r,
                 "depth {depth} index {index}: shrank with index"
             );
         }
@@ -116,26 +116,26 @@ fn each_exemption_alone_refuses_the_reduction() {
         .find(|m| !m.is_noisy())
         .expect("the start position has a quiet move");
     assert!(
-        reduction(false, false, quiet, false, none, 8, 8) > 0,
+        reduction(HCE, false, false, quiet, false, none, 8, 8) > 0,
         "no exemption in force and no reduction"
     );
     assert_eq!(
-        reduction(true, false, quiet, false, none, 8, 8),
+        reduction(HCE, true, false, quiet, false, none, 8, 8),
         0,
         "in check"
     );
     assert_eq!(
-        reduction(false, true, quiet, false, none, 8, 8),
+        reduction(HCE, false, true, quiet, false, none, 8, 8),
         0,
         "gives check"
     );
     assert_eq!(
-        reduction(false, false, quiet, false, [quiet, Move::NULL], 8, 8),
+        reduction(HCE, false, false, quiet, false, [quiet, Move::NULL], 8, 8),
         0,
         "killer, first slot"
     );
     assert_eq!(
-        reduction(false, false, quiet, false, [Move::NULL, quiet], 8, 8),
+        reduction(HCE, false, false, quiet, false, [Move::NULL, quiet], 8, 8),
         0,
         "killer, second slot"
     );
@@ -144,7 +144,7 @@ fn each_exemption_alone_refuses_the_reduction() {
         .find(|m| m.is_noisy())
         .expect("Kiwipete has a noisy move");
     assert_eq!(
-        reduction(false, false, noisy, false, none, 8, 8),
+        reduction(HCE, false, false, noisy, false, none, 8, 8),
         0,
         "noisy"
     );
@@ -162,7 +162,7 @@ fn the_documented_table_is_the_table() {
     for (depth, cells) in table {
         for &(index, expected) in cells {
             assert_eq!(
-                lmr_reduction(depth, index),
+                lmr_reduction(HCE, depth, index),
                 expected,
                 "depth {depth} index {index}"
             );
@@ -170,8 +170,8 @@ fn the_documented_table_is_the_table() {
     }
     // Band edges: the value is a function of the logarithm's band, so the
     // top of one band agrees with its bottom.
-    assert_eq!(lmr_reduction(7, 7), lmr_reduction(4, 4));
-    assert_eq!(lmr_reduction(15, 15), lmr_reduction(8, 8));
+    assert_eq!(lmr_reduction(HCE, 7, 7), lmr_reduction(HCE, 4, 4));
+    assert_eq!(lmr_reduction(HCE, 15, 15), lmr_reduction(HCE, 8, 8));
 }
 
 /// A null-window node's moves keep the reduction the history term gave them.
@@ -207,7 +207,7 @@ fn the_pv_term_never_creates_a_reduction() {
     ];
     for base in 0..16 {
         for history in scores {
-            let shifted = history_reduction(base, history);
+            let shifted = history_reduction(HCE, base, history);
             for pv in [false, true] {
                 let r = pv_reduction(shifted, pv);
                 assert!(
@@ -286,9 +286,9 @@ fn a_losing_capture_is_reduced_one_ply_where_a_quiet_move_would_be() {
     let none = [Move::NULL; 2];
     for depth in 0..24 {
         for index in 0..64 {
-            let quiet = u32::from(lmr_reduction(depth, index) > 0);
+            let quiet = u32::from(lmr_reduction(HCE, depth, index) > 0);
             assert_eq!(
-                reduction(false, false, m, true, none, depth, index),
+                reduction(HCE, false, false, m, true, none, depth, index),
                 quiet,
                 "depth {depth} index {index}"
             );
@@ -304,18 +304,18 @@ fn a_capture_keeps_its_exemptions_unless_it_loses() {
         let (_, m) = capture(case);
         for (depth, index) in [(3, 3), (8, 8), (20, 40)] {
             assert_eq!(
-                reduction(false, false, m, false, none, depth, index),
+                reduction(HCE, false, false, m, false, none, depth, index),
                 0,
                 "{}",
                 case.1
             );
             assert_eq!(
-                reduction(true, false, m, true, none, depth, index),
+                reduction(HCE, true, false, m, true, none, depth, index),
                 0,
                 "in check"
             );
             assert_eq!(
-                reduction(false, true, m, true, none, depth, index),
+                reduction(HCE, false, true, m, true, none, depth, index),
                 0,
                 "gives check"
             );
@@ -401,9 +401,11 @@ fn a_reduced_search_never_runs_deeper_than_the_move_would_unreduced() {
         for index in 0..cadence_core::MAX_MOVES {
             for history in (-HISTORY_MAX..=HISTORY_MAX).step_by(step) {
                 for (pv, cut) in [(false, false), (false, true), (true, false)] {
-                    let base = lmr_reduction(depth, index);
-                    let r =
-                        cut_node_reduction(pv_reduction(history_reduction(base, history), pv), cut);
+                    let base = lmr_reduction(HCE, depth, index);
+                    let r = cut_node_reduction(
+                        pv_reduction(history_reduction(HCE, base, history), pv),
+                        cut,
+                    );
                     if r > 0 {
                         assert!(
                             reduced_depth(child, r) <= child,

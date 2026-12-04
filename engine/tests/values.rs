@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `cadence datagen values` on a chunk built here from random legal games: the file it writes is
+//! tied to the chunk and holds one value for every stored move.
+
+#![cfg(feature = "packed-datagen")]
+
+mod support;
+
+use std::process::Command;
+
+use cadence_core::chess960::dfrc_fen;
+use cadence_core::generate_legal;
+use cadence_core::position::Board;
+use cadence_core::rng::Rng;
+use cadence_dataset::chunk::{Chunk, GameRecord, Header, KIND_UNIFORM, chunk_name, encode_move};
+use cadence_dataset::sha256::sha256;
+use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
+use cadence_engine::datagen::opening::RANDOM_PLIES;
+use cadence_engine::datagen::values::handcrafted;
+
+const SEED: u64 = 0x5eed;
+
+fn scratch(name: &str) -> support::Scratch {
+    support::Scratch::new(&format!("values-{name}"))
+}
+
+/// A legal game from a Chess960 start: random plies, then up to `length` random moves.
+fn game(rng: &mut Rng, index: u32, length: usize) -> GameRecord {
+    let white = u16::try_from(rng.below(960)).expect("below 960");
+    let black = u16::try_from(rng.below(960)).expect("below 960");
+    let fen = dfrc_fen(u32::from(white), u32::from(black));
+    let mut board = Board::from_fen(&fen).expect("a start");
+    let (mut plies, mut moves) = (Vec::new(), Vec::new());
+    for ply in 0..RANDOM_PLIES + length {
+        let legal = generate_legal(&board);
+        if legal.is_empty() {
+            break;
+        }
+        let m = legal.as_slice()[rng.below(legal.len())];
+        if ply < RANDOM_PLIES {
+            plies.push(encode_move(m));
+        } else {
+            moves.push((encode_move(m), 0));
+        }
+        board.play(m);
+    }
+    GameRecord {
+        index,
+        seed: rng.next_u64(),
+        kind: KIND_UNIFORM,
+        white,
+        black,
+        plies,
+        moves,
+        outcome: 2,
+        ending: 3,
+        refused: 0,
+    }
+}
+
+fn header() -> Header {
+    Header {
+        commit: [1; 20],
+        version: "0.0.0-test".to_string(),
+        target: "test".to_string(),
+        features: String::new(),
+        nodes: 5_000,
+        screen_nodes: 5_000,
+        hash_mb: 16,
+        random_plies: u8::try_from(RANDOM_PLIES).expect("a byte"),
+        window: 200,
+        standard_share: 50,
+        run_seed: SEED,
+        chunk_index: 0,
+        games_planned: 1_000,
+        host: "test".to_string(),
+        start_time: 0,
+        net_sha256: [0; 32],
+        modified: 0,
+        cfg_sha256: [0; 32],
+        stand_pat_fail_soft: 0,
+    }
+}
+
+fn values(args: &[&str]) -> std::process::Output {
+    Command::new(support::binary())
+        .arg("datagen")
+        .arg("values")
+        .args(args)
+        .output()
+        .expect("runs")
+}
+
+#[test]
+fn a_chunk_s_values_are_tied_to_it_and_count_its_moves() {
+    let dir = scratch("written");
+    let mut rng = Rng::new(7);
+    let records: Vec<GameRecord> = (0..3).map(|i| game(&mut rng, i, 40)).collect();
+    let bytes = Chunk::bytes(&header(), &records).expect("a chunk");
+    let name = chunk_name(SEED, 0);
+    std::fs::write(dir.join(&name), &bytes).expect("writes");
+    let out = dir.join("out");
+    let (from, into) = (dir.display().to_string(), out.display().to_string());
+    let (from, into) = (from.as_str(), into.as_str());
+    let ran = values(&[from, "--what", "handcrafted", "--out", into]);
+    assert!(ran.status.success(), "{ran:?}");
+    let written = std::fs::read(out.join(values_name(&name))).expect("a values file");
+    let read = Values::read(&written).expect("reads");
+    assert_eq!(read.what, HANDCRAFTED);
+    assert_eq!(read.chunk, sha256(&bytes));
+    let expected: Vec<Vec<i16>> = records
+        .iter()
+        .map(|r| handcrafted(r).expect("replays"))
+        .collect();
+    assert_eq!(read.games, expected);
+    assert_eq!(std::fs::read(dir.join(&name)).expect("the chunk"), bytes);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_kind_of_value_or_no_directory_is_refused() {
+    let dir = scratch("refused");
+    let from = dir.display().to_string();
+    let from = from.as_str();
+    for args in [
+        &[from, "--what", "depth", "--out", "x"][..],
+        &[from, "--what", "handcrafted"][..],
+        &["--what", "handcrafted", "--out", "x"][..],
+    ] {
+        let ran = values(args);
+        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

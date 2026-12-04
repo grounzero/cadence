@@ -8,13 +8,16 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::{Colour, Move, MoveList, START_FEN, generate_legal};
 use cadence_engine::datagen;
 use cadence_engine::history::{self, HISTORY_MAX, History, SHIFT_MAX, SPAN};
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, history_reduction, lmr_reduction};
-use support::table;
+use cadence_engine::tune::Tunables;
+use support::{board, table};
+
+/// The frozen set, so a gate here reads the constants the rules were written with.
+const HCE: &Tunables = &Tunables::HCE;
 
 /// Deep enough that the table is well written before the last iteration sorts a list.
 const ORDER_DEPTH: u32 = 6;
@@ -24,13 +27,9 @@ const ORDER_DEPTH: u32 = 6;
 /// at depth ten on this position and some are at eleven; twelve is one past.
 const MODULATION_DEPTH: u32 = 12;
 
-/// The same quiet moves recur from node to node, so the score separates them; Kiwipete serves the
-/// opposite purpose, a noisy prefix long enough to show the other bands undisturbed.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// The same quiet moves recur from node to node, so the score separates them; Kiwipete serves the
+// opposite purpose, a noisy prefix long enough to show the other bands undisturbed.
+use support::MIDDLEGAME;
 
 /// The search writes, the write discriminates between quiet moves, and the sort follows with the
 /// noisy prefix unchanged; the first two links stop the third passing for the wrong reason.
@@ -199,18 +198,18 @@ fn the_table_does_not_survive_a_second_search() {
 /// decoration.
 #[test]
 fn the_bonus_is_the_scaled_square_until_the_cap() {
-    assert_eq!(history::bonus(0), 0);
-    assert_eq!(history::bonus(1), 16, "the scale moved");
+    assert_eq!(history::bonus(HCE, 0), 0);
+    assert_eq!(history::bonus(HCE, 1), 16, "the scale moved");
     for depth in 0..=32u32 {
         assert_eq!(
-            history::bonus(depth),
+            history::bonus(HCE, depth),
             i32::try_from(16 * depth * depth).expect("inside the cap"),
             "depth {depth}"
         );
     }
-    assert_eq!(history::bonus(32), HISTORY_MAX, "the cap is not at 32");
+    assert_eq!(history::bonus(HCE, 32), HISTORY_MAX, "the cap is not at 32");
     for depth in [33u32, 128, 1_000, 65_535, u32::MAX] {
-        assert_eq!(history::bonus(depth), HISTORY_MAX, "depth {depth}");
+        assert_eq!(history::bonus(HCE, depth), HISTORY_MAX, "depth {depth}");
     }
 }
 
@@ -240,7 +239,7 @@ fn the_update_is_bounded_and_its_return_diminishes() {
         assert!(history::apply(e, -64) <= e, "a debit raised {e}");
     }
     // The same bonus moves an empty entry further than a half-full one.
-    let bonus = history::bonus(8);
+    let bonus = history::bonus(HCE, 8);
     let from_empty = history::apply(0, bonus);
     let from_half = history::apply(HISTORY_MAX / 2, bonus) - HISTORY_MAX / 2;
     assert!(
@@ -269,18 +268,22 @@ fn the_update_is_bounded_and_its_return_diminishes() {
 /// Symmetric about zero, never more than `SHIFT_MAX` plies, never smaller for a larger score.
 #[test]
 fn the_shift_is_bounded_and_monotone() {
-    assert_eq!(history::shift(0), 0, "a move with no score was moved");
+    assert_eq!(history::shift(HCE, 0), 0, "a move with no score was moved");
     let mut previous = -SHIFT_MAX - 1;
     for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(97) {
-        let s = history::shift(h);
+        let s = history::shift(HCE, h);
         assert!(s.abs() <= SHIFT_MAX, "history {h}: shift {s}");
         assert!(s >= previous, "history {h}: the shift fell to {s}");
-        assert_eq!(history::shift(-h), -s, "history {h}: not symmetric");
+        assert_eq!(history::shift(HCE, -h), -s, "history {h}: not symmetric");
         previous = s;
     }
-    assert_eq!(history::shift(HISTORY_MAX), SHIFT_MAX, "the cap is the top");
     assert_eq!(
-        history::shift(-HISTORY_MAX),
+        history::shift(HCE, HISTORY_MAX),
+        SHIFT_MAX,
+        "the cap is the top"
+    );
+    assert_eq!(
+        history::shift(HCE, -HISTORY_MAX),
         -SHIFT_MAX,
         "the floor is the bottom"
     );
@@ -292,7 +295,7 @@ fn the_shift_is_bounded_and_monotone() {
 fn history_never_creates_a_reduction() {
     for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(31) {
         assert_eq!(
-            history_reduction(0, h),
+            history_reduction(HCE, 0, h),
             0,
             "history {h} created a reduction"
         );
@@ -304,11 +307,11 @@ fn history_never_creates_a_reduction() {
 fn history_moves_a_reduction_by_the_shift() {
     for depth in [3u32, 4, 8, 16, 31] {
         for index in [3usize, 4, 8, 16, 32, 64] {
-            let base = lmr_reduction(depth, index);
+            let base = lmr_reduction(HCE, depth, index);
             assert!(base > 0, "depth {depth} index {index}: no base to move");
             for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(97) {
-                let r = history_reduction(base, h);
-                let want = base.saturating_add_signed(-history::shift(h));
+                let r = history_reduction(HCE, base, h);
+                let want = base.saturating_add_signed(-history::shift(HCE, h));
                 assert_eq!(r, want, "depth {depth} index {index} history {h}");
                 assert!(
                     i64::from(r) <= i64::from(base) + i64::from(SHIFT_MAX),
@@ -316,11 +319,11 @@ fn history_moves_a_reduction_by_the_shift() {
                 );
             }
             assert!(
-                history_reduction(base, HISTORY_MAX) <= base,
+                history_reduction(HCE, base, HISTORY_MAX) <= base,
                 "a credited move was reduced more"
             );
             assert!(
-                history_reduction(base, -HISTORY_MAX) >= base,
+                history_reduction(HCE, base, -HISTORY_MAX) >= base,
                 "a refuted move was reduced less"
             );
         }

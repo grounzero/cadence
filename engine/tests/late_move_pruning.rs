@@ -9,7 +9,6 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::picker;
 use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
@@ -17,7 +16,7 @@ use cadence_engine::search::{
     Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
 };
 use cadence_engine::tune::Tunables;
-use support::table;
+use support::{board, table};
 
 /// The handcrafted set, every gate here pins: the search below scores with that evaluation.
 const HCE: &Tunables = &Tunables::HCE;
@@ -26,17 +25,13 @@ const HCE: &Tunables = &Tunables::HCE;
 /// tree change cannot silently empty the gate.
 const GATE_DEPTH: u32 = 7;
 
-/// The same position the reduction and margin gates use, so the three rules are asked about one
-/// tree.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// The same position the reduction and margin gates use, so the three rules are asked about one
+// tree.
+use support::MIDDLEGAME;
 
 /// The gate reads the mating move's place in the sorted list rather than assuming one: here its
 /// rank, not the evaluation, is what would delete it.
 const QUIET_MATE: &str = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 /// Inside the null window `(alpha, alpha+1)`, with a table of its own.
 fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
@@ -89,7 +84,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
         );
         for index in 0..REDUCTION_INDEX {
             assert_eq!(
-                lmr_reduction(depth, index),
+                lmr_reduction(HCE, depth, index),
                 0,
                 "depth {depth} index {index}: the reduction fired inside its own prefix"
             );

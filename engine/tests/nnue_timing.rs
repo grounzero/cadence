@@ -15,7 +15,8 @@ use cadence_core::rng::Rng;
 use cadence_core::{DirtyPieces, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
-use cadence_nnue::{Accumulator, AnyNetwork, HIDDEN, Network, Provenance, WIDE};
+use cadence_nnue::net::HEADER_LEN;
+use cadence_nnue::{Accumulator, AnyNetwork, HIDDEN, Network, Provenance, WIDE, WIDER};
 
 /// Each round runs at least this long, so the clock's resolution is far below what it reads.
 const ROUND: Duration = Duration::from_millis(120);
@@ -149,6 +150,22 @@ fn report<const H: usize>(net: &Network<H>, any: &AnyNetwork, set: &[Board]) -> 
     node
 }
 
+/// A 512-wide net's lanes followed by lanes of zeros to the third width, which scores every position
+/// as the net it came from and so searches the same tree.
+fn padded(net: &Network<WIDE>) -> Network<WIDER> {
+    const INPUTS: usize = cadence_core::features::NUM_INPUTS;
+    let bytes = net.to_bytes();
+    let words = bytes[HEADER_LEN..].as_chunks::<2>().0;
+    let mut payload = Vec::with_capacity(bytes.len() * 3 / 2);
+    for lanes in words[..INPUTS * WIDE + 3 * WIDE].chunks(WIDE) {
+        payload.extend(lanes.iter().flatten());
+        payload.extend(std::iter::repeat_n(0, 2 * (WIDER - WIDE)));
+    }
+    payload.extend(words[INPUTS * WIDE + 3 * WIDE]);
+    Network::<WIDER>::load_payload(&payload, Provenance::SelfPlay, &"0".repeat(40), [0; 32])
+        .expect("a padded net loads")
+}
+
 /// A reading for an idle machine in the release profile; it asserts nothing about speed.
 #[test]
 #[ignore = "a timing: cargo test --release -p cadence-engine --test nnue_timing -- --ignored --nocapture"]
@@ -166,5 +183,16 @@ fn the_inference_cost_per_call_and_per_node() {
     println!(
         "width {WIDE} against {HIDDEN}: {:+.1}% a node of search",
         (wide_node / narrow_node - 1.0) * 100.0
+    );
+    // The same net at two widths plays one search, so the difference is the width's cost alone.
+    let wider = Arc::new(padded(&wide));
+    let wider_node = report(&wider, &AnyNetwork::from(Arc::clone(&wider)), &set);
+    let same = searched(Some(&AnyNetwork::from(Arc::clone(&wide)))).0;
+    assert_eq!(searched(Some(&AnyNetwork::from(wider))).0, same);
+    println!(
+        "width {WIDER} against {WIDE}, one net padded with zero lanes and so one search of {same} \
+         nodes: {:+.1}% a node, {:.3} of the speed",
+        (wider_node / wide_node - 1.0) * 100.0,
+        wide_node / wider_node
     );
 }

@@ -19,74 +19,69 @@ result.
 
 ## [Unreleased]
 
+### Added
+
+- Training: a bucketed run writes each checkpoint's `folded.bin`, its
+  unquantised weights with the columns the buckets share added in, and checks
+  that each such weight quantises to the checkpoint's own. `cadence-tools
+  forward --raw` reads it at a bucketed net's length, so the scaled check and
+  the output bias correction work on such a net.
+- Tools: `cadence-tools convert --values DIR` reads the files `cadence datagen
+  values` writes and reports how far each kept position's score is from its
+  value, as win chances. With `--disagreement-keep` it keeps fewer of the
+  positions where the two agree, and with `--disagreement-copy` it writes a
+  second training copy of those where they differ most. Without either, the
+  records are unchanged.
+- Training: `cadence-train run --hidden 768` trains the third width the engine
+  reads, with the output weights clipped as at 512, and a checkpoint of that
+  width is validated and exported at it. No net of this width ships.
+
 ### Changed
 
 - Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
   only once it has been published for seven days. A build from source needs
   Rust 1.100 or later.
+- Search: thirteen search constants take the values a tune with the fourth network
+  settled on, among them the pruning margins, the null move and late move
+  reductions, and the history and correction limits. The aspiration window's
+  starting width kept its value.
+- Speed, for a net that has king buckets: when a king crosses the middle of
+  the board or changes bucket, its side's sums are refreshed from a copy saved
+  for that half and bucket and the pieces that differ, where they were rebuilt
+  from every piece on the board. Every evaluation is the same, so play is
+  unchanged, and a net without buckets is read as before.
 
-- Install scripts: gh stays optional, and only its refusal of a build
-  attestation stops an install. Any other answer, gh signed out or a gh too
-  old to check, is a warning, and the checksum and the bench still hold the
-  file. Without `--version` the scripts take the latest stable release and no
-  longer look for a pre-release.
-
-- Search: a node the search visits again takes its static evaluation from
-  the hash table, where the entry holds it, rather than evaluating the
-  position again. Every evaluation is the same, so play is unchanged.
-- Speed: a move's accumulator update is written into its slot of the search's
-  stack, 128 lanes at a time: each block of the parent's sums is read once,
-  every piece the move changed is applied to it, and it is written once. Before,
-  the update was returned and stored, and each changed piece made its own pass
-  over the sums. The search is unchanged, node for node.
+## [0.7.1] - 2026-12-03
 
 ### Added
 
-- Networks: a net file may name a third input layout, king buckets. Its first
-  layer holds four blocks of rows, and each side reads the block its own king's
-  square names (a corner pair of its back rank, the four squares between them,
-  its second rank, or anywhere else) on a board flipped left to right as a
-  mirrored net's is. No net of this layout ships, so play is unchanged, and an
-  earlier build refuses such a file by its length.
-- Training: `cadence-train run --inputs mirrored` trains a network with mirrored inputs, and `export` writes the layout into the file's header.
-- Tools: `cadence-tools forward` prints the offset rounding leaves between a net and its unquantised weights; `--correct-bias OUT` writes the net with its output bias moved against it, and `--fens FILE` reads the positions from a file.
-- Data generation: `cadence datagen run --stand-pat fail-soft` answers a quiescence stand-pat cut with the stand pat rather than beta, and records it in each chunk's header and the dataset's manifest. It is off by default, and play and the bench are unchanged.
-- Releases: each release publishes `SOURCE`, the commit its tag names, listed in `SHA256SUMS` and attested as the binaries are.
-- Releases: a static build for 64-bit ARM Linux, `linux-aarch64-musl`, which needs no glibc and so runs on Android and on musl Linux, beside the glibc build, so a release has ten binaries. The install scripts still take the glibc build.
+- Evaluation: the built-in network is the fourth, trained on games the third network played, with mirrored inputs.
+- Search: the table bucket of the position a move reaches is prefetched, and the bench runs about 8% faster.
+- Search: sixteen more search constants can be set by a tuner.
+- Networks: a net file may name king buckets as its input layout, and a net 768 units wide a perspective loads.
+- Training: `cadence-train run --inputs bucketed` and `--inputs mirrored` train those layouts.
+- Datagen: `cadence datagen walk` and `cadence datagen values` read a setting's labels and each stored move's handcrafted evaluation.
+- Datagen: `--stand-pat fail-soft` answers a quiescence stand-pat cut with the stand pat, off by default.
+- Tools: `cadence-tools forward` prints the offset rounding leaves between a net and its unquantised weights.
+- Releases: `SOURCE` names the commit of the tag, and a static `linux-aarch64-musl` build brings a release to ten binaries.
 
 ### Changed
 
-- Install scripts: a build from source checks the source against the commit the release's annotated tag names, against the release's `bench.txt` and, where the release publishes one, against its attested `SOURCE`. Nothing reads the release notes any more.
-- Install scripts: the latest stable release is found through GitHub's redirect to it rather than its API, which is asked only for pre-releases.
+- Options: `Threads` goes up to 1024 and `Hash` up to 262144 MB, and `Hash` over twice the free memory is refused on Linux with a reason.
+- Search: quiet moves are keyed when the picker reaches them.
+- Search: a node visited again takes its static evaluation from the table.
+- Speed: a move's accumulator update is written once, in its slot of the stack.
+- Strength levels: the five `UCI_Elo` levels are refitted on the network.
+- Install scripts: gh stays optional, a failed download is tried up to four times, and a source build is checked against the tag's commit and `bench.txt`.
 
 ### Fixed
 
-- Strength levels: `UCI_Elo`'s five levels are refitted on the network's
-  scale, by the rule that first chose them, with the reading taken again
-  on the network. Every level now samples among eight lines within 650
-  centipawns of the best, and the levels are spaced by expected loss a
-  move, from 110 centipawns at 1000 to 2 at 1800. They were fitted on the
-  handcrafted evaluation, whose centipawns the network does not share.
-- Install scripts: an earlier install the user keeps when installing into
-  another folder stays in the install record, with the PATH entry the
-  installer added for it, so a later `--uninstall` offers to remove both.
-  Until now only the new install was recorded and the kept copy had to be
-  removed by hand.
-- Tablebases: the engine holds at most 128 table files open at once,
-  closing the one read longest ago and opening it again when it is next
-  read. A 6-piece set, about 1,300 files, no longer runs past the
-  operating system's open-file limit and stops being used part way
-  through a session, and the 3-4-5 piece set no longer needs the limit
-  raised on macOS.
-- Tablebases: a table read held up by a stalled drive no longer holds up
-  the answer. `stop` and `quit` wait at most a second for the search, and
-  a timed search is answered at most a tenth of a second past its own
-  deadline, with the move of its last completed depth, or the first legal
-  move if it had none.
-- Time: a `ponderhit` is timed from when the engine reads it, stops the
-  search where a fresh search with the same times would have stopped at any
-  iteration pondered, and ends root tablebase probing at the deadline it
-  brings.
+- Time: with no increment, each move keeps back the connection's delay for every move to come before move 150.
+- Pondering: `bestmove` names a ponder move where the table holds one after the move played, and `ponderhit` is timed from when it is read.
+- Tablebases: at most 128 table files are open at once, and a stalled read no longer holds up `stop`, `quit` or a timed answer.
+- Install scripts: an earlier install the user keeps is recorded, so `--uninstall` offers to remove it.
+
+The fourth network scored +47.74 against 0.7.0 at 8+0.08, +46.51 at 40+0.4 and +61.85 in Chess960 (tests 140, 142 and 143), and keying quiet moves when the picker reaches them scored +2.03 as a no-cost check (test 137). Each is a self-play estimate from a test stopped at its first crossing, so it leans high, and none is a rating.
 
 ## [0.7.0] - 2026-11-24
 
@@ -672,7 +667,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.0...main
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.1...main
+[0.7.1]: https://github.com/grounzero/cadence/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/grounzero/cadence/compare/0.5.23...0.6.0
 [0.5.23]: https://github.com/grounzero/cadence/compare/0.5.22...0.5.23

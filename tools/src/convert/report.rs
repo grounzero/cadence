@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The report, the output manifest with each file's SHA-256, and the synced write both go through.
+
+use super::Request;
+use super::counts::{
+    BUCKET, BUCKET_PIECES, ByInput, Counts, OUTPUT_BUCKETS, PIECE_ROWS, PLY_BAND, SPAN,
+};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::Path;
+
+use cadence_dataset::constants::{FIRST_PLY, LAST_PLY};
+use cadence_dataset::sha256::{hex, sha256};
+use cadence_dataset::trainer::{DRAW, LOSS, WIN};
+
+use super::dataset::Dataset;
+use super::plan::GamePlan;
+use super::values::{SLOPE, TOP, percentile};
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a position count is far below 2^52"
+)]
+pub(super) fn report(
+    sets: &[Dataset],
+    counts: &[[Counts; 2]],
+    plan: &GamePlan,
+    overlap: usize,
+    by_input: &[ByInput; 2],
+    request: &Request,
+) -> String {
+    let mut text = String::new();
+    let n = request.report_sample;
+    // Figures read from a sample are scaled to the whole and say so; at 1 the text is unchanged.
+    let (s, note) = if n > 1 {
+        (n as usize, format!(" (1 in {n} keys, scaled)"))
+    } else {
+        (1, String::new())
+    };
+    for (name, kind) in ["uniform", "standard"].iter().zip(&plan.repeats) {
+        let _ = writeln!(
+            text,
+            "{name} games repeating an earlier game from another seed, dropped: {} of {}",
+            kind.dropped, kind.read
+        );
+    }
+    for (set, kinds) in sets.iter().zip(counts) {
+        let _ = writeln!(text, "dataset {}", set.manifest.display());
+        for (name, c) in ["uniform", "standard"].iter().zip(kinds) {
+            let _ = writeln!(
+                text,
+                "  {name} games {} visited {} kept {} train {} holdout {}",
+                c.games,
+                c.visited,
+                c.train + c.holdout,
+                c.train,
+                c.holdout
+            );
+            let _ = writeln!(
+                text,
+                "  {name} outside-plies-{FIRST_PLY}-{LAST_PLY} {} in-check {} noisy {} no-score {} mate {} \
+                 score-cap {} swing-cap {} repeated-dropped {}",
+                c.outside,
+                c.in_check,
+                c.noisy,
+                c.no_score,
+                c.mate,
+                c.capped,
+                c.swung,
+                c.repeated_dropped
+            );
+            let _ = writeln!(
+                text,
+                "  {name} repeated positions within-game {} across-games {}{note}",
+                c.within_game,
+                c.across_games * s as u64
+            );
+            if let Some(cap) = request.max_copies {
+                let _ = writeln!(
+                    text,
+                    "  {name} training positions past {cap} copies of their network input, dropped: {}",
+                    c.past_copies
+                );
+            }
+            for (label, bands) in [
+                ("kept", &c.plies),
+                ("exact-zero", &c.zeros),
+                ("no-score", &c.unscored),
+            ] {
+                let row: Vec<String> = bands.iter().map(u64::to_string).collect();
+                let _ = writeln!(
+                    text,
+                    "  {name} {label} by ply band of {PLY_BAND}: {}",
+                    row.join(" ")
+                );
+            }
+            by_pieces(&mut text, name, c);
+            chosen_filters(&mut text, name, c, request);
+            let total: u64 = c.scores.iter().sum();
+            let row: Vec<String> = c
+                .scores
+                .iter()
+                .map(|&n| format!("{n} ({:.1}%)", 100.0 * n as f64 / total.max(1) as f64))
+                .collect();
+            let _ = writeln!(
+                text,
+                "  {name} score by {BUCKET} from -{SPAN} to {SPAN}, tails at each end: {}",
+                row.join(" ")
+            );
+        }
+    }
+    if request.max_copies.is_some() {
+        let _ = writeln!(
+            text,
+            "copy counter sized for {} training positions, the chosen training games' moves",
+            plan.train_moves
+        );
+    }
+    if request.values.is_some() {
+        disagreement(&mut text, counts, request);
+    }
+    sampled_figures(&mut text, overlap, by_input, s, &note);
+    text
+}
+
+/// The kept records' disagreement over every dataset and kind, as five of its percentiles; a
+/// selection's own figures are read from this row of a conversion made without it.
+fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
+    let mut all = vec![0_u64; TOP + 1];
+    for c in counts.iter().flatten() {
+        for (sum, n) in all.iter_mut().zip(&c.gaps) {
+            *sum += n;
+        }
+    }
+    let at: Vec<String> = [50, 75, 90, 95, 99]
+        .iter()
+        .map(|&p| format!("{p}% {}", percentile(&all, p)))
+        .collect();
+    let _ = writeln!(
+        text,
+        "disagreement of the kept records, in thousandths between the win chance of the score and \
+         of the value scaled by {} per mille, at a slope of {SLOPE}: {} of {} records",
+        request.values_scale,
+        at.join(" "),
+        all.iter().sum::<u64>()
+    );
+}
+
+/// The filters a flag turns on, each row written only with its flag, so a plain run's report is
+/// what it was.
+fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) {
+    if request.adjudicate.is_some() {
+        let _ = writeln!(
+            text,
+            "  {name} adjudication rule held in games as a win {} as a draw {}, against the game's \
+             result {}; games cut {}, positions after the cut dropped {}",
+            c.rule_held[0], c.rule_held[1], c.rule_wrong, c.cut_games, c.after_cut
+        );
+    }
+    if request.piece_keep.is_some() {
+        let _ = writeln!(text, "  {name} thinned by piece count {}", c.thinned);
+    }
+    if request.contradiction_skip.is_some() {
+        let _ = writeln!(text, "  {name} contradiction-skipped {}", c.contradicted);
+    }
+    if request.mate_score.is_some() {
+        let _ = writeln!(text, "  {name} mates kept {}", c.mates_kept);
+    }
+    if request.disagreement_keep.is_some() {
+        let _ = writeln!(text, "  {name} dropped as agreeing {}", c.agreed);
+    }
+    if request.disagreement_copy.is_some() {
+        let _ = writeln!(text, "  {name} second copies {}", c.second_copies);
+    }
+}
+
+/// The kept positions by the output bucket their piece count picks and by the mover's result, what
+/// three filters dropped beside them, and the kept again by exact piece count.
+fn by_pieces(text: &mut String, name: &str, c: &Counts) {
+    let (win, draw, loss) = (usize::from(WIN), usize::from(DRAW), usize::from(LOSS));
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for b in 0..OUTPUT_BUCKETS {
+        let rows =
+            (2..PIECE_ROWS).filter(|&p| ((p - 2) / BUCKET_PIECES).min(OUTPUT_BUCKETS - 1) == b);
+        let (mut r, mut d, mut magnitude) = ([0_u64; 3], [0_u64; 3], 0);
+        for p in rows {
+            for i in 0..3 {
+                r[i] += c.results[p][i];
+                d[i] += c.dropped[p][i];
+            }
+            magnitude += c.magnitudes[p];
+        }
+        let n: u64 = r.iter().sum();
+        kept.push(format!(
+            "{} {} {} {}",
+            r[win],
+            r[draw],
+            r[loss],
+            magnitude.checked_div(n).unwrap_or(0)
+        ));
+        dropped.push(format!("{} {} {}", d[0], d[1], d[2]));
+    }
+    let _ = writeln!(
+        text,
+        "  {name} kept by output bucket of {BUCKET_PIECES} pieces from 2, as win draw loss for the \
+         mover and mean score magnitude: {}",
+        kept.join("; ")
+    );
+    let _ = writeln!(
+        text,
+        "  {name} dropped by output bucket, as in-check noisy mate: {}",
+        dropped.join("; ")
+    );
+    let exact: Vec<String> = (2..PIECE_ROWS)
+        .map(|p| {
+            format!(
+                "{} {} {}",
+                c.results[p][win], c.results[p][draw], c.results[p][loss]
+            )
+        })
+        .collect();
+    let _ = writeln!(
+        text,
+        "  {name} kept by pieces from 2 to {}, as win draw loss for the mover: {}",
+        PIECE_ROWS - 1,
+        exact.join("; ")
+    );
+}
+
+/// The report's figures read by key and by network input, each scaled by `s` and marked with `note`
+/// when read from a sample.
+fn sampled_figures(
+    text: &mut String,
+    overlap: usize,
+    by_input: &[ByInput; 2],
+    s: usize,
+    note: &str,
+) {
+    let _ = writeln!(
+        *text,
+        "holdout positions whose key is also in training: {}{note}",
+        overlap * s
+    );
+    let input_overlap: usize = by_input.iter().map(|b| b.overlap).sum();
+    let _ = writeln!(
+        *text,
+        "holdout positions whose network input (768 features and the side to move) is also in \
+         training: {}{note}",
+        input_overlap * s
+    );
+    for (name, b) in ["uniform", "standard"].iter().zip(by_input) {
+        let _ = writeln!(
+            *text,
+            "{name} holdout positions whose network input is also in training: {} of {}{note}",
+            b.overlap * s,
+            b.holdout * s
+        );
+        let _ = writeln!(
+            *text,
+            "{name} repeats by network input within training {} of {}, within holdout {} of \
+             {}{note}",
+            b.train_repeats * s,
+            b.train * s,
+            b.holdout_repeats * s,
+            b.holdout * s
+        );
+        let [one, few, some, many, most] = b.copies.map(|c| c * s as u64);
+        let _ = writeln!(
+            *text,
+            "{name} training positions by copies of their network input: 1 {one} 2-8 {few} 9-64 \
+             {some} 65-512 {many} over-512 {most}{note}"
+        );
+    }
+}
+
+pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let failed = |e: io::Error| format!("{}: {e}", path.display());
+    let mut file = File::create(path).map_err(failed)?;
+    file.write_all(bytes).map_err(failed)?;
+    file.sync_all().map_err(failed)
+}
+
+/// The filters a unit was made with, in the order they are applied, then what its report sampled.
+fn filters(request: &Request, values: Option<&str>) -> String {
+    let mut filters =
+        format!("plies {FIRST_PLY}-{LAST_PLY}, not in check, not noisy, not no-score, not mate");
+    if let Some(cap) = request.score_cap {
+        let _ = write!(filters, ", score cap {cap}");
+    }
+    if let Some(cap) = request.swing_cap {
+        let _ = write!(filters, ", swing cap {cap}");
+    }
+    if request.dedup {
+        filters.push_str(", repeated positions dropped");
+    }
+    if let Some(cap) = request.max_copies {
+        let _ = write!(
+            filters,
+            ", at most {cap} training copies of a network input"
+        );
+    }
+    if let Some(rule) = request.adjudicate {
+        let _ = write!(
+            filters,
+            ", {}% of games cut after {} cp over {} plies or under {} cp over {} plies, each result \
+             its game's own",
+            request.adjudicate_share, rule.win_cp, rule.win_plies, rule.draw_cp, rule.draw_plies
+        );
+    }
+    if let Some((_, table)) = &request.piece_keep {
+        let _ = write!(filters, ", kept by piece count from the table {table}");
+    }
+    if let Some(slope) = request.contradiction_skip {
+        let _ = write!(
+            filters,
+            ", skipped by the gap between result and score at a slope of {slope}"
+        );
+    }
+    if let Some(n) = request.mate_score {
+        let _ = write!(filters, ", mate scores kept at {n}");
+    }
+    if let Some((floor, full)) = request.disagreement_keep {
+        let _ = write!(
+            filters,
+            ", kept by disagreement from {floor}% to all at {full} thousandths"
+        );
+    }
+    if let Some(bar) = request.disagreement_copy {
+        let _ = write!(
+            filters,
+            ", a second training copy at {bar} thousandths of disagreement or more"
+        );
+    }
+    if let Some(digest) = values {
+        let _ = write!(
+            filters,
+            ", disagreement read at a slope of {SLOPE} against the values {digest} scaled by {} \
+             per mille",
+            request.values_scale
+        );
+    }
+    if request.report_sample > 1 {
+        let _ = write!(
+            filters,
+            "; report figures by key and input from 1 key in {}",
+            request.report_sample
+        );
+    }
+    filters
+}
+
+/// The request, the sources, the filters, the counts and each output's SHA-256.
+pub(super) fn manifest(
+    request: &Request,
+    sets: &[Dataset],
+    counts: &[[Counts; 2]],
+    (train_len, holdout_len): (u64, u64),
+    (train_sha, holdout_sha): (&[u8; 32], &[u8; 32]),
+    report: &str,
+    values: Option<&str>,
+) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "# cadence conversion manifest, written by cadence-tools convert"
+    );
+    let _ = writeln!(
+        text,
+        "converter-commit\t{}",
+        env!("CADENCE_TOOLS_COMMIT_FULL")
+    );
+    let _ = writeln!(text, "converter-modified\t{}", env!("CADENCE_TOOLS_DIRTY"));
+    let _ = writeln!(text, "shuffle-seed\t{:016x}", request.shuffle_seed);
+    let _ = writeln!(
+        text,
+        "holdout\tgame number in its run modulo {}",
+        request.every
+    );
+    let share = request
+        .standard_share
+        .map_or_else(|| "as generated".to_string(), |s| s.to_string());
+    let _ = writeln!(text, "standard-share\t{share}");
+    let filters = filters(request, values);
+    let _ = writeln!(text, "filters\t{filters}");
+    for (set, kinds) in sets.iter().zip(counts) {
+        let _ = writeln!(text, "source\t{}\t{}", set.manifest.display(), set.sha256);
+        for (name, c) in ["uniform", "standard"].iter().zip(kinds) {
+            let _ = writeln!(
+                text,
+                "kept\t{}\t{name}\t{}\t{}",
+                set.manifest.display(),
+                c.train,
+                c.holdout
+            );
+        }
+    }
+    let _ = writeln!(text, "file\ttrain.bin\t{}\t{}", hex(train_sha), train_len);
+    let _ = writeln!(
+        text,
+        "file\tholdout.bin\t{}\t{}",
+        hex(holdout_sha),
+        holdout_len
+    );
+    let _ = writeln!(
+        text,
+        "file\treport.txt\t{}",
+        hex(&sha256(report.as_bytes()))
+    );
+    text
+}

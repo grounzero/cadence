@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The accumulator's update in a release binary is vector code at the leg's full register width,
 # with no 16-bit lane handled alone. Usage: check-vector-update.sh avx2|sse2|neon DISASSEMBLY
 set -eu
@@ -15,7 +16,7 @@ fi
 count() { grep -cE "$1" <<< "$body" || true; }
 s='[[:space:]]'
 case $kind in
-  avx2) add="vpaddw .*%ymm" sub="vpsubw .*%ymm" narrow="(v?padd|v?psub)w .*%xmm" ;;
+  avx2) add="${s}vpaddw$s.*%ymm" sub="${s}vpsubw$s.*%ymm" narrow="${s}v?p(add|sub)w$s.*%xmm" ;;
   sse2) add="${s}paddw$s.*%xmm" sub="${s}psubw$s.*%xmm" narrow="%ymm|%zmm" ;;
   neon)
     add="${s}add(\.8h$s|$s+v[0-9]+\.8h)"

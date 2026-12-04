@@ -155,6 +155,96 @@ pub fn table() -> cadence_engine::tt::Table {
         .expect("a default-sized transposition table")
 }
 
+/// What one search returned, compared whole where two searches must agree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Searched {
+    pub best: Move,
+    pub score: cadence_engine::score::Score,
+    pub nodes: u64,
+    pub depth: u32,
+    pub pv: Vec<Move>,
+}
+
+/// One search with a fresh table and a stop that is never raised.
+#[must_use]
+pub fn searched(
+    board: &mut cadence_engine::position::Position,
+    limits: cadence_engine::search::Limits,
+) -> Searched {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let tt = table();
+    let mut sink = Vec::new();
+    let mut s = search(limits, &stop, &tt);
+    let best = s.run(board, &mut sink);
+    Searched {
+        best,
+        score: s.score(),
+        nodes: s.nodes(),
+        depth: s.completed_depth(),
+        pv: s.pv().to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Positions and scratch directories
+// ---------------------------------------------------------------------------
+
+/// # Panics
+///
+/// If `fen` does not parse.
+#[must_use]
+pub fn board(fen: &str) -> Board {
+    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
+}
+
+/// A quiet middlegame with nothing en prise, where quiet moves recur from node to node.
+pub const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+
+/// Bench position 16, so nothing here is chosen to make a number come out.
+pub const HEDGEHOG: &str = "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 13";
+
+/// A directory under the system's temporary one, named by its caller and this process, removed
+/// when dropped. A copy left by an earlier run that crashed is removed before it is created.
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    /// # Panics
+    ///
+    /// If the directory cannot be created.
+    #[must_use]
+    pub fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("cadence-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        Scratch(dir)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for Scratch {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Determinism
 // ---------------------------------------------------------------------------
@@ -189,6 +279,10 @@ impl Rng {
 /// Generous for slow CI and debug builds: a real hang is seconds of nothing, not a close call.
 pub const SUBPROCESS_TIMEOUT: Duration = Duration::from_mins(1);
 
+/// For a search or a reply with no limit of the test's own: far past any search these tests run,
+/// and well inside the step timeout a hang would otherwise wait for.
+pub const REPLY_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// The binary cargo built for these tests, or the one `CADENCE_BIN` names, so CI can hold the
 /// release build to the same tests.
 pub fn binary() -> std::path::PathBuf {
@@ -216,26 +310,33 @@ pub fn talk(input: &str) -> String {
     talk_bytes(input.as_bytes())
 }
 
-/// The same, for input that is deliberately not valid UTF-8.
+/// The same, for input that is deliberately not valid UTF-8. The reply is read on a thread of its
+/// own from the start, so one larger than the pipe holds cannot block the child before it exits.
 pub fn talk_bytes(input: &[u8]) -> String {
+    use std::io::Read;
     let mut child = Command::new(binary())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn cadence");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let reply = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout.read_to_end(&mut out).map(|_| out)
+    });
+    // The handle is dropped with the statement, so the child sees end of input once it has read
+    // everything.
     child
         .stdin
         .take()
         .expect("stdin is piped")
         .write_all(input)
         .expect("write to cadence");
-    // Drop the stdin handle so the child sees end of input once it has read
-    // everything; `wait_with_output` below reads stdout to the end.
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait().expect("poll cadence") {
-            Some(_) => break,
+            Some(status) => break status,
             None if start.elapsed() > SUBPROCESS_TIMEOUT => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -243,10 +344,13 @@ pub fn talk_bytes(input: &[u8]) -> String {
             }
             None => std::thread::sleep(Duration::from_millis(5)),
         }
-    }
-    let out = child.wait_with_output().expect("wait for cadence");
-    assert!(out.status.success(), "exited with {:?}", out.status);
-    String::from_utf8(out.stdout).expect("stdout is UTF-8")
+    };
+    let out = reply
+        .join()
+        .expect("the reading thread")
+        .expect("read from cadence");
+    assert!(status.success(), "exited with {status:?}");
+    String::from_utf8(out).expect("stdout is UTF-8")
 }
 
 /// The move named on the first `bestmove` line, or a panic naming the output.
@@ -360,7 +464,8 @@ pub const ENDGAME_FENS: &[&str] = &[
 pub struct Engine {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
-    stdout: std::io::BufReader<std::process::ChildStdout>,
+    /// Each line of the reply, sent by a thread that reads the pipe, so a read can have a deadline.
+    lines: std::sync::mpsc::Receiver<String>,
 }
 
 impl Engine {
@@ -379,10 +484,20 @@ impl Engine {
             .expect("spawn cadence");
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = std::io::BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in stdout.lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Engine {
             child,
             stdin,
-            stdout,
+            lines,
         }
     }
 
@@ -392,17 +507,22 @@ impl Engine {
     }
 
     /// Returns every line read, the matching one last; panics rather than hanging if the process
-    /// ends first.
+    /// ends first or no such line comes within `REPLY_TIMEOUT`.
     pub fn read_until(&mut self, prefix: &str) -> Vec<String> {
-        use std::io::BufRead;
+        use std::sync::mpsc::RecvTimeoutError;
+        let start = Instant::now();
         let mut lines = Vec::new();
         loop {
-            let mut line = String::new();
-            let n = self.stdout.read_line(&mut line).expect("read from cadence");
-            assert!(
-                n > 0,
-                "cadence ended before a line starting with {prefix:?}; saw {lines:?}"
-            );
+            let left = REPLY_TIMEOUT.saturating_sub(start.elapsed());
+            let line = match self.lines.recv_timeout(left) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("cadence ended before a line starting with {prefix:?}; saw {lines:?}")
+                }
+                Err(RecvTimeoutError::Timeout) => panic!(
+                    "no line starting with {prefix:?} within {REPLY_TIMEOUT:?}; saw {lines:?}"
+                ),
+            };
             let line = line.trim_end().to_string();
             let done = line.starts_with(prefix);
             lines.push(line);
@@ -420,6 +540,7 @@ impl Engine {
     }
 
     /// For a search that must run to its limit: `talk` pipes `quit`, which stops a running search.
+    /// The read's own deadline ends a search that never answers, and its panic names the lines seen.
     pub fn go(setup: &[&str], go_line: &str) -> Vec<String> {
         let mut e = Engine::spawn();
         for line in setup {
@@ -476,6 +597,15 @@ impl Engine {
         self.send("quit");
         let status = self.child.wait().expect("wait for cadence");
         assert!(status.success(), "exited with {status:?}");
+    }
+}
+
+/// A test that panics mid-conversation leaves its engine running, holding the test's own stderr
+/// open; one that already exited is not harmed by the kill.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

@@ -7,8 +7,13 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use crate::corrhist::{MAX_DELTA, MAX_WEIGHT};
+use crate::history::{BONUS_SCALE, HISTORY_PLY};
 use crate::search::{
-    ASPIRATION_DELTA, FUTILITY_MARGIN, LMP_MULTIPLIER, PROBCUT_MARGIN, REVERSE_FUTILITY_MARGIN,
+    ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING, FUTILITY_DEPTH, FUTILITY_MARGIN,
+    IIR_DEPTH, LMP_DEPTH, LMP_MULTIPLIER, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR,
+    PROBCUT_DEPTH, PROBCUT_MARGIN, PROBCUT_REDUCTION, QUIESCENCE_SEE_MARGIN,
+    REVERSE_FUTILITY_MARGIN,
 };
 
 /// The search reads integers only, so a float is converted once, here.
@@ -22,6 +27,22 @@ pub enum Tunable {
     FutilityMargin,
     ProbcutMargin,
     AspirationDelta,
+    NullBase,
+    NullDepthFactor,
+    LmrBase,
+    LmrFactor,
+    LmrHistoryDivisor,
+    HistoryBonusScale,
+    CorrectionMaxWeight,
+    CorrectionMaxDelta,
+    AspirationWidening,
+    AspirationDepth,
+    QuiescenceSeeMargin,
+    IirDepth,
+    LmpDepth,
+    FutilityDepth,
+    ProbcutDepth,
+    ProbcutReduction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +127,182 @@ pub const PARAMS: &[Param] = &[
         c_end: 2.8,
         r_end: 0.002,
     },
+    Param {
+        tunable: Tunable::NullBase,
+        name: "null_base",
+        kind: Kind::Float,
+        default: NULL_BASE,
+        hce: 3000,
+        min: MILLI,
+        max: 6 * MILLI,
+        c_end: 0.25,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::NullDepthFactor,
+        name: "null_depth_factor",
+        kind: Kind::Float,
+        default: NULL_DEPTH_FACTOR,
+        hce: 334,
+        min: 100,
+        max: MILLI,
+        c_end: 0.045,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::LmrBase,
+        name: "lmr_base",
+        kind: Kind::Float,
+        default: LMR_BASE,
+        hce: 1000,
+        min: 0,
+        max: 3 * MILLI,
+        c_end: 0.15,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::LmrFactor,
+        name: "lmr_factor",
+        kind: Kind::Float,
+        default: LMR_FACTOR,
+        hce: 250,
+        min: 50,
+        max: MILLI,
+        c_end: 0.0475,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::LmrHistoryDivisor,
+        name: "lmr_history_divisor",
+        kind: Kind::Int,
+        default: HISTORY_PLY,
+        hce: 1024,
+        min: 256,
+        max: 8192,
+        c_end: 256.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::HistoryBonusScale,
+        name: "history_bonus_scale",
+        kind: Kind::Int,
+        default: BONUS_SCALE,
+        hce: 16,
+        min: 4,
+        max: 64,
+        c_end: 3.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::CorrectionMaxWeight,
+        name: "correction_max_weight",
+        kind: Kind::Int,
+        default: MAX_WEIGHT,
+        hce: 16,
+        min: 4,
+        max: 64,
+        c_end: 2.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::CorrectionMaxDelta,
+        name: "correction_max_delta",
+        kind: Kind::Int,
+        default: MAX_DELTA,
+        hce: 1024,
+        min: 128,
+        max: 2048,
+        c_end: 96.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::AspirationWidening,
+        name: "aspiration_widening",
+        kind: Kind::Float,
+        default: ASPIRATION_WIDENING,
+        hce: 2000,
+        min: 1250,
+        max: 4 * MILLI,
+        c_end: 0.1375,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::AspirationDepth,
+        name: "aspiration_depth",
+        kind: Kind::Int,
+        default: ASPIRATION_DEPTH.cast_signed(),
+        hce: 4,
+        min: 2,
+        max: 8,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::QuiescenceSeeMargin,
+        name: "quiescence_see_margin",
+        kind: Kind::Int,
+        default: QUIESCENCE_SEE_MARGIN,
+        hce: 0,
+        min: -200,
+        max: 100,
+        c_end: 15.0,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::IirDepth,
+        name: "iir_depth",
+        kind: Kind::Int,
+        default: IIR_DEPTH.cast_signed(),
+        hce: 4,
+        min: 3,
+        max: 8,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::LmpDepth,
+        name: "lmp_depth",
+        kind: Kind::Int,
+        default: LMP_DEPTH.cast_signed(),
+        hce: 8,
+        min: 4,
+        max: 12,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::FutilityDepth,
+        name: "futility_depth",
+        kind: Kind::Int,
+        default: FUTILITY_DEPTH.cast_signed(),
+        hce: 3,
+        min: 1,
+        max: 8,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::ProbcutDepth,
+        name: "probcut_depth",
+        kind: Kind::Int,
+        default: PROBCUT_DEPTH.cast_signed(),
+        hce: 5,
+        min: 3,
+        max: 9,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    Param {
+        tunable: Tunable::ProbcutReduction,
+        name: "probcut_reduction",
+        kind: Kind::Int,
+        default: PROBCUT_REDUCTION.cast_signed(),
+        hce: 4,
+        min: 2,
+        max: 6,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
 ];
 
 const _: () = {
@@ -160,6 +357,13 @@ impl Tunables {
     #[must_use]
     pub fn get(&self, which: Tunable) -> i32 {
         self.0[which as usize]
+    }
+
+    /// For a depth, a count or a factor; zero where a range ever admits a negative value.
+    #[inline]
+    #[must_use]
+    pub fn unsigned(&self, which: Tunable) -> u32 {
+        u32::try_from(self.get(which)).unwrap_or(0)
     }
 }
 

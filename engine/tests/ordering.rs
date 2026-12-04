@@ -18,14 +18,11 @@ use cadence_engine::score::Score;
 use cadence_engine::search::{Limits, order_first, remember_killer};
 use cadence_engine::see::see;
 use cadence_engine::tt::{self, Bound, Table};
+use support::board;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u64) {
     let stop = AtomicBool::new(false);

@@ -112,6 +112,8 @@ pub(super) struct Stats {
     pub(super) static_evals: Counter,
     /// Static evaluations taken from the table in place of a reading.
     pub(super) table_evals: Counter,
+    /// Quiescence nodes the table answered before their stand pat.
+    pub(super) quiescence_table_cutoffs: Counter,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -130,6 +132,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn table_evals(&self) -> u64 {
         self.stats.table_evals.get()
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn quiescence_table_cutoffs(&self) -> u64 {
+        self.stats.quiescence_table_cutoffs.get()
     }
 
     #[cfg(feature = "counters")]
@@ -549,7 +557,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     /// A debug build reads the board again, so a stored evaluation that is not the board's fails.
-    fn table_eval(&mut self, board: &Position, eval: Score) -> Score {
+    pub(super) fn table_eval(&mut self, board: &Position, eval: Score) -> Score {
         self.stats.table_evals.add_one();
         debug_assert_eq!(
             eval,
@@ -597,7 +605,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if usable {
             self.heuristics
                 .corrhist
-                .update(keys, side, best - eval, depth);
+                .update(&self.tunables, keys, side, best - eval, depth);
             self.stats.corrhist_updates.add_one();
         }
     }
@@ -621,7 +629,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let us = board.side_to_move();
         let contexts =
             OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
-        let bonus = history::bonus(depth);
+        let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
         let cut_to = conthist::piece_to(board, cut);
         for &context in contexts.iter().flatten() {
@@ -750,7 +758,7 @@ mod tests {
         search.heuristics.frames[..2].copy_from_slice(&contexts.map(Some));
         search.remember_history(&board, 2, &[tried, given_up, cutter], 2, &searched, 6);
 
-        let bonus = history::bonus(6);
+        let bonus = history::bonus(&search.tunables, 6);
         let side = board.side_to_move();
         for (m, expected) in [(tried, -bonus), (given_up, 0), (cutter, bonus)] {
             assert_eq!(

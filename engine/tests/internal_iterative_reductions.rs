@@ -12,7 +12,11 @@ use cadence_core::{Move, generate_legal};
 use cadence_engine::score::{INFINITE, Score};
 use cadence_engine::search::{Limits, iir_reduction};
 use cadence_engine::tt::Bound;
+use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, table};
+
+/// The frozen set, so a gate here reads the constants the rules were written with.
+const HCE: &Tunables = &Tunables::HCE;
 
 /// Restated rather than exported, so moving either constant fails here and is declared.
 const THRESHOLD: u32 = 4;
@@ -22,8 +26,8 @@ const AMOUNT: u32 = 2;
 /// can reach the rule.
 const NO_CHECKS: &str = PAWN_ENDGAMES[0];
 
-/// A quiet middlegame with one checking move, whose child is searched in check at the root's depth.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// A quiet middlegame with one checking move, whose child is searched in check at the root's depth.
+use support::MIDDLEGAME;
 
 /// Far above either position's value, so the null move, the margin and the capture probe all pass
 /// the root by and the rule is what the root reads next.
@@ -65,7 +69,7 @@ fn the_arithmetic_is_the_exemptions_and_the_threshold() {
                 for has_tt_move in [false, true] {
                     let exempt = pv || in_check || has_tt_move || depth < THRESHOLD;
                     assert_eq!(
-                        iir_reduction(depth, pv, in_check, has_tt_move, AMOUNT),
+                        iir_reduction(HCE, depth, pv, in_check, has_tt_move, AMOUNT),
                         if exempt { 0 } else { AMOUNT },
                         "depth {depth}, pv {pv}, in check {in_check}, table move {has_tt_move}"
                     );

@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -32,11 +32,8 @@ const SEED: u64 = 0x5eed;
 /// A fake game's length once a control file is down, so the writer's poll lands inside the chunk.
 const GAME: Duration = Duration::from_millis(2);
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadence-packed-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
-    dir
+fn scratch(name: &str) -> support::Scratch {
+    support::Scratch::new(&format!("packed-{name}"))
 }
 
 fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
@@ -495,4 +492,69 @@ fn the_command_line_needs_a_run_seed() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--run-seed is required"), "{err}");
     assert_eq!(left, [] as [&str; 0], "written without a seed");
+}
+
+// ---------------------------------------------------------------------------
+// The walk: datagen's own search along a recorded game
+// ---------------------------------------------------------------------------
+
+/// A recorded game's start, its random plies played, and its moves, decoded along the way.
+fn start_and_moves(
+    record: &GameRecord,
+) -> (cadence_core::position::Board, Vec<cadence_core::Move>) {
+    use cadence_core::generate_legal;
+    use cadence_core::position::Board;
+    use cadence_dataset::chunk::decode_move;
+    let fen = cadence_core::chess960::dfrc_fen(u32::from(record.white), u32::from(record.black));
+    let mut board = Board::from_fen(&fen).expect("a start");
+    for &bits in &record.plies {
+        let m = decode_move(&generate_legal(&board), bits).expect("a legal random ply");
+        board.play(m);
+    }
+    let mut line = board.duplicate();
+    let mut moves = Vec::new();
+    for &(bits, _) in &record.moves {
+        let m = decode_move(&generate_legal(&line), bits).expect("a legal move");
+        line.play(m);
+        moves.push(m);
+    }
+    (board, moves)
+}
+
+/// Walked from its start at datagen's node count, a recorded game gives exactly the move and score
+/// the record holds at every position, under both stand-pat settings.
+#[test]
+fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
+    use cadence_dataset::chunk::{NO_SCORE, encode_move};
+    use cadence_engine::position::Position;
+    let net = packed::shipped_net().expect("the shipped net may generate");
+    let tt = Table::new(HASH_MB).expect("a datagen table");
+    for (index, fail_soft) in [(0, false), (1, true), (2, false), (3, true)] {
+        let record = packed::play(SEED, index, 50, fail_soft, &tt, net.as_ref());
+        let (board, moves) = start_and_moves(&record);
+        let mut position = match &net {
+            Some(net) => Position::with_net(board, net.clone()),
+            None => Position::new(board),
+        };
+        let walked = game::walk(
+            &mut position,
+            &moves,
+            cadence_engine::datagen::NODES,
+            &tt,
+            fail_soft,
+        );
+        assert_eq!(
+            walked.len(),
+            record.moves.len(),
+            "game {index}: one search a move"
+        );
+        for (ply, (&(bits, score), &(m, s))) in record.moves.iter().zip(&walked).enumerate() {
+            let s = s.map_or(NO_SCORE, |s| i16::try_from(s).expect("a recorded score"));
+            assert_eq!(
+                (encode_move(m), s),
+                (bits, score),
+                "game {index}, ply {ply}"
+            );
+        }
+    }
 }

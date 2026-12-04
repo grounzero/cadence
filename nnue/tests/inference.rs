@@ -15,13 +15,15 @@ use cadence_core::rng::Rng;
 use cadence_core::{Colour, FenStyle, Move, Piece, Square, generate_legal};
 use cadence_nnue::net::{EMBEDDED, HEADER_LEN, PAYLOAD_LEN, payload_len};
 use cadence_nnue::{
-    AccumulatorStack, AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE,
+    AccumulatorStack, AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER,
 };
 
 /// The digest of `corpus_outputs`, the same on every target, or a build computes another number.
 const DIGEST: u64 = 0xc222_483e_5258_62ef;
 /// The same corpus scored by the wide seeded net, read alike on every CI leg.
 const WIDE_DIGEST: u64 = 0x8fc8_6648_262e_67a0;
+/// And by the seeded net of the third width.
+const WIDER_DIGEST: u64 = 0x70a3_ff82_ad2f_d92a;
 
 fn net() -> Network {
     Network::seeded(0xc0de, Provenance::SelfPlay)
@@ -457,6 +459,12 @@ fn a_width_is_read_only_by_its_own_loader() {
     assert_eq!(
         AnyNetwork::from_bytes(&other).err(),
         Some(LoadError::Width(384))
+    );
+    let mut next = other.clone();
+    next[8..10].copy_from_slice(&1024_u16.to_le_bytes());
+    assert_eq!(
+        AnyNetwork::from_bytes(&next).err(),
+        Some(LoadError::Width(1024))
     );
     let mut renamed = narrow;
     renamed[8..10].copy_from_slice(&512_u16.to_le_bytes());
@@ -1038,6 +1046,230 @@ fn a_mirrored_net_scores_a_position_and_its_flip_alike() {
         compared > 1_000 && differing > compared / 2,
         "{differing} of {compared}"
     );
+}
+
+fn wider() -> Network<WIDER> {
+    Network::<WIDER>::generate(0xc0de, Provenance::SelfPlay)
+}
+
+/// A net of the third width round trips through its file, is picked by the width its header names,
+/// and is refused by the loader of another width.
+#[test]
+fn a_wider_net_round_trips_and_is_loaded_by_its_width() {
+    let bytes = wider().to_bytes();
+    assert_eq!(bytes.len(), HEADER_LEN + payload_len(WIDER));
+    assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 768);
+    let back = Network::<WIDER>::load(&bytes).expect("loads");
+    assert_eq!(back.to_bytes(), bytes);
+    let any = AnyNetwork::from_bytes(&bytes).expect("loads by its width");
+    assert_eq!(any.hidden(), WIDER);
+    assert_eq!(any.to_bytes(), bytes);
+    assert!(matches!(any, AnyNetwork::Wider(_)));
+    assert!(matches!(
+        Network::<WIDE>::load(&bytes),
+        Err(LoadError::Length { .. })
+    ));
+    assert!(matches!(
+        Network::<WIDER>::load(&wide().to_bytes()),
+        Err(LoadError::Length { .. })
+    ));
+}
+
+/// The third width's accumulators follow every move and unmake of random DFRC games as a refresh
+/// does, and the fast output, summed in two blocks, equals the reference at every position.
+#[test]
+fn a_wider_net_updates_and_scores_as_its_oracles() {
+    let net = wider();
+    for (start, moves) in games(7, 30, 120) {
+        let mut board = start.duplicate();
+        let mut stack = AccumulatorStack::new(&net, &board);
+        for &m in &moves {
+            let dirty = board.make_move(m);
+            stack.push(&net, &dirty, &board);
+            let fresh = net.refresh(&board);
+            assert_eq!(*stack.current(), fresh, "after {m:?}");
+            let stm = board.side_to_move();
+            assert_eq!(
+                net.evaluate(&fresh, stm),
+                net.evaluate_reference(&fresh, stm)
+            );
+        }
+        for &m in moves.iter().rev() {
+            board.unmake_move(m);
+            stack.pop();
+            assert_eq!(
+                *stack.current(),
+                net.refresh(&board),
+                "after unmaking {m:?}"
+            );
+        }
+    }
+}
+
+/// Every lane at the activation's ceiling and every output weight `weight`, at the third width.
+fn wider_extreme(weight: i16) -> Result<Network<WIDER>, LoadError> {
+    let words: Vec<i16> = std::iter::repeat_n(0, NUM_INPUTS * WIDER)
+        .chain(std::iter::repeat_n(255, WIDER))
+        .chain(std::iter::repeat_n(weight, 2 * WIDER))
+        .chain([0])
+        .collect();
+    let payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    Network::<WIDER>::load_payload(&payload, Provenance::SelfPlay, &"0".repeat(40), [0; 32])
+}
+
+/// At the third width a perspective's sum passes `i32` while each block of 512 lanes stays inside
+/// it: every output weight at 64 loads and scores as the reference, either sign, and at 65 the
+/// first block is refused.
+#[test]
+fn a_wider_nets_output_is_summed_in_blocks() {
+    let board = Board::from_fen(&dfrc_fen(518, 518)).expect("the start");
+    for (weight, want) in [(64_i16, 614_400), (-64, -614_400)] {
+        let net = wider_extreme(weight).expect("output weights of 64 load at the third width");
+        let acc = net.refresh(&board);
+        let stm = board.side_to_move();
+        assert!(768 * 64 * 255 * 255 > i64::from(i32::MAX));
+        assert_eq!(net.evaluate(&acc, stm), want);
+        assert_eq!(net.evaluate_reference(&acc, stm), want);
+    }
+    assert_eq!(
+        wider_extreme(65).err(),
+        Some(LoadError::OutputSum {
+            bound: 512 * 65 * 255 * 255
+        })
+    );
+}
+
+/// A net's lanes followed by lanes of zeros to the third width, its file's words in their order.
+fn padded(net: &Network<WIDE>) -> Network<WIDER> {
+    let narrow = words(net);
+    let mut out = Vec::with_capacity(narrow.len() * 3 / 2);
+    let pad = |out: &mut Vec<i16>, lanes: &[i16]| {
+        out.extend_from_slice(lanes);
+        out.extend(std::iter::repeat_n(0, WIDER - WIDE));
+    };
+    for lanes in narrow[..NUM_INPUTS * WIDE + 3 * WIDE].chunks(WIDE) {
+        pad(&mut out, lanes);
+    }
+    out.push(narrow[NUM_INPUTS * WIDE + 3 * WIDE]);
+    let payload: Vec<u8> = out.iter().flat_map(|w| w.to_le_bytes()).collect();
+    Network::<WIDER>::load_payload(&payload, Provenance::SelfPlay, &"0".repeat(40), [0; 32])
+        .expect("a padded net loads")
+}
+
+/// A 512-wide net padded with zero lanes to the third width scores every position as it did, so
+/// the two play one game and their speeds can be compared on it.
+#[test]
+fn a_net_padded_to_the_third_width_scores_as_it_did() {
+    let net = wide();
+    let wider = padded(&net);
+    let mut compared = 0;
+    for (start, moves) in games(9, 20, 100) {
+        let mut board = start.duplicate();
+        for &m in &moves {
+            board.make_move(m);
+            let stm = board.side_to_move();
+            assert_eq!(
+                wider.evaluate(&wider.refresh(&board), stm),
+                net.evaluate(&net.refresh(&board), stm)
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 1_000, "{compared}");
+}
+
+/// `corpus_digest`'s corpus scored by the seeded net of the third width.
+fn wider_corpus_digest() -> u64 {
+    let net = wider();
+    let mut digest = 0_u64;
+    for (start, moves) in games(4, 50, 120) {
+        let mut board = start.duplicate();
+        for &m in &moves {
+            let _ = board.make_move(m);
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let word = u64::from(value.cast_unsigned());
+            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+        }
+    }
+    digest
+}
+
+/// The third width's digest, which every CI leg must print as it prints the other two.
+#[test]
+fn every_target_scores_the_corpus_alike_at_the_third_width() {
+    let digest = wider_corpus_digest();
+    assert_eq!(digest, WIDER_DIGEST, "digest {digest:#018x}");
+}
+
+/// A walk that keeps its kings moving: seeded moves from random DFRC arrays, a king move taken
+/// half the time one is legal and a third of the steps taken back, each step's sums held to a
+/// refresh. Returns the steps, the times a king changed half or bucket, and the castles.
+fn king_walk<const H: usize>(net: &Network<H>, seed: u64) -> (usize, usize, usize) {
+    let mut rng = Rng::new(seed);
+    let (mut steps, mut crossings, mut castles) = (0, 0, 0);
+    for _ in 0..12 {
+        let white = u32::try_from(rng.below(960)).unwrap_or(518);
+        let black = u32::try_from(rng.below(960)).unwrap_or(518);
+        let mut board = Board::from_fen(&dfrc_fen(white, black)).expect("a DFRC array");
+        let mut stack = AccumulatorStack::new(net, &board);
+        let mut path: Vec<Move> = Vec::new();
+        for _ in 0..400 {
+            let moves = generate_legal(&board);
+            let back = !path.is_empty() && rng.below(3) == 0;
+            if moves.is_empty() || path.len() == 100 || back {
+                let Some(m) = path.pop() else { break };
+                board.unmake_move(m);
+                stack.pop();
+            } else {
+                let us = board.side_to_move();
+                let king = board.king_square(us);
+                let kings: Vec<Move> = moves.iter().filter(|m| m.from_sq() == king).collect();
+                let m = if !kings.is_empty() && rng.below(2) == 0 {
+                    kings[rng.below(kings.len())]
+                } else {
+                    moves.as_slice()[rng.below(moves.len())]
+                };
+                let dirty = board.make_move(m);
+                stack.push(net, &dirty, &board);
+                let after = board.king_square(us);
+                let crossed = mirrors(king) != mirrors(after)
+                    || king_bucket(us, king) != king_bucket(us, after);
+                crossings += usize::from(crossed);
+                castles += usize::from(m.is_castle());
+                path.push(m);
+            }
+            assert_eq!(
+                *stack.current(),
+                net.refresh(&board),
+                "seed {seed}, step {steps}, {} plies down",
+                path.len()
+            );
+            steps += 1;
+        }
+    }
+    (steps, crossings, castles)
+}
+
+/// Kings that cross the middle and their buckets and come back, castles that empty and fill one
+/// square among their moves, at every width and under both layouts a king's square reads: the
+/// sums a stack holds are a refresh's at every step, however a refresh comes to be made.
+#[test]
+fn a_stack_follows_kings_that_cross_and_come_back() {
+    let wider = Network::<WIDER>::generate_as(0xb0c4, Inputs::Bucketed, Provenance::SelfPlay);
+    let walks = [
+        king_walk(&mirrored::<HIDDEN>(), 31),
+        king_walk(&bucketed::<HIDDEN>(), 32),
+        king_walk(&mirrored::<WIDE>(), 33),
+        king_walk(&bucketed::<WIDE>(), 34),
+        king_walk(&wider, 35),
+    ];
+    for (steps, crossings, castles) in walks {
+        assert!(
+            steps > 3_000 && crossings > 200,
+            "{steps} steps, {crossings} crossings"
+        );
+        assert!(castles > 0, "no castle in {steps} steps");
+    }
 }
 
 /// An update written into a slot, whatever the slot held, equals the board's refresh, for a plain

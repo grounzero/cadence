@@ -24,6 +24,8 @@ set -eu
 MSG_FILE="$1"
 COMMIT="${2:-}"
 BENCH_FILE="bench.txt"
+# A message git has stored keeps its `#` lines; unquoted where it is passed, so it vanishes when empty.
+STORED=${COMMIT:+--stored}
 
 fail() {
     echo "commit-msg: $1" >&2
@@ -77,13 +79,8 @@ fi
 # `phase`, which is also the tapered evaluation's own word, and there is no
 # file path here to exempt as check-boundary does. The escapes are in the
 # message below, and each of them is how the code itself writes it.
-LABEL='(^|[^A-Za-z0-9_])(phase|item|gate|task|batch|milestone|checkpoint|review)(s|es)?[ _:#-]*[0-9]'
-if [ -n "$COMMIT" ]; then
-    TEXT=$(git stripspace < "$MSG_FILE")
-else
-    # From `commit -v`'s scissors line down is the diff, which git drops once this has run.
-    TEXT=$(sed '/^# -* >8 -*$/,$d' "$MSG_FILE" | git stripspace --strip-comments)
-fi
+LABEL='(^|[^A-Za-z0-9_])(phase|item|gate|task|batch|milestone|checkpoint|review)(s|es)?[[:blank:]_:#-]*[0-9]'
+TEXT=$("$(dirname "$0")/clean-message" $STORED "$MSG_FILE")
 FOUND=$(printf '%s\n' "$TEXT" | grep -inE "$LABEL" | head -n 1 || true)
 
 if [ -n "$FOUND" ]; then
@@ -110,10 +107,6 @@ fi
 #
 # It is reached through `$0` rather than a path relative to the repository
 # root, so that it is found whatever `core.hooksPath` points at.
-if [ -n "$COMMIT" ]; then
-    "$(dirname "$0")/check-message-metadata" --stored "$MSG_FILE"
-else
-    "$(dirname "$0")/check-message-metadata" "$MSG_FILE"
-fi
+"$(dirname "$0")/check-message-metadata" $STORED "$MSG_FILE"
 
 exit 0

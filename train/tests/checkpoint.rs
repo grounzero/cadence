@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 
 use cadence_core::features::NUM_INPUTS;
 use cadence_nnue::net::{HEADER_LEN, payload_len};
-use cadence_nnue::{HIDDEN, Network, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Network, Provenance, WIDE, WIDER};
 use cadence_train::checkpoint::{OUTPUT_SUMS, check_all, check_saved, output_sum};
 use cadence_train::export::{FILL, PADDING};
+
+const PLAIN: Inputs = Inputs::Plain;
 
 fn scratch(name: &str) -> PathBuf {
     let dir =
@@ -63,13 +65,14 @@ fn a_checkpoint_the_loader_refuses_stops_the_run() {
     save(&out, "net-10", &good);
     save(&out, "net-20", &outputs_at(128));
     let mut seen = BTreeSet::new();
-    let checked = check_saved(&out, "net", HIDDEN, &mut seen);
+    let checked = check_saved(&out, "net", HIDDEN, PLAIN, &mut seen);
     let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
     let _ = std::fs::remove_dir_all(&out);
-    assert_eq!(output_sum(&outputs_at(128)), 128 * 2 * HIDDEN as u64);
+    let sum = output_sum(&outputs_at(128), PLAIN);
+    assert_eq!(sum, 128 * 2 * HIDDEN as u64);
     let error = checked.expect_err("a checkpoint the loader refuses passed");
     assert!(error.contains("net-20"), "{error}");
-    let want = format!("net-10\t{}\n", output_sum(&good));
+    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
     assert_eq!(sums.expect("the sums file"), want);
 }
 
@@ -81,10 +84,10 @@ fn a_checkpoint_still_being_written_is_left_for_the_next_scan() {
     let whole = outputs_at(1);
     save(&out, "net-10", &whole[..whole.len() / 2]);
     let mut seen = BTreeSet::new();
-    let first = check_saved(&out, "net", HIDDEN, &mut seen);
+    let first = check_saved(&out, "net", HIDDEN, PLAIN, &mut seen);
     let early = out.join(OUTPUT_SUMS).exists();
     save(&out, "net-10", &whole);
-    let second = check_saved(&out, "net", HIDDEN, &mut seen);
+    let second = check_saved(&out, "net", HIDDEN, PLAIN, &mut seen);
     let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
     let _ = std::fs::remove_dir_all(&out);
     first.expect("a partial file is not judged");
@@ -105,9 +108,9 @@ fn an_expected_checkpoint_never_loaded_is_refused_after_training() {
     save(&out, "net-10", &whole);
     save(&out, "net-20", &whole[..whole.len() - 1]);
     let expected = [out.join("net-10"), out.join("net-20")];
-    let refused = check_all(&out, "net", HIDDEN, &expected, &mut BTreeSet::new());
+    let refused = check_all(&out, "net", HIDDEN, PLAIN, &expected, &mut BTreeSet::new());
     save(&out, "net-20", &whole);
-    let checked = check_all(&out, "net", HIDDEN, &expected, &mut BTreeSet::new());
+    let checked = check_all(&out, "net", HIDDEN, PLAIN, &expected, &mut BTreeSet::new());
     let _ = std::fs::remove_dir_all(&out);
     let error = refused.expect_err("a checkpoint never loaded passed");
     assert!(error.contains("net-20"), "{error}");
@@ -123,15 +126,58 @@ fn a_wide_runs_checkpoints_are_judged_at_its_width() {
     save(&out, "net-10", &good);
     save(&out, "net-20", &outputs_of_width(WIDE, 65));
     let mut seen = BTreeSet::new();
-    let checked = check_saved(&out, "net", WIDE, &mut seen);
+    let checked = check_saved(&out, "net", WIDE, PLAIN, &mut seen);
     let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
     let _ = std::fs::remove_dir_all(&out);
-    assert_eq!(
-        output_sum(&outputs_of_width(WIDE, 65)),
-        65 * 2 * WIDE as u64
-    );
+    let sum = output_sum(&outputs_of_width(WIDE, 65), PLAIN);
+    assert_eq!(sum, 65 * 2 * WIDE as u64);
     let error = checked.expect_err("a wide checkpoint whose sum could overflow passed");
     assert!(error.contains("net-20"), "{error}");
-    let want = format!("net-10\t{}\n", output_sum(&good));
+    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
+    assert_eq!(sums.expect("the sums file"), want);
+}
+
+/// A bucketed run's checkpoint holds four times the rows: it loads at its own length with its
+/// output sum read past them, and a plain run is never handed it as one of its own.
+#[test]
+fn a_bucketed_runs_checkpoints_are_judged_by_its_layout() {
+    let bucketed = Inputs::Bucketed;
+    let words: Vec<i16> = std::iter::repeat_n(0, bucketed.rows() * HIDDEN + HIDDEN)
+        .chain(std::iter::repeat_n(3, 2 * HIDDEN))
+        .chain([0])
+        .collect();
+    let payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(payload.len(), bucketed.payload_len(HIDDEN));
+    let good = padded(&payload);
+    assert_eq!(output_sum(&good, bucketed), 3 * 2 * HIDDEN as u64);
+    let out = scratch("bucketed");
+    save(&out, "net-10", &good);
+    let expected = [out.join("net-10")];
+    let mut seen = BTreeSet::new();
+    let loaded = check_all(&out, "net", HIDDEN, bucketed, &expected, &mut seen);
+    let mut unseen = BTreeSet::new();
+    let as_plain = check_all(&out, "net", HIDDEN, PLAIN, &expected, &mut unseen);
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(loaded, Ok(1));
+    let why = as_plain.expect_err("a bucketed file passed as a plain run's");
+    assert!(why.contains("net-10"), "{why}");
+}
+
+/// A run of the third width is judged at it: a whole file of that width loads, and its output sum
+/// is read over its 1,536 output weights.
+#[test]
+fn a_third_width_runs_checkpoints_are_judged_at_its_width() {
+    let out = scratch("wider");
+    let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);
+    let good = padded(&net.to_bytes()[HEADER_LEN..]);
+    save(&out, "net-10", &good);
+    let mut seen = BTreeSet::new();
+    let checked = check_saved(&out, "net", WIDER, PLAIN, &mut seen);
+    let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
+    let _ = std::fs::remove_dir_all(&out);
+    checked.expect("a whole checkpoint of the third width loads");
+    let sum = output_sum(&outputs_of_width(WIDER, 5), PLAIN);
+    assert_eq!(sum, 5 * 2 * WIDER as u64);
+    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
     assert_eq!(sums.expect("the sums file"), want);
 }

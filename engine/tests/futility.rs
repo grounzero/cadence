@@ -8,13 +8,12 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::score::{MATE_IN_MAX_PLY, Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips};
 use cadence_engine::tune::Tunables;
-use support::table;
+use support::{board, table};
 
 /// The handcrafted set, every gate here pins: the search below scores with that evaluation.
 const HCE: &Tunables = &Tunables::HCE;
@@ -23,16 +22,12 @@ const HCE: &Tunables = &Tunables::HCE;
 /// the next tree change cannot silently empty the gate.
 const GATE_DEPTH: u32 = 8;
 
-/// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
+use support::MIDDLEGAME;
 
 /// White is three queens down; Ra8 mates along an empty file, quiet and giving check, and every
 /// other quiet move is futile.
 const QUIET_MATE: &str = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 /// Inside the null window `(alpha, alpha+1)`, with a table of its own.
 fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {

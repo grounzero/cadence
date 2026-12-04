@@ -9,7 +9,6 @@ mod support;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{FenStyle, Move, PieceType, generate_legal, parse_uci};
 use cadence_engine::datagen::game::{Ending, Outcome, Played, ending};
@@ -21,13 +20,10 @@ use cadence_engine::score;
 use cadence_engine::search::{Learned, Limits};
 use cadence_engine::tt::Table;
 use cadence_engine::version::VERSION;
+use support::board;
 
 fn table() -> Table {
     Table::new(datagen::HASH_MB).expect("a datagen table")
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
 fn run(seed: u64, games: u64, threads: usize) -> Vec<u8> {
@@ -549,9 +545,7 @@ fn extraction_refuses_a_false_result_and_moves_after_the_end() {
 /// A stage that fails leaves no output for the next one to read as whole.
 #[test]
 fn a_failed_extraction_leaves_no_output_behind() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-cut-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen-cut");
     let games = dir.join("games.txt");
     let mut text = String::from_utf8(run(6, 2, 1)).expect("utf-8");
     text.push_str("0 | 518 518 | e2e5 |  | 1-0 mate | 0\n");
@@ -580,8 +574,7 @@ fn a_failed_extraction_leaves_no_output_behind() {
 
 #[test]
 fn the_tuner_uses_a_named_holdout_whole() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen");
     let (train, held, stats) = extract(&run(4, 10, 2), 5);
     let (t, h) = (dir.join("train.txt"), dir.join("holdout.txt"));
     std::fs::write(&t, train).expect("writes");
@@ -861,6 +854,7 @@ fn the_packed_writer_is_off_by_default() {
         &["run", "--out", "x", "--run-seed", "1"][..],
         &["repair", "x.cdg.tmp"][..],
         &["verify", "x.cdg"][..],
+        &["values", "x.cdg", "--what", "handcrafted", "--out", "y"][..],
     ] {
         let out = Command::new(support::binary())
             .arg("datagen")
@@ -876,9 +870,7 @@ fn the_packed_writer_is_off_by_default() {
 /// A run without a seed would repeat every other run's games, so it is refused and writes nothing.
 #[test]
 fn play_refuses_to_run_without_a_seed() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-seed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen-seed");
     let play = |seed: &[&str]| {
         Command::new(support::binary())
             .args(["datagen", "play", "--games", "2", "--out"])
@@ -904,10 +896,8 @@ fn play_refuses_to_run_without_a_seed() {
 // ---------------------------------------------------------------------------
 
 /// A fresh directory holding `games.txt`, a short run, and the run's bytes.
-fn scratch(name: &str) -> (std::path::PathBuf, Vec<u8>) {
-    let dir = std::env::temp_dir().join(format!("cadence-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+fn scratch(name: &str) -> (support::Scratch, Vec<u8>) {
+    let dir = support::Scratch::new(name);
     let games = run(9, 3, 1);
     std::fs::write(dir.join("games.txt"), &games).expect("writes");
     (dir, games)
@@ -1053,4 +1043,63 @@ fn the_usage_is_printed_only_for_an_argument_error() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(argument.contains("usage:"), "{argument}");
     assert!(!work.contains("usage:"), "{work}");
+}
+
+// The walk
+// ---------------------------------------------------------------------------
+
+/// The subcommand prints, for each line read, one line a search of `game::walk`: the line's number,
+/// the ply, the move and the score.
+#[test]
+fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
+    let fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+    let nodes = 2_000;
+    let mut child = Command::new(support::binary())
+        .args(["datagen", "walk", "--nodes", "2000", "--handcrafted"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("runs");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("a stdin");
+        writeln!(stdin, "# a comment, skipped").expect("written");
+        writeln!(stdin, "{fen} moves f1c4 g8f6").expect("written");
+    }
+    let out = child.wait_with_output().expect("finishes");
+    assert!(out.status.success(), "{out:?}");
+
+    let start = board(fen);
+    let mut line = board(fen);
+    let mut moves = Vec::new();
+    for text in ["f1c4", "g8f6"] {
+        let m = parse_uci(&generate_legal(&line), text).expect("a legal move");
+        line.play(m);
+        moves.push(m);
+    }
+    let walked = game::walk(&mut Position::new(start), &moves, nodes, &table(), false);
+    assert_eq!(
+        walked.len(),
+        3,
+        "a search before each move and after the last"
+    );
+    let mut want = String::new();
+    for (ply, (m, s)) in walked.iter().enumerate() {
+        use std::fmt::Write as _;
+        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        writeln!(want, "2 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
+    }
+    assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
+}
+
+/// A count of no nodes is refused with the usage, as any datagen command line that does not
+/// parse is.
+#[test]
+fn the_walk_subcommand_refuses_a_count_of_no_nodes() {
+    let out = Command::new(support::binary())
+        .args(["datagen", "walk", "--nodes", "0"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
 }

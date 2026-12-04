@@ -9,11 +9,11 @@ set -eu
 # --record is the exception, so a caller that forgets it gets the stricter rule. --stored reads a
 # message git has already stored, where a `#` line is part of it.
 MODE=engine
-STORED=no
+STORED=
 while :; do
     case "${1:-}" in
         --record) MODE=record ;;
-        --stored) STORED=yes ;;
+        --stored) STORED=--stored ;;
         *) break ;;
     esac
     shift
@@ -26,13 +26,7 @@ trap 'echo "  not examined: a closing line that is neither a trailer nor a link 
 # An allowlist, so a key nobody has thought of is already refused.
 ALLOWED='bench handcrafted'
 
-# Being written, everything from `commit -v`'s scissors line down is the diff and the `#` lines go,
-# as git drops both once the hook has run.
-if [ "$STORED" = yes ]; then
-    CLEAN=$(git stripspace < "$MSG_FILE")
-else
-    CLEAN=$(sed '/^# -* >8 -*$/,$d' "$MSG_FILE" | git stripspace --strip-comments)
-fi
+CLEAN=$("$(dirname "$0")/clean-message" $STORED "$MSG_FILE")
 
 # A pull request's merge carries its title on line 3, where it is a subject too. Both passes
 # leave it out, as git reads a lone "Word: rest" paragraph as a trailer block.

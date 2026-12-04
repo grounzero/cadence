@@ -13,7 +13,10 @@ pub const DEFAULT_HASH_MB: usize = 16;
 pub const MIN_HASH_MB: usize = 1;
 
 /// Past any machine the engine is tested on; the allocation is fallible either way.
-pub const MAX_HASH_MB: usize = 4096;
+pub const MAX_HASH_MB: usize = 1 << 18;
+
+/// The fewest buckets worth a thread of their own in [`Table::clear_with`], four mebibytes.
+const CLEAR_CHUNK: usize = 1 << 16;
 
 /// Four sixteen-byte slots fill one cache line, so a whole-bucket probe costs one miss.
 const SLOTS: usize = 4;
@@ -74,6 +77,10 @@ const EVAL_MASK: u64 = 0x7FFF;
 const EVAL_OFFSET: i32 = 1 << 14;
 /// The widest evaluation an entry holds; a wider one is stored as none and read from the board.
 pub const MAX_STORED_EVAL: i32 = EVAL_OFFSET - 1;
+
+/// The score of an entry that keeps only its move, below every score a search returns. No probe
+/// cuts on it, whatever its depth or bound.
+pub const MOVE_ONLY: i16 = -32_001;
 
 impl Entry {
     /// No bound, so it decodes to nothing.
@@ -215,6 +222,12 @@ impl Table {
         Table::with_buckets(bytes / size_of::<Bucket>())
     }
 
+    /// What a request for `asked` mebibytes is held to.
+    #[must_use]
+    pub fn clamped_mb(asked: usize) -> usize {
+        asked.clamp(MIN_HASH_MB, MAX_HASH_MB)
+    }
+
     /// Zero buckets never stores and never hits: the search with no table.
     #[must_use]
     pub fn with_buckets(buckets: usize) -> Option<Table> {
@@ -259,11 +272,29 @@ impl Table {
     /// `bench` calls this between positions, which makes its node count independent of position
     /// order.
     pub fn clear(&self) {
-        for bucket in &self.buckets {
-            for slot in &bucket.slots {
-                slot.xor_key.store(0, Ordering::Relaxed);
-                slot.data.store(0, Ordering::Relaxed);
-            }
+        self.clear_with(1);
+    }
+
+    /// The same table as [`Table::clear`] leaves, emptied by up to `threads` threads at once. A
+    /// thread that cannot be started leaves its share to the caller, so the clear never fails.
+    pub fn clear_with(&self, threads: usize) {
+        let shares = threads.min(self.buckets.len() / CLEAR_CHUNK).max(1);
+        if shares == 1 {
+            empty(&self.buckets);
+        } else {
+            let each = self.buckets.len().div_ceil(shares);
+            std::thread::scope(|scope| {
+                let mut chunks = self.buckets.chunks(each);
+                let own = chunks.next();
+                for chunk in chunks {
+                    let spawned =
+                        std::thread::Builder::new().spawn_scoped(scope, move || empty(chunk));
+                    if spawned.is_err() {
+                        empty(chunk);
+                    }
+                }
+                empty(own.unwrap_or_default());
+            });
         }
         self.generation.store(0, Ordering::Relaxed);
     }
@@ -330,7 +361,7 @@ impl Table {
             };
             if word0 ^ word1 == key {
                 // A deeper result is kept against a shallower bound, which tells the next probe
-                // less, and against a depth-0 store, which keeps only a move.
+                // less, and against any depth-0 store, a quiescence bound or a kept move.
                 if depth < hit.depth && (bound != Bound::Exact || depth == 0) {
                     return;
                 }
@@ -344,16 +375,35 @@ impl Table {
                 victim = i;
             }
         }
-        // A depth-0 store keeps only a move, so it takes no slot that still holds a deeper result.
+        // A depth-0 store says less than a deeper one, so it takes no slot still holding one.
         if depth == 0 && worst > 0 {
             return;
         }
         bucket.slots[victim].write(key, fresh);
     }
 
+    /// Asks the processor for the bucket `key` probes, so the probe that follows finds it in cache.
+    /// A hint, which reads and changes nothing a probe can see.
+    #[inline]
+    pub fn touch(&self, key: u64) {
+        if let Some(bucket) = self.bucket(key) {
+            cadence_unsafe::prefetch(bucket);
+        }
+    }
+
     #[inline]
     fn bucket(&self, key: u64) -> Option<&Bucket> {
         self.buckets.get(bucket_index(key, self.buckets.len()))
+    }
+}
+
+/// Every slot as a new table holds it.
+fn empty(buckets: &[Bucket]) {
+    for bucket in buckets {
+        for slot in &bucket.slots {
+            slot.xor_key.store(0, Ordering::Relaxed);
+            slot.data.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -429,13 +479,30 @@ mod proofs {
         assert!(empty.bucket(kani::any()).is_none());
     }
 
+    /// Every address the prefetch is given is a bucket inside the table's own allocation.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn every_prefetched_bucket_lies_inside_the_table() {
+        let buckets: usize = kani::any();
+        kani::assume((1..=4).contains(&buckets));
+        let table = Table::with_buckets(buckets).expect("a table of at most four buckets");
+        let bucket = table.bucket(kani::any()).expect("a bucket");
+        assert!(
+            table
+                .buckets
+                .as_ptr_range()
+                .contains(&std::ptr::from_ref(bucket))
+        );
+        table.touch(kani::any());
+    }
+
     /// Every key's index is below the bucket count, for every count up to the largest table's.
     #[kani::proof]
     fn every_key_indexes_inside_a_table_of_any_size() {
-        // The largest table holds 2^26 buckets, so a count is one more than a 26-bit value; built
+        // The largest table holds 2^32 buckets, so a count is one more than a 32-bit value; built
         // that way, the multiplier is only as wide as a count can be.
-        assert!(MAX_HASH_MB * (1 << 20) / size_of::<Bucket>() == 1 << 26);
-        let buckets = (kani::any::<u32>() >> 6) as usize + 1;
+        assert!(MAX_HASH_MB * (1 << 20) / size_of::<Bucket>() == 1 << 32);
+        let buckets = kani::any::<u32>() as usize + 1;
         assert!(bucket_index(kani::any(), buckets) < buckets);
     }
 }

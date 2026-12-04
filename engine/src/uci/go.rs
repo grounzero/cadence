@@ -124,7 +124,7 @@ impl Session {
                     // Only when the GUI said it ponders; otherwise the line is the one it always
                     // read.
                     match ponder
-                        .then(|| ponder_move(&mut pos, best, &pv, chess960))
+                        .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
                         .flatten()
                     {
                         Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
@@ -568,18 +568,27 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     (!moves.is_empty()).then_some(moves)
 }
 
-/// Spelled in the position it is played in, not at the root. `None` where an aborted first
-/// iteration left no line.
-fn ponder_move(board: &mut Position, best: Move, pv: &[Move], chess960: bool) -> Option<String> {
+/// Spelled in the position it is played in, not at the root. Where a table cutoff below `best`
+/// ended the line there, the reply is the move the table holds for the position after it.
+fn ponder_move(
+    board: &mut Position,
+    best: Move,
+    pv: &[Move],
+    tt: &Table,
+    chess960: bool,
+) -> Option<String> {
     if pv.first() != Some(&best) {
         return None;
     }
-    let reply = *pv.get(1)?;
     board.make_move(best);
     let legal = generate_legal(board);
-    let spelled = legal
-        .contains(reply)
-        .then(|| to_uci(reply, &legal, chess960));
+    let reply = pv
+        .get(1)
+        .copied()
+        .or_else(|| tt.probe(board.key()).map(|hit| hit.mv));
+    let spelled = reply
+        .filter(|&m| legal.contains(m))
+        .map(|m| to_uci(m, &legal, chess960));
     board.unmake_move(best);
     spelled
 }
@@ -597,8 +606,67 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::probing_allowed;
-    use crate::search::PonderHit;
+    use cadence_core::position::Board;
+    use cadence_core::{generate_legal, parse_uci};
+
+    use super::{ponder_move, probing_allowed};
+    use crate::position::Position;
+    use crate::search::{Limits, PonderHit, Search};
+    use crate::tt::{Bound, Table};
+
+    /// White takes a queen, and the position after it holds a deep exact entry for Black's reply,
+    /// so the search's line stops at the capture where that entry cuts.
+    const QUEEN_TAKEN: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
+
+    /// The line ends at the root's move, and the ponder move is the reply the table holds for the
+    /// position after it; with no entry, or an entry whose move is not legal there, there is none.
+    #[test]
+    fn a_line_cut_after_the_root_s_move_takes_its_reply_from_the_table() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let root = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+        let take = parse_uci(&generate_legal(&root), "e4d5").expect("a legal move");
+        let mut after = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+        after.play(take);
+        let reply = parse_uci(&generate_legal(&after), "e8d7").expect("a legal reply");
+        tt.store(after.key(), reply, -900, 60, Bound::Exact, true);
+
+        let mut board = Position::new(root);
+        let mut search = Search::new(&stop, &tt);
+        search.set_limits(Limits::depth(4));
+        let best = search.run(&mut board, &mut std::io::sink());
+        let pv = search.pv().to_vec();
+        assert_eq!(best, take, "the capture was not chosen");
+        assert_eq!(pv, vec![take], "the line did not stop at the capture");
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &tt, false).as_deref(),
+            Some("e8d7"),
+            "the table's reply"
+        );
+
+        let empty = Table::new(1).expect("a one mebibyte table");
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &empty, false),
+            None,
+            "no entry"
+        );
+        let elsewhere = Board::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").expect("a fen");
+        let illegal = parse_uci(&generate_legal(&elsewhere), "a1a8").expect("a legal move there");
+        let wrong = Table::new(1).expect("a one mebibyte table");
+        wrong.store(after.key(), illegal, 0, 60, Bound::Exact, true);
+        assert_eq!(
+            ponder_move(&mut board, best, &pv, &wrong, false),
+            None,
+            "an illegal move"
+        );
+
+        let line = [take, reply];
+        assert_eq!(
+            ponder_move(&mut board, best, &line, &empty, false).as_deref(),
+            Some("e8d7"),
+            "the line's own reply comes first"
+        );
+    }
 
     /// A ponder probes the root until it is hit, and from then only until the hard deadline the hit
     /// brings, counted from when the hit was read.

@@ -10,12 +10,14 @@ pub mod opening;
 pub mod packed;
 pub mod record;
 #[cfg(feature = "packed-datagen")]
+pub mod values;
+#[cfg(feature = "packed-datagen")]
 pub mod verify;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,9 +25,12 @@ use std::sync::{Condvar, LockResult, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Instant;
 
+use cadence_core::position::Board;
 use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::{generate_legal, parse_uci};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 
+use crate::position::Position;
 use crate::tt::Table;
 use crate::uci::SEARCH_STACK_BYTES;
 use crate::version::VERSION;
@@ -319,8 +324,12 @@ const USAGE: &str = "usage: cadence datagen play --games N --seed S [--threads N
      [--standard-share P] [--stand-pat fail-hard|fail-soft] [--host NAME] (packed-datagen \
      feature)\n       \
      cadence datagen repair CHUNK.tmp (packed-datagen feature)\n       \
+     cadence datagen values PATH... --what handcrafted --out DIR [--threads N] \
+     (packed-datagen feature)\n       \
      cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest] (packed-datagen \
-     feature)\n\
+     feature)\n       \
+     cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft] [--handcrafted] \
+     < LINES\n\
      --threads is cut to the number of games and to 256";
 
 /// What a build without the packed writer answers `run` and `repair` with.
@@ -339,9 +348,11 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("extract") => extract_from_args(&args[1..]),
         Some("run") => run_from_args(&args[1..]),
         Some("repair") => repair_from_args(&args[1..]),
+        Some("values") => values_from_args(&args[1..]),
         Some("verify") => verify_from_args(&args[1..]),
+        Some("walk") => walk_from_args(&args[1..]),
         _ => Err(Failure::Usage(
-            "name play, extract, run, repair or verify".to_string(),
+            "name play, extract, run, repair, values, verify or walk".to_string(),
         )),
     };
     match result {
@@ -547,6 +558,16 @@ fn write_manifest(dir: &Path, summaries: &[verify::Summary]) -> Result<Vec<Strin
 
 #[cfg(not(feature = "packed-datagen"))]
 fn verify_from_args(_: &[String]) -> Result<(), Failure> {
+    Err(Failure::Work(WITHOUT_PACKED.to_string()))
+}
+
+#[cfg(feature = "packed-datagen")]
+fn values_from_args(args: &[String]) -> Result<(), Failure> {
+    values::from_args(args)
+}
+
+#[cfg(not(feature = "packed-datagen"))]
+fn values_from_args(_: &[String]) -> Result<(), Failure> {
     Err(Failure::Work(WITHOUT_PACKED.to_string()))
 }
 
@@ -971,6 +992,115 @@ fn roll_back(undo: Vec<Undo>, steps: &mut dyn Steps, mut error: String) -> Strin
         error.push_str("; nothing was published");
     }
     error
+}
+
+/// `walk`'s settings: datagen's node count, its stand-pat setting and the shipped net by default.
+struct WalkArgs {
+    nodes: u64,
+    stand_pat_fail_soft: bool,
+    handcrafted: bool,
+}
+
+fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
+    let mut out = WalkArgs {
+        nodes: NODES,
+        stand_pat_fail_soft: false,
+        handcrafted: false,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--nodes" => {
+                let v = it.next().ok_or("--nodes needs a count")?;
+                out.nodes = v
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("--nodes {v} is not a count above zero"))?;
+            }
+            "--stand-pat" => match it.next().map(String::as_str) {
+                Some("fail-hard") => out.stand_pat_fail_soft = false,
+                Some("fail-soft") => out.stand_pat_fail_soft = true,
+                other => {
+                    return Err(format!(
+                        "--stand-pat {other:?} is not fail-hard or fail-soft"
+                    ));
+                }
+            },
+            "--handcrafted" => out.handcrafted = true,
+            other => return Err(format!("{other} is not a walk option")),
+        }
+    }
+    Ok(out)
+}
+
+/// Each line read is a FEN, optionally followed by `moves` and the line's moves. Each search prints
+/// `<line> <ply> <move> <score>`, the move king-takes-rook for castling and the score `none` where
+/// the search finished no depth.
+fn walk_from_args(args: &[String]) -> Result<(), Failure> {
+    let args = walk_args(args).map_err(Failure::Usage)?;
+    // On a thread of datagen's own stack, as each game's searches run.
+    thread::Builder::new()
+        .name("walk".to_string())
+        .stack_size(SEARCH_STACK_BYTES)
+        .spawn(move || walk_lines(&args))
+        .map_err(|e| Failure::Work(format!("a thread: {e}")))?
+        .join()
+        .unwrap_or_else(|_| Err(Failure::Work("the walk's thread panicked".to_string())))
+}
+
+fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
+    let net = if args.handcrafted {
+        None
+    } else {
+        cadence_nnue::AnyNetwork::shipped(cadence_nnue::net::EMBEDDED)
+            .transpose()
+            .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
+    };
+    let tt = Table::new(HASH_MB)
+        .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;
+    let mut out = BufWriter::new(io::stdout().lock());
+    for (n, line) in io::stdin().lock().lines().enumerate() {
+        let line = line.map_err(|e| Failure::Work(format!("stdin: {e}")))?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let number = n + 1;
+        let (fen, moves) = match line.split_once(" moves") {
+            Some((fen, moves)) => (fen.trim(), moves.split_whitespace().collect()),
+            None => (line, Vec::new()),
+        };
+        let board =
+            Board::from_fen(fen).map_err(|e| Failure::Work(format!("line {number}: {e:?}")))?;
+        let mut replay =
+            Board::from_fen(fen).map_err(|e| Failure::Work(format!("line {number}: {e:?}")))?;
+        let mut line_moves = Vec::with_capacity(moves.len());
+        for text in moves {
+            let m = parse_uci(&generate_legal(&replay), text)
+                .ok_or_else(|| Failure::Work(format!("line {number}: {text} is not legal")))?;
+            replay.play(m);
+            line_moves.push(m);
+        }
+        let mut position = match &net {
+            Some(net) => Position::with_net(board, net.clone()),
+            None => Position::new(board),
+        };
+        let found = game::walk(
+            &mut position,
+            &line_moves,
+            args.nodes,
+            &tt,
+            args.stand_pat_fail_soft,
+        );
+        for (ply, (m, score)) in found.iter().enumerate() {
+            let score = score.map_or_else(|| "none".to_string(), |s| s.to_string());
+            writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())
+                .map_err(|e| Failure::Work(format!("stdout: {e}")))?;
+        }
+    }
+    out.flush()
+        .map_err(|e| Failure::Work(format!("stdout: {e}")))
 }
 
 #[cfg(test)]

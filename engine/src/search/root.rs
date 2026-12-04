@@ -12,13 +12,16 @@ use crate::level;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::time;
-use crate::tune::Tunable;
+use crate::tune::{MILLI, Tunable};
 
 /// Centipawns either side of the last completed iteration's score; doubled on each failure.
 pub(crate) const ASPIRATION_DELTA: Score = 30;
 
 /// Below it the iterations are too cheap and their scores too unsettled for a window to pay.
-const ASPIRATION_DEPTH: u32 = 4;
+pub(crate) const ASPIRATION_DEPTH: u32 = 4;
+
+/// Thousandths: what each failure multiplies the window's half-width by.
+pub(crate) const ASPIRATION_WIDENING: i32 = 1940;
 
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.
@@ -214,12 +217,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         out: &mut dyn Write,
         previous: Option<Score>,
     ) -> (Move, Score) {
+        let shallowest = self.tunables.unsigned(Tunable::AspirationDepth);
         let centre = previous
-            .filter(|&p| self.multipv == 1 && depth >= ASPIRATION_DEPTH && !score::is_decisive(p));
+            .filter(|&p| self.multipv == 1 && depth >= shallowest && !score::is_decisive(p));
         let Some(centre) = centre else {
             return self.search_root(board, root, depth, out, -INFINITE, INFINITE);
         };
         let mut delta = self.tunables.get(Tunable::AspirationDelta);
+        let widening = i64::from(self.tunables.get(Tunable::AspirationWidening));
         let mut alpha = centre.saturating_sub(delta).max(-INFINITE);
         let mut beta = centre.saturating_add(delta).min(INFINITE);
         loop {
@@ -228,7 +233,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return (best, score);
             }
             // A decided score or one past the evaluation's range opens that side fully.
-            let wider = delta.saturating_mul(2);
+            // Never narrower than it was, so the loop ends whatever a range admits.
+            let scaled = i64::from(delta) * widening / i64::from(MILLI);
+            let wider = Score::try_from(scaled)
+                .unwrap_or(Score::MAX)
+                .max(delta.saturating_add(1));
             if score <= alpha && alpha > -INFINITE {
                 // The far bound moves halfway toward the failed one, which narrows the re-search
                 // without assuming the fail low will hold.

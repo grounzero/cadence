@@ -15,35 +15,7 @@ use cadence_engine::position::Position;
 use cadence_engine::score::{self, DRAW, MATE, Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, extension};
 use cadence_engine::tt::{Bound, Table};
-use support::{Outcome, Rng, play_game, random_mover, table};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Result {
-    best: Move,
-    score: Score,
-    nodes: u64,
-    depth: u32,
-    pv: Vec<Move>,
-}
-
-fn search(board: &mut Position, limits: Limits) -> Result {
-    let stop = AtomicBool::new(false);
-    let tt = table();
-    let mut sink = Vec::new();
-    let mut s = support::search(limits, &stop, &tt);
-    let best = s.run(board, &mut sink);
-    Result {
-        best,
-        score: s.score(),
-        nodes: s.nodes(),
-        depth: s.completed_depth(),
-        pv: s.pv().to_vec(),
-    }
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+use support::{Outcome, Rng, Searched, board, play_game, random_mover, searched as search, table};
 
 fn mv(board: &Board, uci: &str) -> Move {
     parse_uci(&generate_legal(board), uci)
@@ -99,11 +71,11 @@ fn deepening_searches_more_and_reports_the_depth_reached() {
 #[test]
 fn the_same_position_and_depth_give_the_same_move_score_and_node_count() {
     let fens = sample();
-    let first: Vec<Result> = fens
+    let first: Vec<Searched> = fens
         .iter()
         .map(|f| search(&mut support::position(f), Limits::depth(3)))
         .collect();
-    let mut again: Vec<Option<Result>> = vec![None; fens.len()];
+    let mut again: Vec<Option<Searched>> = vec![None; fens.len()];
     for (i, f) in fens.iter().enumerate().rev() {
         again[i] = Some(search(&mut support::position(f), Limits::depth(3)));
     }
@@ -979,15 +951,15 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 
 /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", 19),
-    ("e2a6", -40),
+    ("e2e3", 17),
+    ("d5e6", -25),
     ("b4f4", 53),
     ("c4c5", -332),
-    ("d7c8r", 490),
+    ("d7c8q", 510),
     ("c3d5", 80),
-    ("e2e3", 19),
-    ("c2c4", 18),
-    ("e1d3", 61),
+    ("e2e3", 17),
+    ("c2c4", 23),
+    ("f2f4", 57),
     ("b2b3", 107),
     ("h1h7", 519),
     ("f1f5", 541),

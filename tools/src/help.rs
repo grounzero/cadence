@@ -25,7 +25,8 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--score-cap N] [--swing-cap N] [--dedup] [--max-copies N]
            [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES
            [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K]
-           [--mate-score N]
+           [--mate-score N] [--values DIR [--values-scale PERMILLE]
+           [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
 
 Turns datasets of packed chunks into the trainer's position records, split by
 game and shuffled, and publishes them under DIR as one directory named by its
@@ -74,7 +75,26 @@ draws its random choices from the shuffle seed:
       the win chance its score gives at a slope of K centipawns
   --mate-score N
       keep a mate-scored position with its score held at N, where it would
-      otherwise be dropped";
+      otherwise be dropped
+
+A conversion may also read one value a stored move, from the files `cadence
+datagen values` writes, and choose positions by their disagreement: the distance
+between the win chance of the stored score and of the value, both at a slope of
+400 centipawns, counted in thousandths. A file made from another chunk is
+refused.
+
+  --values DIR
+      read each chunk's values file from DIR and report the kept records'
+      disagreement at five percentiles; alone, it changes no record
+  --values-scale PERMILLE
+      multiply a value by PERMILLE over 1000 before its win chance is read
+      (by default 1000)
+  --disagreement-keep FLOOR,FULL
+      keep FLOOR percent of the positions that do not disagree at all, rising
+      in a straight line to every position at FULL thousandths or more
+  --disagreement-copy N
+      write a second training copy of a position that disagrees by N
+      thousandths or more, counted and capped as any other copy";
 
 const FORWARD: &str = "\
 usage: cadence-tools forward --net FILE [--raw FILE [--against FILE]
@@ -87,7 +107,9 @@ position differs by more than 5 centipawns and the mean by no more than 1.
 
   --net FILE           the net file under test
   --raw FILE           also compare the trainer's unquantised weights; a reading
-                       for training time that decides nothing
+                       for training time that decides nothing. For a net with
+                       king buckets it is the checkpoint's folded.bin, which
+                       adds the columns the buckets share; raw.bin lacks them
   --against FILE       compare those weights with the trainer's own scores, as
                        `cadence-train eval` prints them; another such reading
   --scale-factor F     the net was exported with --scale-factor F: hold it to

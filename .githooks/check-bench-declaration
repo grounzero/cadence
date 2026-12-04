@@ -17,40 +17,51 @@ fail() {
     exit 1
 }
 
-# The index for a commit being made, and the commit itself when CI reads one already made.
+# Sets COUNT to what FILE holds, in the index for a commit being made and at COMMIT when CI reads
+# one already made, and MOVED to FILE where this commit changes it; both empty where it is absent.
+count_in() {
+    COUNT=""
+    MOVED=""
+    if [ -z "$COMMIT" ]; then
+        COUNT=$(git show ":$1" 2>/dev/null | tr -d '[:space:]' || true)
+        MOVED=$(git diff --cached --name-only -- "$1")
+    elif git cat-file -e "$COMMIT:$1" 2>/dev/null; then
+        COUNT=$(git show "$COMMIT:$1" | tr -d '[:space:]')
+        # A merge declares a count only where it brings one no parent has; a root commit brings its own.
+        MOVED=$1
+        for parent in $(git rev-list --parents -n 1 "$COMMIT" | cut -s -d' ' -f2-); do
+            if [ "$(git show "$parent:$1" 2>/dev/null | tr -d '[:space:]')" = "$COUNT" ]; then
+                MOVED=""
+            fi
+        done
+    fi
+}
+
+# Sets SEEN to how many trailers the message carries under KEY, and VALUE to the first one's.
+trailer_of() {
+    SEEN=$(printf '%s\n' "$TRAILERS" | grep -c "^$1:" || true)
+    VALUE=$(printf '%s\n' "$TRAILERS" | sed -n "s/^$1:[[:space:]]*//p" | head -n 1)
+}
+
 if [ -n "$COMMIT" ]; then
     if ! git cat-file -e "$COMMIT:$BENCH_FILE" 2>/dev/null; then
         echo "check-bench-declaration: no $BENCH_FILE at $COMMIT, so no bench declaration was checked" >&2
         exit 0
     fi
-    STAGED=$(git show "$COMMIT:$BENCH_FILE" | tr -d '[:space:]')
-    # A merge declares a count only where it brings one no parent has; a root commit brings its own.
-    CHANGED=$BENCH_FILE
-    for parent in $(git rev-list --parents -n 1 "$COMMIT" | cut -s -d' ' -f2-); do
-        if [ "$(git show "$parent:$BENCH_FILE" 2>/dev/null | tr -d '[:space:]')" = "$STAGED" ]; then
-            CHANGED=""
-        fi
-    done
-else
-    if [ ! -f "$BENCH_FILE" ]; then
-        echo "check-bench-declaration: no $BENCH_FILE here, so no message was checked" >&2
-        exit 0
-    fi
-    STAGED=$(git show ":$BENCH_FILE" 2>/dev/null | tr -d '[:space:]' || true)
-    CHANGED=$(git diff --cached --name-only -- "$BENCH_FILE")
+elif [ ! -f "$BENCH_FILE" ]; then
+    echo "check-bench-declaration: no $BENCH_FILE here, so no message was checked" >&2
+    exit 0
 fi
+count_in "$BENCH_FILE"
+STAGED=$COUNT
+CHANGED=$MOVED
 
-# Being written, everything from `commit -v`'s scissors line down is the diff and the `#` lines go,
-# as git drops both once the hook has run; a stored message is read as stored.
-if [ -n "$COMMIT" ]; then
-    CLEAN=$(git stripspace < "$MSG_FILE")
-else
-    CLEAN=$(sed '/^# -* >8 -*$/,$d' "$MSG_FILE" | git stripspace --strip-comments)
-fi
+CLEAN=$("$(dirname "$0")/clean-message" ${COMMIT:+--stored} "$MSG_FILE")
 # No divider, so a `---` rule in the body does not hide the trailers below it.
 TRAILERS=$(printf '%s\n' "$CLEAN" | git interpret-trailers --parse --no-divider)
-BENCH_LINES=$(printf '%s\n' "$TRAILERS" | grep -c '^Bench:' || true)
-BENCH_VALUE=$(printf '%s\n' "$TRAILERS" | sed -n 's/^Bench:[[:space:]]*//p' | head -n 1)
+trailer_of Bench
+BENCH_LINES=$SEEN
+BENCH_VALUE=$VALUE
 
 # OpenBench's rule: the last `(?:BENCH|NODES)[ :=]+([0-9,]+)` anywhere, in any case, commas dropped.
 DECLARED=$(printf '%s\n' "$CLEAN" | grep -oiE '(bench|nodes)[ :=]+[0-9,]+' | tail -n 1 |
@@ -97,25 +108,12 @@ fi
 # The handcrafted search's count is declared as the bench is, by any change that moves it.
 # The key names neither BENCH nor NODES, so OpenBench never reads it as the bench.
 HAND_FILE="handcrafted-bench.txt"
-HAND=""
-HAND_CHANGED=""
-if [ -n "$COMMIT" ]; then
-    if git cat-file -e "$COMMIT:$HAND_FILE" 2>/dev/null; then
-        HAND=$(git show "$COMMIT:$HAND_FILE" | tr -d '[:space:]')
-        HAND_CHANGED=$HAND_FILE
-        for parent in $(git rev-list --parents -n 1 "$COMMIT" | cut -s -d' ' -f2-); do
-            before=$(git show "$parent:$HAND_FILE" 2>/dev/null | tr -d '[:space:]' || true)
-            if [ "$before" = "$HAND" ]; then
-                HAND_CHANGED=""
-            fi
-        done
-    fi
-else
-    HAND=$(git show ":$HAND_FILE" 2>/dev/null | tr -d '[:space:]' || true)
-    HAND_CHANGED=$(git diff --cached --name-only -- "$HAND_FILE")
-fi
-HAND_LINES=$(printf '%s\n' "$TRAILERS" | grep -c '^Handcrafted:' || true)
-HAND_VALUE=$(printf '%s\n' "$TRAILERS" | sed -n 's/^Handcrafted:[[:space:]]*//p' | head -n 1)
+count_in "$HAND_FILE"
+HAND=$COUNT
+HAND_CHANGED=$MOVED
+trailer_of Handcrafted
+HAND_LINES=$SEEN
+HAND_VALUE=$VALUE
 
 if [ "$HAND_LINES" -gt 1 ]; then
     fail "$HAND_LINES \`Handcrafted:\` trailers in one message. Keep one."

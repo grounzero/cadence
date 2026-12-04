@@ -26,7 +26,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) -> Score {
         // The history term first, then the PV and cut-node terms on what each leaves, each counted
         // where it acted.
-        let shifted = history_reduction(base, history);
+        let shifted = history_reduction(&self.tunables, base, history);
         self.stats.history_reduced_less.add_if(shifted < base);
         self.stats.history_reduced_more.add_if(shifted > base);
         let lessened = pv_reduction(shifted, pv);

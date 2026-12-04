@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cadence_core::position::Board;
 use cadence_core::{DirtyPieces, Move};
-use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE};
+use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
 
 use crate::score::{MAX_EVAL, Score};
 
@@ -16,15 +16,17 @@ use crate::score::{MAX_EVAL, Score};
 enum Inference {
     Narrow(Arc<Network<HIDDEN>>, AccumulatorStack<HIDDEN>),
     Wide(Arc<Network<WIDE>>, AccumulatorStack<WIDE>),
+    Wider(Arc<Network<WIDER>>, AccumulatorStack<WIDER>),
 }
 
-/// The same body for either width, so the narrow net's code is exactly what it was before the wide
+/// The same body for each width, so the narrow net's code is exactly what it was before the wide
 /// one existed.
 macro_rules! each {
     ($inference:expr, |$net:ident, $stack:ident| $body:expr) => {
         match $inference {
             Inference::Narrow($net, $stack) => $body,
             Inference::Wide($net, $stack) => $body,
+            Inference::Wider($net, $stack) => $body,
         }
     };
 }
@@ -58,6 +60,10 @@ impl Position {
                 let stack = AccumulatorStack::new(&net, &board);
                 Inference::Wide(net, stack)
             }
+            AnyNetwork::Wider(net) => {
+                let stack = AccumulatorStack::new(&net, &board);
+                Inference::Wider(net, stack)
+            }
         };
         Position {
             board,
@@ -72,6 +78,7 @@ impl Position {
         match &self.inference {
             Some(Inference::Narrow(net, _)) => Position::with_net(board, Arc::clone(net)),
             Some(Inference::Wide(net, _)) => Position::with_net(board, Arc::clone(net)),
+            Some(Inference::Wider(net, _)) => Position::with_net(board, Arc::clone(net)),
             None => Position::new(board),
         }
     }
@@ -113,7 +120,15 @@ impl Position {
 
     #[inline]
     pub fn make_move(&mut self, m: Move) -> DirtyPieces {
+        self.make_move_then(m, |_| {})
+    }
+
+    /// As [`Position::make_move`], handing `moved` the child's key once the board has moved and
+    /// before the accumulator does, so the caller can fetch the child's table entry meanwhile.
+    #[inline]
+    pub fn make_move_then(&mut self, m: Move, moved: impl FnOnce(u64)) -> DirtyPieces {
         let dirty = self.board.make_move(m);
+        moved(self.board.key());
         if let Some(i) = &mut self.inference {
             each!(i, |net, stack| stack.push(net, &dirty, &self.board));
         }
@@ -169,5 +184,37 @@ impl Deref for Position {
     #[inline]
     fn deref(&self) -> &Board {
         &self.board
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cadence_core::position::Board;
+    use cadence_core::{START_FEN, generate_legal, parse_uci};
+    use cadence_nnue::{Network, Provenance};
+
+    use super::Position;
+
+    fn start() -> Position {
+        let net: Network = Network::seeded(7, Provenance::SelfPlay);
+        Position::with_net(Board::from_fen(START_FEN).expect("the start"), net)
+    }
+
+    /// The hook is handed the child's key once, and the position is the one `make_move` leaves.
+    #[test]
+    fn make_move_then_hands_over_the_child_s_key_and_moves_as_make_move_does() {
+        let (mut plain, mut hooked) = (start(), start());
+        let m = parse_uci(&generate_legal(&plain), "g1f3").expect("a legal move");
+        let _ = plain.make_move(m);
+        let mut seen = Vec::new();
+        let _ = hooked.make_move_then(m, |key| seen.push(key));
+        assert_eq!(seen, vec![plain.key()], "the child's key, once");
+        assert_eq!(hooked.key(), plain.key());
+        assert!(plain.net_eval().is_some(), "a position with a net");
+        assert_eq!(
+            hooked.net_eval(),
+            plain.net_eval(),
+            "the accumulator moved alike"
+        );
     }
 }

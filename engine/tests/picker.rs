@@ -17,10 +17,7 @@ use cadence_engine::picker::{self, Picker, Slot, Tables, noisy_key, sort_from};
 use cadence_engine::search::{Limits, order_first};
 use cadence_engine::see::{self, see};
 use cadence_engine::tt::{self, Table};
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+use support::board;
 
 /// The corpus and every position one move from it, about eleven hundred, so that losing captures,
 /// promotions and long quiet lists all occur.
@@ -124,9 +121,9 @@ fn picked(
     tables: &Tables<'_>,
 ) -> (Vec<Move>, Vec<u32>) {
     let mut slots = [Slot::default(); MAX_MOVES];
-    let mut picker = Picker::new(b, &mut list, start, killers, tables, &mut slots);
+    let mut picker = Picker::new(b, &mut list, start, killers, &mut slots);
     let (mut moves, mut exchanges) = (Vec::new(), Vec::new());
-    while let Some((m, i, _)) = picker.next(b, &mut list, &mut slots) {
+    while let Some((m, i, _)) = picker.next(b, &mut list, &mut slots, || *tables) {
         assert_eq!(i, moves.len(), "the index is the yield count");
         moves.push(m);
         exchanges.push(picker.exchanges());
@@ -182,6 +179,50 @@ fn the_picker_yields_the_sorted_order_in_every_position() {
         },
     );
     assert!(nodes > 4_000, "only {nodes} nodes checked");
+}
+
+/// The search's history moves while the moves ahead of the quiet ones are searched, so the picker
+/// asks for it once, at the first quiet move that is not a killer, and never where there is none.
+#[test]
+fn the_quiet_moves_are_keyed_once_when_the_first_is_reached() {
+    let history = searched_history();
+    let mut asked_late = 0;
+    let nodes = each_node(
+        &butterfly(&history),
+        |fen, b, mut list, start, killers, side| {
+            let asked = std::cell::Cell::new(0);
+            let mut slots = fresh();
+            let mut picker = Picker::new(b, &mut list, start, killers, &mut slots);
+            let mut ahead = 0;
+            let mut quiet = false;
+            while let Some((m, i, _)) = picker.next(b, &mut list, &mut slots, || {
+                asked.set(asked.get() + 1);
+                *side
+            }) {
+                let keyed = i >= start && !m.is_noisy() && !killers.contains(&m);
+                quiet |= keyed;
+                if asked.get() == 0 {
+                    assert!(
+                        !keyed,
+                        "{fen}: {m:?} at {i} yielded before the tables were asked"
+                    );
+                    ahead += 1;
+                }
+            }
+            assert_eq!(
+                asked.get(),
+                usize::from(quiet),
+                "{fen}: asked {}",
+                asked.get()
+            );
+            asked_late += usize::from(quiet && ahead > start);
+        },
+    );
+    assert!(nodes > 4_000, "only {nodes} nodes checked");
+    assert!(
+        asked_late > 500,
+        "only {asked_late} lists keyed after another move"
+    );
 }
 
 /// A planted row is where the picker and the oracle would first disagree, so both offsets carry one
@@ -312,8 +353,8 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
         &butterfly(&history),
         |fen, b, mut list, start, killers, side| {
             let mut slots = fresh();
-            let mut picker = Picker::new(b, &mut list, start, killers, side, &mut slots);
-            while let Some((m, i, _)) = picker.next(b, &mut list, &mut slots) {
+            let mut picker = Picker::new(b, &mut list, start, killers, &mut slots);
+            while let Some((m, i, _)) = picker.next(b, &mut list, &mut slots, || *side) {
                 let want = i >= start && m.is_noisy() && see(b, m) < 0;
                 assert_eq!(picker.lost(), want, "{fen}: {m:?} at {i}, start {start}");
                 losing += usize::from(want);
@@ -328,7 +369,7 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
 /// sort counts where it reads it, so the main search's loop reads none of its own.
 #[test]
 fn a_search_reads_each_exchange_where_it_is_counted() {
-    const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+    use support::MIDDLEGAME;
     let tt = Table::new(tt::DEFAULT_HASH_MB).expect("a default-sized transposition table");
     let stop = AtomicBool::new(false);
     let mut s = support::search(Limits::depth(8), &stop, &tt);
@@ -369,9 +410,9 @@ fn checked(
     let mut first = None;
     for tables in &views {
         let mut work = list.clone();
-        let mut picker = Picker::new(b, &mut work, start, killers, tables, slots);
+        let mut picker = Picker::new(b, &mut work, start, killers, slots);
         let mut got = Vec::new();
-        while let Some((m, _, _)) = picker.next(b, &mut work, slots) {
+        while let Some((m, _, _)) = picker.next(b, &mut work, slots, || *tables) {
             got.push(m);
         }
         let mut given: Vec<u16> = list.iter().map(Move::to_bits).collect();
@@ -454,15 +495,12 @@ fn an_empty_list_yields_nothing() {
     let b = board(&support::standard_fen("startpos"));
     let mut list = MoveList::new();
     let mut slots = fresh();
-    let mut picker = Picker::new(
-        &b,
-        &mut list,
-        0,
-        [Move::NULL; 2],
-        &Tables::none(),
-        &mut slots,
+    let mut picker = Picker::new(&b, &mut list, 0, [Move::NULL; 2], &mut slots);
+    assert!(
+        picker
+            .next(&b, &mut list, &mut slots, Tables::none)
+            .is_none()
     );
-    assert!(picker.next(&b, &mut list, &mut slots).is_none());
     assert_eq!(picker.exchanges(), 0);
 }
 
@@ -626,17 +664,15 @@ fn a_high_ranked_losing_capture_before_a_winning_one_costs_two_see_calls() {
     );
     let mut list = generate_legal(&b);
     let mut slots = fresh();
-    let mut picker = Picker::new(
-        &b,
-        &mut list,
-        0,
-        [Move::NULL; 2],
-        &Tables::none(),
-        &mut slots,
-    );
-    let (first, _, _) = picker.next(&b, &mut list, &mut slots).expect("a move");
+    let mut picker = Picker::new(&b, &mut list, 0, [Move::NULL; 2], &mut slots);
+    let (first, _, _) = picker
+        .next(&b, &mut list, &mut slots, Tables::none)
+        .expect("a move");
     assert_eq!((first, picker.exchanges()), (low, 2));
-    while picker.next(&b, &mut list, &mut slots).is_some() {}
+    while picker
+        .next(&b, &mut list, &mut slots, Tables::none)
+        .is_some()
+    {}
     assert_eq!(picker.exchanges(), 2, "each noisy move once");
 }
 

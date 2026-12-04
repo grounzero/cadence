@@ -14,9 +14,9 @@ use cadence_engine::position::Position;
 use cadence_engine::score::{MATE, Score};
 use cadence_engine::search::{Limits, PonderHit, Search};
 use cadence_engine::time::{
-    Budget, DROP_SCALE_MAX, DROP_STEP, DROP_WINDOW, MOVE_OVERHEAD_MS, STABILITY_CALLS,
-    STABILITY_SCALE, another_iteration_fits, budget, drop_scale, soft_for_drop, soft_for_run,
-    starts_another,
+    Budget, DROP_SCALE_MAX, DROP_STEP, DROP_WINDOW, MOVE_OVERHEAD_MS, MOVES_LEFT_FLOOR,
+    MOVES_LEFT_HORIZON, STABILITY_CALLS, STABILITY_SCALE, another_iteration_fits, budget,
+    drop_scale, soft_for_drop, soft_for_run, starts_another,
 };
 use cadence_engine::tt::Table;
 use support::Engine;
@@ -515,8 +515,7 @@ fn a_go_with_only_the_other_side_s_clock_comes_back() {
 // The iteration that is started and never finished
 // ---------------------------------------------------------------------------
 
-/// Bench position 16, so nothing here is chosen to make a number come out.
-const MIDDLEGAME: &str = "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 13";
+use support::HEDGEHOG;
 
 /// So the ladder is the shape the engine searches, not one a starved table produces.
 const HASH_MB: usize = 16;
@@ -525,7 +524,7 @@ const HASH_MB: usize = 16;
 fn ladder(limits: Limits) -> (Vec<u64>, u64) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(limits, &stop, &tt);
     let start = Instant::now();
     s.run(&mut board, &mut std::io::sink());
@@ -801,7 +800,7 @@ fn assert_the_run_is_the_trailing_one(s: &Search) {
 /// Unlike the ladder this costs no clock read, so it is kept under every limit.
 #[test]
 fn the_root_of_every_completed_iteration_is_recorded() {
-    searched(MIDDLEGAME, Limits::depth(6), |s, _| {
+    searched(HEDGEHOG, Limits::depth(6), |s, _| {
         assert_eq!(s.completed_depth(), 6);
         assert_eq!(
             s.iteration_roots().len(),
@@ -818,7 +817,7 @@ fn the_root_of_every_completed_iteration_is_recorded() {
 
     let mut limits = Limits::depth(6);
     limits.movetime = Some(30_000);
-    searched(MIDDLEGAME, limits, |s, _| {
+    searched(HEDGEHOG, limits, |s, _| {
         assert_eq!(
             s.iteration_roots().len(),
             s.completed_depth() as usize,
@@ -838,7 +837,7 @@ fn the_last_entry_is_what_the_search_returns() {
         l.movetime = Some(30_000);
         l
     }] {
-        searched(MIDDLEGAME, limits, |s, best| {
+        searched(HEDGEHOG, limits, |s, best| {
             assert_eq!(
                 s.iteration_roots().last(),
                 Some(&(best, s.score())),
@@ -855,7 +854,7 @@ fn the_last_entry_is_what_the_search_returns() {
 fn an_abandoned_iteration_leaves_no_entry() {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(500));
@@ -883,7 +882,7 @@ fn an_abandoned_iteration_leaves_no_entry() {
 fn a_search_that_completes_no_iteration_keeps_nothing() {
     let stop = AtomicBool::new(true);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(Limits::infinite(), &stop, &tt);
     let best = s.run(&mut board, &mut std::io::sink());
     assert_eq!(s.completed_depth(), 0);
@@ -911,7 +910,7 @@ fn the_run_counts_the_iterations_that_kept_the_move() {
     });
 
     let mut changed = Vec::new();
-    for fen in [START_FEN, KIWIPETE, ENDING, MIDDLEGAME] {
+    for fen in [START_FEN, KIWIPETE, ENDING, HEDGEHOG] {
         searched(fen, Limits::depth(8), |s, _| {
             assert_the_run_is_the_trailing_one(s);
             assert!(s.stable_iterations() >= 1);
@@ -937,7 +936,7 @@ const ENDING: &str = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
 fn the_entries_do_not_survive_into_the_next_search() {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut first = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut first = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut second = Position::new(Board::from_fen(FORCED).expect("the forced position"));
     let mut s = support::search(Limits::depth(6), &stop, &tt);
     s.run(&mut first, &mut std::io::sink());
@@ -1271,7 +1270,7 @@ fn the_run_survives_a_ponderhit() {
     let stop = AtomicBool::new(false);
     let hit = PonderHit::new();
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(limits("ponder wtime 20000 btime 20000"), &stop, &tt);
     s.set_ponder_hit(&hit);
     std::thread::scope(|scope| {
@@ -1449,7 +1448,7 @@ fn a_movetime_is_not_stretched() {
 /// What the search reads is the rule over its own recorded scores, at a hand-built middlegame.
 #[test]
 fn the_search_reads_the_scale_of_its_own_iterations() {
-    searched(MIDDLEGAME, Limits::depth(7), |s, _| {
+    searched(HEDGEHOG, Limits::depth(7), |s, _| {
         let scores: Vec<Score> = s.iteration_roots().iter().map(|&(_, v)| v).collect();
         assert_eq!(s.drop_scale(), drop_scale(&scores), "{scores:?}");
     });
@@ -1548,18 +1547,61 @@ fn sudden_death(time: u64, lag: Option<u64>, move_number: u32) -> Budget {
     budget(&l, Colour::White).expect("a clock gives a budget")
 }
 
-/// With no increment every move left pays the lag again, so a move never spends the time thirty
-/// more moves will lose to it, however late the game.
+/// With no increment every move left pays the lag again, so a move never spends the time the
+/// floor's moves will lose to it, however late the game.
 #[test]
 fn sudden_death_keeps_back_the_lag_of_the_moves_left() {
-    for move_number in [1, 40, 80, 200] {
+    for move_number in [1, 40, 80, 200, 400] {
         for time in [300, 1_000, 2_000, 10_000, 60_000] {
             let b = sudden_death(time, Some(50), move_number);
-            let kept = MOVE_OVERHEAD_MS + 30 * 50;
+            let kept = MOVE_OVERHEAD_MS + MOVES_LEFT_FLOOR * 50;
             assert!(
                 b.hard <= time.saturating_sub(kept),
                 "{time} ms at move {move_number}: a hard budget of {} leaves less than {kept}",
                 b.hard
+            );
+        }
+    }
+}
+
+/// The move a clock with no increment runs out on, from the first, when every move spends its
+/// whole hard budget and `extra` more and loses `lag` besides.
+fn move_run_out_on(time: u64, overhead: u64, lag: u64, extra: u64) -> u64 {
+    let mut clock = time;
+    let mut move_number = 1;
+    loop {
+        let mut l = limits(&format!("wtime {clock} btime {clock}"));
+        l.lag = Some(lag);
+        l.move_number = Some(u32::try_from(move_number).expect("a move number in range"));
+        l.move_overhead = Some(overhead);
+        let b = budget(&l, Colour::White).expect("a clock gives a budget");
+        let cost = b.hard + extra + lag;
+        if cost > clock {
+            return move_number;
+        }
+        clock -= cost;
+        move_number += 1;
+    }
+}
+
+/// Spending the whole hard budget every move, a clock with no increment pays every move before
+/// the horizon at any lag it has read. With a first iteration's few milliseconds on top, a `Move
+/// Overhead` of a second carries it past the horizon too.
+#[test]
+fn a_clock_with_no_increment_lasts_to_the_horizon() {
+    for time in [60_000, 180_000] {
+        for lag in [50, 70, 100] {
+            for overhead in [MOVE_OVERHEAD_MS, 1_000] {
+                let out = move_run_out_on(time, overhead, lag, 0);
+                assert!(
+                    out >= MOVES_LEFT_HORIZON,
+                    "{time} ms, lag {lag}, overhead {overhead}: out on move {out}"
+                );
+            }
+            let out = move_run_out_on(time, 1_000, lag, 3);
+            assert!(
+                out > MOVES_LEFT_HORIZON,
+                "{time} ms, lag {lag}, 3 ms a move more: out on move {out}"
             );
         }
     }

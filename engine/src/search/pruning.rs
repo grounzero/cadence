@@ -36,11 +36,11 @@ pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
 /// Above eight the reduction has almost nothing left to delete: 24,000 such moves against 13.3
 /// million inside, over the bench. From depth four up the reduction already searches 94% of the
 /// moves this rule gives up.
-const LMP_DEPTH: u32 = 8;
+pub(crate) const LMP_DEPTH: u32 = 8;
 
 /// Thousandths of a move per ply squared. The weak end is the large one: at zero every quiet move
 /// behind the third is given up, at two the rule reaches almost nothing.
-pub(crate) const LMP_MULTIPLIER: i32 = 878;
+pub(crate) const LMP_MULTIPLIER: i32 = 1189;
 
 /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
 /// division by zero.
@@ -65,7 +65,8 @@ pub fn lmp_index(
     moves: usize,
 ) -> Option<usize> {
     let count = lmp_count(tunables, depth);
-    (!in_check && !pv && depth <= LMP_DEPTH && moves > count).then_some(count)
+    let deepest = tunables.unsigned(Tunable::LmpDepth);
+    (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
 }
 
 /// The check exemption is the caller's.
@@ -76,11 +77,11 @@ pub fn lmp_skips(from: Option<usize>, m: Move, killers: [Move; 2], index: usize)
 
 /// Past it the rule is off rather than weaker, so only [`futility_skips`]'s exemptions have to be
 /// right.
-const FUTILITY_DEPTH: u32 = 3;
+pub(crate) const FUTILITY_DEPTH: u32 = 3;
 
 /// Centipawns per ply. Linear because the material a search can win grows with its moves, not their
 /// square.
-pub(crate) const FUTILITY_MARGIN: Score = 144;
+pub(crate) const FUTILITY_MARGIN: Score = 106;
 
 #[must_use]
 pub fn futility_margin(tunables: &Tunables, depth: u32) -> Score {
@@ -96,7 +97,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     let Some(eval) = eval else {
         return false;
     };
-    depth <= FUTILITY_DEPTH
+    depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
 }
@@ -109,7 +110,7 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
 
 /// Centipawns per ply. The rule has no depth limit, so this is its only bound and is chosen to
 /// bound as well as to size.
-pub(crate) const REVERSE_FUTILITY_MARGIN: Score = 81;
+pub(crate) const REVERSE_FUTILITY_MARGIN: Score = 101;
 
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
@@ -133,14 +134,14 @@ pub fn reverse_futile(
 
 /// Chosen by a shadow measurement, not tuned, with the reduction and margin: the candidate whose
 /// cuts save most while disagreeing with the node's own search no more often than the null move's.
-const PROBCUT_DEPTH: u32 = 5;
+pub(crate) const PROBCUT_DEPTH: u32 = 5;
 
 /// The capture's own ply included. Chosen with `PROBCUT_DEPTH` and `PROBCUT_MARGIN` as one reading.
 pub const PROBCUT_REDUCTION: u32 = 4;
 
 /// Read against the tree the other margins leave, so a change to reverse futility, futility or late
 /// move pruning reopens it.
-pub(crate) const PROBCUT_MARGIN: Score = 62;
+pub(crate) const PROBCUT_MARGIN: Score = 29;
 
 /// In check `eval` is `None`, so the rule never runs there.
 #[must_use]
@@ -153,11 +154,17 @@ pub fn probcut_bound(
 ) -> Option<Score> {
     eval?;
     let raised = beta.saturating_add(tunables.get(Tunable::ProbcutMargin));
-    (depth >= PROBCUT_DEPTH
+    (depth >= tunables.unsigned(Tunable::ProbcutDepth)
         && beta == alpha + 1
         && !score::is_decisive(beta)
         && !score::is_decisive(raised))
     .then_some(raised)
+}
+
+/// What the probe's reduced search is given, floored at zero, where quiescence takes over.
+#[must_use]
+pub fn probcut_depth(tunables: &Tunables, depth: u32) -> u32 {
+    depth.saturating_sub(tunables.unsigned(Tunable::ProbcutReduction))
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -231,7 +238,7 @@ mod proofs {
 
     /// No margin rule fires on a decided bound or in check, and none overflows near a mate.
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(22)]
     fn no_margin_fires_on_a_decided_bound() {
         let tunables = tunables();
         let (eval, depth): (Option<Score>, u32) = (kani::any(), kani::any());
@@ -252,7 +259,7 @@ mod proofs {
 
     /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node.
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(22)]
     fn late_move_pruning_keeps_its_exemptions() {
         let tunables = tunables();
         let (in_check, pv) = (kani::any(), kani::any());
