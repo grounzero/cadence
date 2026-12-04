@@ -287,8 +287,8 @@ jobs:
             printf '### %s\nNot run: %s.\n' "${{ matrix.name }}" "$why" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # A build that would call itself anything but the expected version fails here rather than
-      # ships.
+      # A build that would call itself anything but the expected version, or list a tune's options,
+      # fails here rather than ships.
       - name: The UCI id names the version
         if: steps.cpu.outputs.run != 'false'
         run: |
@@ -298,6 +298,8 @@ jobs:
             || { echo "::error::the binary does not call itself Cadence $EXPECTED"; exit 1; }
           echo "$out" | grep -qx 'uciok' || { echo "::error::no uciok"; exit 1; }
           echo "$out" | grep -qx 'readyok' || { echo "::error::no readyok"; exit 1; }
+          bash .github/check-uci-options.sh "./$BIN/cadence"
+          grep -qx 'TUNE := 0' Makefile || { echo "::error::the tagged Makefile holds a tune's switch"; exit 1; }
 
       - name: bench against bench.txt
         if: steps.cpu.outputs.run != 'false'
