@@ -390,7 +390,8 @@ jobs:
       - name: test
         if: env.CI_FULL == 'true'
         shell: bash
-        timeout-minutes: 30
+        # The Intel macOS runner takes about 27 minutes here on a good night, so it gets twice the others' limit.
+        timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 60 || 30 }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The slow files run once, in the release-binary pass, which is a debug build too.
@@ -521,6 +522,13 @@ jobs:
           fi
           grep -q 'not vector code' planted.log \
             || { cat planted.log; echo "::error::the vector check refused the plant for another reason"; exit 1; }
+          # GNU objdump puts spaces after a mnemonic and the macOS one a tab, so both must read alike.
+          for sep in ' ' "$(printf '\t')"; do
+            sed -E "s/^([[:space:]]*[0-9a-f]+:[[:space:]]+[a-z][a-z0-9.]*)[[:space:]]+/\1$sep/" update.dis > sep.dis
+            bash .github/check-vector-update.sh ${{ matrix.vector }} sep.dis > sep.log || true
+            [ "$(head -n 1 sep.log)" = "$(head -n 1 vector.log)" ] \
+              || { cat sep.log; echo "::error::the vector check read the disassembly differently by separator"; exit 1; }
+          done
 
       # The build shim must not pass on an inherited RUSTFLAGS, which would replace the config's flags
       # for the worker's build. A target added beside it prints what the shim's recipes would see.
