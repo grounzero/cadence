@@ -11,6 +11,7 @@ mod filter;
 mod plan;
 mod report;
 mod shuffle;
+mod values;
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -27,6 +28,7 @@ use self::dataset::{Dataset, check_listing, read_manifest};
 use self::filter::{VISIT_SALT, positions};
 use self::plan::{GamePlan, for_each_game, plan_games};
 use self::report::{manifest, report, write_synced};
+use self::values::Source;
 
 /// The unit published, and the line reporting it when the sync after its rename failed.
 #[derive(Debug)]
@@ -70,6 +72,14 @@ pub struct Request {
     pub contradiction_skip: Option<u16>,
     /// The magnitude a mate score is kept at, where without it the position is dropped.
     pub mate_score: Option<i16>,
+    /// A directory of values files, one a chunk, and the per mille a value is scaled by.
+    pub values: Option<PathBuf>,
+    pub values_scale: u16,
+    /// The percent kept of positions whose score and value agree, rising in a straight line to
+    /// every position at this many thousandths of a win chance apart.
+    pub disagreement_keep: Option<(u8, u16)>,
+    /// A second training copy of a position this many thousandths apart or more.
+    pub disagreement_copy: Option<u16>,
 }
 
 const NO_COMMIT: &str =
@@ -176,7 +186,8 @@ fn convert_into(
     let order = request
         .max_copies
         .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
-    for_each_game(sets, plan, order, |game| {
+    let mut source = request.values.clone().map(Source::new);
+    for_each_game(sets, plan, order, source.as_mut(), |game| {
         positions(
             request,
             game,
@@ -246,6 +257,7 @@ fn convert_into(
         (train_len, holdout_len),
         (&train_sha, &holdout_sha),
         &report,
+        source.as_mut().map(Source::digest).as_deref(),
     );
     write_synced(&staging.join("MANIFEST.tsv"), manifest.as_bytes())?;
     let id = hex(&sha256(&[train_sha, holdout_sha].concat()))[..16].to_string();
@@ -357,6 +369,10 @@ mod tests {
             piece_keep: None,
             contradiction_skip: None,
             mate_score: None,
+            values: None,
+            values_scale: 1_000,
+            disagreement_keep: None,
+            disagreement_copy: None,
         }
     }
 
