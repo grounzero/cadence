@@ -17,10 +17,7 @@ use cadence_engine::picker::{self, Picker, Slot, Tables, noisy_key, sort_from};
 use cadence_engine::search::{Limits, order_first};
 use cadence_engine::see::{self, see};
 use cadence_engine::tt::{self, Table};
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+use support::board;
 
 /// The corpus and every position one move from it, about eleven hundred, so that losing captures,
 /// promotions and long quiet lists all occur.
@@ -372,7 +369,7 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
 /// sort counts where it reads it, so the main search's loop reads none of its own.
 #[test]
 fn a_search_reads_each_exchange_where_it_is_counted() {
-    const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+    use support::MIDDLEGAME;
     let tt = Table::new(tt::DEFAULT_HASH_MB).expect("a default-sized transposition table");
     let stop = AtomicBool::new(false);
     let mut s = support::search(Limits::depth(8), &stop, &tt);

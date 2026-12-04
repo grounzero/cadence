@@ -8,14 +8,13 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::{Colour, Move, MoveList, START_FEN, generate_legal};
 use cadence_engine::datagen;
 use cadence_engine::history::{self, HISTORY_MAX, History, SHIFT_MAX, SPAN};
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, history_reduction, lmr_reduction};
 use cadence_engine::tune::Tunables;
-use support::table;
+use support::{board, table};
 
 /// The frozen set, so a gate here reads the constants the rules were written with.
 const HCE: &Tunables = &Tunables::HCE;
@@ -28,13 +27,9 @@ const ORDER_DEPTH: u32 = 6;
 /// at depth ten on this position and some are at eleven; twelve is one past.
 const MODULATION_DEPTH: u32 = 12;
 
-/// The same quiet moves recur from node to node, so the score separates them; Kiwipete serves the
-/// opposite purpose, a noisy prefix long enough to show the other bands undisturbed.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// The same quiet moves recur from node to node, so the score separates them; Kiwipete serves the
+// opposite purpose, a noisy prefix long enough to show the other bands undisturbed.
+use support::MIDDLEGAME;
 
 /// The search writes, the write discriminates between quiet moves, and the sort follows with the
 /// noisy prefix unchanged; the first two links stop the third passing for the wrong reason.

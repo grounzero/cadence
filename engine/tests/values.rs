@@ -7,7 +7,6 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::process::Command;
 
 use cadence_core::chess960::dfrc_fen;
@@ -22,11 +21,8 @@ use cadence_engine::datagen::values::handcrafted;
 
 const SEED: u64 = 0x5eed;
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadence-values-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
-    dir
+fn scratch(name: &str) -> support::Scratch {
+    support::Scratch::new(&format!("values-{name}"))
 }
 
 /// A legal game from a Chess960 start: random plies, then up to `length` random moves.

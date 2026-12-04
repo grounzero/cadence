@@ -17,7 +17,7 @@ use cadence_engine::eval::{PAWN_CACHE_ENTRIES, PawnCache, evaluate, evaluate_cac
 #[cfg(debug_assertions)]
 use cadence_engine::search::Limits;
 #[cfg(debug_assertions)]
-use support::table;
+use support::{board, table};
 
 /// A rook, a queen and a bishop pair with no pawn on the board.
 const PAWNLESS: [&str; 3] = [
@@ -25,10 +25,6 @@ const PAWNLESS: [&str; 3] = [
     "8/8/3k4/8/8/2Q5/8/4K3 b - - 0 1",
     "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1",
 ];
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 fn pawns(board: &Board) -> (u64, u64) {
     (

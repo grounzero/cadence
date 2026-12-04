@@ -515,8 +515,7 @@ fn a_go_with_only_the_other_side_s_clock_comes_back() {
 // The iteration that is started and never finished
 // ---------------------------------------------------------------------------
 
-/// Bench position 16, so nothing here is chosen to make a number come out.
-const MIDDLEGAME: &str = "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 13";
+use support::HEDGEHOG;
 
 /// So the ladder is the shape the engine searches, not one a starved table produces.
 const HASH_MB: usize = 16;
@@ -525,7 +524,7 @@ const HASH_MB: usize = 16;
 fn ladder(limits: Limits) -> (Vec<u64>, u64) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(limits, &stop, &tt);
     let start = Instant::now();
     s.run(&mut board, &mut std::io::sink());
@@ -801,7 +800,7 @@ fn assert_the_run_is_the_trailing_one(s: &Search) {
 /// Unlike the ladder this costs no clock read, so it is kept under every limit.
 #[test]
 fn the_root_of_every_completed_iteration_is_recorded() {
-    searched(MIDDLEGAME, Limits::depth(6), |s, _| {
+    searched(HEDGEHOG, Limits::depth(6), |s, _| {
         assert_eq!(s.completed_depth(), 6);
         assert_eq!(
             s.iteration_roots().len(),
@@ -818,7 +817,7 @@ fn the_root_of_every_completed_iteration_is_recorded() {
 
     let mut limits = Limits::depth(6);
     limits.movetime = Some(30_000);
-    searched(MIDDLEGAME, limits, |s, _| {
+    searched(HEDGEHOG, limits, |s, _| {
         assert_eq!(
             s.iteration_roots().len(),
             s.completed_depth() as usize,
@@ -838,7 +837,7 @@ fn the_last_entry_is_what_the_search_returns() {
         l.movetime = Some(30_000);
         l
     }] {
-        searched(MIDDLEGAME, limits, |s, best| {
+        searched(HEDGEHOG, limits, |s, best| {
             assert_eq!(
                 s.iteration_roots().last(),
                 Some(&(best, s.score())),
@@ -855,7 +854,7 @@ fn the_last_entry_is_what_the_search_returns() {
 fn an_abandoned_iteration_leaves_no_entry() {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(500));
@@ -883,7 +882,7 @@ fn an_abandoned_iteration_leaves_no_entry() {
 fn a_search_that_completes_no_iteration_keeps_nothing() {
     let stop = AtomicBool::new(true);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(Limits::infinite(), &stop, &tt);
     let best = s.run(&mut board, &mut std::io::sink());
     assert_eq!(s.completed_depth(), 0);
@@ -911,7 +910,7 @@ fn the_run_counts_the_iterations_that_kept_the_move() {
     });
 
     let mut changed = Vec::new();
-    for fen in [START_FEN, KIWIPETE, ENDING, MIDDLEGAME] {
+    for fen in [START_FEN, KIWIPETE, ENDING, HEDGEHOG] {
         searched(fen, Limits::depth(8), |s, _| {
             assert_the_run_is_the_trailing_one(s);
             assert!(s.stable_iterations() >= 1);
@@ -937,7 +936,7 @@ const ENDING: &str = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
 fn the_entries_do_not_survive_into_the_next_search() {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut first = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut first = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut second = Position::new(Board::from_fen(FORCED).expect("the forced position"));
     let mut s = support::search(Limits::depth(6), &stop, &tt);
     s.run(&mut first, &mut std::io::sink());
@@ -1271,7 +1270,7 @@ fn the_run_survives_a_ponderhit() {
     let stop = AtomicBool::new(false);
     let hit = PonderHit::new();
     let tt = Table::new(HASH_MB).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(limits("ponder wtime 20000 btime 20000"), &stop, &tt);
     s.set_ponder_hit(&hit);
     std::thread::scope(|scope| {
@@ -1449,7 +1448,7 @@ fn a_movetime_is_not_stretched() {
 /// What the search reads is the rule over its own recorded scores, at a hand-built middlegame.
 #[test]
 fn the_search_reads_the_scale_of_its_own_iterations() {
-    searched(MIDDLEGAME, Limits::depth(7), |s, _| {
+    searched(HEDGEHOG, Limits::depth(7), |s, _| {
         let scores: Vec<Score> = s.iteration_roots().iter().map(|&(_, v)| v).collect();
         assert_eq!(s.drop_scale(), drop_scale(&scores), "{scores:?}");
     });
