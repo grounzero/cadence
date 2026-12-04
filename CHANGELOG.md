@@ -19,6 +19,14 @@ result.
 
 ## [Unreleased]
 
+### Added
+
+- Training: a bucketed run writes each checkpoint's `folded.bin`, its
+  unquantised weights with the columns the buckets share added in, and checks
+  that each such weight quantises to the checkpoint's own. `cadence-tools
+  forward --raw` reads it at a bucketed net's length, so the scaled check and
+  the output bias correction work on such a net.
+
 ### Changed
 
 - Speed, for a net that has king buckets: when a king crosses the middle of
