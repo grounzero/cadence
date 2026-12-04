@@ -38,9 +38,6 @@ result.
 
 ### Changed
 
-- Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
-  only once it has been published for seven days. A build from source needs
-  Rust 1.100 or later.
 - Search: thirteen search constants take the values a tune with the fourth network
   settled on, among them the pruning margins, the null move and late move
   reductions, and the history and correction limits. The aspiration window's
