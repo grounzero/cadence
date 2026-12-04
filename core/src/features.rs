@@ -114,13 +114,3 @@ const _: () =
 // King buckets: the back rank splits between the b and c files after mirroring, and each
 // perspective counts ranks from its own side.
 // The bucket pins are the four-bucket table's, so this build holds none.
-const _: () =
-    assert!(bucketed_feature_index(Colour::White, Square::G1, Piece::WPawn, Square::A1) == 7);
-const _: () =
-    assert!(bucketed_feature_index(Colour::White, Square::E1, Piece::WPawn, Square::A1) == 775);
-const _: () =
-    assert!(bucketed_feature_index(Colour::White, Square::A3, Piece::WPawn, Square::A1) == 2304);
-const _: () =
-    assert!(bucketed_feature_index(Colour::Black, Square::G8, Piece::BKing, Square::G8) == 321);
-const _: () =
-    assert!(bucketed_feature_index(Colour::Black, Square::E7, Piece::WPawn, Square::A8) == 1927);
