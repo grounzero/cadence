@@ -4,7 +4,7 @@ name: rule-triggers
 
 on:
   push:
-    branches: [diag-rule-triggers]
+    branches: [diag-rule-triggers, diag-rule-triggers-tuned]
   workflow_dispatch:
 
 permissions:

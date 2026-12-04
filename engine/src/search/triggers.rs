@@ -88,6 +88,7 @@ triggers!(
     NullBelowDepthMargin,
     NullAtNonCut,
     LmpSkips,
+    HistoryPruneHalf,
 );
 
 const N: usize = NAMES.len();

@@ -289,13 +289,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         && m.is_capture()
                         && !crate::see::uncounted(|| crate::see::see_ge(board, m, -100 * plies));
                     let hist = self.heuristics.history.get(us, m);
-                    let hist_prune =
-                        shallow && quiet && !killer && depth <= 4 && hist < -4096 * plies;
+                    let candidate = shallow && quiet && !killer && depth <= 4;
+                    let hist_prune = candidate && hist < -4096 * plies;
+                    let hist_half = candidate && hist < -2048 * plies;
                     let t = &mut self.stats.triggers;
                     t.hit(T::LoopMoves, true);
                     t.hit(T::SeeQuietCandidates, see_quiet);
                     t.hit(T::SeeCaptureCandidates, see_capture);
                     t.hit(T::HistoryPruneCandidates, hist_prune);
+                    t.hit(T::HistoryPruneHalf, hist_half);
                 }
                 let losing = losing_capture(m, i, picker.lost());
                 self.make(board, ply, m);
