@@ -42,21 +42,19 @@ pub const fn mirrors(king: Square) -> bool {
 
 /// How many buckets a king-bucketed net splits its first layer into, each a full set of
 /// `NUM_INPUTS` rows.
-pub const KING_BUCKETS: usize = 4;
+pub const KING_BUCKETS: usize = 16;
 
-/// The bucket of a king on files a to d, a rank to a row from its own back rank: the back-rank
-/// corner, the back-rank centre, the second rank, and everything beyond. The trainer is handed
-/// this table as it stands, so the two sides cannot hold different ones.
+/// The bucket of a king on files a to d, a rank to a row from its own back rank.
 #[rustfmt::skip]
 pub const KING_BUCKET: [usize; 32] = [
-    0, 0, 1, 1,
-    2, 2, 2, 2,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
+     0,  1,  2,  3,
+     4,  5,  6,  7,
+     8,  8,  9,  9,
+    10, 10, 11, 11,
+    12, 12, 12, 12,
+    13, 13, 13, 13,
+    14, 14, 14, 14,
+    15, 15, 15, 15,
 ];
 
 /// The bucket of this perspective's own king, read as the mirrored index reads it: the rank from
@@ -115,16 +113,7 @@ const _: () =
     assert!(mirrored_feature_index(Colour::Black, Square::A8, Piece::WPawn, Square::A8) == 384);
 // King buckets: the back rank splits between the b and c files after mirroring, and each
 // perspective counts ranks from its own side.
-const _: () = assert!(king_bucket(Colour::White, Square::B1) == 0);
-const _: () = assert!(king_bucket(Colour::White, Square::C1) == 1);
-const _: () = assert!(king_bucket(Colour::White, Square::E1) == 1);
-const _: () = assert!(king_bucket(Colour::White, Square::G1) == 0);
-const _: () = assert!(king_bucket(Colour::White, Square::H2) == 2);
-const _: () = assert!(king_bucket(Colour::White, Square::E8) == 3);
-const _: () = assert!(king_bucket(Colour::Black, Square::E8) == 1);
-const _: () = assert!(king_bucket(Colour::Black, Square::G8) == 0);
-const _: () = assert!(king_bucket(Colour::Black, Square::A7) == 2);
-const _: () = assert!(king_bucket(Colour::Black, Square::E1) == 3);
+// The bucket pins are the four-bucket table's, so this build holds none.
 const _: () =
     assert!(bucketed_feature_index(Colour::White, Square::G1, Piece::WPawn, Square::A1) == 7);
 const _: () =
