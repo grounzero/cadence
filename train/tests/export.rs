@@ -9,10 +9,10 @@ use std::process::Command;
 use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN, QA, QB};
-use cadence_nnue::{AnyNetwork, Inputs, LoadError, Network, Provenance, WIDE};
+use cadence_nnue::{AnyNetwork, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
 use cadence_train::data::{COMMIT_FILE, INPUTS_FILE, record_inputs, record_manifests, run_inputs};
 use cadence_train::export::{
-    CONVERTED, ExportError, FILL, PADDING, export, fold as fold_under, fold_shared,
+    CONVERTED, ExportError, FILL, PADDING, export, fold as fold_under, fold_shared, width_of,
 };
 
 const TRAINER: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -349,6 +349,32 @@ fn an_export_writes_the_layout_its_run_recorded() {
         !refused && unwritten && why.contains("sideways is not an input layout"),
         "{why}"
     );
+}
+
+/// A checkpoint of the third width exports to a file the engine loads at that width, its weights
+/// unchanged, and its padded length names no other width.
+#[test]
+fn a_third_width_checkpoint_exports_at_its_width() {
+    let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);
+    let mut saved = net.to_bytes()[HEADER_LEN..].to_vec();
+    let payload = saved.len();
+    for i in 0..payload.next_multiple_of(PADDING) - payload {
+        saved.push(FILL[i % FILL.len()]);
+    }
+    assert_eq!(width_of(saved.len(), Inputs::Plain), Some(WIDER));
+    let net = export(
+        &saved,
+        Inputs::Plain,
+        Provenance::SelfPlay,
+        TRAINER,
+        &manifest(),
+    )
+    .expect("exports");
+    assert_eq!(net.hidden(), WIDER);
+    let file = net.to_bytes();
+    let back = AnyNetwork::for_datagen(&file).expect("the engine loads it at its width");
+    assert_eq!(back.hidden(), WIDER);
+    assert_eq!(&file[HEADER_LEN..], &saved[..payload]);
 }
 
 /// A bucketed checkpoint at the narrow width: its quantised words, padded as the trainer pads them,

@@ -8,20 +8,30 @@ use core::fmt;
 use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{QA, QB};
-use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
+use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
 
 /// The trainer pads every quantised file to a multiple of this many bytes.
 pub const PADDING: usize = 64;
 
-/// The wide recipe's clip on the output weights, which quantises to 64, the most at which 512 of
-/// them at the activation's ceiling keep one perspective's sum inside `i32`.
+/// The clip on the output weights from 512 lanes up, which quantises to 64, the most at which 512
+/// of them at the activation's ceiling keep their sum inside `i32`. A wider net is summed in
+/// blocks of that many lanes, each bounded alone, so the same clip serves it.
 pub const WIDE_OUTPUT_CLIP: f32 = 1.0;
 
 /// The clip the recipe sets on the output weights at `hidden`, `None` where the optimiser's own
 /// 1.98 already keeps the sum inside the loader's bound.
 #[must_use]
 pub fn output_clip(hidden: usize) -> Option<f32> {
-    (hidden == WIDE).then_some(WIDE_OUTPUT_CLIP)
+    (hidden >= WIDE).then_some(WIDE_OUTPUT_CLIP)
+}
+
+/// The widths the engine reads, widest first.
+pub const WIDTHS: [usize; 3] = [WIDER, WIDE, HIDDEN];
+
+/// The widest width whose weights `len` bytes hold under `inputs`, padded after or not.
+#[must_use]
+pub fn width_within(len: usize, inputs: Inputs) -> Option<usize> {
+    WIDTHS.into_iter().find(|&h| len >= inputs.payload_len(h))
 }
 
 /// The clip on a bucketed net's first-layer weights and on the columns its buckets share. A saved
@@ -29,10 +39,10 @@ pub fn output_clip(hidden: usize) -> Option<f32> {
 pub const BUCKETED_INPUT_CLIP: f32 = 0.99;
 
 /// The hidden width a padded quantised checkpoint of this length holds under `inputs`, if it is
-/// either's.
+/// one the engine reads.
 #[must_use]
 pub fn width_of(quantised_len: usize, inputs: Inputs) -> Option<usize> {
-    [HIDDEN, WIDE]
+    WIDTHS
         .into_iter()
         .find(|&h| inputs.payload_len(h).next_multiple_of(PADDING) == quantised_len)
 }
@@ -252,12 +262,13 @@ pub fn export(
         return Err(ExportError::NotConverted);
     }
     let manifest = sha256(manifest);
-    let net = if hidden == WIDE {
-        Network::<WIDE>::load_payload_as(payload, inputs, provenance, trainer, manifest)
-            .map(AnyNetwork::from)
-    } else {
-        Network::<HIDDEN>::load_payload_as(payload, inputs, provenance, trainer, manifest)
-            .map(AnyNetwork::from)
+    let net = match hidden {
+        WIDER => Network::<WIDER>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
+        WIDE => Network::<WIDE>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
+        _ => Network::<HIDDEN>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
     };
     net.map_err(ExportError::Load)
 }

@@ -32,6 +32,9 @@ result.
   positions where the two agree, and with `--disagreement-copy` it writes a
   second training copy of those where they differ most. Without either, the
   records are unchanged.
+- Training: `cadence-train run --hidden 768` trains the third width the engine
+  reads, with the output weights clipped as at 512, and a checkpoint of that
+  width is validated and exported at it. No net of this width ships.
 
 ### Changed
 
