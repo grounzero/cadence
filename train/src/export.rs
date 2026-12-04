@@ -5,22 +5,33 @@
 
 use core::fmt;
 
+use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{QA, QB};
-use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
+use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
 
 /// The trainer pads every quantised file to a multiple of this many bytes.
 pub const PADDING: usize = 64;
 
-/// The wide recipe's clip on the output weights, which quantises to 64, the most at which 512 of
-/// them at the activation's ceiling keep one perspective's sum inside `i32`.
+/// The clip on the output weights from 512 lanes up, which quantises to 64, the most at which 512
+/// of them at the activation's ceiling keep their sum inside `i32`. A wider net is summed in
+/// blocks of that many lanes, each bounded alone, so the same clip serves it.
 pub const WIDE_OUTPUT_CLIP: f32 = 1.0;
 
 /// The clip the recipe sets on the output weights at `hidden`, `None` where the optimiser's own
 /// 1.98 already keeps the sum inside the loader's bound.
 #[must_use]
 pub fn output_clip(hidden: usize) -> Option<f32> {
-    (hidden == WIDE).then_some(WIDE_OUTPUT_CLIP)
+    (hidden >= WIDE).then_some(WIDE_OUTPUT_CLIP)
+}
+
+/// The widths the engine reads, widest first.
+pub const WIDTHS: [usize; 3] = [WIDER, WIDE, HIDDEN];
+
+/// The widest width whose weights `len` bytes hold under `inputs`, padded after or not.
+#[must_use]
+pub fn width_within(len: usize, inputs: Inputs) -> Option<usize> {
+    WIDTHS.into_iter().find(|&h| len >= inputs.payload_len(h))
 }
 
 /// The clip on a bucketed net's first-layer weights and on the columns its buckets share. A saved
@@ -28,13 +39,17 @@ pub fn output_clip(hidden: usize) -> Option<f32> {
 pub const BUCKETED_INPUT_CLIP: f32 = 0.99;
 
 /// The hidden width a padded quantised checkpoint of this length holds under `inputs`, if it is
-/// either's.
+/// one the engine reads.
 #[must_use]
 pub fn width_of(quantised_len: usize, inputs: Inputs) -> Option<usize> {
-    [HIDDEN, WIDE]
+    WIDTHS
         .into_iter()
         .find(|&h| inputs.payload_len(h).next_multiple_of(PADDING) == quantised_len)
 }
+
+/// The file beside a bucketed checkpoint's `raw.bin` holding its weights with the shared columns
+/// added into each bucket, the unquantised form of what its quantised file holds.
+pub const FOLDED: &str = "folded.bin";
 
 /// What the pinned trainer pads with, repeated from the first byte after the weights.
 pub const FILL: &[u8; 6] = b"bullet";
@@ -62,6 +77,16 @@ pub enum ExportError {
     },
     /// A scaled output weight or bias past what its 16 bits hold.
     Scaled {
+        word: usize,
+    },
+    /// Shared columns of another length than one bucket's rows at the checkpoint's width.
+    SharedLength {
+        want: usize,
+        got: usize,
+    },
+    /// A first-layer weight that, with its shared column added, quantises to another value than
+    /// the checkpoint holds.
+    SharedDisagrees {
         word: usize,
     },
     Load(LoadError),
@@ -100,6 +125,17 @@ impl fmt::Display for ExportError {
                     "output word {word} times the factor does not fit 16 bits"
                 )
             }
+            ExportError::SharedLength { want, got } => {
+                write!(
+                    f,
+                    "{got} shared weights where one bucket's rows hold {want}"
+                )
+            }
+            ExportError::SharedDisagrees { word } => write!(
+                f,
+                "the shared columns are not this checkpoint's: first-layer word {word}, with its \
+                 shared column added, quantises to another value than the checkpoint holds"
+            ),
             ExportError::Load(e) => write!(f, "the engine's loader refuses it: {e}"),
         }
     }
@@ -153,6 +189,50 @@ pub fn fold(
     Ok(folded)
 }
 
+/// A bucketed checkpoint's unquantised weights with the columns its buckets share added into each
+/// bucket's rows, as its quantised file holds them; the words after the first layer are unchanged.
+///
+/// # Errors
+///
+/// A checkpoint of neither width, unquantised weights or shared columns of another length, or a
+/// summed first-layer weight that does not quantise to the checkpoint's own.
+pub fn fold_shared(quantised: &[u8], raw: &[u8], shared: &[f32]) -> Result<Vec<u8>, ExportError> {
+    let inputs = Inputs::Bucketed;
+    let Some(hidden) = width_of(quantised.len(), inputs) else {
+        return Err(ExportError::Length {
+            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
+            got: quantised.len(),
+        });
+    };
+    let want = inputs.payload_len(hidden) * 2;
+    if raw.len() != want {
+        return Err(ExportError::RawLength {
+            want,
+            got: raw.len(),
+        });
+    }
+    let block = NUM_INPUTS * hidden;
+    if shared.len() != block {
+        return Err(ExportError::SharedLength {
+            want: block,
+            got: shared.len(),
+        });
+    }
+    let mut folded = raw.to_vec();
+    for word in 0..inputs.rows() * hidden {
+        let mut float = [0; 4];
+        float.copy_from_slice(&raw[4 * word..4 * word + 4]);
+        // Summed in 32 bits and quantised in 64, as the trainer saves the quantised file.
+        let sum = f32::from_le_bytes(float) + shared[word % block];
+        let held = i16::from_le_bytes([quantised[2 * word], quantised[2 * word + 1]]);
+        if (f64::from(QA) * f64::from(sum)).round() as i64 != i64::from(held) {
+            return Err(ExportError::SharedDisagrees { word });
+        }
+        folded[4 * word..4 * word + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+    Ok(folded)
+}
+
 /// The result is what the engine loads, at the width the checkpoint's length names under `inputs`,
 /// refused by the same checks as a file.
 ///
@@ -182,12 +262,13 @@ pub fn export(
         return Err(ExportError::NotConverted);
     }
     let manifest = sha256(manifest);
-    let net = if hidden == WIDE {
-        Network::<WIDE>::load_payload_as(payload, inputs, provenance, trainer, manifest)
-            .map(AnyNetwork::from)
-    } else {
-        Network::<HIDDEN>::load_payload_as(payload, inputs, provenance, trainer, manifest)
-            .map(AnyNetwork::from)
+    let net = match hidden {
+        WIDER => Network::<WIDER>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
+        WIDE => Network::<WIDE>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
+        _ => Network::<HIDDEN>::load_payload_as(payload, inputs, provenance, trainer, manifest)
+            .map(AnyNetwork::from),
     };
     net.map_err(ExportError::Load)
 }

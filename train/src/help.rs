@@ -19,7 +19,8 @@ pub fn text(name: &str) -> Option<&'static str> {
 const RUN: &str = "\
 usage: cadence-train run --data FILE... --manifest FILE... --holdout FILE --out DIR
            --id NAME [--superbatches N] [--batches N] [--result-share F]
-           [--validation-positions N] [--hidden 256|512] [--lr-schedule cosine|step]
+           [--validation-positions N] [--hidden 256|512|768]
+           [--lr-schedule cosine|step]
            [--result-share-end F] [--from CHECKPOINT] [--lr-start F]
            [--inputs plain|mirrored|bucketed]
 
@@ -46,8 +47,8 @@ target half result and half score, 256 units a perspective. The shipped net is
   --result-share-end F       move that weight on a line to F by the last
                              superbatch; the run is recorded and scored at F
   --validation-positions N   holdout records each checkpoint is scored over
-  --hidden 256|512           units a perspective; 512 clips the output weights
-                             to 1.0 so that the engine can load it
+  --hidden 256|512|768       units a perspective; 512 and 768 clip the output
+                             weights to 1.0 so that the engine can load them
   --lr-schedule cosine|step  cosine decay, or five equal drops to the same
                              final rate
   --from CHECKPOINT          start from a saved checkpoint's weights and
@@ -62,7 +63,9 @@ target half result and half score, 256 units a perspective. The shipped net is
                              the export writes it into the net's header.
                              bucketed trains a first layer for each king
                              bucket, with columns the buckets share that
-                             are added in when a checkpoint is saved";
+                             are added in when a checkpoint is saved; the
+                             validation then writes each checkpoint's
+                             folded.bin, its raw weights with them added";
 
 const VALIDATE: &str = "\
 usage: cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
@@ -70,7 +73,7 @@ usage: cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE
 
 Prints the validation loss `run` prints, for checkpoints already saved. It needs
 a GPU and the cuda feature. The checkpoints must come from runs at one result
-share.
+share. A bucketed checkpoint gets its folded.bin, as `run` writes it.
 
   --validation-positions N   holdout records each checkpoint is scored over
   --result-share F           the result share for a run that did not record one

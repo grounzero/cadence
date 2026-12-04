@@ -12,6 +12,7 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, game_key};
 use super::counts::Game;
 use super::dataset::{Dataset, check_provenance};
 use super::shuffle::shuffle;
+use super::values::Source;
 
 /// A kind's games may repeat an earlier game from another seed up to one in this many, where chance
 /// gives standard starts about one in sixty thousand at two million games, rising with the count.
@@ -115,21 +116,23 @@ pub(super) fn plan_games(
 
 /// The chosen games, each chunk read again so one chunk's games are in memory at a time; with
 /// `order`, the chunks and each chunk's games are visited in that seed's shuffle, not as read.
+/// With `values`, each chunk's values file is read beside it and every game carries its own.
 pub(super) fn for_each_game(
     sets: &[Dataset],
     plan: &GamePlan,
     order: Option<u64>,
+    mut values: Option<&mut Source>,
     mut each: impl FnMut(&Game) -> Result<(), String>,
 ) -> Result<(), String> {
     let changed = || "a chunk changed between its two reads".to_string();
     let mut visits = Vec::new();
     for (dataset, set) in sets.iter().enumerate() {
-        for (name, _) in &set.chunks {
+        for (name, sha) in &set.chunks {
             let k = visits.len();
             let start = *plan.starts.get(k).ok_or_else(changed)?;
             let next = plan.starts.get(k + 1).copied();
             let end = next.unwrap_or(plan.chosen.len());
-            visits.push((dataset, set, name, start, end));
+            visits.push((dataset, set, name, sha, start, end));
         }
     }
     if visits.len() != plan.starts.len() {
@@ -139,7 +142,7 @@ pub(super) fn for_each_game(
     if let Some(rng) = rng.as_mut() {
         shuffle(&mut visits, rng);
     }
-    for (dataset, set, name, start, end) in visits {
+    for (dataset, set, name, sha, start, end) in visits {
         let bytes = fs::read(set.dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
         let Chunk {
             header, records, ..
@@ -147,6 +150,10 @@ pub(super) fn for_each_game(
         if records.len() != end - start {
             return Err(format!("{name} changed between its two reads"));
         }
+        let mut lists = match values.as_deref_mut() {
+            Some(source) => Some(source.of(name, sha, &records)?),
+            None => None,
+        };
         let mut at: Vec<usize> = (0..records.len()).collect();
         if let Some(rng) = rng.as_mut() {
             shuffle(&mut at, rng);
@@ -162,6 +169,7 @@ pub(super) fn for_each_game(
                     dataset,
                     chunk: name.clone(),
                     number: game_number(&header, record.index),
+                    values: lists.as_mut().map(|all| std::mem::take(&mut all[i])),
                     record,
                 })?;
             }

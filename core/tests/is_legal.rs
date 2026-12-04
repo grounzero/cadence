@@ -9,14 +9,11 @@ use std::collections::BTreeSet;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal, is_legal};
+use support::board;
 use support::generative as generate;
 
 const WALKS: usize = 40;
 const PLIES_PER_WALK: usize = 40;
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 /// The count of `moves` the generator yields here.
 fn assert_agrees(label: &str, board: &Board, moves: impl IntoIterator<Item = Move>) -> usize {

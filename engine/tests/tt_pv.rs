@@ -13,8 +13,8 @@ use cadence_engine::search::Limits;
 use cadence_engine::tt::Bound;
 use support::table;
 
-/// A quiet middlegame, deep enough at the depths below that the line has several interior nodes.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// A quiet middlegame, deep enough at the depths below that the line has several interior nodes.
+use support::MIDDLEGAME;
 
 /// Below the depth at which a node with no table move is searched shallower, so every root here
 /// stores at the depth it was asked.

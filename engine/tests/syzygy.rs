@@ -21,7 +21,7 @@ use cadence_engine::syzygy::{Rank, Ranked, Tables, Wdl};
 use cadence_engine::tt::Bound;
 use cadence_engine::tune::Tunables;
 use shakmaty_syzygy::{AmbiguousWdl, Dtz, MaybeRounded};
-use support::{Engine, table};
+use support::{Engine, board, table};
 
 fn fixtures() -> String {
     std::env::var("CADENCE_SYZYGY_PATH").expect("CADENCE_SYZYGY_PATH names the fixtures")
@@ -33,15 +33,9 @@ fn loaded(dir: &str) -> Tables {
     tables
 }
 
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
-
 /// A fresh directory holding the named fixtures, so a gate can leave a table out or spoil one.
-fn scratch(name: &str, files: &[&str]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadence-syzygy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn scratch(name: &str, files: &[&str]) -> support::Scratch {
+    let dir = support::Scratch::new(&format!("syzygy-{name}"));
     for file in files {
         std::fs::copy(PathBuf::from(fixtures()).join(file), dir.join(file)).unwrap();
     }
@@ -49,7 +43,7 @@ fn scratch(name: &str, files: &[&str]) -> PathBuf {
 }
 
 /// The fixture set's six WDL files and none of its distances.
-fn wdl_only(name: &str) -> PathBuf {
+fn wdl_only(name: &str) -> support::Scratch {
     scratch(
         name,
         &[
@@ -75,7 +69,7 @@ fn fixture_files() -> Vec<&'static str> {
 
 /// Only those tables, for a gate that counts what loads and so must not see a fuller set installed
 /// beside them.
-fn fixture_set(name: &str) -> PathBuf {
+fn fixture_set(name: &str) -> support::Scratch {
     scratch(name, &fixture_files())
 }
 
@@ -145,7 +139,8 @@ fn probed(tables: &Tables) -> (Vec<Answer>, usize) {
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_set_at_or_past_its_open_file_limit_answers_as_an_unlimited_one() {
-    let dir = fixture_set("open-limit").display().to_string();
+    let set = fixture_set("open-limit");
+    let dir = set.display().to_string();
     let unlimited = loaded(&dir);
     let (expected, needed) = probed(&unlimited);
     assert!(needed > 2, "the positions open only {needed} files");

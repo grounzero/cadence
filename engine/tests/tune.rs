@@ -23,8 +23,8 @@ use cadence_engine::uci::Session;
 use cadence_nnue::{Network, Provenance};
 use support::{Engine, talk};
 
-/// Every rule the table reaches has nodes to act on at `DEPTH`.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// Every rule the table reaches has nodes to act on at `DEPTH`.
+use support::MIDDLEGAME;
 
 /// Deep enough that each rule fires many times over, shallow enough that a subprocess per
 /// setting stays cheap.

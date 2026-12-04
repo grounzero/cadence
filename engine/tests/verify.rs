@@ -25,11 +25,8 @@ const SEED: u64 = 0xc0de;
 /// One field of a header changed.
 type Edit = fn(&mut Header);
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadence-verify-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
-    dir
+fn scratch(name: &str) -> support::Scratch {
+    support::Scratch::new(&format!("verify-{name}"))
 }
 
 /// Three real games in one chunk, written by the writer under a clean, known commit.

@@ -19,35 +19,7 @@ use cadence_engine::score::{self, Score, mate_in};
 use cadence_engine::search::{Learned, Limits, Play, Search, Settings};
 use cadence_engine::see::see;
 use cadence_engine::tune::Tunables;
-use support::table;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Result {
-    best: Move,
-    score: Score,
-    nodes: u64,
-    depth: u32,
-    pv: Vec<Move>,
-}
-
-fn search(board: &mut Position, limits: Limits) -> Result {
-    let stop = AtomicBool::new(false);
-    let tt = table();
-    let mut sink = Vec::new();
-    let mut s = support::search(limits, &stop, &tt);
-    let best = s.run(board, &mut sink);
-    Result {
-        best,
-        score: s.score(),
-        nodes: s.nodes(),
-        depth: s.completed_depth(),
-        pv: s.pv().to_vec(),
-    }
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+use support::{board, searched as search, table};
 
 fn mv(board: &Board, uci: &str) -> Move {
     parse_uci(&generate_legal(board), uci)

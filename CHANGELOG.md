@@ -19,6 +19,23 @@ result.
 
 ## [Unreleased]
 
+### Added
+
+- Training: a bucketed run writes each checkpoint's `folded.bin`, its
+  unquantised weights with the columns the buckets share added in, and checks
+  that each such weight quantises to the checkpoint's own. `cadence-tools
+  forward --raw` reads it at a bucketed net's length, so the scaled check and
+  the output bias correction work on such a net.
+- Tools: `cadence-tools convert --values DIR` reads the files `cadence datagen
+  values` writes and reports how far each kept position's score is from its
+  value, as win chances. With `--disagreement-keep` it keeps fewer of the
+  positions where the two agree, and with `--disagreement-copy` it writes a
+  second training copy of those where they differ most. Without either, the
+  records are unchanged.
+- Training: `cadence-train run --hidden 768` trains the third width the engine
+  reads, with the output weights clipped as at 512, and a checkpoint of that
+  width is validated and exported at it. No net of this width ships.
+
 ### Changed
 
 - Speed, for a net that has king buckets: when a king crosses the middle of

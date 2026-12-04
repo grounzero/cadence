@@ -9,7 +9,6 @@ mod support;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{FenStyle, Move, PieceType, generate_legal, parse_uci};
 use cadence_engine::datagen::game::{Ending, Outcome, Played, ending};
@@ -21,13 +20,10 @@ use cadence_engine::score;
 use cadence_engine::search::{Learned, Limits};
 use cadence_engine::tt::Table;
 use cadence_engine::version::VERSION;
+use support::board;
 
 fn table() -> Table {
     Table::new(datagen::HASH_MB).expect("a datagen table")
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
 fn run(seed: u64, games: u64, threads: usize) -> Vec<u8> {
@@ -549,9 +545,7 @@ fn extraction_refuses_a_false_result_and_moves_after_the_end() {
 /// A stage that fails leaves no output for the next one to read as whole.
 #[test]
 fn a_failed_extraction_leaves_no_output_behind() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-cut-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen-cut");
     let games = dir.join("games.txt");
     let mut text = String::from_utf8(run(6, 2, 1)).expect("utf-8");
     text.push_str("0 | 518 518 | e2e5 |  | 1-0 mate | 0\n");
@@ -580,8 +574,7 @@ fn a_failed_extraction_leaves_no_output_behind() {
 
 #[test]
 fn the_tuner_uses_a_named_holdout_whole() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen");
     let (train, held, stats) = extract(&run(4, 10, 2), 5);
     let (t, h) = (dir.join("train.txt"), dir.join("holdout.txt"));
     std::fs::write(&t, train).expect("writes");
@@ -877,9 +870,7 @@ fn the_packed_writer_is_off_by_default() {
 /// A run without a seed would repeat every other run's games, so it is refused and writes nothing.
 #[test]
 fn play_refuses_to_run_without_a_seed() {
-    let dir = std::env::temp_dir().join(format!("cadence-datagen-seed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = support::Scratch::new("datagen-seed");
     let play = |seed: &[&str]| {
         Command::new(support::binary())
             .args(["datagen", "play", "--games", "2", "--out"])
@@ -905,10 +896,8 @@ fn play_refuses_to_run_without_a_seed() {
 // ---------------------------------------------------------------------------
 
 /// A fresh directory holding `games.txt`, a short run, and the run's bytes.
-fn scratch(name: &str) -> (std::path::PathBuf, Vec<u8>) {
-    let dir = std::env::temp_dir().join(format!("cadence-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+fn scratch(name: &str) -> (support::Scratch, Vec<u8>) {
+    let dir = support::Scratch::new(name);
     let games = run(9, 3, 1);
     std::fs::write(dir.join("games.txt"), &games).expect("writes");
     (dir, games)
