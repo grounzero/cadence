@@ -342,7 +342,6 @@ enum Failure {
     Work(String),
 }
 
-#[must_use]
 pub fn run(args: &[String]) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("play") => play_from_args(&args[1..]),
