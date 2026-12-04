@@ -55,6 +55,15 @@ pub fn reads() -> u64 {
     READS.with(Cell::get)
 }
 
+/// A diagnostic's own read, left out of [`reads`] so the gate still counts only the search's.
+#[cfg(feature = "counters")]
+pub(crate) fn uncounted<T>(read: impl FnOnce() -> T) -> T {
+    let before = reads();
+    let out = read();
+    READS.with(|r| r.set(before));
+    out
+}
+
 /// Positive when the side to move comes out ahead, zero for a castle.
 ///
 /// # Panics

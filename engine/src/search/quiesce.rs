@@ -135,7 +135,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             #[cfg(feature = "counters")]
             if !in_check {
                 let margin = self.tunables.get(Tunable::QuiescenceSeeMargin);
-                let near = (see::see(board, m) - margin).abs() < 100;
+                let near = (see::uncounted(|| see::see(board, m)) - margin).abs() < 100;
                 self.stats
                     .triggers
                     .hit(super::triggers::T::QsSeeNearMargin, near);

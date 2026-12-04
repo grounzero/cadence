@@ -281,10 +281,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     let killer = m == killers[0] || m == killers[1];
                     let shallow = !pv && !in_check && i > 0 && depth <= 8;
                     let plies = Score::try_from(depth).unwrap_or(Score::MAX);
-                    let see_quiet =
-                        shallow && quiet && !killer && !crate::see::see_ge(board, m, -60 * plies);
-                    let see_capture =
-                        shallow && m.is_capture() && !crate::see::see_ge(board, m, -100 * plies);
+                    let see_quiet = shallow
+                        && quiet
+                        && !killer
+                        && !crate::see::uncounted(|| crate::see::see_ge(board, m, -60 * plies));
+                    let see_capture = shallow
+                        && m.is_capture()
+                        && !crate::see::uncounted(|| crate::see::see_ge(board, m, -100 * plies));
                     let hist = self.heuristics.history.get(us, m);
                     let hist_prune =
                         shallow && quiet && !killer && depth <= 4 && hist < -4096 * plies;
