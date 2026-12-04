@@ -5,6 +5,7 @@
 
 use core::fmt;
 
+use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{QA, QB};
 use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
@@ -46,6 +47,10 @@ pub fn width_of(quantised_len: usize, inputs: Inputs) -> Option<usize> {
         .find(|&h| inputs.payload_len(h).next_multiple_of(PADDING) == quantised_len)
 }
 
+/// The file beside a bucketed checkpoint's `raw.bin` holding its weights with the shared columns
+/// added into each bucket, the unquantised form of what its quantised file holds.
+pub const FOLDED: &str = "folded.bin";
+
 /// What the pinned trainer pads with, repeated from the first byte after the weights.
 pub const FILL: &[u8; 6] = b"bullet";
 
@@ -72,6 +77,16 @@ pub enum ExportError {
     },
     /// A scaled output weight or bias past what its 16 bits hold.
     Scaled {
+        word: usize,
+    },
+    /// Shared columns of another length than one bucket's rows at the checkpoint's width.
+    SharedLength {
+        want: usize,
+        got: usize,
+    },
+    /// A first-layer weight that, with its shared column added, quantises to another value than
+    /// the checkpoint holds.
+    SharedDisagrees {
         word: usize,
     },
     Load(LoadError),
@@ -110,6 +125,17 @@ impl fmt::Display for ExportError {
                     "output word {word} times the factor does not fit 16 bits"
                 )
             }
+            ExportError::SharedLength { want, got } => {
+                write!(
+                    f,
+                    "{got} shared weights where one bucket's rows hold {want}"
+                )
+            }
+            ExportError::SharedDisagrees { word } => write!(
+                f,
+                "the shared columns are not this checkpoint's: first-layer word {word}, with its \
+                 shared column added, quantises to another value than the checkpoint holds"
+            ),
             ExportError::Load(e) => write!(f, "the engine's loader refuses it: {e}"),
         }
     }
@@ -159,6 +185,50 @@ pub fn fold(
             return Err(ExportError::Scaled { word });
         }
         folded[2 * at..2 * at + 2].copy_from_slice(&(scaled as i16).to_le_bytes());
+    }
+    Ok(folded)
+}
+
+/// A bucketed checkpoint's unquantised weights with the columns its buckets share added into each
+/// bucket's rows, as its quantised file holds them; the words after the first layer are unchanged.
+///
+/// # Errors
+///
+/// A checkpoint of neither width, unquantised weights or shared columns of another length, or a
+/// summed first-layer weight that does not quantise to the checkpoint's own.
+pub fn fold_shared(quantised: &[u8], raw: &[u8], shared: &[f32]) -> Result<Vec<u8>, ExportError> {
+    let inputs = Inputs::Bucketed;
+    let Some(hidden) = width_of(quantised.len(), inputs) else {
+        return Err(ExportError::Length {
+            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
+            got: quantised.len(),
+        });
+    };
+    let want = inputs.payload_len(hidden) * 2;
+    if raw.len() != want {
+        return Err(ExportError::RawLength {
+            want,
+            got: raw.len(),
+        });
+    }
+    let block = NUM_INPUTS * hidden;
+    if shared.len() != block {
+        return Err(ExportError::SharedLength {
+            want: block,
+            got: shared.len(),
+        });
+    }
+    let mut folded = raw.to_vec();
+    for word in 0..inputs.rows() * hidden {
+        let mut float = [0; 4];
+        float.copy_from_slice(&raw[4 * word..4 * word + 4]);
+        // Summed in 32 bits and quantised in 64, as the trainer saves the quantised file.
+        let sum = f32::from_le_bytes(float) + shared[word % block];
+        let held = i16::from_le_bytes([quantised[2 * word], quantised[2 * word + 1]]);
+        if (f64::from(QA) * f64::from(sum)).round() as i64 != i64::from(held) {
+            return Err(ExportError::SharedDisagrees { word });
+        }
+        folded[4 * word..4 * word + 4].copy_from_slice(&sum.to_le_bytes());
     }
     Ok(folded)
 }

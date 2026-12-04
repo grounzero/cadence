@@ -4,6 +4,8 @@
 //! parent by the pieces a move changed, and the stack of them a search walks. A perspective indexed
 //! by its own king is rebuilt from the board when that king crosses the middle or changes bucket.
 
+use cadence_core::bitboard::Bitboard;
+use cadence_core::features::KING_BUCKETS;
 use cadence_core::features::{
     bucketed_feature_index, feature_index, king_bucket, mirrored_feature_index, mirrors,
 };
@@ -66,6 +68,40 @@ impl Layout for Bucketed {
 /// at every width a net is built at.
 const BLOCK: usize = 128;
 
+/// The most pieces a board holds, which bounds the rows a saved copy can differ by on each side.
+const MAX_PIECES: usize = 32;
+
+/// One perspective's sums for a king in one half and bucket, and the squares of each piece they
+/// were summed from.
+#[derive(Clone)]
+struct Saved<const H: usize> {
+    sums: [i16; H],
+    placement: [Bitboard; Piece::ALL.len()],
+}
+
+/// For each perspective, a saved copy for every half and bucket its king can stand in, so a
+/// refresh starts from the last board that king saw there and changes only what differs. Sums are
+/// exact, so a refresh made this way is the refresh made from the board.
+struct Cache<const H: usize> {
+    saved: Box<[[Saved<H>; 2 * KING_BUCKETS]; 2]>,
+}
+
+impl<const H: usize> Cache<H> {
+    /// Every copy the biases alone, built from no piece, which a first refresh fills.
+    fn new(net: &Network<H>) -> Cache<H> {
+        let empty = Saved {
+            sums: net.bias,
+            placement: [Bitboard::EMPTY; Piece::ALL.len()],
+        };
+        let saved: Box<[[Saved<H>; 2 * KING_BUCKETS]; 2]> =
+            vec![core::array::from_fn(|_| empty.clone()); 2]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("a vector of two is two long"));
+        Cache { saved }
+    }
+}
+
 impl<const H: usize> Network<H> {
     /// Every piece on the board added to the biases, the path an update must always agree with.
     #[must_use]
@@ -108,15 +144,63 @@ impl<const H: usize> Network<H> {
         child: &mut Accumulator<H>,
     ) {
         match self.inputs() {
-            Inputs::Plain => self.updated(parent, dirty, board, child, &Plain),
-            Inputs::Mirrored => self.updated(parent, dirty, board, child, &Mirrored),
-            Inputs::Bucketed => self.updated(parent, dirty, board, child, &Bucketed),
+            Inputs::Plain => self.rebuilding(parent, dirty, board, child, &Plain),
+            Inputs::Mirrored => self.rebuilding(parent, dirty, board, child, &Mirrored),
+            Inputs::Bucketed => self.rebuilding(parent, dirty, board, child, &Bucketed),
         }
     }
 
-    /// `update_into` under one layout. A perspective whose own king `crossed` is rebuilt from
-    /// `board`; any other is moved by every subtraction before any addition, as a DFRC castle can
-    /// empty and fill one square.
+    /// `update_into` under one layout, a perspective whose king crossed rebuilt from the board.
+    fn rebuilding<L: Layout>(
+        &self,
+        parent: &Accumulator<H>,
+        dirty: &DirtyPieces,
+        board: &Board,
+        child: &mut Accumulator<H>,
+        layout: &L,
+    ) {
+        self.updated(parent, dirty, board, child, layout, |persp, sums| {
+            *sums = self.rebuilt(board, persp, layout);
+        });
+    }
+
+    /// `update_into` for a search's stack: under king buckets a perspective whose king crossed is
+    /// refreshed from `cache`, to the same sums. Without buckets it is rebuilt from the board, as
+    /// kings then cross mostly on boards of a few pieces, where the rebuild is the cheaper.
+    fn update_cached(
+        &self,
+        parent: &Accumulator<H>,
+        dirty: &DirtyPieces,
+        board: &Board,
+        child: &mut Accumulator<H>,
+        cache: &mut Cache<H>,
+    ) {
+        if self.inputs() == Inputs::Bucketed {
+            self.refreshing(parent, dirty, board, child, cache);
+        } else {
+            self.update_into(parent, dirty, board, child);
+        }
+    }
+
+    /// The bucketed layout's update with its refreshes made from `cache`. Never inlined, so a net
+    /// without buckets runs the code it ran before there was a cache.
+    #[inline(never)]
+    fn refreshing(
+        &self,
+        parent: &Accumulator<H>,
+        dirty: &DirtyPieces,
+        board: &Board,
+        child: &mut Accumulator<H>,
+        cache: &mut Cache<H>,
+    ) {
+        self.updated(parent, dirty, board, child, &Bucketed, |persp, sums| {
+            self.refreshed(board, persp, &Bucketed, cache, sums);
+        });
+    }
+
+    /// One update under one layout. A perspective whose own king `crossed` is handed to `refresh`;
+    /// any other is moved by every subtraction before any addition, as a DFRC castle can empty and
+    /// fill one square.
     fn updated<L: Layout>(
         &self,
         parent: &Accumulator<H>,
@@ -124,6 +208,7 @@ impl<const H: usize> Network<H> {
         board: &Board,
         child: &mut Accumulator<H>,
         layout: &L,
+        mut refresh: impl FnMut(Colour, &mut [i16; H]),
     ) {
         for persp in COLOURS {
             let sums = &mut child.sums[persp.index()];
@@ -136,7 +221,7 @@ impl<const H: usize> Network<H> {
                     )
             });
             if crossed {
-                *sums = self.rebuilt(board, persp, layout);
+                refresh(persp, sums);
                 continue;
             }
             let king = board.king_square(persp);
@@ -167,6 +252,15 @@ impl<const H: usize> Network<H> {
     #[inline(never)]
     fn moved(&self, parent: &[i16; H], child: &mut [i16; H], removed: &[usize], added: &[usize]) {
         const { assert!(H.is_multiple_of(BLOCK), "a width of whole blocks") };
+        // A row past the layout's own is a zero row in a narrower layout's net, and so a wrong sum
+        // that no index check would catch.
+        debug_assert!(
+            removed
+                .iter()
+                .chain(added)
+                .all(|&row| row < self.inputs().rows()),
+            "a row outside the layout's"
+        );
         let (from, _) = parent.as_chunks::<BLOCK>();
         let (to, _) = child.as_chunks_mut::<BLOCK>();
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
@@ -187,6 +281,38 @@ impl<const H: usize> Network<H> {
         }
     }
 
+    /// One perspective's sums from the copy saved for its king's half and bucket: the pieces that
+    /// left since are taken down before those that came are added, so no lane holds more than a
+    /// board's pieces, and the copy is left holding this board.
+    fn refreshed<L: Layout>(
+        &self,
+        board: &Board,
+        persp: Colour,
+        layout: &L,
+        cache: &mut Cache<H>,
+        sums: &mut [i16; H],
+    ) {
+        let king = board.king_square(persp);
+        let slot = usize::from(mirrors(king)) * KING_BUCKETS + king_bucket(persp, king);
+        let saved = &mut cache.saved[persp.index()][slot];
+        let (mut removed, mut added) = ([0; MAX_PIECES], [0; MAX_PIECES]);
+        let (mut r, mut a) = (0, 0);
+        for piece in Piece::ALL {
+            let now = board.pieces(piece.colour(), piece.piece_type());
+            let was = core::mem::replace(&mut saved.placement[piece.index()], now);
+            for sq in was & !now {
+                removed[r] = layout.index(persp, king, piece, sq);
+                r += 1;
+            }
+            for sq in now & !was {
+                added[a] = layout.index(persp, king, piece, sq);
+                a += 1;
+            }
+        }
+        self.moved(&saved.sums, sums, &removed[..r], &added[..a]);
+        saved.sums = *sums;
+    }
+
     /// One perspective's sums from every piece on the board.
     fn rebuilt<L: Layout>(&self, board: &Board, persp: Colour, layout: &L) -> [i16; H] {
         let king = board.king_square(persp);
@@ -200,6 +326,7 @@ impl<const H: usize> Network<H> {
     }
 
     fn add(&self, sums: &mut [i16; H], index: usize) {
+        debug_assert!(index < self.inputs().rows(), "a row outside the layout's");
         for (s, &w) in sums.iter_mut().zip(&self.weights[index]) {
             *s += w;
         }
@@ -211,6 +338,8 @@ impl<const H: usize> Network<H> {
 pub struct AccumulatorStack<const H: usize = HIDDEN> {
     stack: Box<[Accumulator<H>; MAX_PLY + 1]>,
     top: usize,
+    /// What a perspective is refreshed from when its king crosses; it holds boards this stack saw.
+    cache: Cache<H>,
 }
 
 impl<const H: usize> AccumulatorStack<H> {
@@ -221,7 +350,11 @@ impl<const H: usize> AccumulatorStack<H> {
             .into_boxed_slice()
             .try_into()
             .unwrap_or_else(|_| unreachable!("a vector of MAX_PLY + 1 is MAX_PLY + 1 long"));
-        AccumulatorStack { stack, top: 0 }
+        AccumulatorStack {
+            stack,
+            top: 0,
+            cache: Cache::new(net),
+        }
     }
 
     #[must_use]
@@ -234,7 +367,8 @@ impl<const H: usize> AccumulatorStack<H> {
     /// Past `MAX_PLY` plies, which the search's own bound keeps it from reaching.
     pub fn push(&mut self, net: &Network<H>, dirty: &DirtyPieces, board: &Board) {
         let (parents, children) = self.stack.split_at_mut(self.top + 1);
-        net.update_into(&parents[self.top], dirty, board, &mut children[0]);
+        let cache = &mut self.cache;
+        net.update_cached(&parents[self.top], dirty, board, &mut children[0], cache);
         self.top += 1;
     }
 
@@ -255,10 +389,12 @@ impl<const H: usize> AccumulatorStack<H> {
         self.top -= 1;
     }
 
-    /// The board a `position` command or a played game move leaves becomes the new root.
+    /// The board a `position` command or a played game move leaves becomes the new root. The saved
+    /// copies start again with it, since the net they were summed with may have changed.
     pub fn reset(&mut self, net: &Network<H>, board: &Board) {
         self.top = 0;
         self.stack[0] = net.refresh(board);
+        self.cache = Cache::new(net);
     }
 
     #[must_use]

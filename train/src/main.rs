@@ -550,15 +550,24 @@ fn validation(
     for checkpoint in checkpoints {
         let run = checkpoint.parent().unwrap_or(Path::new("."));
         let inputs = cadence_train::data::run_inputs(run)?;
-        let loss: f64 = with_recipe!(inputs, width(checkpoint, inputs)?, |trainer| {
+        let (loss, shared) = with_recipe!(inputs, width(checkpoint, inputs)?, |trainer| {
             trainer.load_from_checkpoint(&checkpoint.to_string_lossy());
-            examples
+            let loss = examples
                 .iter()
                 .map(|e| {
                     cadence_train::validate::loss(trainer.eval(&e.fen), e, result_share, scale)
                 })
                 .sum::<f64>()
-                / f64::from(n)
+                / f64::from(n);
+            // The raw file holds a bucket's own columns alone, so the shared ones are read here.
+            let shared = (inputs == Inputs::Bucketed).then(|| {
+                trainer
+                    .optimiser
+                    .cpu_weights()
+                    .ok()
+                    .map(|w| w.get("l0f").values.f32().to_vec())
+            });
+            (loss, shared)
         });
         let superbatch = checkpoint
             .file_name()
@@ -589,10 +598,33 @@ fn validation(
         if let Err(e) = held {
             misread.push(format!("{}: {e}", checkpoint.display()));
         }
+        if let Some(shared) = shared
+            && let Err(e) = write_folded(checkpoint, &bytes, shared.as_deref())
+        {
+            misread.push(format!("{}: {e}", checkpoint.display()));
+        }
     }
     if !misread.is_empty() {
         return Err(misread.join("\n"));
     }
+    Ok(())
+}
+
+/// Beside a bucketed checkpoint's raw file, its weights with the shared columns added, which is
+/// what the forward check reads as that net's unquantised weights.
+fn write_folded(checkpoint: &Path, quantised: &[u8], shared: Option<&[f32]>) -> Result<(), String> {
+    let shared = shared.ok_or("the shared columns could not be read back from the device")?;
+    let path = checkpoint.join("raw.bin");
+    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let folded =
+        cadence_train::export::fold_shared(quantised, &raw, shared).map_err(|e| e.to_string())?;
+    let out = checkpoint.join(cadence_train::export::FOLDED);
+    std::fs::write(&out, folded).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!(
+        "  {}: the raw weights with the shared columns added, each first-layer weight quantising \
+         to the checkpoint's own",
+        out.display()
+    );
     Ok(())
 }
 

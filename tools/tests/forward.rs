@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cadence_nnue::net::{HEADER_LEN, QA, QB};
-use cadence_nnue::{HIDDEN, Network, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Network, Provenance, WIDE};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadence-forward-{name}-{}", std::process::id()));
@@ -77,6 +77,30 @@ fn a_wide_net_agrees_with_its_file_and_its_unquantised_weights() {
     assert!(text.contains("hidden width 512: max"), "{text}");
     assert_eq!(text.matches(", PASS (bounds 5 and 1)").count(), 1, "{text}");
     assert!(text.contains("within the bounds"), "{text}");
+}
+
+/// A bucketed net's unquantised weights are read at its own length, four blocks of rows, and agree
+/// with its file; weights at a plain net's length are refused by their length.
+#[test]
+fn a_bucketed_net_reads_its_unquantised_weights_at_its_own_length() {
+    let dir = scratch("bucketed");
+    let file = Network::<HIDDEN>::generate_as(9, Inputs::Bucketed, Provenance::SelfPlay).to_bytes();
+    let net = write(&dir, "net.cdnn", &file);
+    let folded = raw(&file, HIDDEN, |_, w| w);
+    assert_eq!(folded.len(), Inputs::Bucketed.payload_len(HIDDEN) * 2);
+    let exact = write(&dir, "folded.bin", &folded);
+    let (ok, text) = forward(&["--net", &net, "--raw", &exact]);
+    let plain = write(
+        &dir,
+        "plain.bin",
+        &folded[..Inputs::Plain.payload_len(HIDDEN) * 2],
+    );
+    let (short_ok, short) = forward(&["--net", &net, "--raw", &plain]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{text}");
+    assert!(text.contains("within the bounds"), "{text}");
+    assert!(!short_ok, "{short}");
+    assert!(short.contains("where a raw file is"), "{short}");
 }
 
 #[test]

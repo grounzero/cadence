@@ -63,7 +63,9 @@ target half result and half score, 256 units a perspective. The shipped net is
                              the export writes it into the net's header.
                              bucketed trains a first layer for each king
                              bucket, with columns the buckets share that
-                             are added in when a checkpoint is saved";
+                             are added in when a checkpoint is saved; the
+                             validation then writes each checkpoint's
+                             folded.bin, its raw weights with them added";
 
 const VALIDATE: &str = "\
 usage: cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
@@ -71,7 +73,7 @@ usage: cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE
 
 Prints the validation loss `run` prints, for checkpoints already saved. It needs
 a GPU and the cuda feature. The checkpoints must come from runs at one result
-share.
+share. A bucketed checkpoint gets its folded.bin, as `run` writes it.
 
   --validation-positions N   holdout records each checkpoint is scored over
   --result-share F           the result share for a run that did not record one
