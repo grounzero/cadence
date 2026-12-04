@@ -6,11 +6,14 @@
 use std::path::Path;
 use std::process::Command;
 
+use cadence_core::features::NUM_INPUTS;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN, QA, QB};
 use cadence_nnue::{AnyNetwork, Inputs, LoadError, Network, Provenance, WIDE};
 use cadence_train::data::{COMMIT_FILE, INPUTS_FILE, record_inputs, record_manifests, run_inputs};
-use cadence_train::export::{CONVERTED, ExportError, FILL, PADDING, export, fold as fold_under};
+use cadence_train::export::{
+    CONVERTED, ExportError, FILL, PADDING, export, fold as fold_under, fold_shared,
+};
 
 const TRAINER: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -346,4 +349,89 @@ fn an_export_writes_the_layout_its_run_recorded() {
         !refused && unwritten && why.contains("sideways is not an input layout"),
         "{why}"
     );
+}
+
+/// A bucketed checkpoint at the narrow width: its quantised words, padded as the trainer pads them,
+/// its raw file holding each bucket's own columns alone, and the columns the buckets share.
+fn bucketed_checkpoint() -> (Vec<u8>, Vec<u8>, Vec<f32>) {
+    let hidden = cadence_nnue::HIDDEN;
+    let payload = Inputs::Bucketed.payload_len(hidden);
+    let words = payload / 2;
+    let first = Inputs::Bucketed.rows() * hidden;
+    let block = NUM_INPUTS * hidden;
+    let qa = f32::from(i16::try_from(QA).expect("a scale fits 16 bits"));
+    let shared: Vec<f32> = (0..block)
+        .map(|j| f32::from(u8::try_from(j % 7).expect("fits")) / qa)
+        .collect();
+    let (mut saved, mut raw) = (Vec::new(), Vec::new());
+    for i in 0..words {
+        let word = i16::try_from(i % 61).expect("fits") - 30;
+        saved.extend_from_slice(&word.to_le_bytes());
+        let own = if i < first {
+            f32::from(word) / qa - shared[i % block]
+        } else {
+            f32::from(word)
+        };
+        raw.extend_from_slice(&own.to_le_bytes());
+    }
+    for i in 0..payload.next_multiple_of(PADDING) - payload {
+        saved.push(FILL[i % FILL.len()]);
+    }
+    (saved, raw, shared)
+}
+
+/// Folding adds each shared column into every bucket's rows and leaves the words after the first
+/// layer as they were; shared columns or raw weights that are not the checkpoint's are refused.
+#[test]
+fn the_shared_columns_fold_into_every_bucket() {
+    let (saved, raw, shared) = bucketed_checkpoint();
+    let hidden = cadence_nnue::HIDDEN;
+    let first = Inputs::Bucketed.rows() * hidden;
+    let block = NUM_INPUTS * hidden;
+    let folded = fold_shared(&saved, &raw, &shared).expect("folds");
+    assert_eq!(folded.len(), raw.len());
+    let float = |bytes: &[u8], at: usize| {
+        f32::from_le_bytes([
+            bytes[4 * at],
+            bytes[4 * at + 1],
+            bytes[4 * at + 2],
+            bytes[4 * at + 3],
+        ])
+    };
+    for at in [0, 1, block - 1, block, 3 * block + 5, first - 1] {
+        assert_eq!(
+            float(&folded, at),
+            float(&raw, at) + shared[at % block],
+            "word {at}"
+        );
+    }
+    assert_eq!(
+        &folded[4 * first..],
+        &raw[4 * first..],
+        "the output layer moved"
+    );
+    let mut off = shared.clone();
+    off[block - 1] += 1.0 / f32::from(i16::try_from(QA).expect("a scale fits 16 bits"));
+    assert_eq!(
+        fold_shared(&saved, &raw, &off),
+        Err(ExportError::SharedDisagrees { word: block - 1 })
+    );
+    assert_eq!(
+        fold_shared(&saved, &raw, &shared[1..]),
+        Err(ExportError::SharedLength {
+            want: block,
+            got: block - 1
+        })
+    );
+    assert_eq!(
+        fold_shared(&saved, &raw[4..], &shared),
+        Err(ExportError::RawLength {
+            want: raw.len(),
+            got: raw.len() - 4
+        })
+    );
+    assert!(matches!(
+        fold_shared(&checkpoint(), &raw, &shared),
+        Err(ExportError::Length { .. })
+    ));
 }

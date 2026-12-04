@@ -1201,6 +1201,77 @@ fn every_target_scores_the_corpus_alike_at_the_third_width() {
     assert_eq!(digest, WIDER_DIGEST, "digest {digest:#018x}");
 }
 
+/// A walk that keeps its kings moving: seeded moves from random DFRC arrays, a king move taken
+/// half the time one is legal and a third of the steps taken back, each step's sums held to a
+/// refresh. Returns the steps, the times a king changed half or bucket, and the castles.
+fn king_walk<const H: usize>(net: &Network<H>, seed: u64) -> (usize, usize, usize) {
+    let mut rng = Rng::new(seed);
+    let (mut steps, mut crossings, mut castles) = (0, 0, 0);
+    for _ in 0..12 {
+        let white = u32::try_from(rng.below(960)).unwrap_or(518);
+        let black = u32::try_from(rng.below(960)).unwrap_or(518);
+        let mut board = Board::from_fen(&dfrc_fen(white, black)).expect("a DFRC array");
+        let mut stack = AccumulatorStack::new(net, &board);
+        let mut path: Vec<Move> = Vec::new();
+        for _ in 0..400 {
+            let moves = generate_legal(&board);
+            let back = !path.is_empty() && rng.below(3) == 0;
+            if moves.is_empty() || path.len() == 100 || back {
+                let Some(m) = path.pop() else { break };
+                board.unmake_move(m);
+                stack.pop();
+            } else {
+                let us = board.side_to_move();
+                let king = board.king_square(us);
+                let kings: Vec<Move> = moves.iter().filter(|m| m.from_sq() == king).collect();
+                let m = if !kings.is_empty() && rng.below(2) == 0 {
+                    kings[rng.below(kings.len())]
+                } else {
+                    moves.as_slice()[rng.below(moves.len())]
+                };
+                let dirty = board.make_move(m);
+                stack.push(net, &dirty, &board);
+                let after = board.king_square(us);
+                let crossed = mirrors(king) != mirrors(after)
+                    || king_bucket(us, king) != king_bucket(us, after);
+                crossings += usize::from(crossed);
+                castles += usize::from(m.is_castle());
+                path.push(m);
+            }
+            assert_eq!(
+                *stack.current(),
+                net.refresh(&board),
+                "seed {seed}, step {steps}, {} plies down",
+                path.len()
+            );
+            steps += 1;
+        }
+    }
+    (steps, crossings, castles)
+}
+
+/// Kings that cross the middle and their buckets and come back, castles that empty and fill one
+/// square among their moves, at every width and under both layouts a king's square reads: the
+/// sums a stack holds are a refresh's at every step, however a refresh comes to be made.
+#[test]
+fn a_stack_follows_kings_that_cross_and_come_back() {
+    let wider = Network::<WIDER>::generate_as(0xb0c4, Inputs::Bucketed, Provenance::SelfPlay);
+    let walks = [
+        king_walk(&mirrored::<HIDDEN>(), 31),
+        king_walk(&bucketed::<HIDDEN>(), 32),
+        king_walk(&mirrored::<WIDE>(), 33),
+        king_walk(&bucketed::<WIDE>(), 34),
+        king_walk(&wider, 35),
+    ];
+    for (steps, crossings, castles) in walks {
+        assert!(
+            steps > 3_000 && crossings > 200,
+            "{steps} steps, {crossings} crossings"
+        );
+        assert!(castles > 0, "no castle in {steps} steps");
+    }
+}
+
 /// An update written into a slot, whatever the slot held, equals the board's refresh, for a plain
 /// net, a mirrored one and a bucketed one at both widths, through random DFRC games with castles
 /// and promotions.

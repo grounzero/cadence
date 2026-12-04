@@ -107,7 +107,9 @@ position differs by more than 5 centipawns and the mean by no more than 1.
 
   --net FILE           the net file under test
   --raw FILE           also compare the trainer's unquantised weights; a reading
-                       for training time that decides nothing
+                       for training time that decides nothing. For a net with
+                       king buckets it is the checkpoint's folded.bin, which
+                       adds the columns the buckets share; raw.bin lacks them
   --against FILE       compare those weights with the trainer's own scores, as
                        `cadence-train eval` prints them; another such reading
   --scale-factor F     the net was exported with --scale-factor F: hold it to
