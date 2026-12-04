@@ -563,7 +563,7 @@ jobs:
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           # Both read lines only a test build prints.
-          skip=every_search_thread_is_given_the_primary_s_limits_and_tunables
+          skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
           skip2=every_thread_s_histories_come_back_for_the_next_go
           targets=(--tests)
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
