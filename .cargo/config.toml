@@ -90,11 +90,3 @@ xtask = "run --locked --quiet --manifest-path xtask/Cargo.toml --"
 # It sets an environment variable for what cargo runs and changes no build.
 [env]
 RUST_MIN_STACK = "16777216"
-
-# A crate version is taken only once it has been published for seven days, so a compromised or
-# broken release has a week to be found and yanked. A version the lock file already holds is kept.
-[registry]
-global-min-publish-age = "7 days"
-
-[resolver]
-incompatible-publish-age = "deny"
