@@ -495,6 +495,7 @@ fn blank_prefix(bytes: &[u8]) -> usize {
         .count()
 }
 
+#[must_use]
 pub fn run() -> ExitCode {
     // With stdin at end of file, `cadence` prints the identity and exits: the cheapest smoke test
     // there is.
