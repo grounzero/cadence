@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use cadence_engine::{bench, datagen, help, perft, texel, tune, uci};
+use cadence_engine::{bench, datagen, help, perft, tune, uci};
 
 /// `cadence` with no subcommand speaks UCI on stdin.
 const SUBCOMMANDS: &[(&str, &str)] = &[
@@ -25,10 +25,6 @@ const SUBCOMMANDS: &[(&str, &str)] = &[
     (
         "datagen",
         "self-play records and their positions: datagen play --games N --seed S | datagen extract <games> | datagen run, repair and verify, with the packed-datagen feature",
-    ),
-    (
-        "texel",
-        "fit the evaluation's weights to results: texel <data> [--tune PREFIX]... [--threads N]",
     ),
 ];
 
@@ -50,7 +46,6 @@ fn main() -> ExitCode {
         Some("bench") => bench::run(&args[2..]),
         Some("spsa") => tune::run(&args[2..]),
         Some("datagen") => datagen::run(&args[2..]),
-        Some("texel") => texel::run(&args[2..]),
         Some(name) => {
             eprintln!("cadence: unknown subcommand `{name}`");
             eprint!("{}", usage());

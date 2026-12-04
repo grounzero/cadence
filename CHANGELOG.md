@@ -48,6 +48,11 @@ result.
   from every piece on the board. Every evaluation is the same, so play is
   unchanged, and a net without buckets is read as before.
 
+### Removed
+
+- Tools: `cadence texel`, which fitted the handcrafted evaluation's weights and
+  had no place left in the workflow, and the weight file it started from.
+
 ## [0.7.1] - 2026-12-03
 
 ### Added

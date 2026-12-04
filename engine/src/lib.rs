@@ -19,7 +19,6 @@ pub mod score;
 pub mod search;
 pub mod see;
 pub mod syzygy;
-pub mod texel;
 pub mod time;
 pub mod tt;
 pub mod tune;
