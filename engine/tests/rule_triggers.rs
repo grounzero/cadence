@@ -18,10 +18,10 @@ fn read(seed: u64, games: u64) {
     let net = packed::shipped_net()
         .expect("a net the build may generate with")
         .expect("a shipped net, since datagen's searches are a net's");
-    let sha: String = packed::shipped_net_sha256()[..4]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let head = packed::shipped_net_sha256()[..4]
+        .try_into()
+        .map(u32::from_be_bytes)
+        .expect("four bytes");
     let n = TRIGGER_NAMES.len();
     let mut total = vec![0u64; n];
     let mut once = vec![0u64; n];
@@ -41,7 +41,7 @@ fn read(seed: u64, games: u64) {
             }
         }
     }
-    println!("TOTAL seed {seed} games {games} searches {searches} nodes {nodes} net {sha}");
+    println!("TOTAL seed {seed} games {games} searches {searches} nodes {nodes} net {head:08x}");
     for (((name, t), o), ten) in TRIGGER_NAMES.iter().zip(&total).zip(&once).zip(&tenfold) {
         println!("ROW {name} {t} {o} {ten}");
     }
