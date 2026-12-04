@@ -1,21 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A diagnostic, not a gate: datagen's own games at its node count with its stand pat, each
-//! search's trigger counts summed, with the searches each fired in at least once and ten times.
+//! A diagnostic, not a gate: the packed writer's games with the shipped net, at datagen's node
+//! count and stand pat, each search's counts summed with the searches each fired in once and ten
+//! times.
+#![cfg(feature = "packed-datagen")]
 
-use cadence_engine::datagen::{self, HASH_MB};
+use cadence_engine::datagen::HASH_MB;
+use cadence_engine::datagen::packed::{self, chunk_seed};
 use cadence_engine::search::TRIGGER_NAMES;
 use cadence_engine::tt::Table;
 
+/// Net 4's runs and net 5's control: half standard starts and half Chess960.
+const SHARE: u8 = 50;
+
 fn read(seed: u64, games: u64) {
     let tt = Table::new(HASH_MB).expect("a table");
+    let net = packed::shipped_net()
+        .expect("a net the build may generate with")
+        .expect("a shipped net, since datagen's searches are a net's");
+    let sha: String = packed::shipped_net_sha256()[..4]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let n = TRIGGER_NAMES.len();
     let mut total = vec![0u64; n];
     let mut once = vec![0u64; n];
     let mut tenfold = vec![0u64; n];
     let (mut searches, mut nodes) = (0u64, 0u64);
     for number in 0..games {
-        for (searched, counts) in datagen::play_triggers(seed, number, &tt, true) {
+        let index = u32::try_from(number).expect("a game index");
+        let played =
+            packed::play_triggers(chunk_seed(seed, 0), index, SHARE, true, &tt, Some(&net));
+        for (searched, counts) in played {
             searches += 1;
             nodes += searched;
             for (k, &c) in counts.iter().enumerate() {
@@ -25,7 +41,7 @@ fn read(seed: u64, games: u64) {
             }
         }
     }
-    println!("TOTAL seed {seed} games {games} searches {searches} nodes {nodes}");
+    println!("TOTAL seed {seed} games {games} searches {searches} nodes {nodes} net {sha}");
     for (((name, t), o), ten) in TRIGGER_NAMES.iter().zip(&total).zip(&once).zip(&tenfold) {
         println!("ROW {name} {t} {o} {ten}");
     }

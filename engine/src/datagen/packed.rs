@@ -71,6 +71,24 @@ pub fn play(
     )
 }
 
+/// A diagnostic: [`play`]'s game, returning each search's nodes and trigger counts.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn play_triggers(
+    chunk_seed: u64,
+    index: u32,
+    share: u8,
+    stand_pat_fail_soft: bool,
+    tt: &Table,
+    net: Option<&AnyNetwork>,
+) -> Vec<(u64, Vec<u64>)> {
+    let probe = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
+    let mut rng = Rng::new(game_seed(chunk_seed, u64::from(index)));
+    let kind = start_kind(&mut rng, share);
+    let (mut start, _) = opening::next_of_kind(&mut rng, tt, kind == KIND_STANDARD, &probe, net);
+    game::play_triggers(&mut start.board, NODES, tt, stand_pat_fail_soft)
+}
+
 /// The net a build ships, of either width, which every game of its runs plays with: `None` where
 /// it ships none.
 ///

@@ -26,4 +26,4 @@ jobs:
         env:
           SEED: ${{ matrix.seed }}
           GAMES: 250
-        run: cargo test --release --locked -p cadence-engine --features counters --test rule_triggers -- --ignored --nocapture --exact rule_triggers
+        run: cargo test --release --locked -p cadence-engine --features counters,packed-datagen --test rule_triggers -- --ignored --nocapture --exact rule_triggers
