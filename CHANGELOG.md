@@ -38,6 +38,10 @@ result.
 
 ### Changed
 
+- Search: thirteen search constants take the values a tune with the fourth network
+  settled on, among them the pruning margins, the null move and late move
+  reductions, and the history and correction limits. The aspiration window's
+  starting width kept its value.
 - Speed, for a net that has king buckets: when a king crosses the middle of
   the board or changes bucket, its side's sums are refreshed from a copy saved
   for that half and bucket and the pieces that differ, where they were rebuilt
