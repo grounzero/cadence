@@ -690,7 +690,7 @@ fn a_bucketed_net_round_trips_at_its_own_length() {
     let bytes = bucketed::<WIDE>().to_bytes();
     assert_eq!(bytes.len(), 6_294_658);
     assert_eq!(bytes.len(), HEADER_LEN + Inputs::Bucketed.payload_len(WIDE));
-    assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 3_072);
+    assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 6_144);
     assert_eq!(AnyNetwork::file_len(&bytes[..HEADER_LEN]), Ok(bytes.len()));
     let back = AnyNetwork::from_bytes(&bytes).expect("loads by its width");
     assert!(matches!(&back, AnyNetwork::Wide(n) if n.inputs() == Inputs::Bucketed));
