@@ -572,7 +572,8 @@ jobs:
             targets=()
             for f in engine/tests/*.rs; do
               n=$(basename "$f" .rs)
-              if grep -qE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" \
+              # A file split into parts keeps them in a directory of its name.
+              if grep -qsE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" "engine/tests/$n"/*.rs \
                 || case " $SLOW_TESTS " in *" $n "*) true ;; *) false ;; esac; then
                 targets+=(--test "$n")
               fi
