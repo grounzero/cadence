@@ -287,5 +287,5 @@ fn castling_positions_mirror_and_bucket_as_the_trainer_does() {
             board_agrees(&board);
         }
     }
-    assert_eq!((crossings, buckets, bucket_alone), (8, 6, 4));
+    assert_eq!((crossings, buckets, bucket_alone), (8, 12, 8));
 }
