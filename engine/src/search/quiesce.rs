@@ -24,10 +24,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     /// Stands pat only out of check: a side in check must answer it.
-    #[cfg_attr(
-        feature = "counters",
-        allow(clippy::too_many_lines, reason = "a diagnostic's hooks")
-    )]
+    #[allow(clippy::too_many_lines, reason = "a diagnostic's hooks")]
     pub(super) fn quiesce(
         &mut self,
         board: &mut Position,

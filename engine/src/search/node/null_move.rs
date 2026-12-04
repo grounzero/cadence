@@ -41,7 +41,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.heuristics.frames[ply] = None;
         #[cfg(feature = "counters")]
         {
-            self.stats.triggers.moved[ply] = Move::NULL;
+            self.stats.triggers.moved[ply] = cadence_core::Move::NULL;
         }
         #[cfg(debug_assertions)]
         {
