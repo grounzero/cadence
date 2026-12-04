@@ -94,12 +94,12 @@ narrow plain | layout 1 | length from the header | 394882
 narrow plain | layout 1 | at the narrow width | loads
 narrow plain | layout 1 | at the wide width | 394882 bytes where a net is 789634
 narrow plain | layout 1 | narrow, for datagen | loads
-narrow plain | layout 2 | either width | 394882 bytes where a net is 1574530
-narrow plain | layout 2 | for datagen | 394882 bytes where a net is 1574530
-narrow plain | layout 2 | length from the header | 1574530
-narrow plain | layout 2 | at the narrow width | 394882 bytes where a net is 1574530
-narrow plain | layout 2 | at the wide width | 394882 bytes where a net is 3148930
-narrow plain | layout 2 | narrow, for datagen | 394882 bytes where a net is 1574530
+narrow plain | layout 2 | either width | 394882 bytes where a net is 3147394
+narrow plain | layout 2 | for datagen | 394882 bytes where a net is 3147394
+narrow plain | layout 2 | length from the header | 3147394
+narrow plain | layout 2 | at the narrow width | 394882 bytes where a net is 3147394
+narrow plain | layout 2 | at the wide width | 394882 bytes where a net is 6294658
+narrow plain | layout 2 | narrow, for datagen | 394882 bytes where a net is 3147394
 narrow plain | layout 3 | either width | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 narrow plain | layout 3 | for datagen | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 narrow plain | layout 3 | length from the header | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
@@ -268,12 +268,12 @@ wide plain | layout 1 | length from the header | 789634
 wide plain | layout 1 | at the narrow width | 789634 bytes where a net is 394882
 wide plain | layout 1 | at the wide width | loads
 wide plain | layout 1 | narrow, for datagen | 789634 bytes where a net is 394882
-wide plain | layout 2 | either width | 789634 bytes where a net is 3148930
-wide plain | layout 2 | for datagen | 789634 bytes where a net is 3148930
-wide plain | layout 2 | length from the header | 3148930
-wide plain | layout 2 | at the narrow width | 789634 bytes where a net is 1574530
-wide plain | layout 2 | at the wide width | 789634 bytes where a net is 3148930
-wide plain | layout 2 | narrow, for datagen | 789634 bytes where a net is 1574530
+wide plain | layout 2 | either width | 789634 bytes where a net is 6294658
+wide plain | layout 2 | for datagen | 789634 bytes where a net is 6294658
+wide plain | layout 2 | length from the header | 6294658
+wide plain | layout 2 | at the narrow width | 789634 bytes where a net is 3147394
+wide plain | layout 2 | at the wide width | 789634 bytes where a net is 6294658
+wide plain | layout 2 | narrow, for datagen | 789634 bytes where a net is 3147394
 wide plain | layout 3 | either width | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide plain | layout 3 | for datagen | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide plain | layout 3 | length from the header | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
@@ -442,12 +442,12 @@ wide mirrored | layout 1 | length from the header | 789634
 wide mirrored | layout 1 | at the narrow width | 789634 bytes where a net is 394882
 wide mirrored | layout 1 | at the wide width | loads
 wide mirrored | layout 1 | narrow, for datagen | 789634 bytes where a net is 394882
-wide mirrored | layout 2 | either width | 789634 bytes where a net is 3148930
-wide mirrored | layout 2 | for datagen | 789634 bytes where a net is 3148930
-wide mirrored | layout 2 | length from the header | 3148930
-wide mirrored | layout 2 | at the narrow width | 789634 bytes where a net is 1574530
-wide mirrored | layout 2 | at the wide width | 789634 bytes where a net is 3148930
-wide mirrored | layout 2 | narrow, for datagen | 789634 bytes where a net is 1574530
+wide mirrored | layout 2 | either width | 789634 bytes where a net is 6294658
+wide mirrored | layout 2 | for datagen | 789634 bytes where a net is 6294658
+wide mirrored | layout 2 | length from the header | 6294658
+wide mirrored | layout 2 | at the narrow width | 789634 bytes where a net is 3147394
+wide mirrored | layout 2 | at the wide width | 789634 bytes where a net is 6294658
+wide mirrored | layout 2 | narrow, for datagen | 789634 bytes where a net is 3147394
 wide mirrored | layout 3 | either width | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide mirrored | layout 3 | for datagen | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide mirrored | layout 3 | length from the header | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
@@ -522,136 +522,136 @@ wide mirrored | a byte long | at the wide width | 789635 bytes where a net is 78
 wide mirrored | a byte long | narrow, for datagen | 789635 bytes where a net is 394882
 wide bucketed | nothing | either width | loads
 wide bucketed | nothing | for datagen | loads
-wide bucketed | nothing | length from the header | 3148930
-wide bucketed | nothing | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | nothing | length from the header | 6294658
+wide bucketed | nothing | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | nothing | at the wide width | loads
-wide bucketed | nothing | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | nothing | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | another magic | either width | not a Cadence net file
 wide bucketed | another magic | for datagen | not a Cadence net file
 wide bucketed | another magic | length from the header | not a Cadence net file
-wide bucketed | another magic | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | another magic | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | another magic | at the wide width | not a Cadence net file
-wide bucketed | another magic | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | another magic | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | format 2 | either width | format 2, where this build reads 1
 wide bucketed | format 2 | for datagen | format 2, where this build reads 1
 wide bucketed | format 2 | length from the header | format 2, where this build reads 1
-wide bucketed | format 2 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | format 2 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | format 2 | at the wide width | format 2, where this build reads 1
-wide bucketed | format 2 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | inputs 769 | either width | the file's inputs is 769, where this build's is 3072
-wide bucketed | inputs 769 | for datagen | the file's inputs is 769, where this build's is 3072
-wide bucketed | inputs 769 | length from the header | 3148930
-wide bucketed | inputs 769 | at the narrow width | 3148930 bytes where a net is 1574530
-wide bucketed | inputs 769 | at the wide width | the file's inputs is 769, where this build's is 3072
-wide bucketed | inputs 769 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | format 2 | narrow, for datagen | 6294658 bytes where a net is 3147394
+wide bucketed | inputs 769 | either width | the file's inputs is 769, where this build's is 6144
+wide bucketed | inputs 769 | for datagen | the file's inputs is 769, where this build's is 6144
+wide bucketed | inputs 769 | length from the header | 6294658
+wide bucketed | inputs 769 | at the narrow width | 6294658 bytes where a net is 3147394
+wide bucketed | inputs 769 | at the wide width | the file's inputs is 769, where this build's is 6144
+wide bucketed | inputs 769 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | width 300 | either width | hidden width 300, where this build reads 256, 512 or 768
 wide bucketed | width 300 | for datagen | hidden width 300, where this build reads 256, 512 or 768
 wide bucketed | width 300 | length from the header | hidden width 300, where this build reads 256, 512 or 768
-wide bucketed | width 300 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | width 300 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | width 300 | at the wide width | the file's hidden width is 300, where this build's is 512
-wide bucketed | width 300 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | width 256 | either width | 3148930 bytes where a net is 1574530
-wide bucketed | width 256 | for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | width 256 | length from the header | 1574530
-wide bucketed | width 256 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | width 300 | narrow, for datagen | 6294658 bytes where a net is 3147394
+wide bucketed | width 256 | either width | 6294658 bytes where a net is 3147394
+wide bucketed | width 256 | for datagen | 6294658 bytes where a net is 3147394
+wide bucketed | width 256 | length from the header | 3147394
+wide bucketed | width 256 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | width 256 | at the wide width | the file's hidden width is 256, where this build's is 512
-wide bucketed | width 256 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | width 256 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | width 512 | either width | loads
 wide bucketed | width 512 | for datagen | loads
-wide bucketed | width 512 | length from the header | 3148930
-wide bucketed | width 512 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | width 512 | length from the header | 6294658
+wide bucketed | width 512 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | width 512 | at the wide width | loads
-wide bucketed | width 512 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | width 768 | either width | 3148930 bytes where a net is 4723330
-wide bucketed | width 768 | for datagen | 3148930 bytes where a net is 4723330
-wide bucketed | width 768 | length from the header | 4723330
-wide bucketed | width 768 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | width 512 | narrow, for datagen | 6294658 bytes where a net is 3147394
+wide bucketed | width 768 | either width | 6294658 bytes where a net is 9441922
+wide bucketed | width 768 | for datagen | 6294658 bytes where a net is 9441922
+wide bucketed | width 768 | length from the header | 9441922
+wide bucketed | width 768 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | width 768 | at the wide width | the file's hidden width is 768, where this build's is 512
-wide bucketed | width 768 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | width 768 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | activation 1 | either width | the file's activation is 1, where this build's is 0
 wide bucketed | activation 1 | for datagen | the file's activation is 1, where this build's is 0
-wide bucketed | activation 1 | length from the header | 3148930
-wide bucketed | activation 1 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | activation 1 | length from the header | 6294658
+wide bucketed | activation 1 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | activation 1 | at the wide width | the file's activation is 1, where this build's is 0
-wide bucketed | activation 1 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | activation 1 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | provenance length 0 | either width | the provenance is not 1 to 32 ASCII characters
 wide bucketed | provenance length 0 | for datagen | the provenance is not 1 to 32 ASCII characters
-wide bucketed | provenance length 0 | length from the header | 3148930
-wide bucketed | provenance length 0 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | provenance length 0 | length from the header | 6294658
+wide bucketed | provenance length 0 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | provenance length 0 | at the wide width | the provenance is not 1 to 32 ASCII characters
-wide bucketed | provenance length 0 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | provenance length 0 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | provenance length 33 | either width | the provenance is not 1 to 32 ASCII characters
 wide bucketed | provenance length 33 | for datagen | the provenance is not 1 to 32 ASCII characters
-wide bucketed | provenance length 33 | length from the header | 3148930
-wide bucketed | provenance length 33 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | provenance length 33 | length from the header | 6294658
+wide bucketed | provenance length 33 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | provenance length 33 | at the wide width | the provenance is not 1 to 32 ASCII characters
-wide bucketed | provenance length 33 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | provenance length 33 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | QA 254 | either width | the file's QA is 254, where this build's is 255
 wide bucketed | QA 254 | for datagen | the file's QA is 254, where this build's is 255
-wide bucketed | QA 254 | length from the header | 3148930
-wide bucketed | QA 254 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | QA 254 | length from the header | 6294658
+wide bucketed | QA 254 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | QA 254 | at the wide width | the file's QA is 254, where this build's is 255
-wide bucketed | QA 254 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | QA 254 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | QB 65 | either width | the file's QB is 65, where this build's is 64
 wide bucketed | QB 65 | for datagen | the file's QB is 65, where this build's is 64
-wide bucketed | QB 65 | length from the header | 3148930
-wide bucketed | QB 65 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | QB 65 | length from the header | 6294658
+wide bucketed | QB 65 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | QB 65 | at the wide width | the file's QB is 65, where this build's is 64
-wide bucketed | QB 65 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | QB 65 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | scale 401 | either width | the file's scale is 401, where this build's is 400
 wide bucketed | scale 401 | for datagen | the file's scale is 401, where this build's is 400
-wide bucketed | scale 401 | length from the header | 3148930
-wide bucketed | scale 401 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | scale 401 | length from the header | 6294658
+wide bucketed | scale 401 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | scale 401 | at the wide width | the file's scale is 401, where this build's is 400
-wide bucketed | scale 401 | narrow, for datagen | 3148930 bytes where a net is 1574530
-wide bucketed | layout 0 | either width | 3148930 bytes where a net is 789634
-wide bucketed | layout 0 | for datagen | 3148930 bytes where a net is 789634
+wide bucketed | scale 401 | narrow, for datagen | 6294658 bytes where a net is 3147394
+wide bucketed | layout 0 | either width | 6294658 bytes where a net is 789634
+wide bucketed | layout 0 | for datagen | 6294658 bytes where a net is 789634
 wide bucketed | layout 0 | length from the header | 789634
-wide bucketed | layout 0 | at the narrow width | 3148930 bytes where a net is 394882
-wide bucketed | layout 0 | at the wide width | 3148930 bytes where a net is 789634
-wide bucketed | layout 0 | narrow, for datagen | 3148930 bytes where a net is 394882
-wide bucketed | layout 1 | either width | 3148930 bytes where a net is 789634
-wide bucketed | layout 1 | for datagen | 3148930 bytes where a net is 789634
+wide bucketed | layout 0 | at the narrow width | 6294658 bytes where a net is 394882
+wide bucketed | layout 0 | at the wide width | 6294658 bytes where a net is 789634
+wide bucketed | layout 0 | narrow, for datagen | 6294658 bytes where a net is 394882
+wide bucketed | layout 1 | either width | 6294658 bytes where a net is 789634
+wide bucketed | layout 1 | for datagen | 6294658 bytes where a net is 789634
 wide bucketed | layout 1 | length from the header | 789634
-wide bucketed | layout 1 | at the narrow width | 3148930 bytes where a net is 394882
-wide bucketed | layout 1 | at the wide width | 3148930 bytes where a net is 789634
-wide bucketed | layout 1 | narrow, for datagen | 3148930 bytes where a net is 394882
+wide bucketed | layout 1 | at the narrow width | 6294658 bytes where a net is 394882
+wide bucketed | layout 1 | at the wide width | 6294658 bytes where a net is 789634
+wide bucketed | layout 1 | narrow, for datagen | 6294658 bytes where a net is 394882
 wide bucketed | layout 2 | either width | loads
 wide bucketed | layout 2 | for datagen | loads
-wide bucketed | layout 2 | length from the header | 3148930
-wide bucketed | layout 2 | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | layout 2 | length from the header | 6294658
+wide bucketed | layout 2 | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | layout 2 | at the wide width | loads
-wide bucketed | layout 2 | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | layout 2 | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | layout 3 | either width | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide bucketed | layout 3 | for datagen | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
 wide bucketed | layout 3 | length from the header | input layout 3, where this build reads 0 plain, 1 mirrored or 2 king buckets
-wide bucketed | layout 3 | at the narrow width | 3148930 bytes where a net is 394882
-wide bucketed | layout 3 | at the wide width | 3148930 bytes where a net is 789634
-wide bucketed | layout 3 | narrow, for datagen | 3148930 bytes where a net is 394882
+wide bucketed | layout 3 | at the narrow width | 6294658 bytes where a net is 394882
+wide bucketed | layout 3 | at the wide width | 6294658 bytes where a net is 789634
+wide bucketed | layout 3 | narrow, for datagen | 6294658 bytes where a net is 394882
 wide bucketed | a reserved byte | either width | the header's reserved bytes are not zero
 wide bucketed | a reserved byte | for datagen | the header's reserved bytes are not zero
-wide bucketed | a reserved byte | length from the header | 3148930
-wide bucketed | a reserved byte | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | a reserved byte | length from the header | 6294658
+wide bucketed | a reserved byte | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | a reserved byte | at the wide width | the header's reserved bytes are not zero
-wide bucketed | a reserved byte | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | a reserved byte | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | an upper-case trainer digit | either width | the trainer commit is not 40 lowercase hex digits
 wide bucketed | an upper-case trainer digit | for datagen | the trainer commit is not 40 lowercase hex digits
-wide bucketed | an upper-case trainer digit | length from the header | 3148930
-wide bucketed | an upper-case trainer digit | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | an upper-case trainer digit | length from the header | 6294658
+wide bucketed | an upper-case trainer digit | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | an upper-case trainer digit | at the wide width | the trainer commit is not 40 lowercase hex digits
-wide bucketed | an upper-case trainer digit | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | an upper-case trainer digit | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | a space in the provenance | either width | the provenance is not 1 to 32 ASCII characters
 wide bucketed | a space in the provenance | for datagen | the provenance is not 1 to 32 ASCII characters
-wide bucketed | a space in the provenance | length from the header | 3148930
-wide bucketed | a space in the provenance | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | a space in the provenance | length from the header | 6294658
+wide bucketed | a space in the provenance | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | a space in the provenance | at the wide width | the provenance is not 1 to 32 ASCII characters
-wide bucketed | a space in the provenance | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | a space in the provenance | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | a byte after the provenance | either width | the provenance is not 1 to 32 ASCII characters
 wide bucketed | a byte after the provenance | for datagen | the provenance is not 1 to 32 ASCII characters
-wide bucketed | a byte after the provenance | length from the header | 3148930
-wide bucketed | a byte after the provenance | at the narrow width | 3148930 bytes where a net is 1574530
+wide bucketed | a byte after the provenance | length from the header | 6294658
+wide bucketed | a byte after the provenance | at the narrow width | 6294658 bytes where a net is 3147394
 wide bucketed | a byte after the provenance | at the wide width | the provenance is not 1 to 32 ASCII characters
-wide bucketed | a byte after the provenance | narrow, for datagen | 3148930 bytes where a net is 1574530
+wide bucketed | a byte after the provenance | narrow, for datagen | 6294658 bytes where a net is 3147394
 wide bucketed | no bytes | either width | not a Cadence net file
 wide bucketed | no bytes | for datagen | not a Cadence net file
 wide bucketed | no bytes | length from the header | not a Cadence net file
@@ -667,30 +667,30 @@ wide bucketed | three bytes | narrow, for datagen | 3 bytes where a net is 39488
 wide bucketed | half a header | either width | 64 bytes where a net is 394882
 wide bucketed | half a header | for datagen | 64 bytes where a net is 394882
 wide bucketed | half a header | length from the header | 64 bytes where a net is 394882
-wide bucketed | half a header | at the narrow width | 64 bytes where a net is 1574530
-wide bucketed | half a header | at the wide width | 64 bytes where a net is 3148930
-wide bucketed | half a header | narrow, for datagen | 64 bytes where a net is 1574530
+wide bucketed | half a header | at the narrow width | 64 bytes where a net is 3147394
+wide bucketed | half a header | at the wide width | 64 bytes where a net is 6294658
+wide bucketed | half a header | narrow, for datagen | 64 bytes where a net is 3147394
 wide bucketed | a header less a byte | either width | 127 bytes where a net is 394882
 wide bucketed | a header less a byte | for datagen | 127 bytes where a net is 394882
 wide bucketed | a header less a byte | length from the header | 127 bytes where a net is 394882
-wide bucketed | a header less a byte | at the narrow width | 127 bytes where a net is 1574530
-wide bucketed | a header less a byte | at the wide width | 127 bytes where a net is 3148930
-wide bucketed | a header less a byte | narrow, for datagen | 127 bytes where a net is 1574530
-wide bucketed | a header alone | either width | 128 bytes where a net is 3148930
-wide bucketed | a header alone | for datagen | 128 bytes where a net is 3148930
-wide bucketed | a header alone | length from the header | 3148930
-wide bucketed | a header alone | at the narrow width | 128 bytes where a net is 1574530
-wide bucketed | a header alone | at the wide width | 128 bytes where a net is 3148930
-wide bucketed | a header alone | narrow, for datagen | 128 bytes where a net is 1574530
-wide bucketed | a byte short | either width | 3148929 bytes where a net is 3148930
-wide bucketed | a byte short | for datagen | 3148929 bytes where a net is 3148930
-wide bucketed | a byte short | length from the header | 3148930
-wide bucketed | a byte short | at the narrow width | 3148929 bytes where a net is 1574530
-wide bucketed | a byte short | at the wide width | 3148929 bytes where a net is 3148930
-wide bucketed | a byte short | narrow, for datagen | 3148929 bytes where a net is 1574530
-wide bucketed | a byte long | either width | 3148931 bytes where a net is 3148930
-wide bucketed | a byte long | for datagen | 3148931 bytes where a net is 3148930
-wide bucketed | a byte long | length from the header | 3148930
-wide bucketed | a byte long | at the narrow width | 3148931 bytes where a net is 1574530
-wide bucketed | a byte long | at the wide width | 3148931 bytes where a net is 3148930
-wide bucketed | a byte long | narrow, for datagen | 3148931 bytes where a net is 1574530
+wide bucketed | a header less a byte | at the narrow width | 127 bytes where a net is 3147394
+wide bucketed | a header less a byte | at the wide width | 127 bytes where a net is 6294658
+wide bucketed | a header less a byte | narrow, for datagen | 127 bytes where a net is 3147394
+wide bucketed | a header alone | either width | 128 bytes where a net is 6294658
+wide bucketed | a header alone | for datagen | 128 bytes where a net is 6294658
+wide bucketed | a header alone | length from the header | 6294658
+wide bucketed | a header alone | at the narrow width | 128 bytes where a net is 3147394
+wide bucketed | a header alone | at the wide width | 128 bytes where a net is 6294658
+wide bucketed | a header alone | narrow, for datagen | 128 bytes where a net is 3147394
+wide bucketed | a byte short | either width | 6294657 bytes where a net is 6294658
+wide bucketed | a byte short | for datagen | 6294657 bytes where a net is 6294658
+wide bucketed | a byte short | length from the header | 6294658
+wide bucketed | a byte short | at the narrow width | 6294657 bytes where a net is 3147394
+wide bucketed | a byte short | at the wide width | 6294657 bytes where a net is 6294658
+wide bucketed | a byte short | narrow, for datagen | 6294657 bytes where a net is 3147394
+wide bucketed | a byte long | either width | 6294659 bytes where a net is 6294658
+wide bucketed | a byte long | for datagen | 6294659 bytes where a net is 6294658
+wide bucketed | a byte long | length from the header | 6294658
+wide bucketed | a byte long | at the narrow width | 6294659 bytes where a net is 3147394
+wide bucketed | a byte long | at the wide width | 6294659 bytes where a net is 6294658
+wide bucketed | a byte long | narrow, for datagen | 6294659 bytes where a net is 3147394
