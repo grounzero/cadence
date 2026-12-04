@@ -21,7 +21,7 @@ pub(crate) const ASPIRATION_DELTA: Score = 30;
 pub(crate) const ASPIRATION_DEPTH: u32 = 4;
 
 /// Thousandths: what each failure multiplies the window's half-width by.
-pub(crate) const ASPIRATION_WIDENING: i32 = 2 * MILLI;
+pub(crate) const ASPIRATION_WIDENING: i32 = 1940;
 
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.

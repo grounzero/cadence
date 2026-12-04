@@ -53,11 +53,10 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
 }
 
 /// Thousandths of a ply: the null move's reduction at depth zero.
-pub(crate) const NULL_BASE: i32 = 3 * MILLI;
+pub(crate) const NULL_BASE: i32 = 3432;
 
-/// Thousandths of a ply per ply of depth. A third rounded up, so every depth a search reaches
-/// reads `3 + depth / 3`.
-pub(crate) const NULL_DEPTH_FACTOR: i32 = 334;
+/// Thousandths of a ply per ply of depth.
+pub(crate) const NULL_DEPTH_FACTOR: i32 = 428;
 
 /// Also the floor for giving a move up: the rule that cannot re-search claims no more than the one
 /// that can.
@@ -76,10 +75,10 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
 }
 
 /// Thousandths of a ply: the reduction where either logarithm is zero.
-pub(crate) const LMR_BASE: i32 = MILLI;
+pub(crate) const LMR_BASE: i32 = 1230;
 
 /// Thousandths of a ply per unit of the two logarithms' product.
-pub(crate) const LMR_FACTOR: i32 = MILLI / 4;
+pub(crate) const LMR_FACTOR: i32 = 309;
 
 /// `losing` is [`losing_capture`]'s answer, read before the move was made.
 #[must_use]
