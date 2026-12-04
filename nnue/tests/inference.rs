@@ -688,7 +688,7 @@ fn the_header_names_its_input_layout_and_refuses_any_other() {
 #[test]
 fn a_bucketed_net_round_trips_at_its_own_length() {
     let bytes = bucketed::<WIDE>().to_bytes();
-    assert_eq!(bytes.len(), 3_148_930);
+    assert_eq!(bytes.len(), 12_586_114);
     assert_eq!(bytes.len(), HEADER_LEN + Inputs::Bucketed.payload_len(WIDE));
     assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 3_072);
     assert_eq!(AnyNetwork::file_len(&bytes[..HEADER_LEN]), Ok(bytes.len()));
@@ -720,16 +720,16 @@ fn the_layout_byte_and_the_inputs_word_are_checked_together() {
         Some(LoadError::Architecture {
             field: "inputs",
             file: 768,
-            build: 3_072
+            build: 12_288
         })
     );
     let mut word = plain.clone();
-    word[6..8].copy_from_slice(&3_072_u16.to_le_bytes());
+    word[6..8].copy_from_slice(&12_288_u16.to_le_bytes());
     assert_eq!(
         Network::from_bytes(&word).err(),
         Some(LoadError::Architecture {
             field: "inputs",
-            file: 3_072,
+            file: 12_288,
             build: 768
         })
     );
@@ -874,13 +874,13 @@ fn a_mirrored_net_follows_each_castle_chess960s_among_them() {
     assert_eq!((narrow[0], wide[0]), (8, 8));
 }
 
-/// The same castles under king buckets, at both widths: eight kings cross the middle, six change
-/// bucket, and four of those change it without crossing.
+/// The same castles under king buckets, at both widths: eight kings cross the middle, twelve
+/// change bucket, and eight of those change it without crossing.
 #[test]
 fn a_bucketed_net_follows_each_castle_chess960s_among_them() {
     let narrow = castles_update_as_the_oracle(&bucketed::<HIDDEN>(), bucketed_sums);
     let wide = castles_update_as_the_oracle(&bucketed::<WIDE>(), bucketed_sums);
-    assert_eq!((narrow, wide), ([8, 6, 4], [8, 6, 4]));
+    assert_eq!((narrow, wide), ([8, 12, 8], [8, 12, 8]));
 }
 
 /// After every move and unmake of random DFRC games a bucketed net's stack equals a refresh, the

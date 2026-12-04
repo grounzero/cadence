@@ -214,10 +214,10 @@ fn a_castling_king_changes_bucket_where_the_table_says() {
         }
         assert_eq!(
             bucket_only,
-            [('b', 'c'), ('e', 'g'), ('f', 'g')],
+            [('b', 'c'), ('d', 'c'), ('e', 'g'), ('f', 'g')],
             "{persp:?}"
         );
-        assert_eq!(both, [('c', 'g'), ('d', 'g'), ('g', 'c')], "{persp:?}");
+        assert_eq!(both, [('c', 'g'), ('d', 'g'), ('e', 'c'), ('g', 'c')], "{persp:?}");
     }
 }
 
