@@ -452,6 +452,7 @@ pub fn find(name: &str) -> Option<&'static Param> {
 }
 
 /// No final newline: the tuner's form reads the empty piece after one as a malformed parameter.
+#[must_use]
 pub fn run(args: &[String]) -> ExitCode {
     if !args.is_empty() {
         eprintln!("cadence spsa takes no arguments: the parameters are declared in the source");
