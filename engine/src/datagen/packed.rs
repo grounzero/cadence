@@ -3,13 +3,10 @@
 //! The packed writer: chunks of games under a run seed, closed whole, paused or stopped by files in
 //! its directory. A kill leaves a `.tmp` of whole records that `repair` closes.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,9 +23,8 @@ use cadence_nnue::net::EMBEDDED;
 
 use super::game::{self, Ending, Outcome};
 use super::opening::{self, Probe};
-use super::{
-    AHEAD, HASH_MB, MAX_THREADS, NODES, game_seed, number, panic_text, spawn_search, split,
-};
+use super::pool::{self, Plan};
+use super::{AHEAD, HASH_MB, MAX_THREADS, NODES, game_seed, number, split};
 use crate::tt::Table;
 use crate::version;
 
@@ -415,83 +411,6 @@ fn control(dir: &Path) -> Result<Control, String> {
     Ok(Control::Run)
 }
 
-/// What a worker sends the writer.
-enum Message {
-    Record(GameRecord),
-    NoTable,
-    Panicked(u32),
-}
-
-/// Hands out game indices in order, none past the planned count, none more than `ahead` past the
-/// next to be written, and none once stopped.
-struct Dispenser {
-    ahead: u32,
-    state: Mutex<Dispensed>,
-    moved: Condvar,
-}
-
-struct Dispensed {
-    next: u32,
-    limit: u32,
-    written: u32,
-    stopped: bool,
-}
-
-impl Dispenser {
-    fn take(&self) -> Option<u32> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            if state.stopped || state.next >= state.limit {
-                return None;
-            }
-            if state.next < state.written.saturating_add(self.ahead) {
-                state.next += 1;
-                return Some(state.next - 1);
-            }
-            state = self
-                .moved
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
-
-    fn advance(&self, written: u32) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .written = written;
-        self.moved.notify_all();
-    }
-
-    /// How many were handed out, every one of which will arrive.
-    fn stop(&self) -> u32 {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.stopped = true;
-        self.moved.notify_all();
-        state.next
-    }
-}
-
-/// Held while a game is played, so a panic in it tells the writer which record will never come.
-struct Playing<'a> {
-    index: u32,
-    tx: &'a mpsc::Sender<Message>,
-}
-
-impl Drop for Playing<'_> {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            let _ = self.tx.send(Message::Panicked(self.index));
-        }
-    }
-}
-
 /// One chunk, from its `.tmp` to its rename; the games written by kind.
 fn write_chunk(
     settings: &Settings,
@@ -518,68 +437,27 @@ fn write_chunk(
         path: tmp_path.clone(),
     };
     sink.put(&head)?;
-    let dispenser = Dispenser {
-        ahead: settings.ahead.max(1),
-        state: Mutex::new(Dispensed {
-            next: 0,
-            limit: settings.chunk_games,
-            written: 0,
-            stopped: false,
-        }),
-        moved: Condvar::new(),
+    let plan = Plan {
+        workers: settings.threads.clamp(1, MAX_THREADS),
+        ahead: u64::from(settings.ahead),
+        games: u64::from(settings.chunk_games),
+        poll: settings.poll,
     };
-    let (tx, rx) = mpsc::channel::<Message>();
     let share = settings.standard_share;
-    let mut kinds = [0_u64; 2];
-    let mut plies = 0_u64;
-    let threads = settings.threads.clamp(1, MAX_THREADS);
-    let outcome = thread::scope(|scope| {
-        let mut handles = Vec::new();
-        let mut result: Result<u32, String> = Ok(0);
-        for _ in 0..threads {
-            let tx = tx.clone();
-            let dispenser = &dispenser;
-            match spawn_search(scope, move || {
-                let Some(tt) = Table::new(HASH_MB) else {
-                    let _ = tx.send(Message::NoTable);
-                    return;
-                };
-                while let Some(index) = dispenser.take() {
-                    let playing = Playing { index, tx: &tx };
-                    let record = player(seed, index, share, &tt);
-                    drop(playing);
-                    if tx.send(Message::Record(record)).is_err() {
-                        return;
-                    }
-                }
-            }) {
-                Ok(handle) => handles.push(handle),
-                Err(e) => {
-                    result = Err(e.to_string());
-                    break;
-                }
-            }
-        }
-        drop(tx);
-        if result.is_ok() {
-            result = write_in_order(
-                settings, &dispenser, &rx, &mut sink, &mut kinds, &mut plies, status,
-            );
-        }
-        dispenser.stop();
-        drop(rx);
-        let mut panic = None;
-        for handle in handles {
-            if let Err(payload) = handle.join() {
-                panic.get_or_insert_with(|| panic_text(payload.as_ref()));
-            }
-        }
-        match (result, panic) {
-            (Err(e), Some(text)) => Err(format!("{e}: {text}")),
-            (Ok(_), Some(text)) => Err(format!("a worker panicked: {text}")),
-            (result, None) => result,
-        }
-    });
+    let play = |number: u64, tt: &Table| {
+        let index = u32::try_from(number).expect("a game number under the chunk's u32 count");
+        player(seed, index, share, tt)
+    };
+    let mut writer = Chunked {
+        settings,
+        sink: &mut sink,
+        kinds: [0; 2],
+        plies: 0,
+        status,
+    };
+    let outcome = pool::run(&plan, &play, &mut writer, |e| e)
+        .map(|n| u32::try_from(n).expect("no more games than the chunk's u32 count"));
+    let (kinds, plies) = (writer.kinds, writer.plies);
     let games = outcome.map_err(|e| format!("{e}; {} is kept for repair", tmp_path.display()))?;
     let trailer = Trailer {
         games,
@@ -625,54 +503,30 @@ impl Sink {
     }
 }
 
-/// The records in index order as they arrive; on a control file the handing out stops and every
-/// game already handed out is written, so the chunk closes short and whole.
-fn write_in_order(
-    settings: &Settings,
-    dispenser: &Dispenser,
-    rx: &mpsc::Receiver<Message>,
-    sink: &mut Sink,
-    kinds: &mut [u64; 2],
-    plies: &mut u64,
-    status: &mut Status,
-) -> Result<u32, String> {
-    let mut pending = BTreeMap::new();
-    let mut written = 0_u32;
-    let mut due = settings.chunk_games;
-    let mut last_poll = Instant::now();
-    while written < due {
-        let message = rx.recv_timeout(settings.poll);
-        if last_poll.elapsed() >= settings.poll {
-            last_poll = Instant::now();
-            if control(&settings.dir)? != Control::Run && due == settings.chunk_games {
-                due = dispenser.stop();
-            }
-            status.maybe_write(&settings.dir)?;
-        }
-        match message {
-            Ok(Message::Record(record)) => {
-                pending.insert(record.index, record);
-            }
-            Ok(Message::NoTable) => {
-                return Err("a worker's table could not be allocated".to_string());
-            }
-            Ok(Message::Panicked(index)) => return Err(format!("game {index} panicked")),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-        while let Some(record) = pending.remove(&written) {
-            sink.put(&record.encode()?)?;
-            *plies += record.moves.len() as u64;
-            kinds[usize::from(record.kind)] += 1;
-            status.games[usize::from(record.kind)] += 1;
-            written += 1;
-        }
-        dispenser.advance(written);
+/// A chunk's records in index order; on a control file the handing out stops and every game
+/// already handed out is written, so the chunk closes short and whole.
+struct Chunked<'a> {
+    settings: &'a Settings,
+    sink: &'a mut Sink,
+    kinds: [u64; 2],
+    plies: u64,
+    status: &'a mut Status,
+}
+
+impl pool::Writer<GameRecord, String> for Chunked<'_> {
+    fn write(&mut self, _: u64, record: GameRecord) -> Result<(), String> {
+        self.sink.put(&record.encode()?)?;
+        self.plies += record.moves.len() as u64;
+        self.kinds[usize::from(record.kind)] += 1;
+        self.status.games[usize::from(record.kind)] += 1;
+        Ok(())
     }
-    if written < due {
-        return Err(format!("the workers stopped at game {written} of {due}"));
+
+    fn poll(&mut self) -> Result<bool, String> {
+        let stop = control(&self.settings.dir)? != Control::Run;
+        self.status.maybe_write(&self.settings.dir)?;
+        Ok(stop)
     }
-    Ok(written)
 }
 
 /// Synced, its sidecar published, then renamed into place, each rename followed by a sync of the

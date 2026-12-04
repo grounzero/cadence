@@ -8,22 +8,23 @@ pub mod game;
 pub mod opening;
 #[cfg(feature = "packed-datagen")]
 pub mod packed;
+mod pool;
 pub mod record;
 #[cfg(feature = "packed-datagen")]
 pub mod values;
 #[cfg(feature = "packed-datagen")]
 pub mod verify;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, LockResult, Mutex, PoisonError, mpsc};
+#[cfg(feature = "packed-datagen")]
+use std::sync::{LockResult, Mutex, PoisonError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cadence_core::position::Board;
 use cadence_core::rng::{Rng, splitmix64};
@@ -95,14 +96,6 @@ pub fn generate(
     generate_with(seed, games, threads, AHEAD, out, progress, &line_for)
 }
 
-/// What a worker sends the writer.
-enum Message {
-    Line(u64, String),
-    NoTable,
-    /// The game a worker was playing when it panicked, whose record will never arrive.
-    Panicked(u64),
-}
-
 /// `line_for` makes a game's record line, so a test can hold a game back or make one panic.
 fn generate_with(
     seed: u64,
@@ -114,116 +107,37 @@ fn generate_with(
     line_for: &(dyn Fn(u64, &Table) -> String + Sync),
 ) -> io::Result<()> {
     writeln!(out, "{}", provenance(seed, games))?;
-    let next = AtomicU64::new(0);
-    let window = Window::new(ahead);
-    let (tx, rx) = mpsc::channel::<Message>();
-    thread::scope(|scope| {
-        let _closing = Closing(&window);
-        let mut handles = Vec::new();
-        let mut result = Ok(());
-        for _ in 0..workers(threads, games) {
-            let tx = tx.clone();
-            let (next, window) = (&next, &window);
-            match spawn_search(scope, move || work(next, window, games, &tx, line_for)) {
-                Ok(handle) => handles.push(handle),
-                Err(e) => {
-                    result = Err(e);
-                    break;
-                }
-            }
-        }
-        drop(tx);
-        if result.is_ok() {
-            result = write_in_order(&rx, &window, out, progress);
-        }
-        // Every worker is released and joined here, so a panic is this run's error and not a
-        // second panic at the scope's end.
-        next.store(games, Ordering::Relaxed);
-        window.close();
-        drop(rx);
-        let mut panic = None;
-        for handle in handles {
-            if let Err(payload) = handle.join() {
-                panic.get_or_insert_with(|| panic_text(payload.as_ref()));
-            }
-        }
-        match (result, panic) {
-            (Err(e), Some(text)) => Err(io::Error::other(format!("{e}: {text}"))),
-            (Ok(()), Some(text)) => Err(io::Error::other(format!("a worker panicked: {text}"))),
-            (result, None) => result,
-        }
-    })
-}
-
-/// Games from `next` in number order, each started only inside the window.
-fn work(
-    next: &AtomicU64,
-    window: &Window,
-    games: u64,
-    tx: &mpsc::Sender<Message>,
-    line_for: &(dyn Fn(u64, &Table) -> String + Sync),
-) {
-    let Some(tt) = Table::new(HASH_MB) else {
-        let _ = tx.send(Message::NoTable);
-        return;
+    let plan = pool::Plan {
+        workers: workers(threads, games),
+        ahead,
+        games,
+        poll: Duration::MAX,
     };
-    loop {
-        let number = next.fetch_add(1, Ordering::Relaxed);
-        if number >= games || !window.wait_for(number) {
-            return;
-        }
-        let playing = Playing { number, tx };
-        let line = line_for(number, &tt);
-        drop(playing);
-        if tx.send(Message::Line(number, line)).is_err() {
-            return;
-        }
-    }
-}
-
-/// Held while a game is played, so a panic in it tells the writer which record will never come.
-struct Playing<'a> {
-    number: u64,
-    tx: &'a mpsc::Sender<Message>,
-}
-
-impl Drop for Playing<'_> {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            let _ = self.tx.send(Message::Panicked(self.number));
-        }
-    }
-}
-
-/// Records arrive in whatever order the workers finish, and leave in number order.
-fn write_in_order(
-    rx: &mpsc::Receiver<Message>,
-    window: &Window,
-    out: &mut dyn Write,
-    progress: &mut dyn FnMut(u64),
-) -> io::Result<()> {
-    let mut pending = BTreeMap::new();
-    let mut wanted = 0;
-    for message in rx {
-        match message {
-            Message::Line(number, line) => {
-                pending.insert(number, line);
-            }
-            Message::NoTable => {
-                return Err(io::Error::other("a worker's table could not be allocated"));
-            }
-            Message::Panicked(number) => {
-                return Err(io::Error::other(format!("game {number} panicked")));
-            }
-        }
-        while let Some(line) = pending.remove(&wanted) {
-            writeln!(out, "{line}")?;
-            wanted += 1;
-            progress(wanted);
-        }
-        window.advance(wanted);
-    }
+    pool::run(
+        &plan,
+        line_for,
+        &mut Lines { out, progress },
+        io::Error::other::<String>,
+    )?;
     out.flush()
+}
+
+/// The text file's writer: a line a game, and the count so far after each.
+struct Lines<'a> {
+    out: &'a mut dyn Write,
+    progress: &'a mut dyn FnMut(u64),
+}
+
+impl pool::Writer<String, io::Error> for Lines<'_> {
+    fn write(&mut self, number: u64, line: String) -> io::Result<()> {
+        writeln!(self.out, "{line}")?;
+        (self.progress)(number + 1);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// A panic's message, where it carried one.
@@ -251,64 +165,10 @@ pub fn spawn_search<'scope, T: Send + 'scope>(
         .spawn_scoped(scope, work)
 }
 
-/// How far the workers may run ahead of the next record to be written.
-struct Window {
-    ahead: u64,
-    state: Mutex<WindowState>,
-    moved: Condvar,
-}
-
-struct WindowState {
-    written: u64,
-    closed: bool,
-}
-
-impl Window {
-    /// At least one, or the next game to be written would wait on itself.
-    fn new(ahead: u64) -> Window {
-        Window {
-            ahead: ahead.max(1),
-            state: Mutex::new(WindowState {
-                written: 0,
-                closed: false,
-            }),
-            moved: Condvar::new(),
-        }
-    }
-
-    /// The next record to be written is always inside, so its game never waits and the window
-    /// moves. False once the writer has stopped, when no game is worth starting.
-    fn wait_for(&self, number: u64) -> bool {
-        let mut state = unpoisoned(self.state.lock());
-        while !state.closed && number >= state.written.saturating_add(self.ahead) {
-            state = unpoisoned(self.moved.wait(state));
-        }
-        !state.closed
-    }
-
-    fn advance(&self, written: u64) {
-        unpoisoned(self.state.lock()).written = written;
-        self.moved.notify_all();
-    }
-
-    fn close(&self) {
-        unpoisoned(self.state.lock()).closed = true;
-        self.moved.notify_all();
-    }
-}
-
-/// The lock guards two plain fields, which no panic can leave half-written.
+/// Each lock here guards plain values, which no panic can leave half-written.
+#[cfg(feature = "packed-datagen")]
 fn unpoisoned<T>(result: LockResult<T>) -> T {
     result.unwrap_or_else(PoisonError::into_inner)
-}
-
-/// On every way out of the writer, so no worker waits on a window that will not move again.
-struct Closing<'a>(&'a Window);
-
-impl Drop for Closing<'_> {
-    fn drop(&mut self) {
-        self.0.close();
-    }
 }
 
 /// Each worker holds a stack and a table before it asks for a game, so none start for no games.
