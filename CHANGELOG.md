@@ -19,6 +19,14 @@ result.
 
 ## [Unreleased]
 
+### Changed
+
+- Speed, for a net that has king buckets: when a king crosses the middle of
+  the board or changes bucket, its side's sums are refreshed from a copy saved
+  for that half and bucket and the pieces that differ, where they were rebuilt
+  from every piece on the board. Every evaluation is the same, so play is
+  unchanged, and a net without buckets is read as before.
+
 ## [0.7.1] - 2026-12-03
 
 ### Added
