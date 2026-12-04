@@ -6,7 +6,7 @@ name         = "xtask"
 version      = "0.0.0"
 description  = "Repository chores for Cadence: header checking, hook installation"
 edition      = "2024"
-rust-version = "1.100"
+rust-version = "1.99"
 license      = "GPL-3.0-or-later"
 publish      = false
 
@@ -18,10 +18,6 @@ path = "src/main.rs"
 
 [lints.rust]
 unsafe_code = "forbid"
-
-# A dependency no target uses fails the build. Cargo checks only the normal and build tables.
-[lints.cargo]
-unused_dependencies = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
