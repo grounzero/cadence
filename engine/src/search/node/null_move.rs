@@ -33,10 +33,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return None;
         }
         self.stats.null_attempts.add_one();
+        #[cfg(feature = "counters")]
+        let (upper_below, threat) = self.null_triggers(board, depth, ply, beta);
         let r = null_reduction(&self.tunables, depth);
         let reduced = depth.saturating_sub(r.saturating_add(1));
         // No move, so the child reads none one ply up.
         self.heuristics.frames[ply] = None;
+        #[cfg(feature = "counters")]
+        {
+            self.stats.triggers.moved[ply] = Move::NULL;
+        }
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = Move::NULL;
@@ -49,6 +55,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return Some(ABORTED);
         }
         if score >= beta {
+            #[cfg(feature = "counters")]
+            {
+                use crate::search::triggers::T;
+                self.stats
+                    .triggers
+                    .hit(T::NullUpperBelowBetaCut, upper_below);
+                self.stats.triggers.hit(T::NullUnderThreatCut, threat);
+            }
             self.stats.null_cutoffs.add_one();
             return Some(if score::is_decisive(score) {
                 beta

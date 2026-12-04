@@ -130,6 +130,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before any move is made: the correction row and the history rows below are the mover's.
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
+        #[cfg(feature = "counters")]
+        self.node_triggers(board, key, depth, ply, alpha, beta, kind, raw_eval);
 
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, ply, alpha, beta) {
@@ -205,6 +207,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             raised && alpha >= beta
         };
         if cut {
+            #[cfg(feature = "counters")]
+            {
+                let t = &mut self.stats.triggers;
+                t.cutoffs[ply] += 1;
+                t.hit(super::triggers::T::QuietCutoffs, !stored.is_noisy());
+                t.hit(super::triggers::T::CaptureCutoffs, stored.is_noisy());
+            }
             self.stats.stored_first_cutoffs.add_one();
             remember_killer(&mut self.heuristics.killers[ply], stored);
             // The stored move is the whole list a cut on it leaves.
@@ -220,6 +229,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 found.tt_move
             };
             let (killers, mut picker, contexts) = self.order(board, &mut legal, first, ply);
+            #[cfg(feature = "counters")]
+            {
+                use super::triggers::T;
+                let noisy = legal.iter().filter(|m| m.is_noisy()).count();
+                let t = &mut self.stats.triggers;
+                t.hit(T::NodesTwoCaptures, noisy >= 2);
+                t.hit(T::OrderPrevCapture, t.capture_into(ply));
+                t.hit(T::OrderInCheck, in_check);
+            }
+            #[cfg(feature = "counters")]
+            let improving = super::pruning::improving(&self.heuristics.evals, ply);
+            #[cfg(feature = "counters")]
+            let mut quiets_ahead = u32::from(!stored.is_null() && !stored.is_noisy());
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
@@ -237,12 +259,41 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 // Before the move is made, which is the whole saving; above the reduction, which
                 // never sees a move given up.
-                if self.futile(board, futile, m, i)
-                    || self.given_up(board, give_up, m, killers, quiet_index)
-                {
+                if self.futile(board, futile, m, i) {
+                    continue;
+                }
+                if self.given_up(board, give_up, m, killers, quiet_index) {
+                    #[cfg(feature = "counters")]
+                    {
+                        use super::triggers::T;
+                        let count = give_up.unwrap_or(0);
+                        let t = &mut self.stats.triggers;
+                        t.hit(T::LmpSkips, true);
+                        t.hit(T::LmpSkipsImproving, improving && quiet_index < 2 * count);
+                    }
                     continue;
                 }
                 searched.set(i);
+                #[cfg(feature = "counters")]
+                {
+                    use super::triggers::T;
+                    let quiet = !m.is_noisy();
+                    let killer = m == killers[0] || m == killers[1];
+                    let shallow = !pv && !in_check && i > 0 && depth <= 8;
+                    let plies = Score::try_from(depth).unwrap_or(Score::MAX);
+                    let see_quiet =
+                        shallow && quiet && !killer && !crate::see::see_ge(board, m, -60 * plies);
+                    let see_capture =
+                        shallow && m.is_capture() && !crate::see::see_ge(board, m, -100 * plies);
+                    let hist = self.heuristics.history.get(us, m);
+                    let hist_prune =
+                        shallow && quiet && !killer && depth <= 4 && hist < -4096 * plies;
+                    let t = &mut self.stats.triggers;
+                    t.hit(T::LoopMoves, true);
+                    t.hit(T::SeeQuietCandidates, see_quiet);
+                    t.hit(T::SeeCaptureCandidates, see_capture);
+                    t.hit(T::HistoryPruneCandidates, hist_prune);
+                }
                 let losing = losing_capture(m, i, picker.lost());
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
@@ -266,6 +317,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         i,
                     );
                     self.count_lmr_losing_capture(base, m);
+                    #[cfg(feature = "counters")]
+                    {
+                        use super::triggers::T;
+                        let quiet = !m.is_noisy();
+                        let killer = m == killers[0] || m == killers[1];
+                        let continued = ply >= 1 && self.heuristics.frames[ply - 1].is_some();
+                        let t = &mut self.stats.triggers;
+                        t.hit(
+                            T::LmrExemptCheckOrKiller,
+                            i >= super::depth::REDUCTION_INDEX
+                                && depth >= 3
+                                && !in_check
+                                && quiet
+                                && (gives_check || killer),
+                        );
+                        t.hit(T::LmrQuietWithCont, quiet && base > 0 && continued);
+                        t.hit(
+                            T::LmrQuietsTtCapture,
+                            quiet && base > 0 && found.tt_move.is_noisy(),
+                        );
+                        let children = t.cutoffs.get(ply + 1).copied().unwrap_or(0);
+                        t.hit(T::LmrChildCutoffs, base > 0 && children > 2);
+                    }
                     let history = move_history(m, self.heuristics.history.get(us, m));
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)
                 };
@@ -278,6 +352,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 if self.run.aborted {
                     return ABORTED;
                 }
+                #[cfg(feature = "counters")]
+                {
+                    quiets_ahead += u32::from(!m.is_noisy());
+                }
                 if score > best {
                     best = score;
                     best_move = m;
@@ -289,6 +367,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
                             self.table.update(ply, m);
                         }
                         if alpha >= beta {
+                            #[cfg(feature = "counters")]
+                            {
+                                use super::triggers::T;
+                                let t = &mut self.stats.triggers;
+                                t.cutoffs[ply] += 1;
+                                t.hit(T::QuietCutoffs, !m.is_noisy());
+                                t.hit(T::CaptureCutoffs, m.is_noisy());
+                                t.hit(T::CutoffsQuietsAhead3, quiets_ahead >= 3);
+                            }
                             remember_killer(&mut self.heuristics.killers[ply], m);
                             // A move the margin or the count gave up was never played, so it is
                             // passed over rather than debited.
@@ -309,6 +396,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Fail-soft, so the bound follows the value, not the window it was found in. Nothing an
         // aborted search computed is stored: the loop returns before this.
         let (best, bound) = within(best, original_alpha, beta, found.bounds);
+        #[cfg(feature = "counters")]
+        {
+            use super::triggers::T;
+            let eval = self.heuristics.evals[ply];
+            let t = &mut self.stats.triggers;
+            let low = bound == Bound::Upper;
+            t.hit(
+                T::FailLowNoCorrection,
+                low && eval.is_some_and(|now| best < now)
+                    && !crate::score::is_decisive(best)
+                    && (best_move.is_null() || best_move.is_noisy()),
+            );
+            t.hit(T::FailLowPrevQuiet, low && t.quiet_into(ply));
+        }
         let depth_stored = stored_depth(board, depth);
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
@@ -337,6 +438,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
         self.heuristics.frames[ply] = conthist::frame(board, m);
+        #[cfg(feature = "counters")]
+        {
+            self.stats.triggers.moved[ply] = m;
+        }
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;

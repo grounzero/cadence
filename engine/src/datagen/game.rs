@@ -232,6 +232,45 @@ fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings
     }
 }
 
+/// A diagnostic: [`play_as`]'s game, returning each search's nodes and trigger counts.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn play_triggers(
+    board: &mut Position,
+    nodes: u64,
+    tt: &Table,
+    stand_pat_fail_soft: bool,
+) -> Vec<(u64, Vec<u64>)> {
+    if stand_pat_fail_soft {
+        triggers_with(board, nodes, tt, SoftStandPat(()))
+    } else {
+        triggers_with(board, nodes, tt, Play)
+    }
+}
+
+#[cfg(feature = "counters")]
+fn triggers_with<S: Settings>(
+    board: &mut Position,
+    nodes: u64,
+    tt: &Table,
+    settings: S,
+) -> Vec<(u64, Vec<u64>)> {
+    tt.clear();
+    let stop = AtomicBool::new(false);
+    let mut search = Search::with_settings(&stop, tt, settings);
+    search.set_limits(node_limit(nodes));
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
+    let mut out = Vec::new();
+    while ending(board).is_none() {
+        let best = search.run(board, &mut io::sink());
+        out.push((search.nodes(), search.triggers()));
+        board.play(best);
+    }
+    search.swap_learned(&mut learned);
+    out
+}
+
 fn label<S: Settings>(search: &Search<'_, S>) -> Option<Score> {
     (search.completed_depth() > 0).then_some(search.score())
 }

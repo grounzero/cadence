@@ -67,6 +67,21 @@ pub fn play(seed: u64, number: u64, tt: &Table) -> Record {
     Record::new(number, &opening, played, refused)
 }
 
+/// A diagnostic: [`play`]'s game with datagen's stand pat chosen, returning each search's nodes and
+/// trigger counts.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn play_triggers(
+    seed: u64,
+    number: u64,
+    tt: &Table,
+    stand_pat_fail_soft: bool,
+) -> Vec<(u64, Vec<u64>)> {
+    let mut rng = Rng::new(game_seed(seed, number));
+    let (mut opening, _) = opening::next(&mut rng, tt);
+    game::play_triggers(&mut opening.board, NODES, tt, stand_pat_fail_soft)
+}
+
 /// Everything that shaped the games.
 #[must_use]
 pub fn provenance(seed: u64, games: u64) -> String {

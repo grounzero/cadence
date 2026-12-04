@@ -39,6 +39,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         let eval = eval?;
         self.stats.probcut_attempts.add_one();
+        #[cfg(feature = "counters")]
+        self.probcut_triggers(board, depth, ply, raised);
         let mut noisy = generate_noisy(board);
         picker::sort_noisy(board, &mut noisy);
         let child = probcut_depth(&self.tunables, depth);
@@ -59,6 +61,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return Some(ABORTED);
             }
             if score >= raised {
+                #[cfg(feature = "counters")]
+                self.stats
+                    .triggers
+                    .hit(crate::search::triggers::T::ProbcutCuts, true);
                 self.stats.probcut_cutoffs.add_one();
                 return Some(if score::is_decisive(score) {
                     raised

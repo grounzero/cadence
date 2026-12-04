@@ -163,6 +163,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let (alpha, beta) = (*alpha, *beta);
         let (tt_move, cutoff, hit_pv, eval) = self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
+            #[cfg(feature = "counters")]
+            {
+                let prev_quiet = self.stats.triggers.quiet_into(ply);
+                self.stats.triggers.hit(
+                    crate::search::triggers::T::TtCutPrevQuiet,
+                    score >= beta && prev_quiet,
+                );
+            }
             return Lookup::Cutoff(score);
         }
         // Before any child is searched, since a child that fails low reads it, and before the

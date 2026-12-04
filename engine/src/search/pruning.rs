@@ -219,6 +219,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return None;
         }
         self.stats.reverse_futility_cutoffs.add_one();
+        #[cfg(feature = "counters")]
+        {
+            use super::triggers::T;
+            self.stats.triggers.hit(T::RfpCutsDepth7, depth >= 7);
+            self.stats.triggers.hit(T::RfpCutsDepth9, depth >= 9);
+        }
         Some(bound)
     }
 }

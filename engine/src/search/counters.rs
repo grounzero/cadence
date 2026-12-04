@@ -114,12 +114,21 @@ pub(super) struct Stats {
     pub(super) table_evals: Counter,
     /// Quiescence nodes the table answered before their stand pat.
     pub(super) quiescence_table_cutoffs: Counter,
+    #[cfg(feature = "counters")]
+    pub(super) triggers: super::triggers::Triggers,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn nodes(&self) -> u64 {
         self.run.nodes
+    }
+
+    /// The diagnostic's counts, in the order of its names.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn triggers(&self) -> Vec<u64> {
+        self.stats.triggers.read()
     }
 
     #[cfg(feature = "counters")]

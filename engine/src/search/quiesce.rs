@@ -24,6 +24,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     /// Stands pat only out of check: a side in check must answer it.
+    #[cfg_attr(
+        feature = "counters",
+        allow(clippy::too_many_lines, reason = "a diagnostic's hooks")
+    )]
     pub(super) fn quiesce(
         &mut self,
         board: &mut Position,
@@ -69,6 +73,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
             self.stats.evasion_exchanges.add(noisy as u64);
             picker::sort_evasions(board, &mut evasions);
+            #[cfg(feature = "counters")]
+            {
+                let quiets = evasions.iter().filter(|m| !m.is_noisy()).count();
+                self.stats
+                    .triggers
+                    .hit(super::triggers::T::QsQuietEvasionNodes, quiets >= 2);
+            }
             // The head is what a cutoff here is bought with.
             self.stats.evasion_lists.add_one();
             if evasions.as_slice()[0] != generated_first {
@@ -90,6 +101,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 None => self.static_eval(board),
             };
             let stand_pat = raw + correction;
+            #[cfg(feature = "counters")]
+            self.quiescence_triggers(key, ply, stand_pat, beta);
             if stand_pat >= beta {
                 // A stand-pat cut on a stalemate would score it as the evaluation.
                 if !has_legal_move(board) {
@@ -108,15 +121,42 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return DRAW;
             }
             picker::sort_noisy(board, &mut noisy);
+            #[cfg(feature = "counters")]
+            self.stats
+                .triggers
+                .hit(super::triggers::T::QsTwoCaptures, noisy.len() >= 2);
             (noisy, stand_pat, Some(raw))
         };
 
         let mut best_move = Move::NULL;
+        #[cfg(feature = "counters")]
+        let stand_pat = best;
+        #[cfg(feature = "counters")]
+        let mut tried = 0u32;
         for m in moves.iter() {
             self.stats.quiescence_exchanges.add_if(!in_check);
+            #[cfg(feature = "counters")]
+            if !in_check {
+                let margin = self.tunables.get(Tunable::QuiescenceSeeMargin);
+                let near = (see::see(board, m) - margin).abs() < 100;
+                self.stats
+                    .triggers
+                    .hit(super::triggers::T::QsSeeNearMargin, near);
+            }
             // Out of check only: in check every move answers the check.
             if !in_check && self.loses_too_much(board, m) {
                 continue;
+            }
+            #[cfg(feature = "counters")]
+            if !in_check {
+                use super::triggers::{T, taken};
+                let futile =
+                    !m.is_promotion() && stand_pat.saturating_add(taken(board, m) + 150) <= alpha;
+                let t = &mut self.stats.triggers;
+                t.hit(T::QsCapturesSearched, true);
+                t.hit(T::QsLateMoves, tried >= 2);
+                t.hit(T::QsFutileCaptures, futile);
+                tried += 1;
             }
             // As in the main search's `make`: the child's bucket is read before the accumulator.
             let tt = self.tt;

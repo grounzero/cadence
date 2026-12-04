@@ -40,8 +40,27 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.lmr_reductions.add_one();
         let reduced = reduced_depth(child, r);
         let cut = self.derive(kind, Via::Reduced);
+        #[cfg(feature = "counters")]
+        {
+            self.stats
+                .triggers
+                .hit(crate::search::triggers::T::LmrReduced, true);
+            self.stats.triggers.reduction[ply + 1] = r;
+        }
         let score = -self.negamax(board, reduced, ply + 1, -alpha - 1, -alpha, cut);
+        #[cfg(feature = "counters")]
+        {
+            self.stats.triggers.reduction[ply + 1] = 0;
+        }
         if score > alpha && !self.run.aborted {
+            #[cfg(feature = "counters")]
+            {
+                use crate::search::triggers::T;
+                let t = &mut self.stats.triggers;
+                t.hit(T::LmrResearch, true);
+                t.hit(T::ResearchDeeper, score > alpha + 50);
+                t.hit(T::ResearchShallower, score <= alpha + 10);
+            }
             self.stats.lmr_researches.add_one();
             let full = self.derive(kind, Via::Null);
             return -self.negamax(board, child, ply + 1, -alpha - 1, -alpha, full);

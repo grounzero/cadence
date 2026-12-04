@@ -30,6 +30,8 @@ mod pv;
 mod quiesce;
 mod report;
 mod root;
+#[cfg(feature = "counters")]
+mod triggers;
 
 use counters::Stats;
 pub(crate) use depth::{IIR_DEPTH, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR};
@@ -54,6 +56,8 @@ pub use pruning::{
 use pv::PvTable;
 pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
 pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
+#[cfg(feature = "counters")]
+pub use triggers::NAMES as TRIGGER_NAMES;
 
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
