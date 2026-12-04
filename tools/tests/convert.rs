@@ -15,6 +15,7 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, en
 use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
+use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
 
 /// One fault planted in a dataset directory.
 type Fault = fn(&Path);
@@ -1208,4 +1209,252 @@ fn a_mate_score_is_kept_at_the_ceiling_it_is_given() {
         "{text}"
     );
     assert!(text.contains(" mate 0 "), "{text}");
+}
+
+/// A values file for each chunk in `dir`, named as `datagen values` names them, each move's value
+/// what `value` gives its stored score.
+fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i16) -> i16) {
+    std::fs::create_dir_all(dir).expect("a values directory");
+    for (i, records) in chunks.iter().enumerate() {
+        let index = u32::try_from(i).expect("an index");
+        let bytes = Chunk::bytes(&header(run_seed, index), records).expect("a chunk");
+        let games = records
+            .iter()
+            .map(|r| r.moves.iter().map(|&(_, score)| value(score)).collect())
+            .collect();
+        let values = Values {
+            what: HANDCRAFTED,
+            chunk: sha256(&bytes),
+            games,
+        };
+        let name = values_name(&chunk_name(run_seed, index));
+        std::fs::write(dir.join(name), values.bytes().expect("encoded")).expect("writes");
+    }
+}
+
+/// A value that agrees with a score below zero and is lost beyond doubt against any other, so a
+/// record's disagreement is none where its score is negative and half a win chance or more
+/// elsewhere.
+fn apart_from_zero_up(score: i16) -> i16 {
+    if score < 0 { score } else { -16_000 }
+}
+
+fn sorted(mut records: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    records.sort();
+    records
+}
+
+/// Values alone leave every record as it was and add the disagreement's row to the report and its
+/// source to the manifest; values that agree everywhere put every percentile at zero.
+#[test]
+fn values_alone_change_no_record_and_report_the_disagreement() {
+    let dir = scratch("values");
+    let chunks = [games(31, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 31, &chunks);
+    let held = dir.join("held");
+    values_for(&held, 31, &chunks, |score| score);
+    let (ok, plain, before) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--values",
+        held.to_str().expect("a path"),
+    ];
+    let (ok, text, after) = convert(&[&manifest], &dir.join("out"), &flags);
+    assert!(ok, "{text}");
+    let same_unit = before[0].file_name() == after[0].file_name();
+    let count = all_records(&after[0]).len();
+    let filters = std::fs::read_to_string(after[0].join("MANIFEST.tsv")).expect("a manifest");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(same_unit, "values alone changed the records");
+    let row = format!(": 50% 0 75% 0 90% 0 95% 0 99% 0 of {count} records\n");
+    assert!(text.contains("disagreement of the kept records"), "{text}");
+    assert!(text.contains(&row), "{row}\n{text}");
+    assert!(!plain.contains("disagreement"), "{plain}");
+    assert!(
+        filters.contains("disagreement read at a slope of 400 against the values "),
+        "{filters}"
+    );
+    assert!(filters.contains(" scaled by 1000 per mille"), "{filters}");
+}
+
+/// With a floor of none, every position that agrees with its value is dropped and every one half a
+/// win chance apart is kept; with a floor of all, nothing is dropped.
+#[test]
+fn positions_that_agree_with_their_value_are_thinned_to_the_floor() {
+    let dir = scratch("agree");
+    let chunks = [games(32, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 32, &chunks);
+    let held = dir.join("held");
+    values_for(&held, 32, &chunks, apart_from_zero_up);
+    let held = held.to_str().expect("a path");
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let none = [
+        "--shuffle-seed",
+        "5",
+        "--values",
+        held,
+        "--disagreement-keep",
+        "0,500",
+    ];
+    let (ok, text, units) = convert(&[&manifest], &dir.join("none"), &none);
+    assert!(ok, "{text}");
+    let after = all_records(&units[0]);
+    let filters = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+    let all = [
+        "--shuffle-seed",
+        "5",
+        "--values",
+        held,
+        "--disagreement-keep",
+        "100,500",
+    ];
+    let (ok, whole, units) = convert(&[&manifest], &dir.join("all"), &all);
+    assert!(ok, "{whole}");
+    let untouched = all_records(&units[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let agreeing = before.iter().filter(|r| label(r).0 < 0).count();
+    assert!(agreeing > 0 && agreeing < before.len(), "{agreeing}");
+    let apart: Vec<Vec<u8>> = before.iter().filter(|r| label(r).0 >= 0).cloned().collect();
+    assert_eq!(sorted(after), sorted(apart));
+    assert!(
+        text.contains(&format!("uniform dropped as agreeing {agreeing}\n")),
+        "{text}"
+    );
+    assert!(
+        filters.contains("kept by disagreement from 0% to all at 500 thousandths"),
+        "{filters}"
+    );
+    assert_eq!(sorted(untouched), sorted(before));
+    assert!(whole.contains("uniform dropped as agreeing 0\n"), "{whole}");
+}
+
+/// A training position at the bar or past it is written twice and the holdout is left as it was;
+/// under a cap of one copy the second is refused, so the records are the capped conversion's.
+#[test]
+fn a_position_far_from_its_value_trains_twice_within_the_cap() {
+    let dir = scratch("second-copy");
+    let chunks = [games(33, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 33, &chunks);
+    let held = dir.join("held");
+    values_for(&held, 33, &chunks, apart_from_zero_up);
+    let held = held.to_str().expect("a path");
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let train = records(&units[0].join("train.bin"));
+    let holdout = records(&units[0].join("holdout.bin"));
+    let copy = [
+        "--shuffle-seed",
+        "5",
+        "--values",
+        held,
+        "--disagreement-copy",
+        "500",
+    ];
+    let (ok, text, units) = convert(&[&manifest], &dir.join("copy"), &copy);
+    assert!(ok, "{text}");
+    let doubled = records(&units[0].join("train.bin"));
+    let held_out = records(&units[0].join("holdout.bin"));
+    let filters = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+    let capped = ["--shuffle-seed", "5", "--max-copies", "1"];
+    let (ok, one, units) = convert(&[&manifest], &dir.join("capped"), &capped);
+    assert!(ok, "{one}");
+    let single = records(&units[0].join("train.bin"));
+    let both = [
+        "--shuffle-seed",
+        "5",
+        "--max-copies",
+        "1",
+        "--values",
+        held,
+        "--disagreement-copy",
+        "500",
+    ];
+    let (ok, two, units) = convert(&[&manifest], &dir.join("both"), &both);
+    assert!(ok, "{two}");
+    let refused = records(&units[0].join("train.bin"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let far: Vec<Vec<u8>> = train.iter().filter(|r| label(r).0 >= 0).cloned().collect();
+    assert!(!far.is_empty() && far.len() < train.len(), "{}", far.len());
+    assert!(
+        text.contains(&format!("uniform second copies {}\n", far.len())),
+        "{text}"
+    );
+    let mut expected = train.clone();
+    expected.extend(far);
+    assert_eq!(sorted(doubled), sorted(expected));
+    assert_eq!(
+        sorted(held_out),
+        sorted(holdout),
+        "the holdout took a second copy"
+    );
+    assert!(
+        filters.contains("a second training copy at 500 thousandths of disagreement or more"),
+        "{filters}"
+    );
+    assert_eq!(refused, single, "a second copy passed a cap of one");
+    assert!(two.contains("uniform second copies 0\n"), "{two}");
+}
+
+/// A values file that is missing, of another kind, made from another chunk or a move short is
+/// refused by name, and nothing is published.
+#[test]
+fn a_values_file_that_is_not_its_chunks_is_refused() {
+    let dir = scratch("values-refused");
+    let chunks = [games(34, 12, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 34, &chunks);
+    let name = values_name(&chunk_name(34, 0));
+    let bytes = Chunk::bytes(&header(34, 0), &chunks[0]).expect("a chunk");
+    let good = Values {
+        what: HANDCRAFTED,
+        chunk: sha256(&bytes),
+        games: chunks[0].iter().map(|r| vec![0; r.moves.len()]).collect(),
+    };
+    let mut short = good.clone();
+    short.games[3].pop();
+    let mut fewer = good.clone();
+    fewer.games.pop();
+    let cases = [
+        (None, ".cdv: "),
+        (
+            Some(Values {
+                what: 1,
+                ..good.clone()
+            }),
+            "not the handcrafted evaluation",
+        ),
+        (
+            Some(Values {
+                chunk: [9; 32],
+                ..good.clone()
+            }),
+            "made from a chunk of SHA-256",
+        ),
+        (Some(short), " values for "),
+        (Some(fewer), " games, and "),
+    ];
+    let mut outcomes = Vec::new();
+    for (i, (values, why)) in cases.iter().enumerate() {
+        let held = dir.join(format!("held-{i}"));
+        std::fs::create_dir_all(&held).expect("a values directory");
+        if let Some(values) = values {
+            std::fs::write(held.join(&name), values.bytes().expect("encoded")).expect("writes");
+        }
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--values",
+            held.to_str().expect("a path"),
+        ];
+        let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{i}")), &flags);
+        outcomes.push((ok, text, units.len(), *why));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for (ok, text, units, why) in outcomes {
+        assert!(!ok && text.contains(why), "{why}: {text}");
+        assert_eq!(units, 0, "{why}: a unit was published");
+    }
 }
