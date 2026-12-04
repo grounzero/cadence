@@ -771,12 +771,12 @@ fn extraction_holds_a_provenance_line_to_this_build() {
     let edit = |name: &str| {
         let mut words: Vec<&str> = header.split(' ').collect();
         let at = words.iter().position(|&w| w == name).expect("a field") + 1;
-        words[at] = "4000";
+        words[at] = "4001";
         words.join(" ")
     };
     for name in ["nodes", "hash", "plies", "window", "screen"] {
         let error = extract_error(&with(&edit(name)));
-        let want = format!("line 1: the provenance names {name} 4000 and this build's is ");
+        let want = format!("line 1: the provenance names {name} 4001 and this build's is ");
         assert!(error.starts_with(&want), "{error}");
     }
     for bad in [
