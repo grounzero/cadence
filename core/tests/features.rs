@@ -106,16 +106,19 @@ fn stated_bucket(persp: Colour, king: Square) -> usize {
     };
     let edge = king.file().index().min(7 - king.file().index());
     match (rank, edge) {
-        (0, 0 | 1) => 0,
-        (0, _) => 1,
-        (1, _) => 2,
-        _ => 3,
+        (0, _) => edge,
+        (1, _) => 4 + edge,
+        (2, 0 | 1) => 8,
+        (2, _) => 9,
+        (3, 0 | 1) => 10,
+        (3, _) => 11,
+        _ => 8 + rank,
     }
 }
 
 #[test]
 fn the_bucket_table_is_the_stated_split_for_every_king() {
-    assert_eq!(KING_BUCKETS, 4);
+    assert_eq!(KING_BUCKETS, 16);
     assert_eq!(KING_BUCKET.iter().max(), Some(&(KING_BUCKETS - 1)));
     let mut kings = [0; KING_BUCKETS];
     for persp in Colour::ALL {
@@ -131,7 +134,7 @@ fn the_bucket_table_is_the_stated_split_for_every_king() {
             kings[got] += 1;
         }
     }
-    assert_eq!(kings, [8, 8, 16, 96]);
+    assert_eq!(kings, [4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 16, 16, 16, 16]);
 }
 
 /// Every perspective, king square, piece and square: 98,304 indices.
@@ -221,17 +224,17 @@ fn a_castling_king_changes_bucket_where_the_table_says() {
 /// The same values the crate pins at compile time, restated so a report names them.
 #[test]
 fn named_bucket_pins() {
-    assert_eq!(king_bucket(Colour::White, Square::B1), 0);
-    assert_eq!(king_bucket(Colour::White, Square::C1), 1);
-    assert_eq!(king_bucket(Colour::White, Square::G1), 0);
-    assert_eq!(king_bucket(Colour::Black, Square::E8), 1);
-    assert_eq!(king_bucket(Colour::Black, Square::E1), 3);
+    assert_eq!(king_bucket(Colour::White, Square::B1), 1);
+    assert_eq!(king_bucket(Colour::White, Square::C1), 2);
+    assert_eq!(king_bucket(Colour::White, Square::G1), 1);
+    assert_eq!(king_bucket(Colour::Black, Square::E8), 3);
+    assert_eq!(king_bucket(Colour::Black, Square::E1), 15);
     assert_eq!(
         bucketed_feature_index(Colour::White, Square::E1, Piece::WPawn, Square::A1),
-        NUM_INPUTS + 7
+        3 * NUM_INPUTS + 7
     );
     assert_eq!(
         bucketed_feature_index(Colour::Black, Square::E7, Piece::WPawn, Square::A8),
-        2 * NUM_INPUTS + 384 + 7
+        7 * NUM_INPUTS + 384 + 7
     );
 }
