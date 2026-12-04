@@ -28,7 +28,7 @@ const _: () = assert!(score::MAX_EVAL + MAX_CORRECTION < score::TB_WIN_IN_MAX_PL
 
 /// A larger disagreement is a tactic, not an evaluation error, and would dominate the mean. A
 /// tune moves it no further than `DELTA_CEILING`.
-pub const MAX_DELTA: Score = 1024;
+pub const MAX_DELTA: Score = 797;
 
 /// Holds [`fold`]'s products inside an `i32` at any weight up to [`WEIGHT_UNIT`].
 const DELTA_CEILING: Score = 4096;
