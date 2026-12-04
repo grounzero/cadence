@@ -3,17 +3,15 @@
 //! Two Chess960 positions with the same pieces and rights bits can castle with different rooks, so
 //! the key names the rook; a standard layout's rooks add nothing, which keeps every standard key.
 
-use cadence_core::position::Board;
+mod support;
+
 use cadence_core::types::File;
 use cadence_core::{CastlingRights, START_FEN, Square, zobrist};
+use support::board;
 
 /// White may castle queenside, with the rook on a1 in the first and the rook on b1 in the second.
 const WITH_A: &str = "4k3/8/8/8/8/8/8/RR2K3 w A - 0 1";
 const WITH_B: &str = "4k3/8/8/8/8/8/8/RR2K3 w B - 0 1";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 #[test]
 fn rights_held_by_different_rooks_are_different_keys() {

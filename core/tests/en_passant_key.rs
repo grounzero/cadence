@@ -3,8 +3,11 @@
 //! The rules count two positions as one unless a capture en passant is legal in one of them, so the
 //! key carries the square exactly where one is. A pinned capturer is what a pawn's attack misreads.
 
+mod support;
+
 use cadence_core::position::Board;
 use cadence_core::{FenStyle, Move, START_FEN, generate_legal, parse_uci};
+use support::board;
 
 /// White's b-pawn attacks c6, but taking there opens the fifth rank from h5 to the king on a5.
 const PINNED: &str = "7k/8/8/KPp4r/8/8/8/8 w - c6 0 2";
@@ -17,10 +20,6 @@ const BEFORE: &str = "7k/2p5/8/KP5r/8/8/8/8 b - - 0 1";
 
 /// Pawns pinned along a rank and a file, where en passant captures are often illegal.
 const PINS: &str = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 /// `fen` with no en passant square.
 fn without_square(fen: &str) -> String {

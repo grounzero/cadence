@@ -26,8 +26,8 @@ const AMOUNT: u32 = 2;
 /// can reach the rule.
 const NO_CHECKS: &str = PAWN_ENDGAMES[0];
 
-/// A quiet middlegame with one checking move, whose child is searched in check at the root's depth.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// A quiet middlegame with one checking move, whose child is searched in check at the root's depth.
+use support::MIDDLEGAME;
 
 /// Far above either position's value, so the null move, the margin and the capture probe all pass
 /// the root by and the rule is what the root reads next.

@@ -13,8 +13,8 @@ use cadence_engine::search::{Limits, Search};
 use cadence_engine::tt::{Bound, MOVE_ONLY, Table};
 use support::table;
 
-/// Captures on both sides, out of check, and far from any mate.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// Captures on both sides, out of check, and far from any mate.
+use support::MIDDLEGAME;
 
 /// Nowhere near what the middlegame is worth, so only the table can return it.
 const PLANTED: i16 = 777;

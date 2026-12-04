@@ -8,19 +8,14 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::position::Board;
 use cadence_core::{START_FEN, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
-use support::{PAWN_ENDGAMES, table};
+use support::{PAWN_ENDGAMES, board, table};
 
 /// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn
 /// promotes inside the main search.
 const GATE_DEPTH: u32 = 6;
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 /// Attempts prove the conditions admit the null move somewhere real; cutoffs prove the reduced
 /// search answers at or above beta. A rule never admitted passes neither, one never cutting only

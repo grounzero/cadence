@@ -17,6 +17,14 @@ use std::collections::BTreeMap;
 
 pub const FIXTURE: &str = include_str!("../../../tests/fixtures/perft-corpus.txt");
 
+/// # Panics
+///
+/// If `fen` does not parse.
+#[must_use]
+pub fn board(fen: &str) -> Board {
+    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
+}
+
 // ---------------------------------------------------------------------------
 // Fixture structure
 // ---------------------------------------------------------------------------
@@ -747,7 +755,7 @@ pub fn deeper_than(nodes: &[(u32, u64)], max_depth: u32) -> Vec<(u32, u64)> {
 // Assertions against the engine
 // ---------------------------------------------------------------------------
 
-fn board(label: &str, fen: &str) -> Board {
+fn labelled_board(label: &str, fen: &str) -> Board {
     Board::from_fen(fen).unwrap_or_else(|e| panic!("{label}: FEN rejected ({e:?})\n  {fen}"))
 }
 
@@ -759,7 +767,7 @@ pub fn assert_perft(label: &str, fen: &str, rows: &[(u32, u64)]) {
     );
     let mut failures = Vec::new();
     for &(depth, expected) in rows {
-        let mut b = board(label, fen);
+        let mut b = labelled_board(label, fen);
         let got = perft(&mut b, depth);
         if got != expected {
             let delta = i128::from(got) - i128::from(expected);
@@ -778,7 +786,7 @@ pub fn assert_perft(label: &str, fen: &str, rows: &[(u32, u64)]) {
 /// King-takes-rook spelling, sorted.
 #[must_use]
 pub fn legal_uci(label: &str, fen: &str) -> Vec<String> {
-    let b = board(label, fen);
+    let b = labelled_board(label, fen);
     let list = generate_legal(&b);
     let mut moves: Vec<String> = list
         .as_slice()
@@ -791,7 +799,7 @@ pub fn legal_uci(label: &str, fen: &str) -> Vec<String> {
 
 #[must_use]
 pub fn legal_moves(label: &str, fen: &str) -> Vec<(String, Move)> {
-    let b = board(label, fen);
+    let b = labelled_board(label, fen);
     let list = generate_legal(&b);
     let mut moves: Vec<(String, Move)> = list
         .as_slice()
