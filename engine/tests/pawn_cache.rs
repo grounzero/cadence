@@ -16,8 +16,9 @@ use cadence_engine::bench;
 use cadence_engine::eval::{PAWN_CACHE_ENTRIES, PawnCache, evaluate, evaluate_cached};
 #[cfg(debug_assertions)]
 use cadence_engine::search::Limits;
+use support::board;
 #[cfg(debug_assertions)]
-use support::{board, table};
+use support::table;
 
 /// A rook, a queen and a bishop pair with no pawn on the board.
 const PAWNLESS: [&str; 3] = [
