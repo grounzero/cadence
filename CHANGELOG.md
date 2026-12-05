@@ -38,6 +38,10 @@ result.
 
 ### Changed
 
+- Datagen: each move of a game searches 2,500 nodes, where it searched 5,000,
+  and each start is still screened at 5,000. A build verifies and extracts only
+  data made at its own count, so data made at 5,000 needs a build from before
+  this change.
 - Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
   only once it has been published for seven days. A build from source needs
   Rust 1.100 or later.
