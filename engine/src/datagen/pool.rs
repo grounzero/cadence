@@ -10,8 +10,11 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{HASH_MB, panic_text, spawn_search};
+use super::{AHEAD, HASH_MB, MAX_THREADS, play, provenance};
 use crate::tt::Table;
+use std::io::{self, Write};
+
+use crate::uci::SEARCH_STACK_BYTES;
 
 /// How a run's games are handed out.
 pub(crate) struct Plan {
@@ -237,5 +240,215 @@ impl Dispenser {
     /// The lock guards plain fields, which no panic can leave half-written.
     fn lock(&self) -> MutexGuard<'_, Dispensed> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Records are written in number order; `progress` is called from the writing thread.
+///
+/// # Errors
+///
+/// If `out` cannot be written, a worker cannot be started or its table cannot be allocated.
+pub fn generate(
+    seed: u64,
+    games: u64,
+    threads: usize,
+    out: &mut dyn Write,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let line_for = |number: u64, tt: &Table| play(seed, number, tt).line();
+    generate_with(seed, games, threads, AHEAD, out, progress, &line_for)
+}
+
+/// `line_for` makes a game's record line, so a test can hold a game back or make one panic.
+fn generate_with(
+    seed: u64,
+    games: u64,
+    threads: usize,
+    ahead: u64,
+    out: &mut dyn Write,
+    progress: &mut dyn FnMut(u64),
+    line_for: &(dyn Fn(u64, &Table) -> String + Sync),
+) -> io::Result<()> {
+    writeln!(out, "{}", provenance(seed, games))?;
+    let plan = Plan {
+        workers: workers(threads, games),
+        ahead,
+        games,
+        poll: Duration::MAX,
+    };
+    run(
+        &plan,
+        line_for,
+        &mut Lines { out, progress },
+        io::Error::other::<String>,
+    )?;
+    out.flush()
+}
+
+/// The text file's writer: a line a game, and the count so far after each.
+struct Lines<'a> {
+    out: &'a mut dyn Write,
+    progress: &'a mut dyn FnMut(u64),
+}
+
+/// A panic's message, where it carried one.
+pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "no message".to_string()
+    }
+}
+
+/// Every thread that searches, on the stack a `go` gives its search.
+///
+/// # Errors
+///
+/// If the thread cannot be started.
+pub fn spawn_search<'scope, T: Send + 'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> io::Result<thread::ScopedJoinHandle<'scope, T>> {
+    thread::Builder::new()
+        .stack_size(SEARCH_STACK_BYTES)
+        .spawn_scoped(scope, work)
+}
+
+/// Each worker holds a stack and a table before it asks for a game, so none start for no games.
+fn workers(threads: usize, games: u64) -> usize {
+    threads
+        .clamp(1, MAX_THREADS)
+        .min(usize::try_from(games).unwrap_or(usize::MAX))
+}
+
+impl Writer<String, io::Error> for Lines<'_> {
+    fn write(&mut self, number: u64, line: String) -> io::Result<()> {
+        writeln!(self.out, "{line}")?;
+        (self.progress)(number + 1);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use std::sync::Mutex;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::spawn_search;
+    use super::{generate_with, workers};
+    use crate::datagen::command::USAGE;
+    use crate::datagen::{HASH_MB, MAX_THREADS, play, provenance};
+    use crate::tt::Table;
+
+    /// A game that panics ends the run with an error naming it, at one thread and at three, rather
+    /// than leaving the writer waiting for its record.
+    #[test]
+    fn a_panicking_game_ends_the_run_naming_it() {
+        for threads in [1, 3] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let line_for = |number: u64, _: &Table| {
+                    assert!(number != 3, "game 3 cannot be played");
+                    format!("game {number}")
+                };
+                let mut out = Vec::new();
+                let run = generate_with(1, 8, threads, 4, &mut out, &mut |_| {}, &line_for);
+                let _ = tx.send(run.map_err(|e| e.to_string()));
+            });
+            let ended = rx.recv_timeout(Duration::from_secs(30));
+            let run = ended.unwrap_or_else(|e| panic!("{threads} threads: no end: {e}"));
+            let error = run.expect_err("a run with a panicking game succeeded");
+            assert!(
+                error.contains("game 3 panicked"),
+                "{threads} threads: {error}"
+            );
+            assert!(
+                error.contains("cannot be played"),
+                "{threads} threads: {error}"
+            );
+        }
+        let line_for = |number: u64, _: &Table| format!("game {number}");
+        let mut out = Vec::new();
+        generate_with(1, 8, 3, 4, &mut out, &mut |_| {}, &line_for).expect("the control");
+    }
+
+    /// The helper gives a search the stack a `go` gives it, and the game is the same game.
+    #[test]
+    fn a_game_on_a_search_thread_is_the_game_played_here() {
+        let here = play(3, 1, &Table::new(HASH_MB).expect("a table"));
+        let there = thread::scope(|scope| {
+            let spawned =
+                spawn_search(scope, || play(3, 1, &Table::new(HASH_MB).expect("a table")));
+            spawned.expect("spawns").join().expect("joins")
+        });
+        assert_eq!(there, here);
+    }
+
+    #[test]
+    fn workers_number_at_most_the_games_and_the_maximum() {
+        assert_eq!(workers(100_000, 0), 0, "no games, no workers");
+        assert_eq!(workers(100_000, 1), 1);
+        assert_eq!(workers(100_000, 1_000_000), MAX_THREADS);
+        assert_eq!(workers(0, 10), 1);
+        assert_eq!(workers(4, 10), 4);
+        assert!(USAGE.ends_with(&format!("and to {MAX_THREADS}")), "{USAGE}");
+    }
+
+    /// Game 0 is held until the others have started every game the window allows, and a while
+    /// longer, so a worker that ran past the window shows in what had started.
+    #[test]
+    fn holding_game_zero_back_keeps_every_worker_inside_the_window() {
+        const AHEAD_HERE: u64 = 8;
+        const GAMES: u64 = 64;
+        let started = Mutex::new(Vec::new());
+        let held = Mutex::new(Vec::new());
+        let line_for = |number: u64, _: &Table| {
+            started.lock().expect("a lock").push(number);
+            if number == 0 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while (started.lock().expect("a lock").len() as u64) < AHEAD_HERE
+                    && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                thread::sleep(Duration::from_millis(200));
+                let snapshot = started.lock().expect("a lock").clone();
+                *held.lock().expect("a lock") = snapshot;
+            }
+            format!("game {number}")
+        };
+        let mut out = Vec::new();
+        let run = generate_with(1, GAMES, 3, AHEAD_HERE, &mut out, &mut |_| {}, &line_for);
+        run.expect("a run into memory");
+
+        let mut held = held.into_inner().expect("a lock");
+        held.sort_unstable();
+        assert_eq!(
+            held,
+            (0..AHEAD_HERE).collect::<Vec<_>>(),
+            "started while held"
+        );
+        let lines: Vec<&str> = std::str::from_utf8(&out).expect("utf-8").lines().collect();
+        let names: Vec<String> = (0..GAMES).map(|n| format!("game {n}")).collect();
+        assert_eq!(lines[1..], names, "written in number order");
+    }
+
+    /// A writer that fails releases every worker the window holds, so the run ends.
+    #[test]
+    fn a_failed_write_ends_a_run_whose_workers_are_held() {
+        const GAMES: u64 = 64;
+        let mut room = vec![0_u8; provenance(1, GAMES).len() + "\ngame 0\n".len()];
+        let mut out: &mut [u8] = &mut room;
+        let line_for = |number: u64, _: &Table| format!("game {number}");
+        let run = generate_with(1, GAMES, 3, 2, &mut out, &mut |_| {}, &line_for);
+        assert!(run.is_err(), "the second record did not fit");
     }
 }
