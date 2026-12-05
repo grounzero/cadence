@@ -26,7 +26,6 @@ mod options;
 pub(crate) mod say;
 mod threads;
 
-pub(crate) use go::SEARCH_STACK_BYTES;
 pub use line::{DISCARDED_HEAD_BYTES, Line, MAX_LINE_BYTES, read_line};
 
 use say::say;
@@ -403,7 +402,6 @@ fn start_position() -> Board {
     Board::from_fen(START_FEN).expect("the start position parses")
 }
 
-#[must_use]
 pub fn run() -> ExitCode {
     // With stdin at end of file, `cadence` prints the identity and exits: the cheapest smoke test
     // there is.

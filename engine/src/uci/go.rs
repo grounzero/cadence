@@ -9,17 +9,13 @@ use cadence_core::{Colour, Move, MoveList, generate_legal, parse_uci, to_uci};
 
 use super::answer::{self, Answer, DEADLINE_GRACE, Finishing, STOP_WAIT};
 use super::say::say;
-use super::threads::{ParallelGo, parallel_search, position_for, single_search};
+use super::threads::{ParallelGo, parallel_search, single_search};
 use super::{Played, Running, Session, Thinking};
 use crate::position::Position;
-use crate::search::{Learned, Limits, PonderHit};
+use crate::search::{KEYWORDS, Learned, Limits, PonderHit, search_thread};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
 use crate::tt::Table;
-
-/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
-/// profile, for every thread that searches, datagen's workers included.
-pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
 
 impl Session {
     /// After a failed `position` a search still running is stopped and nothing is searched: the
@@ -82,54 +78,51 @@ impl Session {
             let answer = Arc::clone(&answer);
             // The default stack for a spawned thread is not something to rely on across platforms
             // and profiles.
-            std::thread::Builder::new()
-                .name("search".to_string())
-                .stack_size(SEARCH_STACK_BYTES)
-                .spawn(move || {
-                    let _finishing = Finishing(&answer);
-                    let legal = generate_legal(&board);
-                    let on_hit = hit_hard.map(|hard| (&*ponder_hit, hard));
-                    let go_on = || probing_allowed(&stop, received, hard, on_hit);
-                    let (root_filter, decided, rank) =
-                        tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
-                    let mut pos = position_for(board, net);
-                    // So the `bestmove` is spelled in one place whatever `Threads` is.
-                    let go = ParallelGo {
-                        board: &mut pos,
-                        limits,
-                        received,
-                        stop: &stop,
-                        ponder_hit: &ponder_hit,
-                        tt: &tt,
-                        chess960,
-                        threads,
-                        multipv,
-                        level,
-                        tunables,
-                        root_filter: &root_filter,
-                        tables: tables.as_ref(),
-                        decided,
-                        rank,
-                        learned: &mut learned,
-                        answer: &answer,
-                    };
-                    let (best, pv) = if threads == 1 {
-                        single_search(go)
-                    } else {
-                        parallel_search(go)
-                    };
-                    let spelled = to_uci(best, &legal, chess960);
-                    // Only when the GUI said it ponders; otherwise the line is the one it always
-                    // read.
-                    match ponder
-                        .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
-                        .flatten()
-                    {
-                        Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
-                        None => answer.give(&format!("bestmove {spelled}")),
-                    }
-                    (learned, Instant::now())
-                })
+            search_thread().name("search".to_string()).spawn(move || {
+                let _finishing = Finishing(&answer);
+                let legal = generate_legal(&board);
+                let on_hit = hit_hard.map(|hard| (&*ponder_hit, hard));
+                let go_on = || probing_allowed(&stop, received, hard, on_hit);
+                let (root_filter, decided, rank) =
+                    tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
+                let mut pos = Position::scored_by(board, net);
+                // So the `bestmove` is spelled in one place whatever `Threads` is.
+                let go = ParallelGo {
+                    board: &mut pos,
+                    limits,
+                    received,
+                    stop: &stop,
+                    ponder_hit: &ponder_hit,
+                    tt: &tt,
+                    chess960,
+                    threads,
+                    multipv,
+                    level,
+                    tunables,
+                    root_filter: &root_filter,
+                    tables: tables.as_ref(),
+                    decided,
+                    rank,
+                    learned: &mut learned,
+                    answer: &answer,
+                };
+                let (best, pv) = if threads == 1 {
+                    single_search(go)
+                } else {
+                    parallel_search(go)
+                };
+                let spelled = to_uci(best, &legal, chess960);
+                // Only when the GUI said it ponders; otherwise the line is the one it always
+                // read.
+                match ponder
+                    .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
+                    .flatten()
+                {
+                    Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
+                    None => answer.give(&format!("bestmove {spelled}")),
+                }
+                (learned, Instant::now())
+            })
         };
         match thread {
             Ok(thread) => {
@@ -324,22 +317,6 @@ fn tablebase_root(
     }
 }
 
-/// The words that end a `searchmoves` list, which UCI lets any of them follow.
-const GO_KEYWORDS: [&str; 12] = [
-    "searchmoves",
-    "ponder",
-    "wtime",
-    "btime",
-    "winc",
-    "binc",
-    "movestogo",
-    "depth",
-    "nodes",
-    "mate",
-    "movetime",
-    "infinite",
-];
-
 /// The moves after `searchmoves`, empty where the word is absent; one not legal here is named and
 /// left out. `None` is a list naming no legal move, an empty one included, so nothing is searched.
 fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
@@ -349,7 +326,7 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     let mut moves = Vec::new();
     let named = tokens[at + 1..]
         .iter()
-        .take_while(|t| !GO_KEYWORDS.contains(t));
+        .take_while(|t| !KEYWORDS.contains(t));
     for &token in named {
         match parse_uci(legal, token) {
             Some(m) => moves.push(m),

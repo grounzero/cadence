@@ -12,6 +12,7 @@ use super::memory;
 use super::say::say;
 use super::{MAX_MOVE_OVERHEAD_MS, MAX_THREADS, NetOptions, Session};
 use crate::level;
+use crate::position::shipped_net_in;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables};
 use crate::tt::Table;
 use crate::tune::{self, Param};
@@ -19,11 +20,9 @@ use crate::tune::{self, Param};
 impl NetOptions {
     /// Scoring with the net in `bytes` by default, the net the build ships; empty bytes ship none.
     pub(super) fn shipping(bytes: &[u8]) -> NetOptions {
-        let shipped = AnyNetwork::shipped(bytes).map(|loaded| {
-            loaded
-                .map(|net| (net, sha256(bytes)))
-                .map_err(|e| e.to_string())
-        });
+        let shipped = shipped_net_in(bytes)
+            .transpose()
+            .map(|loaded| loaded.map(|net| (net, sha256(bytes))));
         let mut options = NetOptions {
             shipped,
             ..NetOptions::default()
@@ -268,7 +267,8 @@ impl Session {
             self.tables = None;
             return;
         }
-        let (tables, problems) = Tables::load(&self.syzygy_path, self.probe_limit);
+        let (mut tables, problems) = Tables::load(&self.syzygy_path, self.probe_limit);
+        tables.notify_with(|line| say(format_args!("info string {line}")));
         for problem in problems {
             say(format_args!("info string SyzygyPath: {problem}"));
         }

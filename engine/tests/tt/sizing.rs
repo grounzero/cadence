@@ -8,10 +8,6 @@ use cadence_engine::uci::{DEFAULT_THREADS, MAX_THREADS, Session};
 use super::{no_table, table};
 use crate::support;
 
-// ---------------------------------------------------------------------------
-// Sizing, and the option that sets it
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_table_is_the_size_it_was_asked_for() {
     let mut sizes = Vec::new();

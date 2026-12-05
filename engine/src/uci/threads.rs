@@ -8,14 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use cadence_core::Move;
-use cadence_core::position::Board;
-use cadence_nnue::AnyNetwork;
 
 use super::answer::{Answer, Gated};
-use super::go::SEARCH_STACK_BYTES;
 use super::say::say;
 use crate::level;
 use crate::position::Position;
+use crate::search::search_thread;
 use crate::search::{Learned, Limits, PonderHit, Search};
 use crate::syzygy::{Rank, Tables};
 use crate::tt::Table;
@@ -52,6 +50,40 @@ pub(super) struct ParallelGo<'a> {
     pub(super) answer: &'a Answer,
 }
 
+/// What every search a `go` starts is given alike, written once so no helper can miss a setting.
+/// The standing, the learned tables, the worker's index and the root's rank stay with each site.
+#[derive(Clone, Copy)]
+struct Given {
+    limits: Limits,
+    received: Instant,
+    chess960: bool,
+    multipv: usize,
+    level: Option<level::Policy>,
+    tunables: Tunables,
+    decided: bool,
+}
+
+impl Given {
+    fn apply<'a>(
+        self,
+        search: &mut Search<'a>,
+        ponder_hit: &'a PonderHit,
+        root_filter: &[Move],
+        tables: Option<&'a Tables>,
+    ) {
+        search.set_limits(self.limits);
+        search.set_clock_origin(self.received);
+        search.set_ponder_hit(ponder_hit);
+        search.set_chess960(self.chess960);
+        search.set_lines(self.multipv, self.level);
+        search.set_tunables(self.tunables);
+        search.set_root_filter(root_filter);
+        if let Some(tables) = tables {
+            search.set_tables(tables, self.decided);
+        }
+    }
+}
+
 /// One thread, which reports and samples a level's move itself.
 pub(super) fn single_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     let ParallelGo {
@@ -77,19 +109,19 @@ pub(super) fn single_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         answer,
         out: std::io::stdout(),
     };
+    let given = Given {
+        limits,
+        received,
+        chess960,
+        multipv,
+        level,
+        tunables,
+        decided,
+    };
     let mut search = Search::new(stop, tt);
     search.set_standing(&answer.standing);
     search.swap_learned(&mut learned[0]);
-    search.set_limits(limits);
-    search.set_clock_origin(received);
-    search.set_ponder_hit(ponder_hit);
-    search.set_chess960(chess960);
-    search.set_lines(multipv, level);
-    search.set_tunables(tunables);
-    search.set_root_filter(root_filter);
-    if let Some(tables) = tables {
-        search.set_tables(tables, decided);
-    }
+    given.apply(&mut search, ponder_hit, root_filter, tables.map(|t| &**t));
     search.set_root_rank(rank);
     let mut best = search.run(board, &mut out);
     if let Some(policy) = level {
@@ -122,6 +154,15 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         answer,
     } = go;
     tt.new_search();
+    let given = Given {
+        limits,
+        received,
+        chess960,
+        multipv,
+        level,
+        tunables,
+        decided,
+    };
     let nodes: Arc<[AtomicU64]> = (0..threads)
         .map(|_| AtomicU64::new(0))
         .collect::<Vec<_>>()
@@ -137,24 +178,19 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         let helper_nodes = Arc::clone(&nodes);
         let helper_filter = root_filter.to_vec();
         let helper_tables = tables.cloned();
-        let result = std::thread::Builder::new()
+        let result = search_thread()
             .name(format!("search-helper-{worker_index}"))
-            .stack_size(SEARCH_STACK_BYTES)
             .spawn(move || {
                 let mut sink = std::io::sink();
                 let mut search = Search::new(&helper_stop, &helper_tt);
                 search.swap_learned(&mut helper_learned);
-                search.set_limits(limits);
-                search.set_clock_origin(received);
-                search.set_ponder_hit(&helper_ponder_hit);
-                search.set_chess960(chess960);
-                search.set_lines(multipv, level);
-                search.set_tunables(tunables);
+                given.apply(
+                    &mut search,
+                    &helper_ponder_hit,
+                    &helper_filter,
+                    helper_tables.as_deref(),
+                );
                 search.set_parallel(worker_index, &helper_nodes);
-                search.set_root_filter(&helper_filter);
-                if let Some(tables) = &helper_tables {
-                    search.set_tables(tables, decided);
-                }
                 #[cfg(feature = "counters")]
                 report_given(worker_index, &search);
                 search.run_in_current_generation(&mut helper_board, &mut sink);
@@ -176,17 +212,8 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     let mut search = Search::new(stop, tt);
     search.set_standing(&answer.standing);
     search.swap_learned(&mut learned[0]);
-    search.set_limits(limits);
-    search.set_clock_origin(received);
-    search.set_ponder_hit(ponder_hit);
-    search.set_chess960(chess960);
-    search.set_lines(multipv, level);
-    search.set_tunables(tunables);
+    given.apply(&mut search, ponder_hit, root_filter, tables.map(|t| &**t));
     search.set_parallel(0, &nodes);
-    search.set_root_filter(root_filter);
-    if let Some(tables) = tables {
-        search.set_tables(tables, decided);
-    }
     search.set_root_rank(rank);
     #[cfg(feature = "counters")]
     report_given(0, &search);
@@ -224,12 +251,4 @@ fn report_given(worker_index: usize, search: &Search<'_>) {
         "info string search learned {worker_index} {:?}",
         search.learned_written()
     ));
-}
-
-/// Scored by the net where one is active, by the handcrafted evaluation otherwise.
-pub(super) fn position_for(board: Board, net: Option<AnyNetwork>) -> Position {
-    match net {
-        Some(net) => Position::with_net(board, net),
-        None => Position::new(board),
-    }
 }

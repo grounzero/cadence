@@ -8,7 +8,9 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
+
+use crate::sync::lock;
 
 use shakmaty_syzygy::filesystem::{Filesystem, OsFilesystem, RandomAccessFile, ReadHint};
 
@@ -174,10 +176,6 @@ fn too_many_open(e: &io::Error) -> bool {
     e.raw_os_error().is_some_and(|code| codes.contains(&code))
 }
 
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU64;
@@ -187,6 +185,8 @@ mod tests {
 
     use super::{Pool, Pooled, oldest_first};
 
+    /// A file read on another thread mid-sort changes its key, so each key is read once per sort
+    /// and the sort never sees two answers for one file.
     #[test]
     fn each_open_file_s_last_read_is_read_once_per_sort() {
         let mut open: Vec<u64> = (0..200).rev().collect();
@@ -206,6 +206,8 @@ mod tests {
         assert_eq!(still, (0..200).collect::<Vec<_>>());
     }
 
+    /// Eight threads read 96 files through a pool that holds 64, so files close and reopen while
+    /// other threads stamp their reads. A sort on keys read as it ran panicked here.
     #[test]
     fn threads_reading_past_the_pool_s_limit_read_every_file_and_never_panic() {
         const FILES: usize = 96;

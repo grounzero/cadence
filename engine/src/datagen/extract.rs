@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 
 use cadence_core::{FenStyle, PieceType};
+use cadence_dataset::filter::{Dropped, dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex, sha256};
 
-use super::game::{Ending, Outcome, ending};
+use super::game::ending;
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::record::Record;
 use super::{HASH_MB, NODES};
 use crate::eval::{self, PHASE_MAX};
-use crate::score;
 use crate::tt::Table;
 use crate::version::VERSION;
 
@@ -27,10 +27,10 @@ pub const LAST_PLY: usize = cadence_dataset::constants::LAST_PLY;
 /// In pawns; the ends hold everything past them.
 pub const BALANCE_CAP: i32 = 9;
 
-/// The last band holds everything past it.
-pub const PLY_BAND: usize = 10;
+pub const PLY_BAND: usize = cadence_dataset::filter::PLY_BAND;
 
-pub const PLY_BANDS: usize = 30;
+/// The last band holds everything past it.
+pub const PLY_BANDS: usize = cadence_dataset::filter::PLY_BANDS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -345,12 +345,8 @@ impl Header {
 fn positions(record: &Record, stats: &mut Stats, out: &mut dyn Write) -> std::io::Result<u64> {
     stats.games += 1;
     stats.refused += u64::from(record.refused);
-    stats.endings[ending_index(record.ending)] += 1;
-    stats.outcomes[match record.outcome {
-        Outcome::White => 0,
-        Outcome::Black => 1,
-        Outcome::Draw => 2,
-    }] += 1;
+    stats.endings[usize::from(record.ending.code())] += 1;
+    stats.outcomes[usize::from(record.outcome.code())] += 1;
     stats.longest = stats.longest.max(record.moves.len());
     let result = record.outcome.text();
     let mut board = record.start();
@@ -360,23 +356,21 @@ fn positions(record: &Record, stats: &mut Stats, out: &mut dyn Write) -> std::io
     let mut kept = 0;
     for (ply, &(m, score)) in record.moves.iter().enumerate() {
         stats.visited += 1;
-        if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
-            stats.outside += 1;
-        } else if board.in_check() {
-            stats.in_check += 1;
-        } else if m.is_noisy() {
-            stats.noisy += 1;
-        } else if score.is_none() {
-            stats.no_score += 1;
-        } else if score.is_some_and(score::is_mate) {
-            stats.mate += 1;
-        } else {
-            writeln!(out, "{} | {result}", board.to_fen(FenStyle::Shredder))?;
-            kept += 1;
-            stats.phase[eval::phase(&board) as usize] += 1;
-            stats.balance
-                [(balance(&board).clamp(-BALANCE_CAP, BALANCE_CAP) + BALANCE_CAP) as usize] += 1;
-            stats.ply[(ply / PLY_BAND).min(PLY_BANDS - 1)] += 1;
+        match dropped(ply, board.in_check(), m.is_noisy(), score) {
+            Some(Dropped::Outside) => stats.outside += 1,
+            Some(Dropped::InCheck) => stats.in_check += 1,
+            Some(Dropped::Noisy) => stats.noisy += 1,
+            Some(Dropped::NoScore) => stats.no_score += 1,
+            Some(Dropped::Mate) => stats.mate += 1,
+            None => {
+                writeln!(out, "{} | {result}", board.to_fen(FenStyle::Shredder))?;
+                kept += 1;
+                stats.phase[eval::phase(&board) as usize] += 1;
+                stats.balance
+                    [(balance(&board).clamp(-BALANCE_CAP, BALANCE_CAP) + BALANCE_CAP) as usize] +=
+                    1;
+                stats.ply[ply_band(ply)] += 1;
+            }
         }
         board.play(m);
     }
@@ -401,16 +395,6 @@ pub(crate) fn balance(board: &cadence_core::position::Board) -> i32 {
             v * (i32::try_from(ours).unwrap_or(0) - i32::try_from(theirs).unwrap_or(0))
         })
         .sum()
-}
-
-fn ending_index(ending: Ending) -> usize {
-    match ending {
-        Ending::Mate => 0,
-        Ending::Stalemate => 1,
-        Ending::Repetition => 2,
-        Ending::FiftyMoves => 3,
-        Ending::InsufficientMaterial => 4,
-    }
 }
 
 impl Stats {

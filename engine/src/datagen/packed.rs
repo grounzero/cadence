@@ -16,7 +16,7 @@ use cadence_dataset::sha256::sha256;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
-use super::game::{self, Ending, Outcome};
+use super::game;
 use super::opening::{self, Probe};
 use super::{NODES, game_seed};
 use crate::tt::Table;
@@ -70,8 +70,7 @@ pub fn play(
 ///
 /// A shipped net the loader refuses for generating data, a canary's or another dataset's.
 pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
-    AnyNetwork::shipped(EMBEDDED)
-        .transpose()
+    crate::position::shipped_net()
         .map_err(|e| format!("the shipped net may not generate data: {e}"))
 }
 
@@ -126,18 +125,8 @@ pub fn play_with(
             .iter()
             .map(|&(m, s)| (encode_move(m), label(s)))
             .collect(),
-        outcome: match played.outcome {
-            Outcome::White => 0,
-            Outcome::Black => 1,
-            Outcome::Draw => 2,
-        },
-        ending: match played.ending {
-            Ending::Mate => 0,
-            Ending::Stalemate => 1,
-            Ending::Repetition => 2,
-            Ending::FiftyMoves => 3,
-            Ending::InsufficientMaterial => 4,
-        },
+        outcome: played.outcome.code(),
+        ending: played.ending.code(),
         refused: u16::try_from(refused).unwrap_or(u16::MAX),
     }
 }

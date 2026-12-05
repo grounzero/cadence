@@ -5,8 +5,7 @@
 
 use std::path::Path;
 
-// Every reference must resolve inside this repository. The rules are shapes, so
-// nothing private is named here:
+// The rules are shapes, so nothing private is named here:
 //
 //   * a `docs/...` path must exist;
 //   * the only capitals `NAME.md` are [`ROOT_DOCUMENTS`], and any other `.md` path must exist;

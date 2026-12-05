@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::marker::PhantomData;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
@@ -15,6 +15,7 @@ use crate::level;
 use crate::picker::Slot;
 use crate::position::Position;
 use crate::score::{ABORTED, Score};
+use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
@@ -30,6 +31,7 @@ mod pv;
 mod quiesce;
 mod report;
 mod root;
+mod stop;
 
 use counters::Stats;
 pub use depth::{
@@ -40,12 +42,23 @@ pub use depth::{
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
-pub use limits::{Limits, PonderHit};
+pub(crate) use limits::KEYWORDS;
+pub use limits::Limits;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
     lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
 };
 use pv::PvTable;
+pub use stop::PonderHit;
+
+/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
+/// profile, for every thread that searches, datagen's workers included.
+pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
+
+/// Every thread that searches is started from this, so none runs on the platform's default stack.
+pub(crate) fn search_thread() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(SEARCH_STACK_BYTES)
+}
 
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
@@ -526,7 +539,7 @@ impl<'a, S: Settings> Search<'a, S> {
     /// Stands until the next iteration completes.
     fn publish_standing(&self, best: Move) {
         if let Some(standing) = self.standing {
-            *standing.lock().unwrap_or_else(PoisonError::into_inner) = best;
+            *lock(standing) = best;
         }
     }
 

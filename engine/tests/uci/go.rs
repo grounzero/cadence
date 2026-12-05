@@ -10,10 +10,6 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use super::assert_bestmove_legal;
 use crate::support::{self, Engine, bestmove, bestmoves, talk};
 
-// ---------------------------------------------------------------------------
-// go / stop / bestmove
-// ---------------------------------------------------------------------------
-
 #[test]
 fn go_depth_yields_a_legal_bestmove() {
     let out = talk("position startpos\ngo depth 1\nquit\n");
