@@ -68,7 +68,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-#[must_use]
 pub fn run(args: &[String]) -> ExitCode {
     let args = match parse(args) {
         Ok(a) => a,

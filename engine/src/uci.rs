@@ -402,7 +402,6 @@ fn start_position() -> Board {
     Board::from_fen(START_FEN).expect("the start position parses")
 }
 
-#[must_use]
 pub fn run() -> ExitCode {
     // With stdin at end of file, `cadence` prints the identity and exits: the cheapest smoke test
     // there is.
