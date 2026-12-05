@@ -23,7 +23,9 @@ use crate::tune::Tunables;
 
 mod counters;
 mod depth;
+mod evals;
 mod expected;
+mod learning;
 mod limits;
 mod node;
 mod pruning;
