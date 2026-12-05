@@ -8,8 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use cadence_core::Move;
-use cadence_core::position::Board;
-use cadence_nnue::AnyNetwork;
 
 use super::answer::{Answer, Gated};
 use super::say::say;
@@ -253,12 +251,4 @@ fn report_given(worker_index: usize, search: &Search<'_>) {
         "info string search learned {worker_index} {:?}",
         search.learned_written()
     ));
-}
-
-/// Scored by the net where one is active, by the handcrafted evaluation otherwise.
-pub(super) fn position_for(board: Board, net: Option<AnyNetwork>) -> Position {
-    match net {
-        Some(net) => Position::with_net(board, net),
-        None => Position::new(board),
-    }
 }

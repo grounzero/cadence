@@ -64,10 +64,7 @@ fn draw_with(
     };
     let fen = dfrc_fen(white, black);
     let start = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-    let mut board = match net {
-        Some(net) => Position::with_net(start, net.clone()),
-        None => Position::new(start),
-    };
+    let mut board = Position::scored_by(start, net.cloned());
     let mut plies = Vec::with_capacity(RANDOM_PLIES);
     for _ in 0..RANDOM_PLIES {
         let legal = generate_legal(&board);

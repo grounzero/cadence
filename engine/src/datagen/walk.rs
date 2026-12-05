@@ -71,8 +71,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
     let net = if args.handcrafted {
         None
     } else {
-        cadence_nnue::AnyNetwork::shipped(cadence_nnue::net::EMBEDDED)
-            .transpose()
+        crate::position::shipped_net()
             .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
     };
     let tt = Table::new(HASH_MB)
@@ -100,10 +99,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
             replay.play(m);
             line_moves.push(m);
         }
-        let mut position = match &net {
-            Some(net) => Position::with_net(board, net.clone()),
-            None => Position::new(board),
-        };
+        let mut position = Position::scored_by(board, net.clone());
         let found = game::walk(
             &mut position,
             &line_moves,

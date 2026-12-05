@@ -7,9 +7,9 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 #[cfg(feature = "packed-datagen")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 #[cfg(feature = "packed-datagen")]
-use std::sync::{LockResult, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "packed-datagen")]
 use std::thread;
 use std::time::Instant;
@@ -22,14 +22,10 @@ use super::walk::walk_from_args;
 use super::{HASH_MB, packed, panic_text, spawn_search, values, verify};
 use super::{HOLDOUT_EVERY, MAX_THREADS, extract, generate};
 #[cfg(feature = "packed-datagen")]
+use crate::sync::unpoisoned;
+#[cfg(feature = "packed-datagen")]
 use crate::tt::Table;
 use crate::version::VERSION;
-
-/// Each lock here guards plain values, which no panic can leave half-written.
-#[cfg(feature = "packed-datagen")]
-pub(super) fn unpoisoned<T>(result: LockResult<T>) -> T {
-    result.unwrap_or_else(PoisonError::into_inner)
-}
 
 pub(super) const USAGE: &str = "usage: cadence datagen play --games N --seed S [--threads N] [--out PATH]\n       \
      cadence datagen extract <games> --train PATH --holdout PATH [--every N]\n       \
@@ -242,7 +238,7 @@ fn verify_paths(
         Ok::<(), String>(())
     })?;
     let mut summaries = Vec::new();
-    for result in results.into_inner().unwrap_or_else(PoisonError::into_inner) {
+    for result in unpoisoned(results.into_inner()) {
         summaries.push(result.ok_or("a chunk was not checked")??);
     }
     Ok(summaries)

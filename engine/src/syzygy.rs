@@ -18,7 +18,8 @@ use shakmaty::{CastlingMode, Chess, FromSetup as _};
 use shakmaty_syzygy::filesystem::Filesystem;
 use shakmaty_syzygy::{AmbiguousWdl, Metric, SyzygyError, Tablebase};
 
-use files::{OpenOnce, lock};
+use crate::sync::lock;
+use files::OpenOnce;
 pub use rank::{Rank, Ranked};
 
 /// The largest tables published, so the highest `SyzygyProbeLimit` that means anything.

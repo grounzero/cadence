@@ -25,7 +25,7 @@ use crate::version::VERSION;
 use record::Record;
 
 #[cfg(feature = "packed-datagen")]
-use command::{Failure, unpoisoned};
+use command::Failure;
 pub use command::{WITHOUT_PACKED, run};
 #[cfg(feature = "packed-datagen")]
 pub(crate) use command::{number, split};

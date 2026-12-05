@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use cadence_core::position::Board;
 use cadence_core::{DirtyPieces, Move};
+use cadence_nnue::net::EMBEDDED;
 use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
 
 use crate::score::{MAX_EVAL, Score};
@@ -36,6 +37,26 @@ macro_rules! each {
 pub struct Position {
     board: Board,
     inference: Option<Inference>,
+}
+
+/// The net in `bytes`, as a build ships one: `None` for no bytes, and the loader's refusal as text.
+///
+/// # Errors
+///
+/// A net the loader refuses, a canary's or another dataset's.
+pub fn shipped_net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
+    AnyNetwork::shipped(bytes)
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
+/// The net this build ships.
+///
+/// # Errors
+///
+/// As `shipped_net_in`.
+pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
+    shipped_net_in(EMBEDDED)
 }
 
 impl Position {
@@ -68,6 +89,15 @@ impl Position {
         Position {
             board,
             inference: Some(inference),
+        }
+    }
+
+    /// Scored by `net` where there is one, by the handcrafted evaluation otherwise.
+    #[must_use]
+    pub fn scored_by(board: Board, net: Option<AnyNetwork>) -> Position {
+        match net {
+            Some(net) => Position::with_net(board, net),
+            None => Position::new(board),
         }
     }
 

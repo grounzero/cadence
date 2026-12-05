@@ -70,8 +70,7 @@ pub fn play(
 ///
 /// A shipped net the loader refuses for generating data, a canary's or another dataset's.
 pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
-    AnyNetwork::shipped(EMBEDDED)
-        .transpose()
+    crate::position::shipped_net()
         .map_err(|e| format!("the shipped net may not generate data: {e}"))
 }
 
