@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Loading and probing the tables: known outcomes, open files, directories, failures, held reads.
+
+use std::sync::atomic::AtomicBool;
+
+use cadence_core::{Move, generate_legal, parse_uci};
+use cadence_engine::score::is_decisive;
+use cadence_engine::search::Limits;
+use cadence_engine::syzygy::{Tables, Wdl};
+use cadence_engine::tt::Bound;
+
+use super::{fixture_files, fixture_set, fixtures, loaded, scratch, wdl_only};
+use crate::support::{self, Engine, board, table};
+
+/// Mate in one, the side to move's loss, a capture into a won ending, a pawn about to queen, and
+/// three draws: each outcome is the game's and not the table's, so a table read wrongly fails here.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn named_positions_probe_to_their_known_outcome() {
+    let tables = loaded(&fixtures());
+    let cases: [(&str, Wdl, Option<i32>); 7] = [
+        ("k7/8/1K6/8/8/8/7Q/8 w - - 0 1", Wdl::Win, Some(1)),
+        ("k7/8/2K5/8/8/8/7Q/8 b - - 0 1", Wdl::Loss, None),
+        ("8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1", Wdl::Win, Some(1)),
+        ("8/P7/8/8/8/8/8/K6k w - - 0 1", Wdl::Win, Some(1)),
+        ("8/8/8/8/8/8/2B5/K1k5 w - - 0 1", Wdl::Draw, Some(0)),
+        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", Wdl::Draw, Some(0)),
+        ("4k3/8/8/8/8/8/8/1N2K3 w - - 0 1", Wdl::Draw, Some(0)),
+    ];
+    for (fen, wdl, dtz) in cases {
+        let b = board(fen);
+        assert_eq!(tables.probe_wdl(&b), Some(wdl), "{fen}");
+        let found = tables
+            .probe_dtz(&b)
+            .unwrap_or_else(|| panic!("{fen}: no distance"));
+        match dtz {
+            Some(plies) => assert_eq!(found, plies, "{fen}"),
+            None => assert!(found < 0, "{fen}: {found}"),
+        }
+    }
+    assert_eq!(tables.failures(), 0);
+}
+
+/// Positions across most of the fixture tables, whose probes open their files and those of the
+/// endings their captures reach.
+const ACROSS_TABLES: [&str; 10] = [
+    "k7/8/1K6/8/8/8/7Q/8 w - - 0 1",
+    "8/8/8/4k3/8/8/8/R3K3 w - - 0 1",
+    "8/8/8/4k3/8/8/8/1N2K1B1 w - - 0 1",
+    "8/8/3k4/8/8/2r5/8/R3K3 w - - 0 1",
+    "8/4k3/8/3p4/8/4P3/8/4K3 w - - 0 1",
+    "8/8/3k4/8/8/2r5/8/RR2K3 w - - 0 1",
+    "8/4k3/8/8/8/3PP3/8/4K3 w - - 0 1",
+    "8/8/3k4/5b2/8/8/8/R3K3 w - - 0 1",
+    "8/4k3/3p4/8/8/3PP3/8/4K3 b - - 0 1",
+    "8/8/3k4/8/8/8/8/2B1K3 w - - 0 1",
+];
+
+/// A position's WDL and DTZ answers, each `None` where the tables gave none.
+type Answer = (Option<Wdl>, Option<i32>);
+
+/// Every answer `ACROSS_TABLES` reads, probed twice over, with the most files held open at once.
+fn probed(tables: &Tables) -> (Vec<Answer>, usize) {
+    let mut answers = Vec::new();
+    let mut most = 0;
+    for _ in 0..2 {
+        for fen in ACROSS_TABLES {
+            let b = board(fen);
+            answers.push((tables.probe_wdl(&b), tables.probe_dtz(&b)));
+            most = most.max(tables.open_files());
+        }
+    }
+    (answers, most)
+}
+
+/// At its limit a set closes nothing; past it, down to two files, it answers as an unlimited one
+/// does and never holds more than its limit open.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_set_at_or_past_its_open_file_limit_answers_as_an_unlimited_one() {
+    let set = fixture_set("open-limit");
+    let dir = set.display().to_string();
+    let unlimited = loaded(&dir);
+    let (expected, needed) = probed(&unlimited);
+    assert!(needed > 2, "the positions open only {needed} files");
+    for limit in [needed, needed - 1, 2] {
+        let (tables, problems) = Tables::load_with_open_limit(&dir, 7, limit);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (answers, most) = probed(&tables);
+        assert_eq!(answers, expected, "limit {limit}");
+        assert!(most <= limit, "limit {limit}: {most} open");
+        if limit == needed {
+            assert_eq!(
+                tables.open_files(),
+                needed,
+                "at the limit, nothing is closed"
+            );
+        }
+        assert_eq!(tables.failures(), unlimited.failures(), "limit {limit}");
+    }
+}
+
+/// Every capture of the bishop leaves a won rook ending, which the search reads from the table at
+/// the node after the capture rather than searching out.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn the_search_probes_after_a_capture_and_scores_the_band() {
+    let wdl_only = scratch(
+        "probe",
+        &["KBvK.rtbw", "KRvK.rtbw", "KRvKB.rtbw", "KQvK.rtbw"],
+    );
+    let tables = loaded(&wdl_only.display().to_string());
+    let fen = "8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1";
+    let mut b = board(fen);
+    let ranked = tables.rank_root(&mut b, &[]).unwrap();
+    assert!(!ranked.decided);
+    tables.reset_hits();
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(5), &stop, &tt);
+    search.set_root_filter(&ranked.moves);
+    search.set_tables(&tables, ranked.decided);
+    search.run(&mut support::position(fen), &mut Vec::new());
+    assert!(tables.hits() > 0, "no probe answered");
+    let score = search.score();
+    assert!(score > 0 && is_decisive(score), "{score}");
+    let _ = std::fs::remove_dir_all(wdl_only);
+}
+
+/// A table's cutoff keeps the move the transposition table held for the node, so a later visit
+/// still tries it first: a drawn ending cuts exactly, and a won one cuts above beta.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
+    let only = fixture_set("tt-move");
+    let tables = loaded(&only.display().to_string());
+    for (fen, mv) in [
+        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1"),
+        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4"),
+    ] {
+        let b = board(fen);
+        let m = parse_uci(&generate_legal(&b), mv).unwrap();
+        let tt = table();
+        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
+        let stop = AtomicBool::new(false);
+        let mut search = support::search(Limits::depth(5), &stop, &tt);
+        search.set_tables(&tables, false);
+        let _ = search.node_window(&mut support::position(fen), 5, 1, 99, 100);
+        let hit = tt.probe(b.key()).expect("the node stored its entry");
+        assert_eq!((hit.mv, hit.depth), (m, 5), "{fen}");
+    }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// A castling right, too many pieces, a missing table and a spoilt one are each no result, and
+/// none panics.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn outside_the_tables_there_is_no_result_and_no_panic() {
+    let only = fixture_set("cardinality");
+    let tables = loaded(&only.display().to_string());
+    assert_eq!(tables.cardinality(), 4);
+    let mut castling = board("4k3/8/8/8/8/8/8/R3K3 w Q - 0 1");
+    assert!(!tables.covers(&castling));
+    assert!(tables.rank_root(&mut castling, &[]).is_none());
+    let mut crowded = board("4k3/8/8/8/8/8/PP6/R3K3 w - - 0 1");
+    assert!(!tables.covers(&crowded));
+    assert!(tables.rank_root(&mut crowded, &[]).is_none());
+    let missing = board("3rk3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    assert!(tables.covers(&missing));
+    assert_eq!(tables.probe_wdl(&missing), None);
+    assert_eq!(tables.failures(), 1);
+
+    let spoilt = scratch("spoilt", &["KQvK.rtbw", "KQvK.rtbz"]);
+    let path = spoilt.join("KQvK.rtbw");
+    let mut bytes = std::fs::read(&path).unwrap();
+    for b in &mut bytes[..4] {
+        *b ^= 0xff;
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let tables = loaded(&spoilt.display().to_string());
+    assert_eq!(
+        tables.probe_wdl(&board("k7/8/1K6/8/8/8/7Q/8 w - - 0 1")),
+        None
+    );
+    assert_eq!(tables.failures(), 1);
+    let _ = std::fs::remove_dir_all(spoilt);
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on
+/// Windows, and the other separator is part of a name.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn two_directories_split_at_the_platform_s_separator_read_as_one_set() {
+    let wdl = wdl_only("dirs-wdl");
+    let dtz = scratch(
+        "dirs-dtz",
+        &[
+            "KBvK.rtbz",
+            "KNvK.rtbz",
+            "KPvK.rtbz",
+            "KQvK.rtbz",
+            "KRvK.rtbz",
+            "KRvKB.rtbz",
+        ],
+    );
+    let (separator, other) = if cfg!(windows) {
+        (';', ':')
+    } else {
+        (':', ';')
+    };
+    let tables = loaded(&format!("{}{separator}{}", wdl.display(), dtz.display()));
+    assert_eq!(tables.files(), 12);
+    let mut won = board("8/8/8/3k4/8/8/8/R3K3 w - - 0 1");
+    assert!(tables.rank_root(&mut won, &[]).unwrap().decided);
+    let (tables, problems) = Tables::load(&format!("{}{other}{}", wdl.display(), dtz.display()), 7);
+    assert_eq!(tables.files(), 0);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let _ = std::fs::remove_dir_all(wdl);
+    let _ = std::fs::remove_dir_all(dtz);
+}
+
+/// A table that fails to open is not opened again at the next probe, so it stays unread when it
+/// reappears until the path is set again.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_that_failed_to_open_is_not_opened_again() {
+    let dir = scratch("reopen", &["KQvK.rtbw", "KQvK.rtbz"]);
+    let tables = loaded(&dir.display().to_string());
+    let away = dir.join("KQvK.rtbw.away");
+    std::fs::rename(dir.join("KQvK.rtbw"), &away).unwrap();
+    let won = board("k7/8/1K6/8/8/8/7Q/8 w - - 0 1");
+    assert_eq!(tables.probe_wdl(&won), None);
+    std::fs::rename(&away, dir.join("KQvK.rtbw")).unwrap();
+    assert_eq!(tables.probe_wdl(&won), None);
+    assert_eq!(tables.failures(), 2);
+    assert_eq!(
+        loaded(&dir.display().to_string()).probe_wdl(&won),
+        Some(Wdl::Win)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A truncated file is named, and the rest of its directory loads past it.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_bad_file_is_named_and_the_rest_of_its_directory_loads() {
+    let only = fixture_set("truncated");
+    let path = only.join("KQvK.rtbz");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..1000]).unwrap();
+    let (tables, problems) = Tables::load(&only.display().to_string(), 7);
+    assert_eq!(
+        problems,
+        vec![format!("{}: unexpected file size", path.display())]
+    );
+    assert_eq!(tables.files(), fixture_files().len() - 1);
+    assert_eq!(
+        tables.probe_wdl(&board("k7/8/1K6/8/8/8/7Q/8 w - - 0 1")),
+        Some(Wdl::Win)
+    );
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// A table gone after loading fails on whichever thread probes it first, inside the search, and is
+/// named once in an `info string` however many probes fail on it.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_gone_after_loading_is_named_once_whichever_thread_probes_it() {
+    let only = fixture_set("gone");
+    let mut e = Engine::spawn();
+    e.send(&format!(
+        "setoption name SyzygyPath value {}",
+        only.display()
+    ));
+    // The root's four pieces are past the limit, so only the search's probes reach the rook ending.
+    e.send("setoption name SyzygyProbeLimit value 3");
+    e.send("setoption name Threads value 2");
+    e.sync();
+    std::fs::remove_file(only.join("KRvK.rtbw")).unwrap();
+    let fen = "8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1";
+    e.send(&format!("position fen {fen}"));
+    e.send("go depth 6");
+    let lines = e.read_until("bestmove ");
+    e.quit();
+    let named: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("info string Syzygy: "))
+        .collect();
+    assert_eq!(named.len(), 1, "{lines:?}");
+    assert!(named[0].contains("KRvK"), "{named:?}");
+    let best = lines.last().and_then(|l| l.split_whitespace().nth(1));
+    assert!(
+        parse_uci(&generate_legal(&board(fen)), best.unwrap_or_default()).is_some(),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// A path loads the tables and prints how many; an empty one turns probing off, and every line a
+/// search prints without tables is the line it was.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_path_set_over_uci_probes_and_an_empty_one_stops() {
+    let only = fixture_set("uci");
+    let mut e = Engine::spawn();
+    e.send(&format!(
+        "setoption name SyzygyPath value {}",
+        only.display()
+    ));
+    let said = e.sync();
+    let files = fixture_files().len();
+    let loaded = |pieces: u32| {
+        format!("info string SyzygyPath: {files} table files, probing up to {pieces} pieces")
+    };
+    assert!(said.iter().any(|l| *l == loaded(4)), "{said:?}");
+    e.send("setoption name SyzygyProbeLimit value 3");
+    let said = e.sync();
+    assert!(said.iter().any(|l| *l == loaded(3)), "{said:?}");
+    e.send("position fen 8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1");
+    e.send("go depth 4");
+    let lines = e.read_until("bestmove ");
+    assert!(lines.iter().any(|l| l.contains(" tbhits ")), "{lines:?}");
+    e.send("setoption name SyzygyPath value <empty>");
+    e.send("go depth 4");
+    let lines = e.read_until("bestmove ");
+    assert!(lines.iter().all(|l| !l.contains("tbhits")), "{lines:?}");
+    e.quit();
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// Long enough that a search waiting on the read fails each gate below by a wide margin.
+const HELD_MS: &str = "20000";
+
+/// A session whose first open of a table the operating system holds, as a stalled drive would, and
+/// whose root is in the tables, so a `go` reads one before it searches.
+fn held_up() -> Engine {
+    let mut e = Engine::spawn_with(&[("CADENCE_TABLE_OPEN_DELAY_MS", HELD_MS)]);
+    e.send(&format!("setoption name SyzygyPath value {}", fixtures()));
+    e.send("position fen k7/8/1K6/8/8/8/7Q/8 w - - 0 1");
+    e.sync();
+    e
+}
+
+/// The `bestmove` line's move, which must be legal at the root `held_up` sets.
+fn answered(lines: &[String]) -> Move {
+    let line = lines.last().expect("a bestmove line");
+    let spelled = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("{line}"));
+    let legal = generate_legal(&board("k7/8/1K6/8/8/8/7Q/8 w - - 0 1"));
+    parse_uci(&legal, spelled).unwrap_or_else(|| panic!("{line}: not legal"))
+}
+
+/// `stop` waits a bounded time for the search, then answers for it with a legal move.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn stop_is_answered_while_a_tablebase_read_is_held_up() {
+    let (waited, lines) = Engine::within(std::time::Duration::from_secs(60), || {
+        let mut e = held_up();
+        e.send("go infinite");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let sent = std::time::Instant::now();
+        e.send("stop");
+        let lines = e.read_until("bestmove ");
+        (sent.elapsed(), lines)
+    });
+    assert!(waited < std::time::Duration::from_secs(3), "{waited:?}");
+    answered(&lines);
+}
+
+/// No `stop` comes, so the answer is owed by the move's own deadline.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_timed_search_held_up_in_a_tablebase_read_answers_by_its_deadline() {
+    let (waited, lines) = Engine::within(std::time::Duration::from_secs(60), || {
+        let mut e = held_up();
+        let sent = std::time::Instant::now();
+        e.send("go movetime 300");
+        let lines = e.read_until("bestmove ");
+        (sent.elapsed(), lines)
+    });
+    assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    answered(&lines);
+}
+
+/// The process ends without waiting for the read.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn quit_ends_a_session_held_up_in_a_tablebase_read() {
+    let waited = Engine::within(std::time::Duration::from_secs(60), || {
+        let mut e = held_up();
+        e.send("go infinite");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let sent = std::time::Instant::now();
+        e.quit();
+        sent.elapsed()
+    });
+    assert!(waited < std::time::Duration::from_secs(3), "{waited:?}");
+}
