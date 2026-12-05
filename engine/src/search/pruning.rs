@@ -33,15 +33,6 @@ pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
     }
 }
 
-/// Above eight the reduction has almost nothing left to delete: 24,000 such moves against 13.3
-/// million inside, over the bench. From depth four up the reduction already searches 94% of the
-/// moves this rule gives up.
-pub(crate) const LMP_DEPTH: u32 = 8;
-
-/// Thousandths of a move per ply squared. The weak end is the large one: at zero every quiet move
-/// behind the third is given up, at two the rule reaches almost nothing.
-pub(crate) const LMP_MULTIPLIER: i32 = 1189;
-
 /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
 /// division by zero.
 #[must_use]
@@ -75,14 +66,6 @@ pub fn lmp_skips(from: Option<usize>, m: Move, killers: [Move; 2], index: usize)
     from.is_some_and(|count| index >= count) && !m.is_noisy() && m != killers[0] && m != killers[1]
 }
 
-/// Past it the rule is off rather than weaker, so only [`futility_skips`]'s exemptions have to be
-/// right.
-pub(crate) const FUTILITY_DEPTH: u32 = 3;
-
-/// Centipawns per ply. Linear because the material a search can win grows with its moves, not their
-/// square.
-pub(crate) const FUTILITY_MARGIN: Score = 106;
-
 #[must_use]
 pub fn futility_margin(tunables: &Tunables, depth: u32) -> Score {
     // Saturating, so the function is total and a gate can pin it; [`futile_node`]'s saturating add
@@ -108,10 +91,6 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
     futile && index > 0 && !m.is_noisy()
 }
 
-/// Centipawns per ply. The rule has no depth limit, so this is its only bound and is chosen to
-/// bound as well as to size.
-pub(crate) const REVERSE_FUTILITY_MARGIN: Score = 101;
-
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
     // Saturating, for [`futility_margin`]'s reason.
@@ -131,17 +110,6 @@ pub fn reverse_futile(
     let bound = eval?.saturating_sub(reverse_futility_margin(tunables, depth));
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
-
-/// Chosen by a shadow measurement, not tuned, with the reduction and margin: the candidate whose
-/// cuts save most while disagreeing with the node's own search no more often than the null move's.
-pub(crate) const PROBCUT_DEPTH: u32 = 5;
-
-/// The capture's own ply included. Chosen with `PROBCUT_DEPTH` and `PROBCUT_MARGIN` as one reading.
-pub const PROBCUT_REDUCTION: u32 = 4;
-
-/// Read against the tree the other margins leave, so a change to reverse futility, futility or late
-/// move pruning reopens it.
-pub(crate) const PROBCUT_MARGIN: Score = 29;
 
 /// In check `eval` is `None`, so the rule never runs there.
 #[must_use]
