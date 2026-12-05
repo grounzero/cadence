@@ -1,0 +1,53 @@
+# A scratch build that keeps the x86-64 release binary's code function by function, never merged.
+name: diag-speed
+
+on:
+  push:
+    branches: ['diag-431-*', 'diag-code-*']
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustc --version && cargo --version
+      - run: cargo build --release --locked -p cadence-engine --bin cadence
+      - run: ./target/release/cadence bench 2>&1 | tail -n 1
+      - name: Each function's instructions, with addresses taken out
+        run: |
+          objdump -d --no-show-raw-insn target/release/cadence > cadence.dis
+          python3 - <<'PY'
+          import hashlib, re
+          funcs, name, body = [], None, []
+          def flush():
+              if name is not None:
+                  text = "\n".join(body)
+                  funcs.append((name, len(body), hashlib.sha1(text.encode()).hexdigest()[:16]))
+          for line in open("cadence.dis"):
+              m = re.match(r"^[0-9a-f]+ <(.+)>:$", line.rstrip())
+              if m:
+                  flush(); name, body = m.group(1), []
+                  continue
+              m = re.match(r"^\s+[0-9a-f]+:\s+(.*)$", line.rstrip())
+              if m and name is not None:
+                  ins = m.group(1)
+                  ins = re.sub(r"\b[0-9a-f]{5,16} <", "<", ins)
+                  ins = re.sub(r"0x[0-9a-f]+\(%rip\)", "X(%rip)", ins)
+                  ins = re.sub(r"#\s*[0-9a-f]+ <.*", "", ins)
+                  ins = re.sub(r"(<[^>]*?)17h[0-9a-f]{16}E", r"\1", ins)
+                  ins = re.sub(r"\+0x[0-9a-f]+>", ">", ins)
+                  body.append(ins.strip())
+          flush()
+          with open("functions.tsv", "w") as out:
+              for n, k, h in funcs:
+                  n = re.sub(r"17h[0-9a-f]{16}E$", "", n)
+                  out.write(f"{n}\t{k}\t{h}\n")
+          print(len(funcs), "functions")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: code-${{ github.ref_name }}
+          path: |
+            functions.tsv
+            cadence.dis
