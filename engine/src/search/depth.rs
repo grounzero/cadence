@@ -18,11 +18,7 @@ pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
     u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
 }
 
-/// The shallowest node searched shallower for the move its table did not name, where no tune
-/// moves it.
-pub(crate) const IIR_DEPTH: u32 = 4;
-
-/// What every search shortens that node by, unless a gate sets it otherwise.
+/// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
 pub(crate) const IIR_REDUCTION: u32 = 2;
 
 /// `plies` where the node qualifies; a PV node and a node in check keep their depth. The node
@@ -52,12 +48,6 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
 }
 
-/// Thousandths of a ply: the null move's reduction at depth zero.
-pub(crate) const NULL_BASE: i32 = 3432;
-
-/// Thousandths of a ply per ply of depth.
-pub(crate) const NULL_DEPTH_FACTOR: i32 = 428;
-
 /// Also the floor for giving a move up: the rule that cannot re-search claims no more than the one
 /// that can.
 pub const REDUCTION_INDEX: usize = 3;
@@ -73,12 +63,6 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
         + logs * u64::from(tunables.unsigned(Tunable::LmrFactor));
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
 }
-
-/// Thousandths of a ply: the reduction where either logarithm is zero.
-pub(crate) const LMR_BASE: i32 = 1230;
-
-/// Thousandths of a ply per unit of the two logarithms' product.
-pub(crate) const LMR_FACTOR: i32 = 309;
 
 /// `losing` is [`losing_capture`]'s answer, read before the move was made.
 #[must_use]
