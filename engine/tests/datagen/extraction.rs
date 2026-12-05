@@ -196,26 +196,6 @@ fn a_failed_extraction_leaves_no_output_behind() {
     assert_eq!(left, ["games.txt"], "left behind");
 }
 
-#[test]
-fn the_tuner_uses_a_named_holdout_whole() {
-    let dir = support::Scratch::new("datagen");
-    let (train, held, stats) = extract(&run(4, 10, 2), 5);
-    let (t, h) = (dir.join("train.txt"), dir.join("holdout.txt"));
-    std::fs::write(&t, train).expect("writes");
-    std::fs::write(&h, held).expect("writes");
-    let out = Command::new(support::binary())
-        .args(["texel", t.to_str().expect("path"), "--holdout-file"])
-        .arg(&h)
-        .args(["--iterations", "1", "--report", "1"])
-        .output()
-        .expect("runs");
-    let _ = std::fs::remove_dir_all(&dir);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout}");
-    let want = format!("positions train {} holdout {}", stats.train, stats.holdout);
-    assert!(stdout.lines().any(|l| l == want), "{stdout}");
-}
-
 /// From the start, each ply the first in generation order to reach a position not seen before, a
 /// pawn moving only near the fifty-move limit: up to `quiet` plies none captures or checks.
 /// After that no pawn moves, so a rule ends the game within a hundred plies.

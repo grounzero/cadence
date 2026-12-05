@@ -12,7 +12,6 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("bench"), _) => Some(BENCH),
         (Some("perft"), _) => Some(PERFT),
         (Some("spsa"), _) => Some(SPSA),
-        (Some("texel"), _) => Some(TEXEL),
         (Some("datagen"), Some("play")) => Some(DATAGEN_PLAY),
         (Some("datagen"), Some("extract")) => Some(DATAGEN_EXTRACT),
         (Some("datagen"), Some("run")) => Some(DATAGEN_RUN),
@@ -46,29 +45,6 @@ usage: cadence spsa
 
 Prints an SPSA tuner's input block: one line for each search constant a tune
 may move, with its default, range and step.";
-
-const TEXEL: &str = "\
-usage: cadence texel <data> [--holdout N | --holdout-file PATH] [--iterations N]
-                    [--rate R] [--threads N] [--report N] [--k K | --phase-k]
-                    [--min-weight W] [--min-weight-for PREFIX W]... [--ridge L]
-                    [--tune PREFIX]...
-
-Fits the handcrafted evaluation's weights to positions, one a line: a FEN, a
-`|` and the game's result.
-
-  --holdout N            hold out N positions to score the fit
-  --holdout-file PATH    score the fit on this file instead
-  --iterations N         gradient steps
-  --rate R               step size
-  --threads N            threads for the gradient
-  --report N             print the losses every N steps
-  --k K                  the score-to-result slope; --phase-k fits one for the
-                         middlegame and one for the endgame
-  --min-weight W         freeze a weight that rests on less than W of the
-                         training set
-  --min-weight-for P W   the same, for weights whose names start with P
-  --ridge L              pull the weights toward the hand-written table by L
-  --tune PREFIX          fit only the weights whose names start with PREFIX";
 
 const DATAGEN: &str = "\
 usage: cadence datagen <play | extract | run | repair | values | verify | walk> ...
@@ -171,7 +147,6 @@ mod tests {
             "bench",
             "perft",
             "spsa",
-            "texel",
             "datagen",
             "datagen play",
             "datagen extract",
