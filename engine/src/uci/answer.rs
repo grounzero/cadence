@@ -5,7 +5,9 @@
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex};
+
+use crate::sync::{lock, unpoisoned};
 use std::time::{Duration, Instant};
 
 use cadence_core::{Move, MoveList, to_uci};
@@ -84,10 +86,10 @@ impl Answer {
     /// True where the search thread finished within `wait`.
     pub(super) fn wait(&self, wait: Duration) -> bool {
         let finished = lock(&self.finished);
-        let (finished, _) = self
-            .done
-            .wait_timeout_while(finished, wait, |finished| !*finished)
-            .unwrap_or_else(PoisonError::into_inner);
+        let (finished, _) = unpoisoned(
+            self.done
+                .wait_timeout_while(finished, wait, |finished| !*finished),
+        );
         *finished
     }
 
@@ -149,8 +151,4 @@ pub(super) fn watch(answer: &Arc<Answer>, stop: &Arc<AtomicBool>, deadline: Inst
             "info string go: could not start the deadline watch: {e}"
         ));
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

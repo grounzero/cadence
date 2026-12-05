@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::marker::PhantomData;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
@@ -15,6 +15,7 @@ use crate::level;
 use crate::picker::Slot;
 use crate::position::Position;
 use crate::score::{ABORTED, Score};
+use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
@@ -544,7 +545,7 @@ impl<'a, S: Settings> Search<'a, S> {
     /// Stands until the next iteration completes.
     fn publish_standing(&self, best: Move) {
         if let Some(standing) = self.standing {
-            *standing.lock().unwrap_or_else(PoisonError::into_inner) = best;
+            *lock(standing) = best;
         }
     }
 

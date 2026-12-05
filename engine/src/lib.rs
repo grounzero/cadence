@@ -18,6 +18,7 @@ pub mod position;
 pub mod score;
 pub mod search;
 pub mod see;
+mod sync;
 pub mod syzygy;
 pub mod time;
 pub mod tt;

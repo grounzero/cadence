@@ -9,7 +9,7 @@ use cadence_core::{Colour, Move, MoveList, generate_legal, parse_uci, to_uci};
 
 use super::answer::{self, Answer, DEADLINE_GRACE, Finishing, STOP_WAIT};
 use super::say::say;
-use super::threads::{ParallelGo, parallel_search, position_for, single_search};
+use super::threads::{ParallelGo, parallel_search, single_search};
 use super::{Played, Running, Session, Thinking};
 use crate::position::Position;
 use crate::search::{KEYWORDS, Learned, Limits, PonderHit, search_thread};
@@ -85,7 +85,7 @@ impl Session {
                 let go_on = || probing_allowed(&stop, received, hard, on_hit);
                 let (root_filter, decided, rank) =
                     tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
-                let mut pos = position_for(board, net);
+                let mut pos = Position::scored_by(board, net);
                 // So the `bestmove` is spelled in one place whatever `Threads` is.
                 let go = ParallelGo {
                     board: &mut pos,

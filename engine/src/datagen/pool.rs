@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use crate::tt::Table;
 use std::io::{self, Write};
 
 use crate::search::search_thread;
+use crate::sync::{lock, unpoisoned};
 
 /// How a run's games are handed out.
 pub(crate) struct Plan {
@@ -217,10 +218,7 @@ impl Dispenser {
                 state.next += 1;
                 return Some(state.next - 1);
             }
-            state = self
-                .moved
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = unpoisoned(self.moved.wait(state));
         }
     }
 
@@ -237,9 +235,8 @@ impl Dispenser {
         state.next
     }
 
-    /// The lock guards plain fields, which no panic can leave half-written.
     fn lock(&self) -> MutexGuard<'_, Dispensed> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
