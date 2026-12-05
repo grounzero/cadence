@@ -236,23 +236,11 @@ fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
 }
 
 fn stored_ending(code: u8) -> Result<Ending, String> {
-    Ok(match code {
-        0 => Ending::Mate,
-        1 => Ending::Stalemate,
-        2 => Ending::Repetition,
-        3 => Ending::FiftyMoves,
-        4 => Ending::InsufficientMaterial,
-        _ => return Err(format!("ending {code}")),
-    })
+    Ending::from_code(code).ok_or_else(|| format!("ending {code}"))
 }
 
 fn stored_outcome(code: u8) -> Result<Outcome, String> {
-    Ok(match code {
-        0 => Outcome::White,
-        1 => Outcome::Black,
-        2 => Outcome::Draw,
-        _ => return Err(format!("outcome {code}")),
-    })
+    Outcome::from_code(code).ok_or_else(|| format!("outcome {code}"))
 }
 
 /// The `.cdg` files a path names: itself, or every one in it in name order.

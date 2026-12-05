@@ -25,6 +25,33 @@ pub enum Ending {
 }
 
 impl Ending {
+    /// Every ending, each at the index its code names.
+    pub const ALL: [Ending; 5] = [
+        Ending::Mate,
+        Ending::Stalemate,
+        Ending::Repetition,
+        Ending::FiftyMoves,
+        Ending::InsufficientMaterial,
+    ];
+
+    /// What a packed record and extraction's counts store, the ending's index in `ALL`.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Ending::Mate => 0,
+            Ending::Stalemate => 1,
+            Ending::Repetition => 2,
+            Ending::FiftyMoves => 3,
+            Ending::InsufficientMaterial => 4,
+        }
+    }
+
+    /// The ending a stored code names, `None` for a code no ending has.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Ending> {
+        Ending::ALL.get(usize::from(code)).copied()
+    }
+
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
@@ -59,6 +86,25 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// Every outcome, each at the index its code names.
+    pub const ALL: [Outcome; 3] = [Outcome::White, Outcome::Black, Outcome::Draw];
+
+    /// What a packed record and extraction's counts store, the outcome's index in `ALL`.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Outcome::White => 0,
+            Outcome::Black => 1,
+            Outcome::Draw => 2,
+        }
+    }
+
+    /// The outcome a stored code names, `None` for a code no outcome has.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Outcome> {
+        Outcome::ALL.get(usize::from(code)).copied()
+    }
+
     /// What the tuner reads.
     #[must_use]
     pub fn text(self) -> &'static str {
