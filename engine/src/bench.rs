@@ -121,7 +121,6 @@ fn search_positions(net: Option<&AnyNetwork>) -> Report {
 }
 
 /// The summary's last line is `<nodes> nodes <nps> nps`. Takes no arguments, by design.
-#[must_use]
 pub fn run(args: &[String]) -> ExitCode {
     if !args.is_empty() {
         eprintln!(
