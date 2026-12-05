@@ -22,7 +22,7 @@ pub struct StateInfo {
     /// Set after every double push; the key mixes it in only when a capture is possible.
     pub ep: OptSquare,
     pub halfmove: u8,
-    /// The pawn, for en passant.
+    /// The piece the move took, en passant or not, which unmake puts back.
     pub captured: Option<Piece>,
     /// Bounds the repetition scan: a position across a null move is not a repetition even when the
     /// keys agree.
