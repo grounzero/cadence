@@ -12,10 +12,10 @@ use cadence_core::position::Board;
 use cadence_nnue::AnyNetwork;
 
 use super::answer::{Answer, Gated};
-use super::go::SEARCH_STACK_BYTES;
 use super::say::say;
 use crate::level;
 use crate::position::Position;
+use crate::search::search_thread;
 use crate::search::{Learned, Limits, PonderHit, Search};
 use crate::syzygy::{Rank, Tables};
 use crate::tt::Table;
@@ -180,9 +180,8 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         let helper_nodes = Arc::clone(&nodes);
         let helper_filter = root_filter.to_vec();
         let helper_tables = tables.cloned();
-        let result = std::thread::Builder::new()
+        let result = search_thread()
             .name(format!("search-helper-{worker_index}"))
-            .stack_size(SEARCH_STACK_BYTES)
             .spawn(move || {
                 let mut sink = std::io::sink();
                 let mut search = Search::new(&helper_stop, &helper_tt);

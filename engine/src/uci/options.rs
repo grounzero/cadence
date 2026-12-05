@@ -268,7 +268,8 @@ impl Session {
             self.tables = None;
             return;
         }
-        let (tables, problems) = Tables::load(&self.syzygy_path, self.probe_limit);
+        let (mut tables, problems) = Tables::load(&self.syzygy_path, self.probe_limit);
+        tables.notify_with(|line| say(format_args!("info string {line}")));
         for problem in problems {
             say(format_args!("info string SyzygyPath: {problem}"));
         }

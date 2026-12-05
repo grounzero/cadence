@@ -14,7 +14,7 @@ use super::{AHEAD, HASH_MB, MAX_THREADS, play, provenance};
 use crate::tt::Table;
 use std::io::{self, Write};
 
-use crate::uci::SEARCH_STACK_BYTES;
+use crate::search::search_thread;
 
 /// How a run's games are handed out.
 pub(crate) struct Plan {
@@ -311,9 +311,7 @@ pub fn spawn_search<'scope, T: Send + 'scope>(
     scope: &'scope thread::Scope<'scope, '_>,
     work: impl FnOnce() -> T + Send + 'scope,
 ) -> io::Result<thread::ScopedJoinHandle<'scope, T>> {
-    thread::Builder::new()
-        .stack_size(SEARCH_STACK_BYTES)
-        .spawn_scoped(scope, work)
+    search_thread().spawn_scoped(scope, work)
 }
 
 /// Each worker holds a stack and a table before it asks for a game, so none start for no games.
