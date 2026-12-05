@@ -42,6 +42,9 @@ result.
   settled on, among them the pruning margins, the null move and late move
   reductions, and the history and correction limits. The aspiration window's
   starting width kept its value.
+- UCI: the engine lists only the standard options. The 21 search constants it
+  also listed for tuners are listed and read only by a build for tuning, made
+  with `make TUNE=1`, and any other build ignores them if a GUI sends them.
 - Speed, for a net that has king buckets: when a king crosses the middle of
   the board or changes bucket, its side's sums are refreshed from a copy saved
   for that half and bucket and the pieces that differ, where they were rebuilt
