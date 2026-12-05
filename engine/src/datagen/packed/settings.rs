@@ -3,7 +3,7 @@
 //! What a run writes and how, read from its command line, and the builds that may write one.
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use super::shipped_net_sha256;
 use crate::datagen::{AHEAD, number, split};
@@ -120,16 +120,8 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
 ///
 /// Neither.
 pub fn parse_seed(value: &str) -> Result<u64, String> {
-    if value == "fresh" {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        return Ok(std::hash::BuildHasher::hash_one(
-            &std::hash::RandomState::new(),
-            (nanos, std::process::id()),
-        ));
-    }
-    u64::from_str_radix(value, 16).map_err(|_| format!("bad --run-seed `{value}`: hex, or fresh"))
+    cadence_dataset::seed::parse_seed(value)
+        .ok_or_else(|| format!("bad --run-seed `{value}`: hex, or fresh"))
 }
 
 /// The standard library has no call for it, so the command is asked.
