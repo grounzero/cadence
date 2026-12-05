@@ -7,10 +7,13 @@ mod support;
 
 use std::process::Command;
 
+use cadence_engine::tune::PARAMS;
+
 const README: &str = include_str!("../../README.md");
 
-/// Every option `uci` declares is named in the first column of the README's table, where a row
-/// may name several, `Move Overhead` and the tuning options among them.
+/// Every option `uci` declares is named in the first column of the README's table, bar the search's
+/// constants, and none of those is. A build for tuning adds them, and the README covers them in a
+/// section of their own without naming any.
 #[test]
 fn the_readme_documents_every_uci_option() {
     let named: Vec<&str> = README
@@ -19,17 +22,29 @@ fn the_readme_documents_every_uci_option() {
         .filter_map(|row| row.split_once(" | "))
         .flat_map(|(cell, _)| cell.split(", "))
         .collect();
+    let in_table = |name: &str| named.contains(&format!("`{name}`").as_str());
+    let constant = |name: &str| PARAMS.iter().any(|p| p.name.eq_ignore_ascii_case(name));
     let out = support::talk("uci\nquit\n");
     let missing: Vec<&str> = out
         .lines()
         .filter_map(|l| l.strip_prefix("option name "))
         .map(|rest| rest.split(" type ").next().unwrap_or(rest))
-        .filter(|name| !named.contains(&format!("`{name}`").as_str()))
+        .filter(|&name| !constant(name) && !in_table(name))
         .collect();
     assert_eq!(
         missing,
         Vec::<&str>::new(),
         "options the README's table leaves out"
+    );
+    let tabled: Vec<&str> = PARAMS
+        .iter()
+        .map(|p| p.name)
+        .filter(|&name| in_table(name))
+        .collect();
+    assert_eq!(
+        tabled,
+        Vec::<&str>::new(),
+        "search constants in the README's table"
     );
 }
 

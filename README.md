@@ -136,8 +136,7 @@ x86-64 Linux, Windows and Intel Macs it needs AVX2; for an older processor,
 add `--config .cargo/x86-64-generic.toml` (POPCNT only). On Linux or Windows
 with AVX-512, `--config .cargo/x86-64-avx512.toml` adds AVX-512F and
 AVX-512BW. Build from the repository's root, where Cargo finds
-`.cargo/config.toml`. A build for tuning, made with `make TUNE=1`, also lists
-the search's constants as UCI options.
+`.cargo/config.toml`.
 
 ### UCI options
 
@@ -157,14 +156,18 @@ the search's constants as UCI options.
 | `Use NNUE` | on | Score positions with a network instead of the handcrafted evaluation: the one `EvalFile` loaded, or else the one built into the engine. Off plays with the handcrafted evaluation. |
 | `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256 or 512 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
-| `reverse_futility_margin`, `lmp_multiplier`, `futility_margin`, `probcut_margin`, `aspiration_delta` | 81, 0.878, 144, 62, 30 | Search constants, listed only by a build for tuning (`make TUNE=1`), from 50 to 400, 0 to 2, 50 to 400, 25 to 250 and 8 to 64. |
-| `null_base`, `null_depth_factor`, `lmr_base`, `lmr_factor`, `lmr_history_divisor`, `history_bonus_scale`, `correction_max_weight`, `correction_max_delta`, `aspiration_widening`, `aspiration_depth`, `quiescence_see_margin`, `iir_depth`, `lmp_depth`, `futility_depth`, `probcut_depth`, `probcut_reduction` | 3, 0.334, 1, 0.25, 1024, 16, 16, 1024, 2, 4, 0, 4, 8, 3, 5, 4 | More search constants listed only by a build for tuning, each with its range in the `cadence spsa` output. |
 
 The engine holds at most 128 table files open at once, closing the one read
 longest ago, so no open-file limit needs raising for any set. Keep the tables
 on a local disk: if a stalled drive holds a read, `stop` is answered within a
 second and a timed search just past its deadline, with the move of its last
 completed depth.
+
+### Tuning builds
+
+A build made with `make TUNE=1` also lists the search's constants as UCI
+options, for a tuner to set. Release builds do not list them. `cadence spsa`
+prints each one's current default and range.
 
 ### Unusual commands
 
