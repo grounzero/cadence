@@ -185,6 +185,8 @@ mod tests {
 
     use super::{Pool, Pooled, oldest_first};
 
+    /// A file read on another thread mid-sort changes its key, so each key is read once per sort
+    /// and the sort never sees two answers for one file.
     #[test]
     fn each_open_file_s_last_read_is_read_once_per_sort() {
         let mut open: Vec<u64> = (0..200).rev().collect();
@@ -204,6 +206,8 @@ mod tests {
         assert_eq!(still, (0..200).collect::<Vec<_>>());
     }
 
+    /// Eight threads read 96 files through a pool that holds 64, so files close and reopen while
+    /// other threads stamp their reads. A sort on keys read as it ran panicked here.
     #[test]
     fn threads_reading_past_the_pool_s_limit_read_every_file_and_never_panic() {
         const FILES: usize = 96;
