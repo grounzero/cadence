@@ -8,10 +8,6 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use super::iteration_lines;
 use crate::support::{Engine, talk};
 
-// ---------------------------------------------------------------------------
-// Ponder
-// ---------------------------------------------------------------------------
-
 /// The declaration makes `go ponder` reachable. Off by default, as every rating list and SPRT
 /// plays.
 #[test]

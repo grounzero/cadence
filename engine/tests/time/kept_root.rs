@@ -15,10 +15,6 @@ use cadence_engine::tt::Table;
 use super::{HASH_MB, assert_the_run_is_the_trailing_one, searched};
 use crate::support::{self, Engine, HEDGEHOG};
 
-// ---------------------------------------------------------------------------
-// The root move and score kept across iterations
-// ---------------------------------------------------------------------------
-
 /// Unlike the ladder this costs no clock read, so it is kept under every limit.
 #[test]
 fn the_root_of_every_completed_iteration_is_recorded() {

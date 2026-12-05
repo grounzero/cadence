@@ -23,10 +23,6 @@ use super::{
 };
 use crate::support::{self, HEDGEHOG};
 
-// ---------------------------------------------------------------------------
-// The soft budget scaled by the run of iterations on one move
-// ---------------------------------------------------------------------------
-
 /// Every bin's edges and either side of them, with the extremes.
 const RUNS: [usize; 12] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 20, 100, usize::MAX];
 

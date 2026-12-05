@@ -9,10 +9,6 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 
 use crate::support::Engine;
 
-// ---------------------------------------------------------------------------
-// Against the binary
-// ---------------------------------------------------------------------------
-
 /// Within the allowance a slow CI runner needs.
 #[test]
 fn movetime_is_used_and_not_overrun() {
