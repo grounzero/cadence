@@ -31,6 +31,7 @@ mod pv;
 mod quiesce;
 mod report;
 mod root;
+mod stop;
 
 use counters::Stats;
 pub(crate) use depth::{IIR_DEPTH, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR};
@@ -43,7 +44,7 @@ pub use depth::{
 pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
-pub use limits::{Limits, PonderHit};
+pub use limits::Limits;
 pub(crate) use pruning::{
     FUTILITY_DEPTH, FUTILITY_MARGIN, LMP_DEPTH, LMP_MULTIPLIER, PROBCUT_DEPTH, PROBCUT_MARGIN,
     REVERSE_FUTILITY_MARGIN,
@@ -56,6 +57,7 @@ pub use pruning::{
 use pv::PvTable;
 pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
 pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
+pub use stop::PonderHit;
 
 /// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
 /// profile, for every thread that searches, datagen's workers included.
