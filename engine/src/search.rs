@@ -41,6 +41,7 @@ pub use depth::{
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
+pub(crate) use limits::KEYWORDS;
 pub use limits::{Limits, PonderHit};
 pub(crate) use pruning::{
     FUTILITY_DEPTH, FUTILITY_MARGIN, LMP_DEPTH, LMP_MULTIPLIER, PROBCUT_DEPTH, PROBCUT_MARGIN,

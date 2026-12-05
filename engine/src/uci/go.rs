@@ -12,7 +12,7 @@ use super::say::say;
 use super::threads::{ParallelGo, parallel_search, position_for, single_search};
 use super::{Played, Running, Session, Thinking};
 use crate::position::Position;
-use crate::search::{Learned, Limits, PonderHit};
+use crate::search::{KEYWORDS, Learned, Limits, PonderHit};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
 use crate::tt::Table;
@@ -324,22 +324,6 @@ fn tablebase_root(
     }
 }
 
-/// The words that end a `searchmoves` list, which UCI lets any of them follow.
-const GO_KEYWORDS: [&str; 12] = [
-    "searchmoves",
-    "ponder",
-    "wtime",
-    "btime",
-    "winc",
-    "binc",
-    "movestogo",
-    "depth",
-    "nodes",
-    "mate",
-    "movetime",
-    "infinite",
-];
-
 /// The moves after `searchmoves`, empty where the word is absent; one not legal here is named and
 /// left out. `None` is a list naming no legal move, an empty one included, so nothing is searched.
 fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
@@ -349,7 +333,7 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     let mut moves = Vec::new();
     let named = tokens[at + 1..]
         .iter()
-        .take_while(|t| !GO_KEYWORDS.contains(t));
+        .take_while(|t| !KEYWORDS.contains(t));
     for &token in named {
         match parse_uci(legal, token) {
             Some(m) => moves.push(m),

@@ -141,8 +141,9 @@ fn small<'a>(it: &mut Peekable<impl Iterator<Item = &'a str>>) -> Option<u32> {
     large(it).map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// The keywords of `go`, so a clock missing its value never takes the next keyword as one.
-const KEYWORDS: [&str; 12] = [
+/// The keywords of `go`: a clock missing its value never takes the next one as its value, and any
+/// of them ends a `searchmoves` list.
+pub(crate) const KEYWORDS: [&str; 12] = [
     "searchmoves",
     "ponder",
     "wtime",
