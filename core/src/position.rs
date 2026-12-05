@@ -709,7 +709,7 @@ impl Board {
     /// # Panics
     ///
     /// If the stack is full.
-    pub fn make_null_move(&mut self) -> DirtyPieces {
+    pub fn make_null_move(&mut self) {
         let us = self.stm;
         let old = *self.state();
         let mut key = old.key ^ zobrist::side();
@@ -731,7 +731,6 @@ impl Board {
         };
         self.stm = us.flip();
         self.compute_check_info();
-        DirtyPieces::EMPTY
     }
 
     /// # Panics

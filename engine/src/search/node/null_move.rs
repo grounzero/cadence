@@ -41,7 +41,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             self.moved[ply] = Move::NULL;
         }
-        let _ = board.make_null_move();
+        board.make_null_move();
         // The pass hands the move over, and the null move cuts only where that child fails low.
         let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
         board.unmake_null_move();
