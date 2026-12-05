@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use cadence_core::{FenStyle, PieceType};
 use cadence_dataset::sha256::{Sha256, hex, sha256};
 
-use super::game::{Ending, Outcome, ending};
+use super::game::ending;
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::record::Record;
 use super::{HASH_MB, NODES};
@@ -345,12 +345,8 @@ impl Header {
 fn positions(record: &Record, stats: &mut Stats, out: &mut dyn Write) -> std::io::Result<u64> {
     stats.games += 1;
     stats.refused += u64::from(record.refused);
-    stats.endings[ending_index(record.ending)] += 1;
-    stats.outcomes[match record.outcome {
-        Outcome::White => 0,
-        Outcome::Black => 1,
-        Outcome::Draw => 2,
-    }] += 1;
+    stats.endings[usize::from(record.ending.code())] += 1;
+    stats.outcomes[usize::from(record.outcome.code())] += 1;
     stats.longest = stats.longest.max(record.moves.len());
     let result = record.outcome.text();
     let mut board = record.start();
@@ -401,16 +397,6 @@ pub(crate) fn balance(board: &cadence_core::position::Board) -> i32 {
             v * (i32::try_from(ours).unwrap_or(0) - i32::try_from(theirs).unwrap_or(0))
         })
         .sum()
-}
-
-fn ending_index(ending: Ending) -> usize {
-    match ending {
-        Ending::Mate => 0,
-        Ending::Stalemate => 1,
-        Ending::Repetition => 2,
-        Ending::FiftyMoves => 3,
-        Ending::InsufficientMaterial => 4,
-    }
 }
 
 impl Stats {
