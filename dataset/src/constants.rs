@@ -4,7 +4,7 @@
 //! disagree. The engine declares each under its own name with the value from here.
 
 /// Nodes a move, compiled in so a record's provenance names every setting that shaped it.
-pub const NODES: u64 = 4_000;
+pub const NODES: u64 = 2_500;
 
 /// Cleared at the start of every game.
 pub const HASH_MB: usize = 16;
