@@ -5,9 +5,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
 use super::counts::PIECE_ROWS;
@@ -193,21 +193,6 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
         }
     }
     Ok((table, hex(&sha256(&bytes))))
-}
-
-/// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process.
-fn parse_seed(value: &str) -> Option<u64> {
-    if value == "fresh" {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let keys = std::hash::RandomState::new();
-        return Some(std::hash::BuildHasher::hash_one(
-            &keys,
-            (nanos, std::process::id()),
-        ));
-    }
-    u64::from_str_radix(value, 16).ok()
 }
 
 #[cfg(test)]

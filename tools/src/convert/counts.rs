@@ -16,9 +16,7 @@ pub(super) const BUCKET_PIECES: usize = 4;
 pub(super) const OUTPUT_BUCKETS: usize = 8;
 /// One past the most pieces a board holds, so a piece count indexes a row.
 pub(super) const PIECE_ROWS: usize = 33;
-pub(super) const PLY_BAND: usize = 10;
-/// The last band holds every ply past it, as `datagen extract`'s does.
-pub(super) const PLY_BANDS: usize = 30;
+pub(super) use cadence_dataset::filter::{PLY_BAND, PLY_BANDS};
 
 /// 100 centipawns a bucket over +-2,000, and a tail at each end.
 pub(super) const BUCKET: i32 = 100;
