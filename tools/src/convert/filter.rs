@@ -10,10 +10,10 @@ use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
-use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};
 use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
 
-use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, PLY_BAND, PLY_BANDS, bucket};
+use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, bucket};
 use super::values::{TOP, apart, kept_at, twice};
 use super::{Adjudication, Request};
 
@@ -111,6 +111,29 @@ pub(super) fn keep(
     Ok(())
 }
 
+/// A position the base filter left out, counted by its reason and by where it fell.
+fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) {
+    match why {
+        Dropped::Outside => counts.outside += 1,
+        Dropped::InCheck => {
+            counts.in_check += 1;
+            counts.dropped[pieces][0] += 1;
+        }
+        Dropped::Noisy => {
+            counts.noisy += 1;
+            counts.dropped[pieces][1] += 1;
+        }
+        Dropped::NoScore => {
+            counts.no_score += 1;
+            counts.unscored[band] += 1;
+        }
+        Dropped::Mate => {
+            counts.mate += 1;
+            counts.dropped[pieces][2] += 1;
+        }
+    }
+}
+
 /// The positions of one game's moves that pass every filter, each before its move is played.
 pub(super) fn positions(
     request: &Request,
@@ -136,9 +159,9 @@ pub(super) fn positions(
     for (ply, &(bits, score)) in record.moves.iter().enumerate() {
         let m = decode_move(&generate_legal(&board), bits).ok_or("a move that is not legal")?;
         counts.visited += 1;
-        let band = (ply / PLY_BAND).min(PLY_BANDS - 1);
+        let band = ply_band(ply);
         let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
-        let mated = score != NO_SCORE && score.unsigned_abs() >= MATE_BOUND.unsigned_abs();
+        let mated = score != NO_SCORE && is_mate(i32::from(score));
         // A mate kept at a ceiling is labelled by it; the swing cap below still reads the score.
         let label = match request.mate_score {
             Some(n) if mated => n * score.signum(),
@@ -153,22 +176,17 @@ pub(super) fn positions(
             .as_ref()
             .filter(|_| score != NO_SCORE)
             .map(|list| apart(label, list[ply], request.values_scale));
+        // A mate kept at a ceiling is read from its label, so it is not dropped as a mate.
+        let base = dropped(
+            ply,
+            board.in_check(),
+            m.is_noisy(),
+            (score != NO_SCORE).then(|| i32::from(label)),
+        );
         if cut_at.is_some_and(|cut| ply > cut) {
             counts.after_cut += 1;
-        } else if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
-            counts.outside += 1;
-        } else if board.in_check() {
-            counts.in_check += 1;
-            counts.dropped[pieces][0] += 1;
-        } else if m.is_noisy() {
-            counts.noisy += 1;
-            counts.dropped[pieces][1] += 1;
-        } else if score == NO_SCORE {
-            counts.no_score += 1;
-            counts.unscored[band] += 1;
-        } else if label.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
-            counts.mate += 1;
-            counts.dropped[pieces][2] += 1;
+        } else if let Some(why) = base {
+            count_dropped(counts, why, pieces, band);
         } else if request
             .score_cap
             .is_some_and(|cap| label.unsigned_abs() > cap.unsigned_abs())
