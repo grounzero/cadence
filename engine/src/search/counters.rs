@@ -116,242 +116,80 @@ pub(super) struct Stats {
     pub(super) quiescence_table_cutoffs: Counter,
 }
 
+/// Each a reading of one count, compiled only with the `counters` feature and named as the
+/// tests read it.
+macro_rules! counters {
+    ($($(#[$doc:meta])* $name:ident => $field:ident;)*) => {
+        $(
+            $(#[$doc])*
+            #[cfg(feature = "counters")]
+            #[must_use]
+            pub fn $name(&self) -> u64 {
+                self.stats.$field.get()
+            }
+        )*
+    };
+}
+
 impl<S: crate::search::Settings> Search<'_, S> {
     #[must_use]
     pub fn nodes(&self) -> u64 {
         self.run.nodes
     }
 
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn static_evals(&self) -> u64 {
-        self.stats.static_evals.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn table_evals(&self) -> u64 {
-        self.stats.table_evals.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn quiescence_table_cutoffs(&self) -> u64 {
-        self.stats.quiescence_table_cutoffs.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn null_attempts(&self) -> u64 {
-        self.stats.null_attempts.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn null_cutoffs(&self) -> u64 {
-        self.stats.null_cutoffs.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn null_refused_by_material(&self) -> u64 {
-        self.stats.null_refused_material.get()
-    }
-
-    /// Late moves first searched at reduced depth.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmr_reductions(&self) -> u64 {
-        self.stats.lmr_reductions.get()
-    }
-
-    /// Reduced searches that beat alpha and were re-run at full depth.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmr_researches(&self) -> u64 {
-        self.stats.lmr_researches.get()
-    }
-
-    /// Late moves at PV nodes whose reduction the PV term lowered.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmr_pv_lessened(&self) -> u64 {
-        self.stats.lmr_pv_lessened.get()
-    }
-
-    /// Late moves at expected cut nodes whose reduction the cut-node term raised.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmr_cut_reduced_more(&self) -> u64 {
-        self.stats.lmr_cut_reduced_more.get()
-    }
-
-    /// Losing captures given a reduction before the PV term.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmr_losing_captures(&self) -> u64 {
-        self.stats.lmr_losing_captures.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn history_reduced_less(&self) -> u64 {
-        self.stats.history_reduced_less.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn history_reduced_more(&self) -> u64 {
-        self.stats.history_reduced_more.get()
-    }
-
-    /// Quiet moves the cutoffs debited.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn history_debits(&self) -> u64 {
-        self.stats.history_debits.get()
-    }
-
-    /// Nodes the margin admitted; its siblings count the quiet moves skipped there and the skips
-    /// refused for giving check.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn futility_nodes(&self) -> u64 {
-        self.stats.futility_nodes.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn futility_skipped(&self) -> u64 {
-        self.stats.futility_skipped.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn futility_kept_check(&self) -> u64 {
-        self.stats.futility_kept_check.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmp_nodes(&self) -> u64 {
-        self.stats.lmp_nodes.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn stored_first(&self) -> u64 {
-        self.stats.stored_first.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn stored_first_cutoffs(&self) -> u64 {
-        self.stats.stored_first_cutoffs.get()
-    }
-
-    /// Observations folded into the correction table, and nodes that read a non-zero correction
-    /// back.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn corrhist_updates(&self) -> u64 {
-        self.stats.corrhist_updates.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn corrhist_applied(&self) -> u64 {
-        self.stats.corrhist_applied.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmp_skipped(&self) -> u64 {
-        self.stats.lmp_skipped.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn lmp_kept_check(&self) -> u64 {
-        self.stats.lmp_kept_check.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn reverse_futility_cutoffs(&self) -> u64 {
-        self.stats.reverse_futility_cutoffs.get()
-    }
-
-    /// Nodes the margin would have returned but for the full window.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn reverse_futility_refused_by_window(&self) -> u64 {
-        self.stats.reverse_futility_refused_window.get()
-    }
-
-    /// Nodes that ran the capture probe, captures it searched at reduced depth, and those that cut
-    /// the node.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn probcut_attempts(&self) -> u64 {
-        self.stats.probcut_attempts.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn probcut_searches(&self) -> u64 {
-        self.stats.probcut_searches.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn probcut_cutoffs(&self) -> u64 {
-        self.stats.probcut_cutoffs.get()
-    }
-
-    /// Probes refused for the full window.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn probcut_refused_by_window(&self) -> u64 {
-        self.stats.probcut_refused_window.get()
-    }
-
-    /// Nodes searched shallower because their table probe named no move.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn iir_nodes(&self) -> u64 {
-        self.stats.iir_nodes.get()
-    }
-
-    /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn evasion_lists(&self) -> u64 {
-        self.stats.evasion_lists.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn evasion_lists_reordered(&self) -> u64 {
-        self.stats.evasion_lists_reordered.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn probcut_exchanges(&self) -> u64 {
-        self.stats.probcut_exchanges.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn quiescence_exchanges(&self) -> u64 {
-        self.stats.quiescence_exchanges.get()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn evasion_exchanges(&self) -> u64 {
-        self.stats.evasion_exchanges.get()
+    counters! {
+        static_evals => static_evals;
+        table_evals => table_evals;
+        quiescence_table_cutoffs => quiescence_table_cutoffs;
+        null_attempts => null_attempts;
+        null_cutoffs => null_cutoffs;
+        null_refused_by_material => null_refused_material;
+        /// Late moves first searched at reduced depth.
+        lmr_reductions => lmr_reductions;
+        /// Reduced searches that beat alpha and were re-run at full depth.
+        lmr_researches => lmr_researches;
+        /// Late moves at PV nodes whose reduction the PV term lowered.
+        lmr_pv_lessened => lmr_pv_lessened;
+        /// Late moves at expected cut nodes whose reduction the cut-node term raised.
+        lmr_cut_reduced_more => lmr_cut_reduced_more;
+        /// Losing captures given a reduction before the PV term.
+        lmr_losing_captures => lmr_losing_captures;
+        history_reduced_less => history_reduced_less;
+        history_reduced_more => history_reduced_more;
+        /// Quiet moves the cutoffs debited.
+        history_debits => history_debits;
+        /// Nodes the margin admitted; its siblings count the quiet moves skipped there and the skips
+        /// refused for giving check.
+        futility_nodes => futility_nodes;
+        futility_skipped => futility_skipped;
+        futility_kept_check => futility_kept_check;
+        lmp_nodes => lmp_nodes;
+        stored_first => stored_first;
+        stored_first_cutoffs => stored_first_cutoffs;
+        /// Observations folded into the correction table, and nodes that read a non-zero correction
+        /// back.
+        corrhist_updates => corrhist_updates;
+        corrhist_applied => corrhist_applied;
+        lmp_skipped => lmp_skipped;
+        lmp_kept_check => lmp_kept_check;
+        reverse_futility_cutoffs => reverse_futility_cutoffs;
+        /// Nodes the margin would have returned but for the full window.
+        reverse_futility_refused_by_window => reverse_futility_refused_window;
+        /// Nodes that ran the capture probe, captures it searched at reduced depth, and those that cut
+        /// the node.
+        probcut_attempts => probcut_attempts;
+        probcut_searches => probcut_searches;
+        probcut_cutoffs => probcut_cutoffs;
+        /// Probes refused for the full window.
+        probcut_refused_by_window => probcut_refused_window;
+        /// Nodes searched shallower because their table probe named no move.
+        iir_nodes => iir_nodes;
+        /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
+        evasion_lists => evasion_lists;
+        evasion_lists_reordered => evasion_lists_reordered;
+        probcut_exchanges => probcut_exchanges;
+        quiescence_exchanges => quiescence_exchanges;
+        evasion_exchanges => evasion_exchanges;
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.
@@ -406,25 +244,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
-    /// Continuation entries the cutoffs credited.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn continuation_credits(&self) -> u64 {
-        self.stats.continuation_credits.get()
-    }
-
-    /// Continuation entries the cutoffs debited.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn continuation_debits(&self) -> u64 {
-        self.stats.continuation_debits.get()
-    }
-
-    /// Offsets a node found no frame for, above the root or below a null move.
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn continuation_absent(&self) -> u64 {
-        self.stats.continuation_absent.get()
+    counters! {
+        /// Continuation entries the cutoffs credited.
+        continuation_credits => continuation_credits;
+        /// Continuation entries the cutoffs debited.
+        continuation_debits => continuation_debits;
+        /// Offsets a node found no frame for, above the root or below a null move.
+        continuation_absent => continuation_absent;
     }
 
     /// Elapsed milliseconds at the end of each completed iteration.
