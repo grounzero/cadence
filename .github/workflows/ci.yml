@@ -415,7 +415,7 @@ jobs:
           passed=$(grep -h '^test result:' test.log | awk '{n += $4} END {print n + 0}')
           echo "$passed passed" >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          floor=1080
+          floor=1058
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The floor drops by the tests the slow files would have passed here, counted from their lists.
             slow=0
@@ -580,7 +580,7 @@ jobs:
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           # Both read lines only a test build prints.
-          skip=every_search_thread_is_given_the_primary_s_limits_and_tunables
+          skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
           skip2=every_thread_s_histories_come_back_for_the_next_go
           # A pull request runs here only the files that start the engine, and the slow files, so no
           # in-process test runs twice; main and the nightly run every file, which catches a missed one.
@@ -590,8 +590,9 @@ jobs:
             n=$(basename "$f" .rs)
             # The tunables' file needs a build that lists them, and runs against one further down.
             [ "$n" != tune ] || continue
+            # A file split into parts keeps them in a directory of its name.
             if [ "$GITHUB_EVENT_NAME" != pull_request ] \
-              || grep -qE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" \
+              || grep -qsE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" "engine/tests/$n"/*.rs \
               || case " $SLOW_TESTS " in *" $n "*) true ;; *) false ;; esac; then
               targets+=(--test "$n")
             fi

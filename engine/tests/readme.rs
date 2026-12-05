@@ -47,7 +47,7 @@ fn the_readme_documents_every_subcommand() {
         .skip(1)
         .filter_map(|l| l.split_whitespace().next())
         .collect();
-    assert!(listed.len() >= 5, "no subcommand list in {usage}");
+    assert!(listed.len() >= 4, "no subcommand list in {usage}");
     let missing: Vec<&str> = listed
         .iter()
         .filter(|name| !README.contains(&format!("cadence {name}")))

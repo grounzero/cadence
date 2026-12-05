@@ -14,15 +14,11 @@ use cadence_core::{
     Bitboard, Colour, Move, Piece, PieceType, START_FEN, Square, generate_legal, parse_uci,
 };
 use cadence_engine::see::{VALUES, see, see_ge, value};
-use support::{Rng, mirror_fen};
+use support::{Rng, board, mirror_fen};
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 fn fen(b: &Board) -> String {
     b.to_fen(FenStyle::Shredder)

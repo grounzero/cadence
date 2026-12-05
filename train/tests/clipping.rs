@@ -4,8 +4,9 @@
 //! accumulator lane and each perspective's output sum inside the loader's bounds.
 
 use bullet_lib::nn::optimiser::AdamWParams;
+use cadence_nnue::net::OUTPUT_BLOCK;
 use cadence_nnue::net::{QA, QB};
-use cadence_nnue::{HIDDEN, WIDE};
+use cadence_nnue::{HIDDEN, WIDE, WIDER};
 use cadence_train::export::output_clip;
 
 /// Active features a lane sums at most, one a piece on the board.
@@ -69,4 +70,15 @@ fn the_wide_clip_holds_each_perspectives_output_sum() {
         unclipped > i64::from(i32::MAX),
         "the optimiser's own clip fits at {unclipped}"
     );
+}
+
+/// The third width takes the wide clip: the engine sums its output layer in blocks, and the clip
+/// that holds a block of 512 lanes inside `i32` holds each of its blocks.
+#[test]
+fn the_third_width_takes_the_wide_clip_for_each_block() {
+    assert_eq!(output_clip(WIDER), output_clip(WIDE));
+    let clip = output_clip(WIDER).expect("the third width clips its output layer");
+    let block = i64::try_from(OUTPUT_BLOCK.min(WIDER)).expect("a count");
+    let one = block * quantised(clip, QB) * i64::from(QA * QA);
+    assert!(one <= i64::from(i32::MAX), "one block reaches {one}");
 }

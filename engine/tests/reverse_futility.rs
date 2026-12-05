@@ -9,12 +9,11 @@ mod support;
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::START_FEN;
-use cadence_core::position::Board;
 use cadence_engine::eval;
 use cadence_engine::score::{Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, reverse_futile, reverse_futility_margin};
 use cadence_engine::tune::Tunables;
-use support::{PAWN_ENDGAMES, table};
+use support::{PAWN_ENDGAMES, board, table};
 
 /// The handcrafted set, every gate here pins: the search below scores with that evaluation.
 const HCE: &Tunables = &Tunables::HCE;
@@ -23,12 +22,8 @@ const HCE: &Tunables = &Tunables::HCE;
 /// empty the gate in silence.
 const GATE_DEPTH: u32 = 9;
 
-/// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
+use support::MIDDLEGAME;
 
 /// Returns the score, the nodes taken and the two counters.
 fn one_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u64, u64) {

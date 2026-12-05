@@ -14,7 +14,7 @@ use support::table;
 
 const GATE_DEPTH: u32 = 7;
 
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+use support::MIDDLEGAME;
 
 /// Rb8 is mate.
 const MATE_IN_ONE: &str = "7k/8/6K1/8/8/8/8/1R6 w - - 0 1";

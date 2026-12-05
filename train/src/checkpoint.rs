@@ -8,9 +8,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use cadence_nnue::net::HEADER_LEN;
-use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Provenance};
 
-use crate::export::{PADDING, export};
+use crate::export::{PADDING, export, width_within};
 
 /// A trainer commit for a load that names none, since a checkpoint is not yet given one.
 const UNNAMED: &str = "0000000000000000000000000000000000000000";
@@ -24,11 +24,7 @@ pub const OUTPUT_SUMS: &str = "output-sums";
 /// padding.
 #[must_use]
 pub fn output_sum(payload: &[u8], inputs: Inputs) -> u64 {
-    let hidden = if payload.len() >= inputs.payload_len(WIDE) {
-        WIDE
-    } else {
-        HIDDEN
-    };
+    let hidden = width_within(payload.len(), inputs).unwrap_or(HIDDEN);
     payload
         .as_chunks::<2>()
         .0

@@ -144,12 +144,11 @@ impl Position {
     }
 
     #[inline]
-    pub fn make_null_move(&mut self) -> DirtyPieces {
-        let dirty = self.board.make_null_move();
+    pub fn make_null_move(&mut self) {
+        self.board.make_null_move();
         if let Some(i) = &mut self.inference {
             each!(i, |_net, stack| stack.push_unchanged());
         }
-        dirty
     }
 
     /// Keeps `m` in the key history rather than on the search stack: the `position ... moves ...`

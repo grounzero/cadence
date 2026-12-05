@@ -23,8 +23,8 @@ use cadence_engine::uci::Session;
 use cadence_nnue::{Network, Provenance};
 use support::{Engine, talk};
 
-/// Every rule the table reaches has nodes to act on at `DEPTH`.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+// Every rule the table reaches has nodes to act on at `DEPTH`.
+use support::MIDDLEGAME;
 
 /// Deep enough that each rule fires many times over, shallow enough that a subprocess per
 /// setting stays cheap.
@@ -297,8 +297,8 @@ fn the_three_margins_are_declared_as_integers_at_their_defaults() {
     let out = talk("uci\nquit\n");
     let uciok = out.lines().position(|l| l == "uciok").expect("uciok");
     for line in [
-        "option name futility_margin type spin default 144 min 50 max 400",
-        "option name probcut_margin type spin default 62 min 25 max 250",
+        "option name futility_margin type spin default 106 min 50 max 400",
+        "option name probcut_margin type spin default 29 min 25 max 250",
         "option name aspiration_delta type spin default 30 min 8 max 64",
     ] {
         let at = out

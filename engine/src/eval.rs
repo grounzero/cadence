@@ -74,7 +74,7 @@ pub const SHIELD_LEN: usize = 5;
 
 pub const WEIGHT_COUNT: usize = SHIELD + SHIELD_LEN;
 
-/// Fitted by `cadence texel` to self-play results; a weight carries no reason beyond the data.
+/// Fitted to self-play results; a weight carries no reason beyond the data.
 #[rustfmt::skip]
 pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     // material, fitted: pawn, knight, bishop, rook, queen, king
@@ -202,8 +202,8 @@ pub fn phase(board: &Board) -> i32 {
     phase.min(PHASE_MAX)
 }
 
-/// [`evaluate`] and [`trace`] run one walk, so the search and the tuner cannot disagree about what
-/// is evaluated.
+/// [`evaluate`] and [`trace`] run one walk, so a score and the terms a trace reports cannot
+/// disagree about what is evaluated.
 pub trait Sink {
     /// Negative for Black.
     fn add(&mut self, index: usize, count: i32);

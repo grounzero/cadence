@@ -32,9 +32,16 @@ result.
   positions where the two agree, and with `--disagreement-copy` it writes a
   second training copy of those where they differ most. Without either, the
   records are unchanged.
+- Training: `cadence-train run --hidden 768` trains the third width the engine
+  reads, with the output weights clipped as at 512, and a checkpoint of that
+  width is validated and exported at it. No net of this width ships.
 
 ### Changed
 
+- Search: thirteen search constants take the values a tune with the fourth network
+  settled on, among them the pruning margins, the null move and late move
+  reductions, and the history and correction limits. The aspiration window's
+  starting width kept its value.
 - UCI: the engine lists only the standard options. The 21 search constants it
   also listed for tuners are listed and read only by a build for tuning, made
   with `make TUNE=1`, and any other build ignores them if a GUI sends them.
@@ -43,6 +50,11 @@ result.
   for that half and bucket and the pieces that differ, where they were rebuilt
   from every piece on the board. Every evaluation is the same, so play is
   unchanged, and a net without buckets is read as before.
+
+### Removed
+
+- Tools: `cadence texel`, which fitted the handcrafted evaluation's weights and
+  had no place left in the workflow, and the weight file it started from.
 
 ## [0.7.1] - 2026-12-03
 

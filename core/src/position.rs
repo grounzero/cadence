@@ -22,7 +22,7 @@ pub struct StateInfo {
     /// Set after every double push; the key mixes it in only when a capture is possible.
     pub ep: OptSquare,
     pub halfmove: u8,
-    /// The pawn, for en passant.
+    /// The piece the move took, en passant or not, which unmake puts back.
     pub captured: Option<Piece>,
     /// Bounds the repetition scan: a position across a null move is not a repetition even when the
     /// keys agree.
@@ -709,7 +709,7 @@ impl Board {
     /// # Panics
     ///
     /// If the stack is full.
-    pub fn make_null_move(&mut self) -> DirtyPieces {
+    pub fn make_null_move(&mut self) {
         let us = self.stm;
         let old = *self.state();
         let mut key = old.key ^ zobrist::side();
@@ -731,7 +731,6 @@ impl Board {
         };
         self.stm = us.flip();
         self.compute_check_info();
-        DirtyPieces::EMPTY
     }
 
     /// # Panics

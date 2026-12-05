@@ -10,7 +10,7 @@ use cadence_core::position::Board;
 use cadence_core::types::PieceType;
 use cadence_core::{Move, generate_legal, generate_noisy, perft, perft_divide};
 use support::generative::Rng;
-use support::naive;
+use support::{board, naive};
 
 /// The unbiased generator puts the opponent in check about a quarter of the time, so ~500 of the
 /// first family.
@@ -24,10 +24,6 @@ const REPORTED: [&str; 4] = [
     "kK6/8/8/8/8/8/8/8 w - - 0 1",
     "kK6/8/8/8/8/8/8/8 b - - 0 1",
 ];
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
 
 fn placements_with_the_opponent_in_check(seed: u64) -> Vec<String> {
     let mut rng = Rng::new(seed);

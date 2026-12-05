@@ -5,7 +5,9 @@
 
 use cadence_core::position::Board;
 use cadence_dataset::trainer::RECORD_LEN;
-use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
+use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
+
+use crate::export::width_within;
 
 /// A trainer commit for a load that names none, since a checkpoint is not yet given one.
 const UNNAMED: &str = "0000000000000000000000000000000000000000";
@@ -154,20 +156,10 @@ pub fn quantised_check(
     scale: f32,
     trainer: f64,
 ) -> Result<f64, String> {
-    let unnamed = Provenance::External("checkpoint".to_string());
-    let refused = |e: LoadError| format!("the engine's loader refuses it: {e}");
-    let sum = if quantised.len() >= inputs.payload_len(WIDE) {
-        let payload = &quantised[..inputs.payload_len(WIDE)];
-        let net = Network::<WIDE>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
-            .map_err(refused)?;
-        quantised_sum(&net, examples, result_share, scale)?
-    } else {
-        let payload = quantised
-            .get(..inputs.payload_len(HIDDEN))
-            .ok_or("shorter than a net's weights")?;
-        let net = Network::<HIDDEN>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
-            .map_err(refused)?;
-        quantised_sum(&net, examples, result_share, scale)?
+    let sum = match width_within(quantised.len(), inputs) {
+        Some(WIDER) => loaded_sum::<WIDER>(quantised, inputs, examples, result_share, scale)?,
+        Some(WIDE) => loaded_sum::<WIDE>(quantised, inputs, examples, result_share, scale)?,
+        _ => loaded_sum::<HIDDEN>(quantised, inputs, examples, result_share, scale)?,
     };
     let n = u32::try_from(examples.len())
         .ok()
@@ -181,6 +173,23 @@ pub fn quantised_check(
         ));
     }
     Ok(loss)
+}
+
+/// The summed loss of the `H`-wide net these weights are, loaded as the engine loads a net.
+fn loaded_sum<const H: usize>(
+    quantised: &[u8],
+    inputs: Inputs,
+    examples: &[Example],
+    result_share: f32,
+    scale: f32,
+) -> Result<f64, String> {
+    let payload = quantised
+        .get(..inputs.payload_len(H))
+        .ok_or("shorter than a net's weights")?;
+    let unnamed = Provenance::External("checkpoint".to_string());
+    let net = Network::<H>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
+        .map_err(|e: LoadError| format!("the engine's loader refuses it: {e}"))?;
+    quantised_sum(&net, examples, result_share, scale)
 }
 
 /// The summed loss of `net`'s own integer evaluation over `examples`.

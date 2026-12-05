@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -32,11 +32,8 @@ const SEED: u64 = 0x5eed;
 /// A fake game's length once a control file is down, so the writer's poll lands inside the chunk.
 const GAME: Duration = Duration::from_millis(2);
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadence-packed-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
-    dir
+fn scratch(name: &str) -> support::Scratch {
+    support::Scratch::new(&format!("packed-{name}"))
 }
 
 fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
