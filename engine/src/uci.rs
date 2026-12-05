@@ -191,16 +191,6 @@ impl Session {
     }
 
     #[must_use]
-    pub fn multipv(&self) -> usize {
-        self.multipv
-    }
-
-    #[must_use]
-    pub fn ponder(&self) -> bool {
-        self.ponder
-    }
-
-    #[must_use]
     pub fn threads(&self) -> usize {
         self.threads
     }

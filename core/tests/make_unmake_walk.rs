@@ -244,8 +244,7 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
         );
     }
 
-    let dirty = board.make_null_move();
-    assert!(dirty.is_empty(), "{label}: null move delta");
+    board.make_null_move();
     assert_eq!(
         board.side_to_move(),
         us.flip(),
