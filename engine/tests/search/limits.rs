@@ -10,10 +10,6 @@ use cadence_engine::search::Limits;
 use super::pv_bound;
 use crate::support::{self, searched as search, table};
 
-// ---------------------------------------------------------------------------
-// Limits
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_node_limit_stops_the_search() {
     let fen = support::standard_fen("kiwipete");

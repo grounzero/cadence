@@ -9,10 +9,6 @@ use cadence_engine::time::{
     Budget, MOVE_OVERHEAD_MS, another_iteration_fits, budget, soft_for_run, starts_another,
 };
 
-// ---------------------------------------------------------------------------
-// The iteration that is started and never finished
-// ---------------------------------------------------------------------------
-
 /// Sudden death: `budget` takes a twenty-fifth of what is left after the overhead.
 fn clock_for(soft: u64) -> Limits {
     let wtime = 25 * soft + MOVE_OVERHEAD_MS;

@@ -8,10 +8,6 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use super::{field, iteration_lines};
 use crate::support::{Engine, bestmove, talk};
 
-// ---------------------------------------------------------------------------
-// The info fields a watcher reads
-// ---------------------------------------------------------------------------
-
 /// Quiescence searches past the horizon, so on at least one iteration `seldepth` must exceed
 /// `depth`, or it is `depth` under another name.
 #[test]

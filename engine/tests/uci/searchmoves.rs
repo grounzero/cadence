@@ -7,10 +7,6 @@ use cadence_core::START_FEN;
 use super::assert_bestmove_legal;
 use crate::support::{Engine, bestmove, talk};
 
-// ---------------------------------------------------------------------------
-// searchmoves and mate
-// ---------------------------------------------------------------------------
-
 /// Waits for `bestmove` before quitting, so the search runs to its depth and the lines are there to
 /// read: a `quit` sent with the `go` stops it before its first iteration.
 #[test]

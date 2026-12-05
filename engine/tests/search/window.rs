@@ -12,10 +12,6 @@ use cadence_engine::tt::{Bound, Table};
 use super::sample;
 use crate::support;
 
-// ---------------------------------------------------------------------------
-// The window
-// ---------------------------------------------------------------------------
-
 /// The bench's depth with no table, so the root's value is a function of the position and the depth
 /// alone.
 const WINDOW_DEPTH: u32 = 7;

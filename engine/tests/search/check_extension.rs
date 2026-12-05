@@ -12,10 +12,6 @@ use cadence_engine::search::{Limits, extension};
 use super::{EXTEND_WITHIN, pv_bound, sample};
 use crate::support::{self, searched as search, table};
 
-// ---------------------------------------------------------------------------
-// The check extension
-// ---------------------------------------------------------------------------
-
 /// The only gate that sees the cap exactly, every case either side of it, including the root depth
 /// of zero `Search::node` leaves. Whether it is wired into the child's depth is the next gate's
 /// question.

@@ -8,10 +8,6 @@ use cadence_engine::tt::{Bound, Table};
 use super::{one_bucket, table};
 use crate::support::Rng;
 
-// ---------------------------------------------------------------------------
-// Replacement and aging
-// ---------------------------------------------------------------------------
-
 /// A table returning whatever is in the bucket is deterministic, so the repeatability gates below
 /// would not notice it.
 #[test]

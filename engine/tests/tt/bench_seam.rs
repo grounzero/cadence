@@ -9,10 +9,6 @@ use cadence_engine::tt::{self, Bound, Table};
 use super::{bench_position, one_bucket, search_with, table};
 use crate::support;
 
-// ---------------------------------------------------------------------------
-// The bench seam
-// ---------------------------------------------------------------------------
-
 /// Not `bench::DEPTH`, which moves: a 16 MB table holds the whole run to depth eleven and saturates
 /// above it, so nine sits three plies clear.
 const SEAM_DEPTH: u32 = 9;
