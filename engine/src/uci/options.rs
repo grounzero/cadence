@@ -74,53 +74,48 @@ impl Session {
         }
         let name = name.join(" ");
         let value = value.join(" ");
-        if name.eq_ignore_ascii_case("UCI_Chess960") {
-            if value.eq_ignore_ascii_case("true") {
-                self.chess960 = true;
-            } else if value.eq_ignore_ascii_case("false") {
-                self.chess960 = false;
+        match name.to_ascii_lowercase().as_str() {
+            "uci_chess960" => {
+                if let Some(on) = check(&value) {
+                    self.chess960 = on;
+                }
             }
-        } else if name.eq_ignore_ascii_case("Hash") {
-            self.set_hash(&value);
-        } else if name.eq_ignore_ascii_case("MultiPV") {
-            self.set_multipv(&value);
-        } else if name.eq_ignore_ascii_case("UCI_LimitStrength") {
-            self.set_limit_strength(&value);
-        } else if name.eq_ignore_ascii_case("UCI_Elo") {
-            self.set_elo(&value);
-        } else if name.eq_ignore_ascii_case("Ponder") {
-            if value.eq_ignore_ascii_case("true") {
-                self.ponder = true;
-            } else if value.eq_ignore_ascii_case("false") {
-                self.ponder = false;
+            "hash" => self.set_hash(&value),
+            "multipv" => self.set_multipv(&value),
+            "uci_limitstrength" => self.set_limit_strength(&value),
+            "uci_elo" => self.set_elo(&value),
+            "ponder" => {
+                if let Some(on) = check(&value) {
+                    self.ponder = on;
+                }
             }
-        } else if name.eq_ignore_ascii_case("Threads") {
-            self.set_threads(&value);
-        } else if name.eq_ignore_ascii_case("Move Overhead") {
-            self.set_move_overhead(&value);
-        } else if name.eq_ignore_ascii_case("Clear Hash") {
-            // `ucinewgame`'s table half, under the name a GUI's button sends.
-            self.stop_search();
-            self.tt.clear_with(self.threads);
-            self.clear_learned();
-        } else if name.eq_ignore_ascii_case("SyzygyPath") {
-            self.set_syzygy_path(path);
-        } else if name.eq_ignore_ascii_case("Use NNUE") {
-            let before = self.evaluator();
-            if value.eq_ignore_ascii_case("true") {
-                self.nnue.on = true;
-            } else if value.eq_ignore_ascii_case("false") {
-                self.nnue.on = false;
+            "threads" => self.set_threads(&value),
+            "move overhead" => self.set_move_overhead(&value),
+            "clear hash" => {
+                // `ucinewgame`'s table half, under the name a GUI's button sends.
+                self.stop_search();
+                self.tt.clear_with(self.threads);
+                self.clear_learned();
             }
-            self.evaluator_changed(before);
-        } else if name.eq_ignore_ascii_case("EvalFile") {
-            let before = self.evaluator();
-            self.set_eval_file(path);
-            self.evaluator_changed(before);
-        } else if name.eq_ignore_ascii_case("SyzygyProbeLimit") {
-            self.set_probe_limit(&value);
-        } else if let Some(param) = tune::find(&name) {
-            self.set_tunable(param, &value);
+            "syzygypath" => self.set_syzygy_path(path),
+            "use nnue" => {
+                let before = self.evaluator();
+                if let Some(on) = check(&value) {
+                    self.nnue.on = on;
+                }
+                self.evaluator_changed(before);
+            }
+            "evalfile" => {
+                let before = self.evaluator();
+                self.set_eval_file(path);
+                self.evaluator_changed(before);
+            }
+            "syzygyprobelimit" => self.set_probe_limit(&value),
+            _ => {
+                if let Some(param) = tune::find(&name) {
+                    self.set_tunable(param, &value);
+                }
+            }
         }
         // A GUI sends whatever it was told to.
     }
@@ -128,10 +123,7 @@ impl Session {
     /// Clamped, not refused, for [`Session::set_hash`]'s reason. Kept under a level, whose search
     /// runs on one thread whatever this says.
     fn set_threads(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<usize>() else {
-            say(format_args!(
-                "info string setoption Threads: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<usize>("Threads", value) else {
             return;
         };
         self.threads = asked.clamp(1, MAX_THREADS);
@@ -153,10 +145,7 @@ impl Session {
     /// Clamped, not refused, for [`Session::set_hash`]'s reason. Kept under a level, which reports
     /// its own lines whatever this says.
     fn set_multipv(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<usize>() else {
-            say(format_args!(
-                "info string setoption MultiPV: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<usize>("MultiPV", value) else {
             return;
         };
         self.multipv = asked.clamp(1, MAX_MOVES);
@@ -165,19 +154,14 @@ impl Session {
     /// Engages beside any `MultiPV` and `Threads`, which a level's search overrides at `go` and
     /// which apply again once it is off.
     fn set_limit_strength(&mut self, value: &str) {
-        if value.eq_ignore_ascii_case("true") {
-            self.limit_strength = true;
-        } else if value.eq_ignore_ascii_case("false") {
-            self.limit_strength = false;
+        if let Some(on) = check(value) {
+            self.limit_strength = on;
         }
     }
 
     /// Clamped into the ladder's range, and inert while `UCI_LimitStrength` is false.
     fn set_elo(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<u32>() else {
-            say(format_args!(
-                "info string setoption UCI_Elo: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<u32>("UCI_Elo", value) else {
             return;
         };
         self.elo = asked.clamp(level::MIN_ELO, level::MAX_ELO);
@@ -271,10 +255,7 @@ impl Session {
 
     /// Clamped, not refused, for [`Session::set_hash`]'s reason; zero turns probing off.
     fn set_probe_limit(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<usize>() else {
-            say(format_args!(
-                "info string setoption SyzygyProbeLimit: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<usize>("SyzygyProbeLimit", value) else {
             return;
         };
         self.probe_limit = asked.min(MAX_PROBE_LIMIT);
@@ -301,10 +282,7 @@ impl Session {
 
     /// Clamped, not refused, for [`Session::set_hash`]'s reason.
     fn set_move_overhead(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<u64>() else {
-            say(format_args!(
-                "info string setoption Move Overhead: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<u64>("Move Overhead", value) else {
             return;
         };
         self.move_overhead = asked.min(MAX_MOVE_OVERHEAD_MS);
@@ -318,10 +296,7 @@ impl Session {
     /// Out-of-range values are clamped rather than refused: a GUI that sends one is not going to
     /// send another.
     fn set_hash(&mut self, value: &str) {
-        let Ok(asked) = value.trim().parse::<usize>() else {
-            say(format_args!(
-                "info string setoption Hash: `{value}` is not a number, ignoring it"
-            ));
+        let Some(asked) = spin::<usize>("Hash", value) else {
             return;
         };
         let mb = Table::clamped_mb(asked);
@@ -368,6 +343,28 @@ fn read_net(file: impl Read, size: u64) -> Result<(AnyNetwork, [u8; 32]), String
     AnyNetwork::from_bytes(&bytes)
         .map(|net| (net, sha256(&bytes)))
         .map_err(|e| e.to_string())
+}
+
+/// A spin option's number, or `None` once the refusal is said, the old value kept.
+fn spin<T: std::str::FromStr>(name: &str, value: &str) -> Option<T> {
+    let parsed = value.trim().parse::<T>().ok();
+    if parsed.is_none() {
+        say(format_args!(
+            "info string setoption {name}: `{value}` is not a number, ignoring it"
+        ));
+    }
+    parsed
+}
+
+/// A check option's value: anything but `true` or `false` changes nothing, as a GUI expects.
+fn check(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
