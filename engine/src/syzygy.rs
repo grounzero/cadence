@@ -410,10 +410,6 @@ mod tests {
         }
     }
 
-    /// A file read on another thread mid-sort changes its key, so each key is read once per sort
-    /// and the sort never sees two answers for one file.
-    /// Eight threads read 96 files through a pool that holds 64, so files close and reopen while
-    /// other threads stamp their reads. A sort on keys read as it ran panicked here.
     /// The crate validates more than the FEN parser does: two knights cannot both have given the
     /// last check, and that position is no result rather than a panic.
     #[test]
