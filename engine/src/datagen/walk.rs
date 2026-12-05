@@ -3,7 +3,6 @@
 //! The `walk` subcommand: datagen's search along a line, move by move.
 
 use std::io::{self, BufRead, BufWriter, Write};
-use std::thread;
 
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
@@ -11,8 +10,8 @@ use cadence_core::{generate_legal, parse_uci};
 use super::command::Failure;
 use super::{HASH_MB, NODES, game};
 use crate::position::Position;
+use crate::search::search_thread;
 use crate::tt::Table;
-use crate::uci::SEARCH_STACK_BYTES;
 
 /// `walk`'s settings: datagen's node count, its stand-pat setting and the shipped net by default.
 struct WalkArgs {
@@ -60,9 +59,8 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
 pub(super) fn walk_from_args(args: &[String]) -> Result<(), Failure> {
     let args = walk_args(args).map_err(Failure::Usage)?;
     // On a thread of datagen's own stack, as each game's searches run.
-    thread::Builder::new()
+    search_thread()
         .name("walk".to_string())
-        .stack_size(SEARCH_STACK_BYTES)
         .spawn(move || walk_lines(&args))
         .map_err(|e| Failure::Work(format!("a thread: {e}")))?
         .join()

@@ -26,7 +26,6 @@ mod options;
 pub(crate) mod say;
 mod threads;
 
-pub(crate) use go::SEARCH_STACK_BYTES;
 pub use line::{DISCARDED_HEAD_BYTES, Line, MAX_LINE_BYTES, read_line};
 
 use say::say;

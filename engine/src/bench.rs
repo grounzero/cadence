@@ -14,9 +14,9 @@ use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
 use crate::position::Position;
+use crate::search::search_thread;
 use crate::search::{Limits, Search};
 use crate::tt::Table;
-use crate::uci::SEARCH_STACK_BYTES;
 
 /// What the STC preset passes.
 pub const HASH_MB: usize = 16;
@@ -75,8 +75,7 @@ pub fn handcrafted() -> Report {
 fn on_search_stack(work: fn() -> Report) -> Report {
     std::thread::scope(|scope| {
         #[expect(clippy::expect_used, reason = "no thread, no bench to report")]
-        let thread = std::thread::Builder::new()
-            .stack_size(SEARCH_STACK_BYTES)
+        let thread = search_thread()
             .spawn_scoped(scope, work)
             .expect("the bench's search thread");
         match thread.join() {

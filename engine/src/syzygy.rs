@@ -18,8 +18,6 @@ use shakmaty::{CastlingMode, Chess, FromSetup as _};
 use shakmaty_syzygy::filesystem::Filesystem;
 use shakmaty_syzygy::{AmbiguousWdl, Metric, SyzygyError, Tablebase};
 
-use crate::uci::say::say;
-
 use files::{OpenOnce, lock};
 pub use rank::{Rank, Ranked};
 
@@ -39,6 +37,9 @@ pub enum Wdl {
 /// macOS; past it, the file read longest ago is closed and opened again when next read.
 pub const OPEN_FILES: usize = 128;
 
+/// Names a table a probe failed on, the line given whole.
+type Notify = Box<dyn Fn(&str) + Send + Sync>;
+
 /// One set, shared by every search thread a `go` starts.
 pub struct Tables {
     tablebase: Tablebase<Chess>,
@@ -50,6 +51,8 @@ pub struct Tables {
     failures: AtomicU64,
     /// The tables a probe has failed on, each named once.
     named: Mutex<BTreeSet<String>>,
+    /// Where a failed table is named, nowhere until a caller gives one.
+    notify: Option<Notify>,
 }
 
 impl Tables {
@@ -104,8 +107,14 @@ impl Tables {
             hits: AtomicU64::new(0),
             failures: AtomicU64::new(0),
             named: Mutex::new(BTreeSet::new()),
+            notify: None,
         };
         (tables, problems)
+    }
+
+    /// Each table a probe fails on is named through `notify`, once.
+    pub fn notify_with(&mut self, notify: impl Fn(&str) + Send + Sync + 'static) {
+        self.notify = Some(Box::new(notify));
     }
 
     #[must_use]
@@ -320,8 +329,10 @@ impl Tables {
             other => other.to_string(),
         };
         let mut named = lock(&self.named);
-        if named.insert(table) {
-            say(format_args!("info string Syzygy: {e}"));
+        if named.insert(table)
+            && let Some(notify) = &self.notify
+        {
+            notify(&format!("Syzygy: {e}"));
         }
     }
 }

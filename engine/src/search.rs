@@ -56,6 +56,15 @@ use pv::PvTable;
 pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
 pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
 
+/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
+/// profile, for every thread that searches, datagen's workers included.
+pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
+
+/// Every thread that searches is started from this, so none runs on the platform's default stack.
+pub(crate) fn search_thread() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(SEARCH_STACK_BYTES)
+}
+
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
 
