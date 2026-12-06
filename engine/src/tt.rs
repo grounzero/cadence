@@ -313,13 +313,11 @@ impl Table {
     #[must_use]
     pub fn probe(&self, key: u64) -> Option<Hit> {
         let bucket = self.bucket(key)?;
-        for slot in &bucket.slots {
-            let (word0, word1) = slot.read();
-            if let Some(hit) = verify(word0, word1, key) {
-                return Some(hit);
-            }
-        }
-        None
+        // The whole line read first, then one pass for the slot holding the key.
+        let words = bucket.slots.each_ref().map(Slot::read);
+        words
+            .iter()
+            .find_map(|&(word0, word1)| verify(word0, word1, key))
     }
 
     /// `pv` is stored and never read here: what a full bucket gives up does not depend on it.
