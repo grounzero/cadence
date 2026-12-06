@@ -5,7 +5,7 @@
 
 /// Nodes a move, compiled in so a record's provenance names every setting that shaped it. `verify`
 /// and `extract` refuse data made at another count.
-pub const NODES: u64 = 5_000;
+pub const NODES: u64 = 10_000;
 
 /// Cleared at the start of every game.
 pub const HASH_MB: usize = 16;
