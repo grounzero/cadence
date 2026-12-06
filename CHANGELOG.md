@@ -38,6 +38,10 @@ result.
 
 ### Changed
 
+- Training: `cadence-tools convert` records in each unit, as `verified.tsv`,
+  the hash of each file it wrote with the file's size and modification time.
+  `cadence-train` takes that hash for a file unchanged since, where it read and
+  hashed the whole file on every run, and `--verify full` reads it as before.
 - Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
   only once it has been published for seven days. A build from source needs
   Rust 1.100 or later.

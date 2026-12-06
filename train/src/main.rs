@@ -24,7 +24,7 @@ use cadence_core::features::{KING_BUCKET, KING_BUCKETS, NUM_INPUTS};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::net::{QA, QB, SCALE};
 use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE, WIDER};
-use cadence_train::data::{BOOK_HEADER, COMMIT_FILE};
+use cadence_train::data::{BOOK_HEADER, COMMIT_FILE, Check};
 use cadence_train::export::BUCKETED_INPUT_CLIP;
 use cadence_train::schedule;
 
@@ -64,13 +64,13 @@ const USAGE: &str =
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
            [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
-           [--threads N]
+           [--threads N] [--verify stamp|full]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
-           [--validation-positions N] [--result-share F] [--score-share F]
+           [--validation-positions N] [--result-share F] [--score-share F] [--verify stamp|full]
        cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE
            [--scale-factor F]
        cadence-train book --in FILE --out FILE --seed HEX [--every N]
-       cadence-train overfit --out DIR [--data FILE... --manifest FILE...]
+       cadence-train overfit --out DIR [--data FILE... --manifest FILE... [--verify stamp|full]]
        cadence-train eval --checkpoint DIR --fens FILE";
 
 /// The network at `$hidden` units a perspective over `$inputs` and its saved format, built the same
@@ -302,10 +302,16 @@ fn run(flags: &Flags) -> Result<(), String> {
         .get("--data")
         .map(|d| d.iter().map(Path::new).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
-    let verified = cadence_train::data::matched(&data_paths, &manifests)?;
+    let check = check_flag(flags)?;
+    let (verified, read) = cadence_train::data::matched_by(&data_paths, &manifests, check)?;
     let holdout = Path::new(one(flags, "--holdout")?);
-    cadence_train::data::verify_holdout(holdout, &verified)
+    let holdout_read = cadence_train::data::verify_holdout_by(holdout, &verified, check)
         .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
+    println!(
+        "data check: {check:?}, {} of {} files read to hash",
+        read + usize::from(holdout_read),
+        data_paths.len() + 1
+    );
     stage("data verified", started);
     let out = one(flags, "--out")?;
     cadence_train::data::fresh_run(Path::new(out))?;
@@ -424,6 +430,17 @@ fn stage(name: &str, started: Instant) {
     println!("stage {name}: {:.1} s", started.elapsed().as_secs_f64());
 }
 
+/// `--verify`, how the data's hashes are found: from each conversion's stamp unless `full` is
+/// named.
+fn check_flag(flags: &Flags) -> Result<Check, String> {
+    match flags.get("--verify").map(Vec::as_slice) {
+        None => Ok(Check::Stamp),
+        Some([v]) if v == "stamp" => Ok(Check::Stamp),
+        Some([v]) if v == "full" => Ok(Check::Full),
+        Some(_) => Err(format!("--verify takes stamp or full, once\n{USAGE}")),
+    }
+}
+
 /// `--threads`, the data loader's threads, two unless the run names another count.
 fn threads_flag(flags: &Flags) -> Result<usize, String> {
     let threads = parsed(flags, "--threads", THREADS)?;
@@ -513,7 +530,7 @@ fn validate(flags: &Flags) -> Result<(), String> {
         .map(|m| m.iter().map(Path::new).collect())
         .ok_or_else(|| format!("validate needs --manifest, the holdout's manifest\n{USAGE}"))?;
     let holdout = Path::new(one(flags, "--holdout")?);
-    cadence_train::data::verify_holdout(holdout, &manifests)?;
+    cadence_train::data::verify_holdout_by(holdout, &manifests, check_flag(flags)?)?;
     let positions = parsed(flags, "--validation-positions", VALIDATION_POSITIONS)?;
     let given = match flags.get("--result-share").map(Vec::as_slice) {
         None => None,
@@ -759,7 +776,7 @@ fn overfit(flags: &Flags) -> Result<(), String> {
         (Some(data), Some(manifests)) => {
             let paths: Vec<&Path> = data.iter().map(Path::new).collect();
             let manifests: Vec<&Path> = manifests.iter().map(Path::new).collect();
-            cadence_train::data::matched(&paths, &manifests)?;
+            cadence_train::data::matched_by(&paths, &manifests, check_flag(flags)?)?;
             Some(data.clone())
         }
         _ => {
