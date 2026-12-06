@@ -313,15 +313,6 @@ impl Board {
     pub fn plies_from_null(&self) -> usize {
         self.state().plies_from_null as usize
     }
-
-    // --- attacks ----------------------------------------------------------
-
-    // --- make / unmake ----------------------------------------------------
-
-    // --- the mutation choke point -----------------------------------------
-    // The only code that touches the piece sets, the mailbox and the running key.
-
-    // --- derived state ----------------------------------------------------
 }
 
 /// Shredder FEN, the unambiguous spelling.
