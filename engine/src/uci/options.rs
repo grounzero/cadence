@@ -110,13 +110,13 @@ impl Session {
                 self.evaluator_changed(before);
             }
             "syzygyprobelimit" => self.set_probe_limit(&value),
+            // A tunable, or else ignored: a GUI sends whatever it was told to.
             _ => {
                 if let Some(param) = tune::find(&name) {
                     self.set_tunable(param, &value);
                 }
             }
         }
-        // A GUI sends whatever it was told to.
     }
 
     /// Clamped, not refused, for [`Session::set_hash`]'s reason. Kept under a level, whose search
