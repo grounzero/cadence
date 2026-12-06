@@ -22,7 +22,7 @@ fn positions() -> [String; 3] {
     ]
 }
 
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+use support::MIDDLEGAME;
 
 /// Every case, written out, so a change to any one is a change to this table.
 #[test]

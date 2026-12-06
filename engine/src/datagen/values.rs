@@ -6,8 +6,8 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use cadence_core::chess960::dfrc_fen;
@@ -19,8 +19,9 @@ use cadence_dataset::sha256::sha256;
 use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
 
 use super::verify::chunk_paths;
-use super::{Failure, MAX_THREADS, number, panic_text, split, unpoisoned};
+use super::{Failure, MAX_THREADS, number, panic_text, split};
 use crate::eval;
+use crate::sync::unpoisoned;
 
 /// A chunk's outcome: the note of a publish whose directory sync failed, or why it was refused.
 type Written = Result<Option<String>, String>;
@@ -135,7 +136,7 @@ fn write_all(paths: &[String], out: &Path, threads: usize) -> Result<Vec<String>
         Ok::<(), String>(())
     })?;
     let mut notes = vec![format!("values {} chunks {}", out.display(), chunks.len())];
-    for written in done.into_inner().unwrap_or_else(PoisonError::into_inner) {
+    for written in unpoisoned(done.into_inner()) {
         notes.extend(written.ok_or("a chunk was not read")??);
     }
     Ok(notes)

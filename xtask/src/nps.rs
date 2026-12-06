@@ -7,9 +7,9 @@ use std::process::{Command, ExitCode, Stdio};
 
 use crate::{repo_root, usage};
 
-// The harness scales each clock by `scale_nps / measured`, so a stale `scale_nps`
-// plays every game at the wrong clock unnoticed; this measures it when a test is
-// created. A tool, not a gate: the figure depends on the machine as much as the code.
+// The harness scales each clock by `scale_nps / measured`, so a stale `scale_nps` plays every
+// game at the wrong clock unnoticed; this measures it when a test is created, as a tool and not
+// a gate, since the figure depends on the machine as much as the code.
 //
 // It copies OpenBench's shape (`Client/bench.py` `run_benchmark`,
 // `Client/worker.py` `determine_scale_factor`):

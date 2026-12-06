@@ -9,15 +9,14 @@ use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::GameRecord;
 
 use super::shuffle::{Buckets, HOLDOUT_BUCKETS, TRAIN_BUCKETS};
+use super::values::TOP;
 
-/// The last band holds every ply past it, as `datagen extract`'s does.
 /// Pieces a network's output bucket spans, the first from 2.
 pub(super) const BUCKET_PIECES: usize = 4;
 pub(super) const OUTPUT_BUCKETS: usize = 8;
 /// One past the most pieces a board holds, so a piece count indexes a row.
 pub(super) const PIECE_ROWS: usize = 33;
-pub(super) const PLY_BAND: usize = 10;
-pub(super) const PLY_BANDS: usize = 30;
+pub(super) use cadence_dataset::filter::{PLY_BAND, PLY_BANDS};
 
 /// 100 centipawns a bucket over +-2,000, and a tail at each end.
 pub(super) const BUCKET: i32 = 100;
@@ -31,6 +30,8 @@ pub(super) struct Game {
     /// Its place in its run, which the holdout is taken by.
     pub(super) number: u64,
     pub(super) record: GameRecord,
+    /// One value a move, where the conversion was given values.
+    pub(super) values: Option<Vec<i16>>,
 }
 
 /// Counts for one dataset and one start kind.
@@ -70,6 +71,11 @@ pub(super) struct Counts {
     pub(super) thinned: u64,
     pub(super) contradicted: u64,
     pub(super) mates_kept: u64,
+    /// Positions the selection by disagreement dropped, and the second copies it wrote.
+    pub(super) agreed: u64,
+    pub(super) second_copies: u64,
+    /// The kept records by their disagreement in thousandths, where they came with values.
+    pub(super) gaps: Vec<u64>,
 }
 
 impl Counts {
@@ -82,6 +88,7 @@ impl Counts {
             results: vec![[0; 3]; PIECE_ROWS],
             magnitudes: vec![0; PIECE_ROWS],
             dropped: vec![[0; 3]; PIECE_ROWS],
+            gaps: vec![0; TOP + 1],
             ..Counts::default()
         }
     }

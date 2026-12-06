@@ -11,11 +11,10 @@ use cadence_core::{MAX_PLY, Move, generate_legal};
 use cadence_engine::bench;
 use cadence_engine::score::{self, Score};
 use cadence_engine::search::{
-    Limits, SINGULAR_DEPTH, SINGULAR_MARGIN, child_depth, singular_admission, singular_beta,
-    verification_depth,
+    Limits, child_depth, singular_admission, singular_beta, verification_depth,
 };
 use cadence_engine::tt::{Bound, Hit};
-use cadence_engine::tune::Tunables;
+use cadence_engine::tune::{Tunable, Tunables};
 use support::table;
 
 /// What a net's search reads where a GUI sets nothing.
@@ -33,7 +32,12 @@ fn hit(mv: Move, score: i16, depth: u8, bound: Bound) -> Hit {
 }
 
 fn shallowest() -> u32 {
-    SINGULAR_DEPTH.unsigned_abs()
+    DEFAULT.unsigned(Tunable::SingularDepth)
+}
+
+/// The default margin, in centipawns a ply.
+fn margin() -> Score {
+    DEFAULT.get(Tunable::SingularMargin)
 }
 
 /// Every refusal, each alone against an entry that is admitted, including the root; a lower bound
@@ -44,7 +48,7 @@ fn admission_refuses_each_condition_alone() {
     let m = generate_legal(&b).as_slice()[0];
     let d = shallowest() + 2;
     let near = u8::try_from(d - 3).expect("a small depth");
-    let s_beta = singular_beta(100, d, SINGULAR_MARGIN);
+    let s_beta = singular_beta(100, d, margin());
     for bound in [Bound::Lower, Bound::Exact] {
         let entry = Some(hit(m, 100, near, bound));
         assert_eq!(singular_admission(entry, d, 1, &DEFAULT), Some(s_beta));
@@ -77,7 +81,7 @@ fn admission_refuses_each_condition_alone() {
     let edge = -score::TB_WIN_IN_MAX_PLY + 1;
     let stored = score::to_tt(edge, 1);
     assert!(!score::is_decisive(edge));
-    assert!(score::is_decisive(singular_beta(edge, d, SINGULAR_MARGIN)));
+    assert!(score::is_decisive(singular_beta(edge, d, margin())));
     let entry = Some(hit(m, stored, near, Bound::Lower));
     assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "the edge");
     // The handcrafted evaluation's set asks nothing of an entry the net's admits.

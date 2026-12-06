@@ -18,8 +18,7 @@ use cadence_engine::time::{
 };
 use cadence_engine::tt::Table;
 
-/// Bench position 16, so nothing here is chosen to make a number come out.
-const MIDDLEGAME: &str = "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 13";
+use support::HEDGEHOG;
 
 /// Sudden death, an increment, a move count and a fixed time, each pondered.
 const PONDERS: [&str; 4] = [
@@ -84,7 +83,7 @@ fn reproduce(ponder: &str, pondered: u64) -> Hit {
     let stop = AtomicBool::new(false);
     let hit = PonderHit::new();
     let tt = Table::new(16).expect("a table");
-    let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame position"));
+    let mut board = Position::new(Board::from_fen(HEDGEHOG).expect("the middlegame position"));
     let mut s = support::search(limits(ponder), &stop, &tt);
     s.set_ponder_hit(&hit);
     let origin = Instant::now();

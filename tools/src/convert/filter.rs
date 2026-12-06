@@ -10,18 +10,20 @@ use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
-use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};
 use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
 
-use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, PLY_BAND, PLY_BANDS, bucket};
+use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, bucket};
+use super::values::{TOP, apart, kept_at, twice};
 use super::{Adjudication, Request};
 
 /// Set apart from the shuffle seed to give the capped visiting order a stream of its own.
 pub(super) const VISIT_SALT: u64 = 0x7669_7369_745f_6f72;
-/// One salt a seeded choice, so the cut, the thinning and the skip draw apart from one seed.
+/// One salt a seeded choice, so each of the four draws apart from one seed.
 const CUT_SALT: u64 = 0x6375_745f_6761_6d65;
 const THIN_SALT: u64 = 0x7468_696e_5f70_6373;
 const SKIP_SALT: u64 = 0x736b_6970_5f72_6573;
+const AGREE_SALT: u64 = 0x6167_7265_655f_6861;
 
 /// A position every filter passed, with what its record and the counts read of it.
 pub(super) struct Passed<'a> {
@@ -33,6 +35,8 @@ pub(super) struct Passed<'a> {
     pub(super) kind: usize,
     pub(super) band: usize,
     pub(super) pieces: usize,
+    /// How far its score's win chance lies from its value's, where its game came with values.
+    pub(super) gap: Option<u16>,
 }
 
 /// Writes a passed position's record to its split and counts it, unless it repeats one under
@@ -64,38 +68,70 @@ pub(super) fn keep(
         &bytes,
         p.board.side_to_move() == cadence_core::Colour::White,
     );
-    // The cap reads training only, so validation keeps every copy it held before.
-    if !p.held
-        && request
-            .max_copies
-            .is_some_and(|cap| !kept.copies.take(copy_key(&bytes), cap))
-    {
-        counts.past_copies += 1;
-        return Ok(());
-    }
-    counts.plies[p.band] += 1;
-    counts.mates_kept += u64::from(p.mated);
-    counts.zeros[p.band] += u64::from(p.score == 0);
-    counts.scores[bucket(p.score)] += 1;
-    counts.results[p.pieces][usize::from(p.result)] += 1;
-    counts.magnitudes[p.pieces] += u64::from(p.score.unsigned_abs());
-    let n = request.report_sample;
-    let (keys, inputs) = if p.held {
-        kept.holdout.push(&bytes)?;
-        counts.holdout += 1;
-        (&mut kept.holdout_keys, &mut kept.holdout_inputs[p.kind])
-    } else {
-        kept.train.push(&bytes)?;
-        counts.train += 1;
-        (&mut kept.train_keys, &mut kept.train_inputs[p.kind])
-    };
-    if in_sample(key, n) {
-        keys.push(key);
-    }
-    if in_sample(input, n) {
-        inputs.push(input);
+    // A training position at the bar or past it is written twice, each copy counted as a record
+    // and held to the cap like any other.
+    let copies = 1 + u8::from(!p.held && twice(p.gap, request.disagreement_copy));
+    for copy in 0..copies {
+        // The cap reads training only, so validation keeps every copy it held before.
+        if !p.held
+            && request
+                .max_copies
+                .is_some_and(|cap| !kept.copies.take(copy_key(&bytes), cap))
+        {
+            counts.past_copies += 1;
+            return Ok(());
+        }
+        counts.plies[p.band] += 1;
+        counts.mates_kept += u64::from(p.mated);
+        counts.zeros[p.band] += u64::from(p.score == 0);
+        counts.scores[bucket(p.score)] += 1;
+        counts.results[p.pieces][usize::from(p.result)] += 1;
+        counts.magnitudes[p.pieces] += u64::from(p.score.unsigned_abs());
+        counts.second_copies += u64::from(copy > 0);
+        if let Some(gap) = p.gap {
+            counts.gaps[usize::from(gap).min(TOP)] += 1;
+        }
+        let n = request.report_sample;
+        let (keys, inputs) = if p.held {
+            kept.holdout.push(&bytes)?;
+            counts.holdout += 1;
+            (&mut kept.holdout_keys, &mut kept.holdout_inputs[p.kind])
+        } else {
+            kept.train.push(&bytes)?;
+            counts.train += 1;
+            (&mut kept.train_keys, &mut kept.train_inputs[p.kind])
+        };
+        if in_sample(key, n) {
+            keys.push(key);
+        }
+        if in_sample(input, n) {
+            inputs.push(input);
+        }
     }
     Ok(())
+}
+
+/// A position the base filter left out, counted by its reason and by where it fell.
+fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) {
+    match why {
+        Dropped::Outside => counts.outside += 1,
+        Dropped::InCheck => {
+            counts.in_check += 1;
+            counts.dropped[pieces][0] += 1;
+        }
+        Dropped::Noisy => {
+            counts.noisy += 1;
+            counts.dropped[pieces][1] += 1;
+        }
+        Dropped::NoScore => {
+            counts.no_score += 1;
+            counts.unscored[band] += 1;
+        }
+        Dropped::Mate => {
+            counts.mate += 1;
+            counts.dropped[pieces][2] += 1;
+        }
+    }
 }
 
 /// The positions of one game's moves that pass every filter, each before its move is played.
@@ -123,9 +159,9 @@ pub(super) fn positions(
     for (ply, &(bits, score)) in record.moves.iter().enumerate() {
         let m = decode_move(&generate_legal(&board), bits).ok_or("a move that is not legal")?;
         counts.visited += 1;
-        let band = (ply / PLY_BAND).min(PLY_BANDS - 1);
+        let band = ply_band(ply);
         let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
-        let mated = score != NO_SCORE && score.unsigned_abs() >= MATE_BOUND.unsigned_abs();
+        let mated = score != NO_SCORE && is_mate(i32::from(score));
         // A mate kept at a ceiling is labelled by it; the swing cap below still reads the score.
         let label = match request.mate_score {
             Some(n) if mated => n * score.signum(),
@@ -135,22 +171,22 @@ pub(super) fn positions(
             record.outcome,
             board.side_to_move() == cadence_core::Colour::White,
         );
+        let gap = game
+            .values
+            .as_ref()
+            .filter(|_| score != NO_SCORE)
+            .map(|list| apart(label, list[ply], request.values_scale));
+        // A mate kept at a ceiling is read from its label, so it is not dropped as a mate.
+        let base = dropped(
+            ply,
+            board.in_check(),
+            m.is_noisy(),
+            (score != NO_SCORE).then(|| i32::from(label)),
+        );
         if cut_at.is_some_and(|cut| ply > cut) {
             counts.after_cut += 1;
-        } else if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
-            counts.outside += 1;
-        } else if board.in_check() {
-            counts.in_check += 1;
-            counts.dropped[pieces][0] += 1;
-        } else if m.is_noisy() {
-            counts.noisy += 1;
-            counts.dropped[pieces][1] += 1;
-        } else if score == NO_SCORE {
-            counts.no_score += 1;
-            counts.unscored[band] += 1;
-        } else if label.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
-            counts.mate += 1;
-            counts.dropped[pieces][2] += 1;
+        } else if let Some(why) = base {
+            count_dropped(counts, why, pieces, band);
         } else if request
             .score_cap
             .is_some_and(|cap| label.unsigned_abs() > cap.unsigned_abs())
@@ -171,6 +207,8 @@ pub(super) fn positions(
             )
         }) {
             counts.contradicted += 1;
+        } else if gap.is_some_and(|gap| agreed_away(request, gap, &board, record)) {
+            counts.agreed += 1;
         } else {
             let passed = Passed {
                 board: &board,
@@ -181,6 +219,7 @@ pub(super) fn positions(
                 kind: usize::from(record.kind),
                 band,
                 pieces,
+                gap,
             };
             keep(request, &passed, counts, kept, seen, &mut this_game)?;
         }
@@ -257,6 +296,13 @@ fn chance(request: &Request, salt: u64, board: &Board, record: &GameRecord) -> u
     splitmix64(request.shuffle_seed ^ salt ^ board.key() ^ record.seed.rotate_left(32)).0
 }
 
+/// Whether the selection by disagreement drops a position this far apart, by its own seeded draw.
+fn agreed_away(request: &Request, gap: u16, board: &Board, record: &GameRecord) -> bool {
+    request
+        .disagreement_keep
+        .is_some_and(|rule| !kept_at(gap, rule, chance(request, AGREE_SALT, board, record)))
+}
+
 /// Whether `draw` falls inside the gap between the mover's result and the chance the score gives
 /// it at `slope`, so a position is skipped the more surely the more its two labels disagree.
 #[expect(
@@ -277,7 +323,7 @@ fn contradicts(slope: u16, score: i16, result: u8, draw: u64) -> bool {
 
 /// The logistic by arithmetic alone, a short series for the exponential raised by ten squarings.
 /// A library's `exp` may differ in its last bit between hosts, and a bit here moves a record.
-fn logistic(x: f64) -> f64 {
+pub(super) fn logistic(x: f64) -> f64 {
     let y = -x.clamp(-40.0, 40.0) / 1024.0;
     let (mut term, mut sum) = (1.0, 1.0);
     for n in 1..=12 {

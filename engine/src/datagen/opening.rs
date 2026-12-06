@@ -17,7 +17,7 @@ use crate::tt::Table;
 /// Half for each side.
 pub const RANDOM_PLIES: usize = cadence_dataset::constants::RANDOM_PLIES;
 
-/// The same as a game move's.
+/// Apart from a game move's count, so a change to that one draws the same starts.
 pub const SCREEN_NODES: u64 = cadence_dataset::constants::SCREEN_NODES;
 
 /// Drops gross imbalance without trying to keep a start balanced.
@@ -64,10 +64,7 @@ fn draw_with(
     };
     let fen = dfrc_fen(white, black);
     let start = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-    let mut board = match net {
-        Some(net) => Position::with_net(start, net.clone()),
-        None => Position::new(start),
-    };
+    let mut board = Position::scored_by(start, net.cloned());
     let mut plies = Vec::with_capacity(RANDOM_PLIES);
     for _ in 0..RANDOM_PLIES {
         let legal = generate_legal(&board);

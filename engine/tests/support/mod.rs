@@ -174,6 +174,96 @@ pub fn table() -> cadence_engine::tt::Table {
         .expect("a default-sized transposition table")
 }
 
+/// What one search returned, compared whole where two searches must agree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Searched {
+    pub best: Move,
+    pub score: cadence_engine::score::Score,
+    pub nodes: u64,
+    pub depth: u32,
+    pub pv: Vec<Move>,
+}
+
+/// One search with a fresh table and a stop that is never raised.
+#[must_use]
+pub fn searched(
+    board: &mut cadence_engine::position::Position,
+    limits: cadence_engine::search::Limits,
+) -> Searched {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let tt = table();
+    let mut sink = Vec::new();
+    let mut s = search(limits, &stop, &tt);
+    let best = s.run(board, &mut sink);
+    Searched {
+        best,
+        score: s.score(),
+        nodes: s.nodes(),
+        depth: s.completed_depth(),
+        pv: s.pv().to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Positions and scratch directories
+// ---------------------------------------------------------------------------
+
+/// # Panics
+///
+/// If `fen` does not parse.
+#[must_use]
+pub fn board(fen: &str) -> Board {
+    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
+}
+
+/// A quiet middlegame with nothing en prise, where quiet moves recur from node to node.
+pub const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
+
+/// Bench position 16, so nothing here is chosen to make a number come out.
+pub const HEDGEHOG: &str = "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 13";
+
+/// A directory under the system's temporary one, named by its caller and this process, removed
+/// when dropped. A copy left by an earlier run that crashed is removed before it is created.
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    /// # Panics
+    ///
+    /// If the directory cannot be created.
+    #[must_use]
+    pub fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("cadence-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        Scratch(dir)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for Scratch {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Determinism
 // ---------------------------------------------------------------------------

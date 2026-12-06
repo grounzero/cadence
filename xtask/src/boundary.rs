@@ -166,7 +166,6 @@ mod tests {
         );
     }
 
-    /// In a worktree `.git` is a file holding an absolute path.
     #[test]
     fn a_whole_tree_read_of_no_file_is_refused_and_an_empty_commit_is_not() {
         assert!(read_nothing(Source::WorkingTree, 0));

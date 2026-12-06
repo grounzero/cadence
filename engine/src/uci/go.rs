@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move, MoveList, generate_legal, parse_uci, to_uci};
-use cadence_nnue::AnyNetwork;
 
-use super::answer::{self, Answer, DEADLINE_GRACE, Finishing, Gated, STOP_WAIT};
+use super::answer::{self, Answer, DEADLINE_GRACE, Finishing, STOP_WAIT};
 use super::say::say;
+use super::threads::{ParallelGo, parallel_search, single_search};
 use super::{Played, Running, Session, Thinking};
-use crate::level;
 use crate::position::Position;
-use crate::search::{Learned, Limits, PonderHit, Search};
+use crate::search::{KEYWORDS, Learned, Limits, PonderHit, search_thread};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
 use crate::tt::Table;
-use crate::tune::Tunables;
-
-/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
-/// profile, for every thread that searches, datagen's workers included.
-pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
 
 impl Session {
     /// After a failed `position` a search still running is stopped and nothing is searched: the
@@ -84,54 +78,51 @@ impl Session {
             let answer = Arc::clone(&answer);
             // The default stack for a spawned thread is not something to rely on across platforms
             // and profiles.
-            std::thread::Builder::new()
-                .name("search".to_string())
-                .stack_size(SEARCH_STACK_BYTES)
-                .spawn(move || {
-                    let _finishing = Finishing(&answer);
-                    let legal = generate_legal(&board);
-                    let on_hit = hit_hard.map(|hard| (&*ponder_hit, hard));
-                    let go_on = || probing_allowed(&stop, received, hard, on_hit);
-                    let (root_filter, decided, rank) =
-                        tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
-                    let mut pos = position_for(board, net);
-                    // So the `bestmove` is spelled in one place whatever `Threads` is.
-                    let go = ParallelGo {
-                        board: &mut pos,
-                        limits,
-                        received,
-                        stop: &stop,
-                        ponder_hit: &ponder_hit,
-                        tt: &tt,
-                        chess960,
-                        threads,
-                        multipv,
-                        level,
-                        tunables,
-                        root_filter: &root_filter,
-                        tables: tables.as_ref(),
-                        decided,
-                        rank,
-                        learned: &mut learned,
-                        answer: &answer,
-                    };
-                    let (best, pv) = if threads == 1 {
-                        single_search(go)
-                    } else {
-                        parallel_search(go)
-                    };
-                    let spelled = to_uci(best, &legal, chess960);
-                    // Only when the GUI said it ponders; otherwise the line is the one it always
-                    // read.
-                    match ponder
-                        .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
-                        .flatten()
-                    {
-                        Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
-                        None => answer.give(&format!("bestmove {spelled}")),
-                    }
-                    (learned, Instant::now())
-                })
+            search_thread().name("search".to_string()).spawn(move || {
+                let _finishing = Finishing(&answer);
+                let legal = generate_legal(&board);
+                let on_hit = hit_hard.map(|hard| (&*ponder_hit, hard));
+                let go_on = || probing_allowed(&stop, received, hard, on_hit);
+                let (root_filter, decided, rank) =
+                    tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
+                let mut pos = Position::scored_by(board, net);
+                // So the `bestmove` is spelled in one place whatever `Threads` is.
+                let go = ParallelGo {
+                    board: &mut pos,
+                    limits,
+                    received,
+                    stop: &stop,
+                    ponder_hit: &ponder_hit,
+                    tt: &tt,
+                    chess960,
+                    threads,
+                    multipv,
+                    level,
+                    tunables,
+                    root_filter: &root_filter,
+                    tables: tables.as_ref(),
+                    decided,
+                    rank,
+                    learned: &mut learned,
+                    answer: &answer,
+                };
+                let (best, pv) = if threads == 1 {
+                    single_search(go)
+                } else {
+                    parallel_search(go)
+                };
+                let spelled = to_uci(best, &legal, chess960);
+                // Only when the GUI said it ponders; otherwise the line is the one it always
+                // read.
+                match ponder
+                    .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
+                    .flatten()
+                {
+                    Some(reply) => answer.give(&format!("bestmove {spelled} ponder {reply}")),
+                    None => answer.give(&format!("bestmove {spelled}")),
+                }
+                (learned, Instant::now())
+            })
         };
         match thread {
             Ok(thread) => {
@@ -289,211 +280,6 @@ fn not_started(e: &std::io::Error, fallback: &str) {
     say(format_args!("bestmove {fallback}"));
 }
 
-/// Only the primary reports and chooses; helpers start from rotated root orders and reach each
-/// other only through the lockless table.
-struct ParallelGo<'a> {
-    board: &'a mut Position,
-    limits: Limits,
-    received: Instant,
-    stop: &'a Arc<AtomicBool>,
-    /// Given to every worker: a helper without it ponders all search long, and a primary without it
-    /// never answers a `ponderhit`.
-    ponder_hit: &'a Arc<PonderHit>,
-    tt: &'a Arc<Table>,
-    chess960: bool,
-    threads: usize,
-    multipv: usize,
-    /// Helpers never carry it: they report nothing, so a level on one buys a worse tree and no
-    /// different move.
-    level: Option<level::Policy>,
-    tunables: Tunables,
-    root_filter: &'a [Move],
-    tables: Option<&'a Arc<Tables>>,
-    /// The root's ranking settled the result, so no thread probes below it.
-    decided: bool,
-    /// Only the primary reports, so only it is given what the tables read at the root.
-    rank: Option<Rank>,
-    /// One set per thread, the primary's first; each worker searches with its own, moved to it and
-    /// back without a replacement being built.
-    learned: &'a mut Vec<Learned>,
-    /// The primary publishes each iteration's move to it and writes through it.
-    answer: &'a Answer,
-}
-
-/// One thread, which reports and samples a level's move itself.
-fn single_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
-    let ParallelGo {
-        board,
-        limits,
-        received,
-        stop,
-        ponder_hit,
-        tt,
-        chess960,
-        multipv,
-        level,
-        tunables,
-        root_filter,
-        tables,
-        decided,
-        rank,
-        learned,
-        answer,
-        ..
-    } = go;
-    let mut out = Gated {
-        answer,
-        out: std::io::stdout(),
-    };
-    let mut search = Search::new(stop, tt);
-    search.set_standing(&answer.standing);
-    search.swap_learned(&mut learned[0]);
-    search.set_limits(limits);
-    search.set_clock_origin(received);
-    search.set_ponder_hit(ponder_hit);
-    search.set_chess960(chess960);
-    search.set_lines(multipv, level);
-    search.set_tunables(tunables);
-    search.set_root_filter(root_filter);
-    if let Some(tables) = tables {
-        search.set_tables(tables, decided);
-    }
-    search.set_root_rank(rank);
-    let mut best = search.run(board, &mut out);
-    if let Some(policy) = level {
-        best = search.sample(policy, board, &mut out);
-    }
-    search.swap_learned(&mut learned[0]);
-    (best, search.pv().to_vec())
-}
-
-/// The generation advances once here, not per worker; the shared node slots keep `nodes` and `nps`
-/// about the group.
-fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
-    let ParallelGo {
-        board,
-        limits,
-        received,
-        stop,
-        ponder_hit,
-        tt,
-        chess960,
-        threads,
-        multipv,
-        level,
-        tunables,
-        root_filter,
-        tables,
-        decided,
-        rank,
-        learned,
-        answer,
-    } = go;
-    tt.new_search();
-    let nodes: Arc<[AtomicU64]> = (0..threads)
-        .map(|_| AtomicU64::new(0))
-        .collect::<Vec<_>>()
-        .into();
-    let mut helpers = Vec::with_capacity(threads.saturating_sub(1));
-    // Moved out by value, the vector keeping its buffer, so the sets are pushed back without a
-    // reallocation.
-    for (worker_index, mut helper_learned) in (1..threads).zip(learned.drain(1..)) {
-        let mut helper_board = board.fork();
-        let helper_stop = Arc::clone(stop);
-        let helper_ponder_hit = Arc::clone(ponder_hit);
-        let helper_tt = Arc::clone(tt);
-        let helper_nodes = Arc::clone(&nodes);
-        let helper_filter = root_filter.to_vec();
-        let helper_tables = tables.cloned();
-        let result = std::thread::Builder::new()
-            .name(format!("search-helper-{worker_index}"))
-            .stack_size(SEARCH_STACK_BYTES)
-            .spawn(move || {
-                let mut sink = std::io::sink();
-                let mut search = Search::new(&helper_stop, &helper_tt);
-                search.swap_learned(&mut helper_learned);
-                search.set_limits(limits);
-                search.set_clock_origin(received);
-                search.set_ponder_hit(&helper_ponder_hit);
-                search.set_chess960(chess960);
-                search.set_lines(multipv, level);
-                search.set_tunables(tunables);
-                search.set_parallel(worker_index, &helper_nodes);
-                search.set_root_filter(&helper_filter);
-                if let Some(tables) = &helper_tables {
-                    search.set_tables(tables, decided);
-                }
-                #[cfg(feature = "counters")]
-                report_given(worker_index, &search);
-                search.run_in_current_generation(&mut helper_board, &mut sink);
-                search.swap_learned(&mut helper_learned);
-                helper_learned
-            });
-        match result {
-            Ok(helper) => helpers.push(helper),
-            Err(e) => say(format_args!(
-                "info string go: could not start helper {worker_index}: {e}"
-            )),
-        }
-    }
-
-    let mut out = Gated {
-        answer,
-        out: std::io::stdout(),
-    };
-    let mut search = Search::new(stop, tt);
-    search.set_standing(&answer.standing);
-    search.swap_learned(&mut learned[0]);
-    search.set_limits(limits);
-    search.set_clock_origin(received);
-    search.set_ponder_hit(ponder_hit);
-    search.set_chess960(chess960);
-    search.set_lines(multipv, level);
-    search.set_tunables(tunables);
-    search.set_parallel(0, &nodes);
-    search.set_root_filter(root_filter);
-    if let Some(tables) = tables {
-        search.set_tables(tables, decided);
-    }
-    search.set_root_rank(rank);
-    #[cfg(feature = "counters")]
-    report_given(0, &search);
-    let mut best = search.run_in_current_generation(board, &mut out);
-    if let Some(policy) = level {
-        best = search.sample(policy, board, &mut out);
-    }
-    let pv = search.pv().to_vec();
-    search.swap_learned(&mut learned[0]);
-
-    // Helpers check the flag at every node, so this is the whole shutdown.
-    stop.store(true, Ordering::Relaxed);
-    // A helper that failed to start or panicked took its set with it: the sets after it move down a
-    // thread, and the next `go` pads the last with an empty one.
-    for helper in helpers {
-        if let Ok(returned) = helper.join() {
-            learned.push(returned);
-        }
-    }
-    (best, pv)
-}
-
-/// Test builds only: what a thread's search holds as it starts, so a gate can hold every helper to
-/// the primary. The learned tables go on a line of their own, which differs by thread.
-#[cfg(feature = "counters")]
-fn report_given(worker_index: usize, search: &Search<'_>) {
-    say(format_args!(
-        "info string search thread {worker_index} given {:?} {:?} filter {:?} probes {}",
-        search.limits(),
-        search.given_tunables(),
-        search.root_filter(),
-        search.probes()
-    ));
-    say(format_args!(
-        "info string search learned {worker_index} {:?}",
-        search.learned_written()
-    ));
-}
-
 /// Asked before each of the root's probes, so a stop or a spent budget waits for one probe at most.
 /// A read the operating system has blocked finishes before the next question is asked.
 fn probing_allowed(
@@ -531,22 +317,6 @@ fn tablebase_root(
     }
 }
 
-/// The words that end a `searchmoves` list, which UCI lets any of them follow.
-const GO_KEYWORDS: [&str; 12] = [
-    "searchmoves",
-    "ponder",
-    "wtime",
-    "btime",
-    "winc",
-    "binc",
-    "movestogo",
-    "depth",
-    "nodes",
-    "mate",
-    "movetime",
-    "infinite",
-];
-
 /// The moves after `searchmoves`, empty where the word is absent; one not legal here is named and
 /// left out. `None` is a list naming no legal move, an empty one included, so nothing is searched.
 fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
@@ -556,7 +326,7 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     let mut moves = Vec::new();
     let named = tokens[at + 1..]
         .iter()
-        .take_while(|t| !GO_KEYWORDS.contains(t));
+        .take_while(|t| !KEYWORDS.contains(t));
     for &token in named {
         match parse_uci(legal, token) {
             Some(m) => moves.push(m),
@@ -591,14 +361,6 @@ fn ponder_move(
         .map(|m| to_uci(m, &legal, chess960));
     board.unmake_move(best);
     spelled
-}
-
-/// Scored by the net where one is active, by the handcrafted evaluation otherwise.
-fn position_for(board: Board, net: Option<AnyNetwork>) -> Position {
-    match net {
-        Some(net) => Position::with_net(board, net),
-        None => Position::new(board),
-    }
 }
 
 #[cfg(test)]

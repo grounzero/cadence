@@ -14,15 +14,6 @@ use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::time;
 use crate::tune::{MILLI, Tunable};
 
-/// Centipawns either side of the last completed iteration's score; doubled on each failure.
-pub(crate) const ASPIRATION_DELTA: Score = 30;
-
-/// Below it the iterations are too cheap and their scores too unsettled for a window to pay.
-pub(crate) const ASPIRATION_DEPTH: u32 = 4;
-
-/// Thousandths: what each failure multiplies the window's half-width by.
-pub(crate) const ASPIRATION_WIDENING: i32 = 2 * MILLI;
-
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.
 fn mate_plies(n: u32) -> Score {

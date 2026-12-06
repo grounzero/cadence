@@ -17,7 +17,7 @@ use cadence_engine::search::{
 };
 use cadence_engine::see::see;
 use cadence_engine::tune::Tunables;
-use support::table;
+use support::{board, table};
 
 /// The frozen set, so a gate here reads the constants the rules were written with.
 const HCE: &Tunables = &Tunables::HCE;
@@ -26,12 +26,8 @@ const HCE: &Tunables = &Tunables::HCE;
 /// set re-searches 10, 1 and 45 times.
 const GATE_DEPTH: u32 = 8;
 
-/// Where a late quiet move beating alpha is ordinary, unlike the start position and Kiwipete.
-const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
-}
+// Where a late quiet move beating alpha is ordinary, unlike the start position and Kiwipete.
+use support::MIDDLEGAME;
 
 /// Reductions are asserted per position, re-searches over the set: the ordering exists so a late
 /// quiet move almost never beats alpha.

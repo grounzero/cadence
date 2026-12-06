@@ -390,7 +390,8 @@ jobs:
       - name: test
         if: env.CI_FULL == 'true'
         shell: bash
-        timeout-minutes: 30
+        # The Intel macOS runner takes about 27 minutes here on a good night, so it gets twice the others' limit.
+        timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 60 || 30 }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The slow files run once, in the release-binary pass, which is a debug build too.
@@ -414,7 +415,7 @@ jobs:
           passed=$(grep -h '^test result:' test.log | awk '{n += $4} END {print n + 0}')
           echo "$passed passed" >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          floor=1108
+          floor=1106
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The floor drops by the tests the slow files would have passed here, counted from their lists.
             slow=0
@@ -521,6 +522,13 @@ jobs:
           fi
           grep -q 'not vector code' planted.log \
             || { cat planted.log; echo "::error::the vector check refused the plant for another reason"; exit 1; }
+          # GNU objdump puts spaces after a mnemonic and the macOS one a tab, so both must read alike.
+          for sep in ' ' "$(printf '\t')"; do
+            sed -E "s/^([[:space:]]*[0-9a-f]+:[[:space:]]+[a-z][a-z0-9.]*)[[:space:]]+/\1$sep/" update.dis > sep.dis
+            bash .github/check-vector-update.sh ${{ matrix.vector }} sep.dis > sep.log || true
+            [ "$(head -n 1 sep.log)" = "$(head -n 1 vector.log)" ] \
+              || { cat sep.log; echo "::error::the vector check read the disassembly differently by separator"; exit 1; }
+          done
 
       # The build shim must not pass on an inherited RUSTFLAGS, which would replace the config's flags
       # for the worker's build. A target added beside it prints what the shim's recipes would see.
@@ -535,6 +543,22 @@ jobs:
           echo "the Makefile's recipes see: $seen"
           [ "$seen" = none ] || { echo "::error::the Makefile passes an inherited RUSTFLAGS to Cargo"; exit 1; }
 
+      # Only `TUNE := 1`, a tune's own commit, builds the tunables, and main never holds it, so a tune
+      # branch merged by mistake fails here before its switch could reach a release.
+      - name: The Makefile builds the tunables only when asked
+        if: runner.os != 'Windows' && env.CI_FULL == 'true'
+        shell: bash
+        run: |
+          off=$(make -n -s TUNE=0 all)
+          on=$(env TUNE=0 make -n -s TUNE=1 all)
+          echo "$off"
+          echo "$on"
+          ! echo "$off" | grep -q -- '--features tune' || { echo "::error::TUNE=0 builds the tunables"; exit 1; }
+          echo "$on" | grep -q -- '--features tune' || { echo "::error::TUNE=1 does not build the tunables"; exit 1; }
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "${GITHUB_BASE_REF:-}" = main ]; then
+            grep -qx 'TUNE := 0' Makefile || { echo "::error::main's Makefile must hold TUNE := 0"; exit 1; }
+          fi
+
       - name: Smoke-test the binary
         if: env.CI_BENCH == 'true'
         shell: bash
@@ -543,6 +567,7 @@ jobs:
           echo "$out"
           echo "$out" | grep -qx 'uciok'   || { echo "::error::no uciok";   exit 1; }
           echo "$out" | grep -qx 'readyok' || { echo "::error::no readyok"; exit 1; }
+          bash .github/check-uci-options.sh ./target/release/cadence
 
       # The engine's tests again, every one that drives a subprocess now driving the binary that
       # ships rather than the test build, which turns the counters on. The one test that reads a
@@ -555,22 +580,24 @@ jobs:
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           # Both read lines only a test build prints.
-          skip=every_search_thread_is_given_the_primary_s_limits_and_tunables
+          skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
           skip2=every_thread_s_histories_come_back_for_the_next_go
-          targets=(--tests)
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # A pull request runs here only the files that start the engine, and the slow files, so no
-            # in-process test runs twice; main and the nightly run every file, which catches a missed one.
-            targets=()
-            for f in engine/tests/*.rs; do
-              n=$(basename "$f" .rs)
-              if grep -qE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" \
-                || case " $SLOW_TESTS " in *" $n "*) true ;; *) false ;; esac; then
-                targets+=(--test "$n")
-              fi
-            done
-            echo "release-binary pass: ${targets[*]}"
-          fi
+          # A pull request runs here only the files that start the engine, and the slow files, so no
+          # in-process test runs twice; main and the nightly run every file, which catches a missed one.
+          targets=(--lib --bins)
+          [ "$GITHUB_EVENT_NAME" != pull_request ] || targets=()
+          for f in engine/tests/*.rs; do
+            n=$(basename "$f" .rs)
+            # The tunables' file needs a build that lists them, and runs against one further down.
+            [ "$n" != tune ] || continue
+            # A file split into parts keeps them in a directory of its name.
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] \
+              || grep -qsE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" "engine/tests/$n"/*.rs \
+              || case " $SLOW_TESTS " in *" $n "*) true ;; *) false ;; esac; then
+              targets+=(--test "$n")
+            fi
+          done
+          echo "release-binary pass: ${targets[*]}"
           listed=$(cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG -- --list 2>/dev/null \
             | grep -c ': test$')
           CADENCE_BIN="$bin" cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG \
@@ -656,6 +683,26 @@ jobs:
           [ "$got" = "$expected" ] \
             || { echo "::error::with packed-datagen the bench is $got nodes and bench.txt says $expected"; exit 1; }
           echo "with packed-datagen: $got nodes, as bench.txt says"
+
+      # A tune's build, which lists the search's constants as UCI options and must otherwise be the
+      # release: the same bench, the fourteen options then its tunables, and the tunables' tests.
+      - name: The tunables, feature on
+        if: env.CI_FULL == 'true'
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          dir=target/tune
+          cargo build --locked --release -p cadence-engine --features tune --target-dir "$dir" \
+            $CONFIG_ARG
+          bin="$PWD/$dir/release/cadence"
+          got=$("$bin" bench | tail -n 1 | awk '{print $1}')
+          expected=$(tr -d '[:space:]' < bench.txt)
+          [ "$got" = "$expected" ] \
+            || { echo "::error::with the tunables the bench is $got nodes and bench.txt says $expected"; exit 1; }
+          echo "with the tunables: $got nodes, as bench.txt says"
+          bash .github/check-uci-options.sh "$bin" tune
+          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
+          CADENCE_BIN="$bin" cargo test --locked -p cadence-engine --test tune $CONFIG_ARG
 
       # The Windows binary, kept with the run so it can be tried without a toolchain.
       - name: Upload the Windows binary

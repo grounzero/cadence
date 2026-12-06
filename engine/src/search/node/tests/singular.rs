@@ -11,16 +11,13 @@ use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
-use crate::search::{
-    Call, Expected, Limits, SINGULAR_DEPTH, SINGULAR_MARGIN, Search, singular_beta,
-    verification_depth,
-};
+use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
 use crate::tt::{Bound, Table};
 use crate::tune::{PARAMS, Tunable, Tunables};
 
 /// The frozen set asking from a net's shallowest depth.
 fn asking() -> Tunables {
-    asked_from(SINGULAR_DEPTH)
+    asked_from(Tunables::DEFAULT.get(Tunable::SingularDepth))
 }
 
 const CHECKS: &str = "6k1/8/8/8/3q4/8/5PPP/6K1 w - - 0 1";
@@ -452,7 +449,7 @@ fn two_moves_that_hold_extend_neither() {
 /// nothing. Shallower than the capture probe, which would cut first.
 #[test]
 fn two_moves_beating_beta_return_the_singular_beta_unstored() {
-    let s_beta = singular_beta(100, 4, SINGULAR_MARGIN);
+    let s_beta = singular_beta(100, 4, Tunables::HCE.get(Tunable::SingularMargin));
     let lower = (Bound::Lower, 100);
     let window = (s_beta - 1, s_beta);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);

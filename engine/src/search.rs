@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::marker::PhantomData;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
@@ -15,14 +15,17 @@ use crate::level;
 use crate::picker::Slot;
 use crate::position::Position;
 use crate::score::{ABORTED, Score};
+use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
-use crate::tune::Tunables;
+use crate::tune::{Tunable, Tunables};
 
 mod counters;
 mod depth;
+mod evals;
 mod expected;
+mod learning;
 mod limits;
 mod node;
 mod pruning;
@@ -30,31 +33,35 @@ mod pv;
 mod quiesce;
 mod report;
 mod root;
+mod stop;
 
 use counters::Stats;
-pub(crate) use depth::{IIR_DEPTH, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR};
 pub use depth::{
-    REDUCTION_INDEX, SINGULAR_DEPTH, SINGULAR_MARGIN, SINGULAR_OFF, asks_singular, child_depth,
-    counted, cut_node_reduction, extension, granted, headroom, history_reduction, iir_reduction,
-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
-    reduction, singular_admission, singular_beta, verification_depth,
+    REDUCTION_INDEX, SINGULAR_OFF, asks_singular, child_depth, counted, cut_node_reduction,
+    extension, granted, headroom, history_reduction, iir_reduction, lmr_reduction, losing_capture,
+    move_history, null_reduction, pv_reduction, reduced_depth, reduction, singular_admission,
+    singular_beta, verification_depth,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
-pub use limits::{Limits, PonderHit};
-pub(crate) use pruning::{
-    FUTILITY_DEPTH, FUTILITY_MARGIN, LMP_DEPTH, LMP_MULTIPLIER, PROBCUT_DEPTH, PROBCUT_MARGIN,
-    REVERSE_FUTILITY_MARGIN,
-};
+pub(crate) use limits::KEYWORDS;
+pub use limits::Limits;
 pub use pruning::{
-    PROBCUT_REDUCTION, futile_node, futility_margin, futility_skips, has_non_pawn_material,
-    improving, lmp_count, lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile,
-    reverse_futility_margin,
+    futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
+    lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
 };
 use pv::PvTable;
-pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
-pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
+pub use stop::PonderHit;
+
+/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
+/// profile, for every thread that searches, datagen's workers included.
+pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
+
+/// Every thread that searches is started from this, so none runs on the platform's default stack.
+pub(crate) fn search_thread() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(SEARCH_STACK_BYTES)
+}
 
 /// Nodes between clock reads; a power of two.
 const CLOCK_INTERVAL: u64 = 1024;
@@ -509,7 +516,7 @@ impl<'a, S: Settings> Search<'a, S> {
     /// For the gates alone: no UCI option and no `bench` path reaches it. Held below the
     /// shallowest depth the rule reduces, so a shortened node always keeps a ply.
     pub fn set_iir_reduction(&mut self, plies: u32) {
-        self.iir_plies = plies.min(depth::IIR_DEPTH - 1);
+        self.iir_plies = plies.min(Tunables::DEFAULT.unsigned(Tunable::IirDepth) - 1);
     }
 
     /// For the gates alone, in a debug build: every call into the main search from here on is
@@ -545,7 +552,7 @@ impl<'a, S: Settings> Search<'a, S> {
     /// Stands until the next iteration completes.
     fn publish_standing(&self, best: Move) {
         if let Some(standing) = self.standing {
-            *standing.lock().unwrap_or_else(PoisonError::into_inner) = best;
+            *lock(standing) = best;
         }
     }
 

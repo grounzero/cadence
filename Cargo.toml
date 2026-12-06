@@ -13,9 +13,9 @@ resolver = "3"
 # plays, inside it. The archived binary is
 # still what identifies a promotion, because a version says which release a
 # build is and not what it played like.
-version      = "0.7.0"
+version      = "0.7.1"
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license      = "GPL-3.0-or-later"
 repository   = "https://github.com/grounzero/cadence"
 
@@ -27,6 +27,10 @@ repository   = "https://github.com/grounzero/cadence"
 unsafe_op_in_unsafe_fn = "deny"
 # The proofs build under `cargo kani` alone, which sets `cfg(kani)`.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+# A dependency no target uses fails the build. Cargo checks only the normal and build tables.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

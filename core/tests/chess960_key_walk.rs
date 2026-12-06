@@ -14,6 +14,7 @@ use cadence_core::castling::{CastleSide, ci};
 use cadence_core::position::Board;
 use cadence_core::types::{Colour, Piece, PieceType, Square};
 use cadence_core::{FenStyle, Move, attacks, generate_legal, perft};
+use support::board;
 use support::generative::{self as generate, Rng};
 
 const GAMES: usize = 3000;
@@ -31,10 +32,6 @@ struct Coverage {
     castles: [usize; 4],
     rook_captures: usize,
     two_rook_rights: usize,
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
 /// Every choice of inner or outer rook for each of the four rights.

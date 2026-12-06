@@ -10,17 +10,13 @@ use cadence_core::position::Board;
 use cadence_core::{CastlingRights, Colour, FenStyle, PieceType, START_FEN, generate_legal};
 use cadence_engine::eval::{PHASE_MAX, WEIGHTS, evaluate, phase, trace};
 use cadence_engine::score::{MAX_EVAL, Score};
-use support::{Rng, mirror, mirror_fen};
+use support::{Rng, board, mirror, mirror_fen};
 
 fn white(board: &Board) -> Score {
     match board.side_to_move() {
         Colour::White => evaluate(board),
         Colour::Black => -evaluate(board),
     }
-}
-
-fn board(fen: &str) -> Board {
-    Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
 /// A king off the e-file or a castling rook off the a/h-file.

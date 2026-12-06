@@ -286,7 +286,7 @@ fn walk(net: &(impl Into<AnyNetwork> + Clone), label: &str, fen: &str, rng: &mut
                 None => {}
             }
         } else if rng.below(5) == 0 && !pos.board().in_check() && path.last() != Some(&None) {
-            let _ = pos.make_null_move();
+            pos.make_null_move();
             path.push(None);
         } else {
             let m = moves.as_slice()[rng.below(moves.len())];

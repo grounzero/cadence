@@ -3,8 +3,9 @@
 //! The settings that shape every game, defined once so the writer, `verify` and the converter cannot
 //! disagree. The engine declares each under its own name with the value from here.
 
-/// Nodes a move, compiled in so a record's provenance names every setting that shaped it.
-pub const NODES: u64 = 5_000;
+/// Nodes a move, compiled in so a record's provenance names every setting that shaped it. `verify`
+/// and `extract` refuse data made at another count.
+pub const NODES: u64 = 2_500;
 
 /// Cleared at the start of every game.
 pub const HASH_MB: usize = 16;
@@ -12,7 +13,7 @@ pub const HASH_MB: usize = 16;
 /// Half for each side.
 pub const RANDOM_PLIES: usize = 8;
 
-/// The same as a game move's.
+/// Apart from a game move's count, so a change to that one draws the same starts.
 pub const SCREEN_NODES: u64 = 5_000;
 
 /// Drops gross imbalance without trying to keep a start balanced.

@@ -5,9 +5,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
 use super::counts::PIECE_ROWS;
@@ -16,10 +16,16 @@ use super::{Adjudication, Request};
 pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR \
      --shuffle-seed HEX|fresh [--every 10] [--standard-share P] [--score-cap N] [--swing-cap N] \
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
-     [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N]";
+     [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
+     [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
+     [--disagreement-copy N]]";
 
-pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
-    let mut request = Request {
+const NEEDS_VALUES: &str =
+    "--values-scale, --disagreement-keep and --disagreement-copy need --values";
+
+/// A request that asks for nothing yet: no input, no output, and every filter off.
+fn blank() -> Request {
+    Request {
         manifests: Vec::new(),
         out: PathBuf::new(),
         every: 10,
@@ -35,8 +41,17 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
         piece_keep: None,
         contradiction_skip: None,
         mate_score: None,
-    };
+        values: None,
+        values_scale: 1_000,
+        disagreement_keep: None,
+        disagreement_copy: None,
+    }
+}
+
+pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
+    let mut request = blank();
     let (mut out, mut seed, mut share) = (None, None, None);
+    let (mut scale, mut keep, mut copy) = (None, None, None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if arg == "--dedup" {
@@ -93,6 +108,16 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 Ok(n) if (1..MATE_BOUND).contains(&n) => request.mate_score = Some(n),
                 _ => return Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
             },
+            "--values" => request.values = Some(PathBuf::from(value)),
+            "--values-scale" => match value.parse::<u16>() {
+                Ok(n) if n >= 1 => scale = Some(n),
+                _ => return Err(format!("bad {arg} `{value}`: per mille, 1 or more")),
+            },
+            "--disagreement-keep" => keep = Some(parse_keep(value).ok_or_else(bad)?),
+            "--disagreement-copy" => match value.parse::<u16>() {
+                Ok(n) if (1..=1_000).contains(&n) => copy = Some(n),
+                _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
+            },
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -101,6 +126,12 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
         (Some(p), Some(_)) => request.adjudicate_share = p,
         (None, _) => {}
     }
+    if request.values.is_none() && (scale.is_some() || keep.is_some() || copy.is_some()) {
+        return Err(NEEDS_VALUES.to_string());
+    }
+    request.values_scale = scale.unwrap_or(1_000);
+    request.disagreement_keep = keep;
+    request.disagreement_copy = copy;
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());
     }
@@ -123,6 +154,13 @@ fn parse_rule(value: &str) -> Option<Adjudication> {
         draw_plies: draw_plies.parse().ok()?,
     };
     (rule.win_cp > 0 && rule.draw_cp >= 0 && rule.win_plies + rule.draw_plies > 0).then_some(rule)
+}
+
+/// `FLOOR,FULL`: the percent kept at no disagreement, and the thousandths at which all are kept.
+fn parse_keep(value: &str) -> Option<(u8, u16)> {
+    let (floor, full) = value.split_once(',')?;
+    let (floor, full) = (floor.parse::<u8>().ok()?, full.parse::<u16>().ok()?);
+    (floor <= 100 && (1..=1_000).contains(&full)).then_some((floor, full))
 }
 
 /// A table of `PIECES PERCENT` lines, a piece count it leaves out kept whole, with the file's
@@ -157,21 +195,6 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
     Ok((table, hex(&sha256(&bytes))))
 }
 
-/// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process.
-fn parse_seed(value: &str) -> Option<u64> {
-    if value == "fresh" {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let keys = std::hash::RandomState::new();
-        return Some(std::hash::BuildHasher::hash_one(
-            &keys,
-            (nanos, std::process::id()),
-        ));
-    }
-    u64::from_str_radix(value, 16).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::request_from;
@@ -204,5 +227,50 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
+    }
+
+    /// The selection by disagreement is read only with values to read it from, and its two figures
+    /// are held to their ranges.
+    #[test]
+    fn the_disagreement_flags_need_values_and_hold_their_ranges() {
+        let ask = |extra: &[&str]| {
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(extra);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args)
+        };
+        let plain = ask(&["--values", "v"]).expect("values alone");
+        assert_eq!(plain.values_scale, 1_000);
+        assert_eq!(
+            (plain.disagreement_keep, plain.disagreement_copy),
+            (None, None)
+        );
+        let flags = ["--values", "v", "--values-scale", "1737"];
+        assert_eq!(ask(&flags).map(|r| r.values_scale), Ok(1_737));
+        let flags = ["--values", "v", "--disagreement-keep", "25,180"];
+        assert_eq!(
+            ask(&flags).map(|r| r.disagreement_keep),
+            Ok(Some((25, 180)))
+        );
+        let flags = ["--values", "v", "--disagreement-copy", "120"];
+        assert_eq!(ask(&flags).map(|r| r.disagreement_copy), Ok(Some(120)));
+        for alone in [
+            ["--values-scale", "1737"],
+            ["--disagreement-keep", "25,180"],
+            ["--disagreement-copy", "120"],
+        ] {
+            assert!(ask(&alone).is_err_and(|e| e.contains("need --values")));
+        }
+        for bad in [
+            ["--values-scale", "0"],
+            ["--disagreement-keep", "101,180"],
+            ["--disagreement-keep", "25,0"],
+            ["--disagreement-keep", "25"],
+            ["--disagreement-copy", "0"],
+            ["--disagreement-copy", "1001"],
+        ] {
+            let args = ["--values", "v", bad[0], bad[1]];
+            assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad:?}");
+        }
     }
 }

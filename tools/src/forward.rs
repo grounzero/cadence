@@ -12,7 +12,7 @@ use cadence_core::features::{bucketed_feature_index, feature_index, mirrored_fea
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
-use cadence_nnue::net::{HEADER_LEN, QA, QB, SCALE, payload_len};
+use cadence_nnue::net::{HEADER_LEN, QA, QB, SCALE};
 use cadence_nnue::{AnyNetwork, Inputs, Network};
 
 /// The fewest positions a reading may rest on.
@@ -77,9 +77,10 @@ impl<const H: usize> Reference<H> {
         Reference::from_words(&words, qa, qb, qa * qb)
     }
 
-    /// The trainer's unquantised file, the same order in `f32` with no padding.
-    fn raw(bytes: &[u8]) -> Result<Reference<H>, String> {
-        let want = payload_len(H) * 2;
+    /// The trainer's unquantised file, the same order in `f32` with no padding, at the length a net
+    /// of `inputs` has; a bucketed net's is the trainer's folded file, its shared columns added.
+    fn raw(bytes: &[u8], inputs: Inputs) -> Result<Reference<H>, String> {
+        let want = inputs.payload_len(H) * 2;
         if bytes.len() != want {
             return Err(format!("{} bytes where a raw file is {want}", bytes.len()));
         }
@@ -415,7 +416,7 @@ impl Reading<'_> {
     fn report<const H: usize>(&self, net: &Network<H>) -> Result<bool, String> {
         let raw = match self.raw {
             Some((bytes, p)) => Some(
-                Reference::<H>::raw(bytes)
+                Reference::<H>::raw(bytes, net.inputs())
                     .map_err(|e| format!("{p}: {e}"))?
                     .laid_out(net.inputs()),
             ),

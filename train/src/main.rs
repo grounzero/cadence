@@ -23,7 +23,7 @@ use bullet_lib::value::loader::DirectSequentialDataLoader;
 use cadence_core::features::{KING_BUCKET, KING_BUCKETS, NUM_INPUTS};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::net::{QA, QB, SCALE};
-use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE, WIDER};
 use cadence_train::data::{BOOK_HEADER, COMMIT_FILE};
 use cadence_train::export::BUCKETED_INPUT_CLIP;
 use cadence_train::schedule;
@@ -60,7 +60,7 @@ const DIRTY: &str = env!("CADENCE_TRAIN_DIRTY");
 const USAGE: &str =
     "usage: cadence-train run --data FILE... --manifest FILE... --holdout FILE --out DIR --id NAME
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
-           [--hidden 256|512] [--lr-schedule cosine|step] [--result-share-end F]
+           [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
            [--validation-positions N] [--result-share F] [--score-share F]
@@ -221,14 +221,14 @@ fn parsed<T: std::str::FromStr>(flags: &Flags, name: &str, default: T) -> Result
     }
 }
 
-/// `--hidden`, which is one of the two widths the engine reads.
+/// `--hidden`, which is one of the three widths the engine reads.
 fn width_flag(flags: &Flags) -> Result<usize, String> {
     let hidden = parsed(flags, "--hidden", HIDDEN)?;
-    if hidden == HIDDEN || hidden == WIDE {
+    if cadence_train::export::WIDTHS.contains(&hidden) {
         Ok(hidden)
     } else {
         Err(format!(
-            "--hidden {hidden}, where the engine reads {HIDDEN} or {WIDE}\n{USAGE}"
+            "--hidden {hidden}, where the engine reads {HIDDEN}, {WIDE} or {WIDER}\n{USAGE}"
         ))
     }
 }
@@ -550,15 +550,24 @@ fn validation(
     for checkpoint in checkpoints {
         let run = checkpoint.parent().unwrap_or(Path::new("."));
         let inputs = cadence_train::data::run_inputs(run)?;
-        let loss: f64 = with_recipe!(inputs, width(checkpoint, inputs)?, |trainer| {
+        let (loss, shared) = with_recipe!(inputs, width(checkpoint, inputs)?, |trainer| {
             trainer.load_from_checkpoint(&checkpoint.to_string_lossy());
-            examples
+            let loss = examples
                 .iter()
                 .map(|e| {
                     cadence_train::validate::loss(trainer.eval(&e.fen), e, result_share, scale)
                 })
                 .sum::<f64>()
-                / f64::from(n)
+                / f64::from(n);
+            // The raw file holds a bucket's own columns alone, so the shared ones are read here.
+            let shared = (inputs == Inputs::Bucketed).then(|| {
+                trainer
+                    .optimiser
+                    .cpu_weights()
+                    .ok()
+                    .map(|w| w.get("l0f").values.f32().to_vec())
+            });
+            (loss, shared)
         });
         let superbatch = checkpoint
             .file_name()
@@ -589,10 +598,33 @@ fn validation(
         if let Err(e) = held {
             misread.push(format!("{}: {e}", checkpoint.display()));
         }
+        if let Some(shared) = shared
+            && let Err(e) = write_folded(checkpoint, &bytes, shared.as_deref())
+        {
+            misread.push(format!("{}: {e}", checkpoint.display()));
+        }
     }
     if !misread.is_empty() {
         return Err(misread.join("\n"));
     }
+    Ok(())
+}
+
+/// Beside a bucketed checkpoint's raw file, its weights with the shared columns added, which is
+/// what the forward check reads as that net's unquantised weights.
+fn write_folded(checkpoint: &Path, quantised: &[u8], shared: Option<&[f32]>) -> Result<(), String> {
+    let shared = shared.ok_or("the shared columns could not be read back from the device")?;
+    let path = checkpoint.join("raw.bin");
+    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let folded =
+        cadence_train::export::fold_shared(quantised, &raw, shared).map_err(|e| e.to_string())?;
+    let out = checkpoint.join(cadence_train::export::FOLDED);
+    std::fs::write(&out, folded).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!(
+        "  {}: the raw weights with the shared columns added, each first-layer weight quantising \
+         to the checkpoint's own",
+        out.display()
+    );
     Ok(())
 }
 
@@ -886,8 +918,8 @@ mod tests {
     /// The shared columns repeat to every bucket's shape at each width, or the recipe does not
     /// build. Training itself needs a GPU and is not run here.
     #[test]
-    fn the_bucketed_recipe_builds_at_both_widths() {
-        for hidden in [HIDDEN, WIDE] {
+    fn the_bucketed_recipe_builds_at_every_width() {
+        for hidden in [HIDDEN, WIDE, WIDER] {
             drop(bucketed_recipe!(hidden));
         }
     }
