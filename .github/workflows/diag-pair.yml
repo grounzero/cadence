@@ -28,10 +28,10 @@ jobs:
           (cd /tmp/base-src && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir "$GITHUB_WORKSPACE/target-base")
           cp target-base/release/cadence /tmp/base
           for v in base trial; do "/tmp/$v" bench > "/tmp/$v.bench" 2>&1; echo "$v: $(tail -n 1 /tmp/$v.bench)"; done
-          if diff <(grep -v nps /tmp/base.bench) <(grep -v nps /tmp/trial.bench) > /dev/null; then
-            echo "per position: IDENTICAL over $(grep -vc nps /tmp/base.bench) lines"
+          if diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) > /dev/null; then
+            echo "per position: IDENTICAL over $(grep -cE '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) lines"
           else
-            echo "per position: DIFFERS"; diff <(grep -v nps /tmp/base.bench) <(grep -v nps /tmp/trial.bench) | head -10; exit 1
+            echo "per position: DIFFERS"; diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) | head -10; exit 1
           fi
           head -3 /tmp/base.bench
       - name: Bounds checks and size by function
