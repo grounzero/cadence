@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::START_FEN;
 use cadence_engine::eval;
 use cadence_engine::score::{Score, mate_in, mated_in};
-use cadence_engine::search::{Limits, reverse_futile, reverse_futility_margin};
+use cadence_engine::search::{Limits, improving, reverse_futile, reverse_futility_margin};
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, board, table};
 
@@ -92,10 +92,12 @@ fn a_full_window_node_that_clears_the_margin_is_searched() {
 fn a_node_in_check_is_never_returned() {
     for depth in 0..8 {
         for beta in [-30_000, -100, 0, 100, 30_000] {
-            assert!(
-                reverse_futile(HCE, None, depth, beta).is_none(),
-                "depth {depth} beta {beta}"
-            );
+            for rising in [false, true] {
+                assert!(
+                    reverse_futile(HCE, None, depth, rising, beta).is_none(),
+                    "depth {depth} beta {beta} improving {rising}"
+                );
+            }
         }
     }
 }
@@ -106,14 +108,16 @@ fn a_node_in_check_is_never_returned() {
 fn a_mate_beta_refuses_the_margin() {
     for depth in 1..8 {
         for ply in 0..8 {
-            assert!(
-                reverse_futile(HCE, Some(30_000), depth, mate_in(ply)).is_none(),
-                "depth {depth}: mate in {ply}"
-            );
-            assert!(
-                reverse_futile(HCE, Some(30_000), depth, mated_in(ply)).is_none(),
-                "depth {depth}: mated in {ply}"
-            );
+            for rising in [false, true] {
+                assert!(
+                    reverse_futile(HCE, Some(30_000), depth, rising, mate_in(ply)).is_none(),
+                    "depth {depth}: mate in {ply}"
+                );
+                assert!(
+                    reverse_futile(HCE, Some(30_000), depth, rising, mated_in(ply)).is_none(),
+                    "depth {depth}: mated in {ply}"
+                );
+            }
         }
     }
 }
@@ -142,7 +146,7 @@ fn a_cut_returns_beta_where_the_margin_clears_it() {
         for eval in [-2_000, -150, 0, 150, 450, 1_000, 5_000] {
             for beta in [-1_000, -150, 0, 150, 900] {
                 let clears = eval - reverse_futility_margin(HCE, depth) >= beta;
-                let cut = reverse_futile(HCE, Some(eval), depth, beta);
+                let cut = reverse_futile(HCE, Some(eval), depth, false, beta);
                 assert_eq!(
                     cut,
                     clears.then_some(beta),
@@ -167,22 +171,64 @@ fn the_margin_is_the_depth_limit() {
     // fifth is one the evidence does not cover.
     for depth in 1..=4 {
         assert!(
-            reverse_futile(HCE, Some(600), depth, 0).is_some(),
+            reverse_futile(HCE, Some(600), depth, false, 0).is_some(),
             "depth {depth}: 600 centipawns did not cover {} of margin",
             reverse_futility_margin(HCE, depth)
         );
     }
     for depth in 5..64 {
         assert!(
-            reverse_futile(HCE, Some(600), depth, 0).is_none(),
+            reverse_futile(HCE, Some(600), depth, false, 0).is_none(),
             "depth {depth}: the margin did not outrun a gap of 600"
         );
     }
     // The band is a function of the evidence and not of a constant.
-    assert!(reverse_futile(HCE, Some(150), 1, 0).is_some());
-    assert!(reverse_futile(HCE, Some(150), 2, 0).is_none());
-    assert!(reverse_futile(HCE, Some(6_000), 40, 0).is_some());
-    assert!(reverse_futile(HCE, Some(6_000), 41, 0).is_none());
+    assert!(reverse_futile(HCE, Some(150), 1, false, 0).is_some());
+    assert!(reverse_futile(HCE, Some(150), 2, false, 0).is_none());
+    assert!(reverse_futile(HCE, Some(6_000), 40, false, 0).is_some());
+    assert!(reverse_futile(HCE, Some(6_000), 41, false, 0).is_none());
+}
+
+/// An improving node is charged the margin of one ply less, at every depth and on both sides of
+/// the threshold, so the read is neither absent nor applied twice.
+#[test]
+fn an_improving_node_is_charged_one_ply_less() {
+    let mut differs = 0;
+    for depth in 1..8 {
+        for eval in [-2_000, -150, 0, 150, 450, 1_000, 5_000] {
+            for beta in [-1_000, -150, 0, 150, 900] {
+                let rising = reverse_futile(HCE, Some(eval), depth, true, beta);
+                assert_eq!(
+                    rising,
+                    reverse_futile(HCE, Some(eval), depth - 1, false, beta),
+                    "depth {depth}, eval {eval}, beta {beta}"
+                );
+                differs +=
+                    usize::from(rising != reverse_futile(HCE, Some(eval), depth, false, beta));
+            }
+        }
+    }
+    assert!(
+        differs > 5,
+        "the read changed {differs} answers and covers little"
+    );
+    // 150 above beta covers one ply flat and two improving, and no more.
+    assert!(reverse_futile(HCE, Some(150), 2, true, 0).is_some());
+    assert!(reverse_futile(HCE, Some(150), 3, true, 0).is_none());
+}
+
+/// A strict rise on the reading two plies up, its own side's last; a missing reading on either side
+/// is not a rise.
+#[test]
+fn improving_is_a_strict_rise_from_two_plies_up() {
+    let evals = [Some(10), None, Some(20), Some(5), Some(20), None, Some(30)];
+    assert!(!improving(&evals, 0), "no reading two plies up");
+    assert!(!improving(&evals, 1), "no reading here");
+    assert!(improving(&evals, 2), "10 then 20");
+    assert!(!improving(&evals, 3), "none two plies up");
+    assert!(!improving(&evals, 4), "20 then 20 is no rise");
+    assert!(!improving(&evals, 5), "no reading here");
+    assert!(improving(&evals, 6), "20 then 30");
 }
 
 /// A rule wired in but never admitted fails it; the sharper claims are the gates at the head of
