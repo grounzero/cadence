@@ -11,5 +11,6 @@ pub mod durable;
 pub mod filter;
 pub mod seed;
 pub mod sha256;
+pub mod stamp;
 pub mod trainer;
 pub mod values;

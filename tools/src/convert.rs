@@ -21,6 +21,7 @@ use std::process::ExitCode;
 use cadence_core::rng::{Rng, splitmix64};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
+use cadence_dataset::stamp;
 
 use self::args::{USAGE, request_from};
 use self::counts::{
@@ -403,6 +404,13 @@ fn convert_into(
         source.as_mut().map(Source::digest).as_deref(),
     );
     write_synced(&staging.join("MANIFEST.tsv"), manifest.as_bytes())?;
+    let hashed = [
+        ("train.bin", hex(&train_sha)),
+        ("holdout.bin", hex(&holdout_sha)),
+    ];
+    let files = hashed.each_ref().map(|(name, sha)| (*name, sha.as_str()));
+    let stamp = stamp::text(staging, &files)?;
+    write_synced(&staging.join(stamp::FILE), stamp.as_bytes())?;
     let id = hex(&sha256(&[train_sha, holdout_sha].concat()))[..16].to_string();
     let unit = request.out.join(&id);
     if unit.exists() {
