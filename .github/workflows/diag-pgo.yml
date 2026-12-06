@@ -40,8 +40,8 @@ jobs:
           }
           build base ""
           build gen '"-Cprofile-generate=/tmp/raw-build"'
-          # The profile: self-play games at the generator's own settings, then shuffled starts searched
-          # deep, none of them a bench position.
+          # The profile: self-play games at the generator's own settings, then games from shuffled starts
+          # with a search to the bench's depth every eighth ply; no start is a bench position.
           if cut -d" " -f1 .github/diag/starts.txt | grep -F -f - engine/bench_positions.txt; then echo "a start is a bench position"; exit 1; fi
           export LLVM_PROFILE_FILE=/tmp/raw-work/work-%p.profraw
           start=$(date +%s)
@@ -59,11 +59,24 @@ jobs:
                       raise SystemExit("the engine closed its output")
                   if line.startswith(word):
                       return line.strip()
-          send("uci"); until("uciok")
+          send("uci"); until("uciok"); send("setoption name Hash value 16")
+          deep = 0
           for fen in starts:
-              send("ucinewgame"); send("isready"); until("readyok")
-              send(f"position fen {fen}"); send("go nodes 1500000")
-              print(fen.split()[0], until("bestmove"))
+              moves = []
+              for ply in range(1, 81):
+                  send("ucinewgame"); send("isready"); until("readyok")
+                  send(f"position fen {fen} moves {' '.join(moves)}" if moves else f"position fen {fen}")
+                  send("go nodes 20000")
+                  best = until("bestmove").split()[1]
+                  if best in ("0000", "(none)"):
+                      break
+                  moves.append(best)
+                  if ply % 8 == 0:
+                      send("ucinewgame"); send("isready"); until("readyok")
+                      send(f"position fen {fen} moves {' '.join(moves)}"); send("go depth 13")
+                      until("bestmove"); deep += 1
+              print(fen.split()[0], len(moves), "plies")
+          print("deep searches:", deep)
           send("quit"); eng.wait()
           PY
           unset LLVM_PROFILE_FILE
