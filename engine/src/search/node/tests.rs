@@ -69,8 +69,9 @@ fn a_null_window_node_hands_its_children_the_other_kind() {
     }
 }
 
-/// One late move searched alone from the middlegame at depth four, against `best` as the node's
-/// best score so far, and the calls one ply below.
+/// One late move searched alone from the middlegame at depth four, under a root depth of six that
+/// leaves its line room for a ply deeper, against `best` as the node's best score so far. Returns
+/// the calls one ply below.
 #[cfg(debug_assertions)]
 fn late_move_alone(base: u32, alpha: Score, best: Score, parent: Expected) -> Vec<Call> {
     let stop = AtomicBool::new(false);
@@ -79,7 +80,7 @@ fn late_move_alone(base: u32, alpha: Score, best: Score, parent: Expected) -> Ve
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
     let mut board = Position::new(root);
-    search.root_depth = 4;
+    search.root_depth = 6;
     search.make(&mut board, 0, m);
     let pv = parent == Expected::Pv;
     let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, best, pv, parent);

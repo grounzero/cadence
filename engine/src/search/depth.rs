@@ -143,11 +143,10 @@ pub const SHALLOWER_MARGIN: Score = 8;
 
 /// The depth a reduced move that beat alpha is searched again at, its child at `ply`, read against
 /// the node's best score so far, which is minus infinity until a move is searched. The ply deeper
-/// is taken only while the child's ply and depth sum under the extension cap, since a run of plies
-/// deeper never shortens a line.
+/// only gives back a ply the line has lost, so the child's ply and depth never pass the root depth.
 #[must_use]
 pub fn research_depth(child: u32, score: Score, best: Score, ply: usize, root_depth: u32) -> u32 {
-    let within = ply + (child as usize) < EXTEND_WITHIN * root_depth as usize;
+    let within = ply + (child as usize) < root_depth as usize;
     if score > best.saturating_add(DEEPER_MARGIN) && within {
         child + 1
     } else if score < best.saturating_add(SHALLOWER_MARGIN) {
