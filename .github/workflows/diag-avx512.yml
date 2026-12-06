@@ -1,0 +1,53 @@
+# A scratch timing of the release's AVX-512 tier against its AVX2 tier on one runner, never merged.
+name: diag-avx512
+
+on:
+  push:
+    branches: ['diag-avx512-*']
+
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)' && grep -o -w -m1 -E 'avx512f' /proc/cpuinfo | head -1
+      - name: Build both tiers
+        run: |
+          set -eu
+          want=$(cat bench.txt)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence /tmp/avx2
+          cargo build --release --locked -q -p cadence-engine --bin cadence --config .cargo/x86-64-avx512.toml --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/cadence /tmp/avx512
+          for v in avx2 avx512; do
+            got=$("/tmp/$v" bench 2>&1 | tail -n 1); echo "$v: $got"
+            test "$(echo "$got" | awk '{print $1}')" = "$want"
+          done
+      - name: The kernels' register widths
+        run: |
+          for v in avx2 avx512; do
+            objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
+            for f in 5moved 8net_eval; do
+              awk -v f="$f" '/^[0-9a-f]+ </ && index($0, f) {p=1; next} p && /^$/ {p=0} p' "/tmp/$v.dis" > /tmp/fn
+              echo "$v $f: $(wc -l < /tmp/fn) lines, zmm $(grep -c zmm /tmp/fn), ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn)"
+            done
+          done
+      - name: Nine rounds, each tier once a round in a seeded shuffled order
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess
+          names = ["avx2", "avx512"]
+          rng, nps = random.Random(20261206), {n: [] for n in names}
+          for _ in range(9):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  out = subprocess.run([f"/tmp/{n}", "bench"], capture_output=True, text=True)
+                  last = (out.stdout + out.stderr).strip().splitlines()[-1]
+                  nps[n].append(int(last.split()[2]))
+          base = statistics.median(nps["avx2"])
+          for n in names:
+              m = statistics.median(nps[n])
+              print(f"{n}: median {m:.0f} nps, {100 * (m / base - 1):+.1f}% against avx2, rounds {sorted(nps[n])}")
+          PY
