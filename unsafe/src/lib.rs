@@ -124,3 +124,45 @@ mod proofs {
         assert!(bytes[at] == *byte);
     }
 }
+
+/// Scratch, never merged: the output layer's block sum on 256-bit registers, sixteen lanes a step.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
+pub fn output_block(sums: &[i16], weights: &[i16]) -> i32 {
+    use core::arch::x86_64::{
+        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi32,
+        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
+        _mm256_max_epi16, _mm256_min_epi16, _mm256_mullo_epi16, _mm256_set1_epi16,
+        _mm256_setzero_si256,
+    };
+    let lanes = sums.len().min(weights.len());
+    let whole = lanes / 16 * 16;
+    // SAFETY: scratch. Every load reads sixteen lanes that start below `whole`, inside both slices.
+    let head = unsafe {
+        let zero = _mm256_setzero_si256();
+        let ceiling = _mm256_set1_epi16(255);
+        let mut acc = zero;
+        let mut at = 0;
+        while at < whole {
+            let s = _mm256_loadu_si256(sums.as_ptr().add(at).cast::<__m256i>());
+            let w = _mm256_loadu_si256(weights.as_ptr().add(at).cast::<__m256i>());
+            let c = _mm256_min_epi16(_mm256_max_epi16(s, zero), ceiling);
+            let p = _mm256_mullo_epi16(c, w);
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p, c));
+            at += 16;
+        }
+        let sum = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256::<1>(acc));
+        let sum = _mm_add_epi32(sum, _mm_shuffle_epi32::<0b1110_1110>(sum));
+        let sum = _mm_add_epi32(sum, _mm_shuffle_epi32::<0b0101_0101>(sum));
+        _mm_cvtsi128_si32(sum)
+    };
+    let tail: i32 = sums[whole..lanes]
+        .iter()
+        .zip(&weights[whole..lanes])
+        .map(|(&s, &w)| {
+            let c = s.clamp(0, 255);
+            i32::from(c * w) * i32::from(c)
+        })
+        .sum();
+    head + tail
+}

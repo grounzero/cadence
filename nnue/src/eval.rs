@@ -72,6 +72,12 @@ fn layer<const H: usize>(sums: &[i16; H], weights: &[i16; H]) -> i64 {
 /// output weights of magnitude 64 or less.
 #[inline]
 fn block(sums: &[i16], weights: &[i16]) -> i32 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        return cadence_unsafe::output_block(sums, weights);
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    {
     let ceiling = i16::try_from(QA).unwrap_or(i16::MAX);
     sums.iter()
         .zip(weights)
@@ -80,6 +86,7 @@ fn block(sums: &[i16], weights: &[i16]) -> i32 {
             i32::from(c * w) * i32::from(c)
         })
         .sum()
+    }
 }
 
 #[cfg(test)]

@@ -64,6 +64,7 @@ name = "cadence-nnue"
 version = "0.7.1"
 dependencies = [
  "cadence-core",
+ "cadence-unsafe",
 ]
 
 [[package]]
