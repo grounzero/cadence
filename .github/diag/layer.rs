@@ -227,6 +227,66 @@ macro_rules! tiled {
 }
 tiled! { ta ua 32  tb ub 64  tc uc 128  td ud 256 }
 
+#[inline(always)]
+fn w1(sums: &[i16], weights: &[i16]) -> i32 {
+    let (s16, s_rest) = sums.as_chunks::<16>();
+    let (w16, w_rest) = weights.as_chunks::<16>();
+    let mut acc = [0_i32; 8];
+    for (s, w) in s16.iter().zip(w16) {
+        std::hint::black_box(());
+        for j in 0..8 {
+            let a = s[2 * j].clamp(0, QA);
+            let b = s[2 * j + 1].clamp(0, QA);
+            acc[j] += i32::from(a * w[2 * j]) * i32::from(a) + i32::from(b * w[2 * j + 1]) * i32::from(b);
+        }
+    }
+    acc.iter().sum::<i32>() + v0(s_rest, w_rest)
+}
+
+#[inline(always)]
+fn w4(sums: &[i16], weights: &[i16]) -> i32 {
+    let (s16, s_rest) = sums.as_chunks::<16>();
+    let (w16, w_rest) = weights.as_chunks::<16>();
+    let mut acc = [0_i32; 8];
+    for (s, w) in s16.iter().zip(w16) {
+        std::hint::black_box(());
+        let mut c = [0_i16; 16];
+        let mut p = [0_i16; 16];
+        for i in 0..16 {
+            c[i] = s[i].clamp(0, QA);
+            p[i] = c[i] * w[i];
+        }
+        for j in 0..8 {
+            acc[j] += i32::from(p[2 * j]) * i32::from(c[2 * j]) + i32::from(p[2 * j + 1]) * i32::from(c[2 * j + 1]);
+        }
+    }
+    acc.iter().sum::<i32>() + v0(s_rest, w_rest)
+}
+
+#[inline(always)]
+fn w7(sums: &[i16], weights: &[i16]) -> i32 {
+    let (s16, s_rest) = sums.as_chunks::<16>();
+    let (w16, w_rest) = weights.as_chunks::<16>();
+    let mut acc = [0_i32; 8];
+    for (s, w) in s16.iter().zip(w16) {
+        std::hint::black_box(());
+        let mut c = *s;
+        for lane in &mut c {
+            *lane = (*lane).clamp(0, QA);
+        }
+        let mut p = c;
+        for (lane, &w) in p.iter_mut().zip(w) {
+            *lane *= w;
+        }
+        let (cp, _) = c.as_chunks::<2>();
+        let (pp, _) = p.as_chunks::<2>();
+        for ((lane, c), p) in acc.iter_mut().zip(cp).zip(pp) {
+            *lane += i32::from(p[0]) * i32::from(c[0]) + i32::from(p[1]) * i32::from(c[1]);
+        }
+    }
+    acc.iter().sum::<i32>() + v0(s_rest, w_rest)
+}
+
 macro_rules! export {
     ($($name:ident $form:ident $h:literal)*) => {$(
         #[inline(never)]
@@ -243,6 +303,7 @@ export! {
     forma_512 ta 512  formb_512 tb 512  formc_512 tc 512  formd_512 td 512
     formA_512 ua 512  formB_512 ub 512  formC_512 uc 512  formD_512 ud 512
     formb_768 tb 768  formB_768 ub 768  formc_768 tc 768  formC_768 uc 768
+    formw_512 w1 512  formx_512 w4 512  formy_512 w7 512  formy_768 w7 768
     form0_256 v0 256  form1_256 v1 256  form2_256 v2 256  form3_256 v3 256  form4_256 v4 256
     form5_256 v5 256  form6_256 v6 256  form7_256 v7 256  form8_256 v8 256  form9_256 v9 256  form0_768 v0 768  form5_768 v5 768
 }
