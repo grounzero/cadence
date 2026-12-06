@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -17,6 +18,7 @@ use support::{Engine, MIDDLEGAME, board, table};
 
 #[test]
 fn diag_history_by_depth() {
+    let mut report = String::new();
     let fen = support::standard_fen("kiwipete");
     for depth in [6u32, 7, 8, 9] {
         let stop = AtomicBool::new(false);
@@ -32,18 +34,21 @@ fn diag_history_by_depth() {
             .filter(|m| !m.is_noisy())
             .map(|m| s.history().get(us, m))
             .collect();
-        println!(
+        writeln!(
+            report,
             "DIAG history kiwipete depth {depth}: written {written}, root quiets max {:?} min {:?}, nodes {}, {:?}",
             scores.iter().max(),
             scores.iter().min(),
             s.nodes(),
             started.elapsed()
-        );
+        ).expect("a line");
     }
+    panic!("DIAG REPORT\n{report}");
 }
 
 #[test]
 fn diag_conthist_by_depth() {
+    let mut report = String::new();
     for depth in [6u32, 7, 8, 9] {
         let stop = AtomicBool::new(false);
         let tt = table();
@@ -52,10 +57,12 @@ fn diag_conthist_by_depth() {
         s.run(&mut p, &mut Vec::new());
         let pv = s.pv().to_vec();
         if pv.len() < 2 {
-            println!(
+            writeln!(
+                report,
                 "DIAG conthist middlegame depth {depth}: a pv of {}",
                 pv.len()
-            );
+            )
+            .expect("a line");
             continue;
         }
         for offset in [1usize, 2] {
@@ -71,13 +78,16 @@ fn diag_conthist_by_depth() {
                 .filter(|m| !m.is_noisy())
                 .map(|m| row[conthist::piece_to(&b, m)])
                 .collect();
-            println!(
+            writeln!(
+                report,
                 "DIAG conthist middlegame depth {depth} offset {offset}: max {:?} min {:?}",
                 scores.iter().max(),
                 scores.iter().min()
-            );
+            )
+            .expect("a line");
         }
     }
+    panic!("DIAG REPORT\n{report}");
 }
 
 fn net_options() -> [String; 2] {
@@ -114,20 +124,25 @@ fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
 
 #[test]
 fn diag_null_depth_factor_by_depth() {
+    let mut report = String::new();
     let p = &PARAMS[Tunable::NullDepthFactor as usize];
     for depth in [6u32, 7, 8] {
         let untouched = net_nodes_at(&[], depth);
         let low = format!("setoption name {} value {}", p.name, p.spell(p.min));
         let high = format!("setoption name {} value {}", p.name, p.spell(p.max));
         let (low, high) = (net_nodes_at(&[&low], depth), net_nodes_at(&[&high], depth));
-        println!(
+        writeln!(
+            report,
             "DIAG null_depth_factor depth {depth}: untouched {untouched}, min {low}, max {high}"
-        );
+        )
+        .expect("a line");
     }
+    panic!("DIAG REPORT\n{report}");
 }
 
 #[test]
 fn diag_every_option_at_seven() {
+    let mut report = String::new();
     let depth = 7;
     let untouched = net_nodes_at(&[], depth);
     for p in PARAMS {
@@ -138,6 +153,7 @@ fn diag_every_option_at_seven() {
                 net_nodes_at(&[&set], depth) != untouched
             })
             .collect();
-        println!("DIAG option at {depth}: {} {moved:?}", p.name);
+        writeln!(report, "DIAG option at {depth}: {} {moved:?}", p.name).expect("a line");
     }
+    panic!("DIAG REPORT\n{report}");
 }
