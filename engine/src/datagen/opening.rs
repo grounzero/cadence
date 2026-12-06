@@ -17,7 +17,7 @@ use crate::tt::Table;
 /// Half for each side.
 pub const RANDOM_PLIES: usize = cadence_dataset::constants::RANDOM_PLIES;
 
-/// The same as a game move's.
+/// Apart from a game move's count, so a change to that one draws the same starts.
 pub const SCREEN_NODES: u64 = cadence_dataset::constants::SCREEN_NODES;
 
 /// Drops gross imbalance without trying to keep a start balanced.
