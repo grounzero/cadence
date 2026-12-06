@@ -203,11 +203,11 @@ pub(super) struct Kept {
     /// By start kind and network input, a reading only: each sorted once every position is kept.
     pub(super) train_inputs: [Vec<u64>; 2],
     pub(super) holdout_inputs: [Vec<u64>; 2],
-    pub(super) copies: CopyCounts,
+    pub(super) copies: Cap,
 }
 
 impl Kept {
-    pub(super) fn new(dir: &Path, seed: u64, copies: CopyCounts) -> Result<Kept, String> {
+    pub(super) fn new(dir: &Path, seed: u64, copies: Cap) -> Result<Kept, String> {
         Ok(Kept {
             train: Buckets::new(&dir.join("train"), TRAIN_BUCKETS, splitmix64(seed).0)?,
             holdout: Buckets::new(&dir.join("holdout"), HOLDOUT_BUCKETS, splitmix64(!seed).0)?,
@@ -217,6 +217,77 @@ impl Kept {
             holdout_inputs: [Vec::new(), Vec::new()],
             copies,
         })
+    }
+}
+
+/// Set apart from the copy table's own hash, so a shard's inputs spread over its whole table.
+const SHARD_SALT: u64 = 0x7368_6172_645f_6361;
+
+/// The shard of `shards` a cap key's decisions are read in.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "below the shard count, a usize"
+)]
+pub(super) fn shard_of(key: u64, shards: usize) -> usize {
+    (splitmix64(key ^ SHARD_SALT).0 % shards as u64) as usize
+}
+
+/// The cap's answers for one shard of network inputs, one bit a copy offered, in the order the
+/// copies were offered.
+#[derive(Default)]
+pub(super) struct Decisions {
+    bits: Vec<u64>,
+    len: usize,
+    next: usize,
+}
+
+impl Decisions {
+    pub(super) fn push(&mut self, taken: bool) {
+        if self.len.is_multiple_of(64) {
+            self.bits.push(0);
+        }
+        if taken {
+            self.bits[self.len / 64] |= 1 << (self.len % 64);
+        }
+        self.len += 1;
+    }
+
+    fn next(&mut self) -> Option<bool> {
+        let at = self.next;
+        self.next += 1;
+        (at < self.len).then(|| self.bits[at / 64] >> (at % 64) & 1 == 1)
+    }
+
+    /// Whether every answer was read back, as many as were written.
+    pub(super) fn spent(&self) -> bool {
+        self.next == self.len
+    }
+}
+
+/// The cap on training copies: one table holding every input, or answers read shard by shard in
+/// passes of their own before the records are written.
+pub(super) enum Cap {
+    Counted(CopyCounts),
+    Decided(Vec<Decisions>),
+}
+
+impl Cap {
+    /// Whether one more copy of the input `key` stays under `cap`.
+    ///
+    /// # Errors
+    ///
+    /// A shard whose answers ran out before the records did, which means its pass met the copies
+    /// in another order.
+    pub(super) fn take(&mut self, key: u64, cap: u8) -> Result<bool, String> {
+        match self {
+            Cap::Counted(table) => Ok(table.take(key, cap)),
+            Cap::Decided(shards) => {
+                let n = shards.len();
+                shards[shard_of(key, n)]
+                    .next()
+                    .ok_or_else(|| "a shard's copy decisions ran out before its copies".to_string())
+            }
+        }
     }
 }
 

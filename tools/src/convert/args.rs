@@ -18,7 +18,7 @@ pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
-     [--disagreement-copy N]] [--threads N]";
+     [--disagreement-copy N]] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
@@ -46,7 +46,28 @@ fn blank() -> Request {
         disagreement_keep: None,
         disagreement_copy: None,
         threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        copy_shards: 1,
     }
+}
+
+/// A count of 1 to `most`.
+fn count(arg: &str, value: &str, most: usize) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(n) if (1..=most).contains(&n) => Ok(n),
+        _ if most == usize::MAX => Err(format!("bad {arg} `{value}`: 1 or more")),
+        _ => Err(format!("bad {arg} `{value}`: 1 to {most}")),
+    }
+}
+
+/// Shards decide the cap only, and deduplication reads every key at once whatever the shards.
+fn sharded(request: &Request) -> Result<(), String> {
+    if request.copy_shards > 1 && (request.max_copies.is_none() || request.dedup) {
+        return Err(
+            "--copy-shards needs --max-copies and refuses --dedup, which reads every key at once"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
@@ -119,10 +140,8 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 Ok(n) if (1..=1_000).contains(&n) => copy = Some(n),
                 _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
             },
-            "--threads" => match value.parse::<usize>() {
-                Ok(n) if n >= 1 => request.threads = n,
-                _ => return Err(format!("bad {arg} `{value}`: 1 or more")),
-            },
+            "--threads" => request.threads = count(arg, value, usize::MAX)?,
+            "--copy-shards" => request.copy_shards = count(arg, value, 4_096)?,
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -137,6 +156,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     request.values_scale = scale.unwrap_or(1_000);
     request.disagreement_keep = keep;
     request.disagreement_copy = copy;
+    sharded(&request)?;
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());
     }
