@@ -1,0 +1,52 @@
+# A scratch timing of the first layer's width and king buckets on one search tree, never merged.
+name: diag-buckets
+
+on:
+  push:
+    branches: ['diag-buckets-*']
+
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|L2|L3' && uname -r
+      - name: Build five variants
+        run: |
+          set -eu
+          want=$(cat bench.txt)
+          for v in w512 w768 b4 b8 b16; do
+            mkdir -p "/tmp/src-$v"
+            git archive HEAD | tar -x -C "/tmp/src-$v"
+            case $v in
+              w768) python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 0 ;;
+              b4) python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 4 ;;
+              b8|b16) n=${v#b}
+                python3 -I .github/diag/buckets_patch.py "/tmp/src-$v" "$n"
+                python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets "$n" ;;
+            esac
+            (cd "/tmp/src-$v" && cargo build --release --locked -q -p cadence-engine --bin cadence)
+            cp "/tmp/src-$v/target/release/cadence" "/tmp/$v"
+            got=$("/tmp/$v" bench 2>&1 | tail -n 1)
+            echo "$v: $got"
+            test "$(echo "$got" | awk '{print $1}')" = "$want"
+          done
+      - name: Nine rounds, each variant once a round in a seeded shuffled order
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess
+          names = ["w512", "w768", "b4", "b8", "b16"]
+          rng, nps = random.Random(20261206), {n: [] for n in names}
+          for _ in range(9):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  out = subprocess.run([f"/tmp/{n}", "bench"], capture_output=True, text=True)
+                  last = (out.stdout + out.stderr).strip().splitlines()[-1]
+                  nps[n].append(int(last.split()[2]))
+          base = statistics.median(nps["w512"])
+          for n in names:
+              m = statistics.median(nps[n])
+              print(f"{n}: median {m:.0f} nps, {100 * (m / base - 1):+.1f}% against w512, rounds {sorted(nps[n])}")
+          PY
