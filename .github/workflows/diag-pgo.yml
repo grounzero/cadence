@@ -85,7 +85,14 @@ jobs:
           "$profdata" merge -o /tmp/work.profdata /tmp/raw-work/*.profraw
           build trial '"-Cprofile-use=/tmp/work.profdata", "-Cllvm-args=-pgo-warn-missing-function"'
           echo "functions without a profile record: $(grep -c 'no profile data available for function' /tmp/build-trial.log || true)"
-          for v in base trial; do "/tmp/$v" bench > "/tmp/$v.bench" 2>&1; echo "$v: $(tail -n 1 /tmp/$v.bench)"; done
+          # A second profile from the bench alone, which shows what a profile of the timed work itself gives.
+          mkdir -p /tmp/raw-bench
+          LLVM_PROFILE_FILE=/tmp/raw-bench/bench-%p.profraw /tmp/gen bench > /dev/null 2>&1
+          "$profdata" merge -o /tmp/bench.profdata /tmp/raw-bench/*.profraw
+          build benchfit '"-Cprofile-use=/tmp/bench.profdata", "-Cllvm-args=-pgo-warn-missing-function"'
+          echo "benchfit functions without a profile record: $(grep -c 'no profile data available for function' /tmp/build-benchfit.log || true)"
+          for v in base trial benchfit; do "/tmp/$v" bench > "/tmp/$v.bench" 2>&1; echo "$v: $(tail -n 1 /tmp/$v.bench)"; done
+          diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/benchfit.bench) > /dev/null && echo "benchfit per position: IDENTICAL" || { echo "benchfit per position: DIFFERS"; exit 1; }
           if diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) > /dev/null; then
             echo "per position: IDENTICAL over $(grep -cE '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) lines"
           else
@@ -96,7 +103,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import random, statistics, subprocess
-          names = ["base", "trial"]
+          names = ["base", "trial", "benchfit"]
           rng, nps = random.Random(20261206), {n: [] for n in names}
           for _ in range(15):
               order = names[:]
@@ -113,7 +120,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import random, statistics, subprocess, time
-          names = ["base", "trial"]
+          names = ["base", "trial", "benchfit"]
           rng, secs = random.Random(20261207), {n: [] for n in names}
           for _ in range(5):
               order = names[:]
@@ -126,6 +133,42 @@ jobs:
           for n in names:
               m = statistics.median(secs[n])
               print(f"{n}: median {m:.2f} s, {100 * (base / m - 1):+.2f}% speed against base, min {min(secs[n]):.2f} max {max(secs[n]):.2f}")
-          same = open("/tmp/base.games", "rb").read() == open("/tmp/trial.games", "rb").read()
+          same = all(open("/tmp/base.games", "rb").read() == open(f"/tmp/{n}.games", "rb").read() for n in names)
           print("self-play files:", "IDENTICAL" if same else "DIFFER")
+          PY
+      - name: The same pairing on searches over UCI, five rounds
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess, time
+          names = ["base", "trial", "benchfit"]
+          starts = ["rnbqkbrn", "nrkbbqnr", "bqnrkbnr", "rnkqnbbr", "nbbrqknr", "rknnbqrb"]
+          script = "uci\nsetoption name Hash value 16\n" + "".join(
+              f"ucinewgame\nposition fen {r}/pppppppp/8/8/8/8/PPPPPPPP/{r.upper()} w - - 0 1\ngo nodes 2000000\n" for r in starts)
+          def run(n):
+              eng = subprocess.Popen([f"/tmp/{n}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+              t, best = time.monotonic(), []
+              for line in script.splitlines():
+                  eng.stdin.write(line + "\n"); eng.stdin.flush()
+                  if line.startswith("go"):
+                      while True:
+                          out = eng.stdout.readline()
+                          if not out:
+                              raise SystemExit("the engine closed its output")
+                          if out.startswith("bestmove"):
+                              best.append(out.split()[1]); break
+              took = time.monotonic() - t
+              eng.stdin.write("quit\n"); eng.stdin.flush(); eng.wait()
+              return took, best
+          rng, secs, moves = random.Random(20261208), {n: [] for n in names}, {}
+          for _ in range(5):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  took, best = run(n)
+                  secs[n].append(took); moves[n] = best
+          base = statistics.median(secs["base"])
+          for n in names:
+              m = statistics.median(secs[n])
+              print(f"{n}: median {m:.2f} s, {100 * (base / m - 1):+.2f}% speed against base, min {min(secs[n]):.2f} max {max(secs[n]):.2f}")
+          print("best moves:", "IDENTICAL" if all(moves[n] == moves["base"] for n in names) else "DIFFER", moves["base"])
           PY
