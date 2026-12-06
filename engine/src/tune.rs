@@ -35,6 +35,8 @@ pub enum Tunable {
     FutilityDepth,
     ProbcutDepth,
     ProbcutReduction,
+    DeeperMargin,
+    ShallowerMargin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,6 +326,31 @@ pub const PARAMS: &[Param] = &[
         min: 2,
         max: 6,
         c_end: 0.5,
+        r_end: 0.002,
+    },
+    // Centipawns over the best score so far past which a reduced move that beat alpha is searched
+    // again a ply deeper, within the root depth.
+    Param {
+        tunable: Tunable::DeeperMargin,
+        name: "deeper_margin",
+        kind: Kind::Int,
+        default: 53,
+        hce: 53,
+        min: 10,
+        max: 200,
+        c_end: 9.5,
+        r_end: 0.002,
+    },
+    // Under this over the best score so far, the re-search goes a ply shallower instead.
+    Param {
+        tunable: Tunable::ShallowerMargin,
+        name: "shallower_margin",
+        kind: Kind::Int,
+        default: 8,
+        hce: 8,
+        min: -50,
+        max: 100,
+        c_end: 7.5,
         r_end: 0.002,
     },
 ];

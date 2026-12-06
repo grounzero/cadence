@@ -48,7 +48,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = self.derive(kind, Via::Reduced);
         let score = -self.negamax(board, reduced, ply + 1, -alpha - 1, -alpha, cut);
         if score > alpha && !self.run.aborted {
-            let again = research_depth(child, score, best, ply + 1, self.root_depth);
+            let again =
+                research_depth(&self.tunables, child, score, best, ply + 1, self.root_depth);
             // A ply shallower can meet the reduced depth, whose answer then stands.
             if again > reduced {
                 self.stats.lmr_researches.add_one();
