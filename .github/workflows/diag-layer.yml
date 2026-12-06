@@ -15,7 +15,7 @@ jobs:
         run: |
           rustc --edition 2021 --crate-type lib -C opt-level=3 -C codegen-units=1 -C panic=abort \
             -C target-feature=+avx2,+bmi1,+popcnt,+lzcnt --emit asm -o layer.s .github/diag/layer.rs
-          for f in form0_512 form1_512 form2_512 form3_512 form4_512 form0_256 form1_256 form2_256 form3_256 form4_256; do
+          for f in $(grep -o -E '^form[0-9]_[0-9]+' layer.s | sort -u); do
             awk -v f="$f:" '$1 == f {p=1; next} p && /\.cfi_endproc/ {p=0} p' layer.s > fn.s
             echo "$f: $(grep -c -E '^\s+[a-z]' fn.s) insns, ymm $(grep -c ymm fn.s), xmm $(grep -c xmm fn.s), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' fn.s) xmm $(grep 'vpmaddwd' fn.s | grep -vc ymm), vpmulld $(grep -c vpmulld fn.s), calls $(grep -c -E '\scall' fn.s)"
           done

@@ -79,6 +79,59 @@ fn v4(sums: &[i16], weights: &[i16]) -> i32 {
     acc.iter().sum::<i32>() + v0(s_rest, w_rest)
 }
 
+#[inline(always)]
+fn v5(sums: &[i16], weights: &[i16]) -> i32 {
+    let (sp, s_rest) = sums.as_chunks::<2>();
+    let (wp, w_rest) = weights.as_chunks::<2>();
+    sp.iter()
+        .zip(wp)
+        .map(|(s, w)| {
+            let a = s[0].clamp(0, QA);
+            let b = s[1].clamp(0, QA);
+            i32::from(a * w[0]) * i32::from(a) + i32::from(b * w[1]) * i32::from(b)
+        })
+        .sum::<i32>()
+        + v0(s_rest, w_rest)
+}
+
+#[inline(always)]
+fn v6(sums: &[i16], weights: &[i16]) -> i32 {
+    let (sp, s_rest) = sums.as_chunks::<2>();
+    let (wp, w_rest) = weights.as_chunks::<2>();
+    let mut sum = 0_i32;
+    for (&[s0, s1], &[w0, w1]) in sp.iter().zip(wp) {
+        let a = s0.clamp(0, QA);
+        let b = s1.clamp(0, QA);
+        let pa = a * w0;
+        let pb = b * w1;
+        sum += i32::from(pa) * i32::from(a) + i32::from(pb) * i32::from(b);
+    }
+    sum + v0(s_rest, w_rest)
+}
+
+#[inline(always)]
+fn v7(sums: &[i16], weights: &[i16]) -> i32 {
+    let (s16, s_rest) = sums.as_chunks::<16>();
+    let (w16, w_rest) = weights.as_chunks::<16>();
+    let mut acc = [0_i32; 8];
+    for (s, w) in s16.iter().zip(w16) {
+        let mut c = *s;
+        for lane in &mut c {
+            *lane = (*lane).clamp(0, QA);
+        }
+        let mut p = c;
+        for (lane, &w) in p.iter_mut().zip(w) {
+            *lane *= w;
+        }
+        let (cp, _) = c.as_chunks::<2>();
+        let (pp, _) = p.as_chunks::<2>();
+        for ((lane, c), p) in acc.iter_mut().zip(cp).zip(pp) {
+            *lane += i32::from(p[0]) * i32::from(c[0]) + i32::from(p[1]) * i32::from(c[1]);
+        }
+    }
+    acc.iter().sum::<i32>() + v0(s_rest, w_rest)
+}
+
 macro_rules! export {
     ($($name:ident $form:ident $h:literal)*) => {$(
         #[inline(never)]
@@ -90,5 +143,7 @@ macro_rules! export {
 }
 export! {
     form0_512 v0 512  form1_512 v1 512  form2_512 v2 512  form3_512 v3 512  form4_512 v4 512
+    form5_512 v5 512  form6_512 v6 512  form7_512 v7 512
     form0_256 v0 256  form1_256 v1 256  form2_256 v2 256  form3_256 v3 256  form4_256 v4 256
+    form5_256 v5 256  form6_256 v6 256  form7_256 v7 256  form0_768 v0 768  form5_768 v5 768
 }
