@@ -132,6 +132,42 @@ fn v7(sums: &[i16], weights: &[i16]) -> i32 {
     acc.iter().sum::<i32>() + v0(s_rest, w_rest)
 }
 
+const BLOCK: usize = 512;
+
+#[inline(always)]
+fn clamped(sums: &[i16], weights: &[i16]) -> ([i16; BLOCK], [i16; BLOCK]) {
+    let mut c = [0_i16; BLOCK];
+    let mut p = [0_i16; BLOCK];
+    for ((c, p), (&s, &w)) in c.iter_mut().zip(&mut p).zip(sums.iter().zip(weights)) {
+        *c = s.clamp(0, QA);
+        *p = *c * w;
+    }
+    (c, p)
+}
+
+#[inline(always)]
+fn v8(sums: &[i16], weights: &[i16]) -> i32 {
+    let (c, p) = clamped(sums, weights);
+    let (cp, _) = c.as_chunks::<2>();
+    let (pp, _) = p.as_chunks::<2>();
+    cp.iter()
+        .zip(pp)
+        .map(|(c, p)| i32::from(p[0]) * i32::from(c[0]) + i32::from(p[1]) * i32::from(c[1]))
+        .sum()
+}
+
+#[inline(always)]
+fn v9(sums: &[i16], weights: &[i16]) -> i32 {
+    let (c, p) = clamped(sums, weights);
+    let (cp, _) = c.as_chunks::<2>();
+    let (pp, _) = p.as_chunks::<2>();
+    let mut pairs = [0_i32; BLOCK / 2];
+    for (pair, (c, p)) in pairs.iter_mut().zip(cp.iter().zip(pp)) {
+        *pair = i32::from(p[0]) * i32::from(c[0]) + i32::from(p[1]) * i32::from(c[1]);
+    }
+    pairs.iter().sum()
+}
+
 macro_rules! export {
     ($($name:ident $form:ident $h:literal)*) => {$(
         #[inline(never)]
@@ -144,6 +180,7 @@ macro_rules! export {
 export! {
     form0_512 v0 512  form1_512 v1 512  form2_512 v2 512  form3_512 v3 512  form4_512 v4 512
     form5_512 v5 512  form6_512 v6 512  form7_512 v7 512
+    form8_512 v8 512  form9_512 v9 512
     form0_256 v0 256  form1_256 v1 256  form2_256 v2 256  form3_256 v3 256  form4_256 v4 256
-    form5_256 v5 256  form6_256 v6 256  form7_256 v7 256  form0_768 v0 768  form5_768 v5 768
+    form5_256 v5 256  form6_256 v6 256  form7_256 v7 256  form8_256 v8 256  form9_256 v9 256  form0_768 v0 768  form5_768 v5 768
 }
