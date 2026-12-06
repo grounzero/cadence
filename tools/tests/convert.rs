@@ -1458,3 +1458,64 @@ fn a_values_file_that_is_not_its_chunks_is_refused() {
         assert_eq!(units, 0, "{why}: a unit was published");
     }
 }
+
+/// A conversion read on one thread and on several writes the same bytes and the same report, with
+/// every filter whose choices depend on the order of the games turned on.
+#[test]
+fn the_records_and_the_report_are_the_same_at_any_thread_count() {
+    let dir = scratch("threads");
+    let manifest = dataset(
+        &dir.join("data"),
+        9,
+        &[
+            games(11, 300, |i| u8::from(i % 2 == 0)),
+            games(12, 300, |i| u8::from(i % 5 == 0)),
+        ],
+    );
+    let flags = [
+        "--shuffle-seed",
+        "3",
+        "--dedup",
+        "--max-copies",
+        "2",
+        "--swing-cap",
+        "250",
+        "--adjudicate",
+        "200,6,20,10",
+        "--adjudicate-share",
+        "50",
+        "--contradiction-skip",
+        "300",
+    ];
+    let unit = |name: &str, threads: &str| {
+        let out = dir.join(name);
+        let mut extra = flags.to_vec();
+        extra.extend(["--threads", threads]);
+        let (ok, text, units) = convert(&[&manifest], &out, &extra);
+        assert!(ok, "{text}");
+        let unit = units[0].clone();
+        let read = |file: &str| std::fs::read(unit.join(file)).expect("reads");
+        (
+            unit.file_name().map(std::ffi::OsStr::to_os_string),
+            read("train.bin"),
+            read("holdout.bin"),
+            read("report.txt"),
+            read("MANIFEST.tsv"),
+        )
+    };
+    let one = unit("one", "1");
+    let seven = unit("seven", "7");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!one.1.is_empty() && !one.2.is_empty(), "nothing was kept");
+    assert_eq!(one.0, seven.0, "the unit's name differs");
+    assert!(one.1 == seven.1, "train.bin differs");
+    assert!(one.2 == seven.2, "holdout.bin differs");
+    assert_eq!(
+        String::from_utf8_lossy(&one.3),
+        String::from_utf8_lossy(&seven.3)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&one.4),
+        String::from_utf8_lossy(&seven.4)
+    );
+}

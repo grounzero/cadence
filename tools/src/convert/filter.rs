@@ -25,9 +25,15 @@ const THIN_SALT: u64 = 0x7468_696e_5f70_6373;
 const SKIP_SALT: u64 = 0x736b_6970_5f72_6573;
 const AGREE_SALT: u64 = 0x6167_7265_655f_6861;
 
-/// A position every filter passed, with what its record and the counts read of it.
-pub(super) struct Passed<'a> {
-    pub(super) board: &'a Board,
+/// A position every filter passed, its record built and its keys read, waiting to be kept in its
+/// game's turn.
+pub(super) struct Candidate {
+    pub(super) bytes: [u8; RECORD_LEN],
+    pub(super) key: u64,
+    /// Whether its game passed the same position earlier.
+    pub(super) again: bool,
+    pub(super) input: u64,
+    pub(super) copy: u64,
     pub(super) score: i16,
     pub(super) result: u8,
     pub(super) mated: bool,
@@ -43,14 +49,12 @@ pub(super) struct Passed<'a> {
 /// `--dedup` or is past the cap on copies.
 pub(super) fn keep(
     request: &Request,
-    p: &Passed<'_>,
+    p: &Candidate,
     counts: &mut Counts,
     kept: &mut Kept,
     seen: &mut KeySet,
-    this_game: &mut BTreeSet<u64>,
 ) -> Result<(), String> {
-    let key = p.board.key();
-    let again = !this_game.insert(key);
+    let (key, again) = (p.key, p.again);
     // Deduplication needs every key; the report alone reads its sample.
     let tracked = request.dedup || in_sample(key, request.report_sample);
     let before = tracked && seen.contains(key);
@@ -63,11 +67,7 @@ pub(super) fn keep(
     if tracked {
         seen.insert(key);
     }
-    let bytes = trainer::encode(p.board, p.score, p.result);
-    let input = input_key(
-        &bytes,
-        p.board.side_to_move() == cadence_core::Colour::White,
-    );
+    let (bytes, input) = (&p.bytes, p.input);
     // A training position at the bar or past it is written twice, each copy counted as a record
     // and held to the cap like any other.
     let copies = 1 + u8::from(!p.held && twice(p.gap, request.disagreement_copy));
@@ -76,7 +76,7 @@ pub(super) fn keep(
         if !p.held
             && request
                 .max_copies
-                .is_some_and(|cap| !kept.copies.take(copy_key(&bytes), cap))
+                .is_some_and(|cap| !kept.copies.take(p.copy, cap))
         {
             counts.past_copies += 1;
             return Ok(());
@@ -93,11 +93,11 @@ pub(super) fn keep(
         }
         let n = request.report_sample;
         let (keys, inputs) = if p.held {
-            kept.holdout.push(&bytes)?;
+            kept.holdout.push(bytes)?;
             counts.holdout += 1;
             (&mut kept.holdout_keys, &mut kept.holdout_inputs[p.kind])
         } else {
-            kept.train.push(&bytes)?;
+            kept.train.push(bytes)?;
             counts.train += 1;
             (&mut kept.train_keys, &mut kept.train_inputs[p.kind])
         };
@@ -134,14 +134,13 @@ fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) 
     }
 }
 
-/// The positions of one game's moves that pass every filter, each before its move is played.
-pub(super) fn positions(
+/// The positions of one game's moves that pass every filter, each before its move is played, in
+/// order; nothing here reads another game, so games are read on several threads at once.
+pub(super) fn candidates(
     request: &Request,
     game: &Game,
     counts: &mut Counts,
-    kept: &mut Kept,
-    seen: &mut KeySet,
-) -> Result<(), String> {
+) -> Result<Vec<Candidate>, String> {
     let record = &game.record;
     let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
     let mut board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
@@ -156,6 +155,7 @@ pub(super) fn positions(
     let cut_at = cut_ply(request, record, white_first, counts);
     let mut decided = false;
     let mut this_game = BTreeSet::new();
+    let mut found = Vec::new();
     for (ply, &(bits, score)) in record.moves.iter().enumerate() {
         let m = decode_move(&generate_legal(&board), bits).ok_or("a move that is not legal")?;
         counts.visited += 1;
@@ -210,8 +210,15 @@ pub(super) fn positions(
         } else if gap.is_some_and(|gap| agreed_away(request, gap, &board, record)) {
             counts.agreed += 1;
         } else {
-            let passed = Passed {
-                board: &board,
+            let key = board.key();
+            let bytes = trainer::encode(&board, label, mover);
+            let white = board.side_to_move() == cadence_core::Colour::White;
+            found.push(Candidate {
+                bytes,
+                key,
+                again: !this_game.insert(key),
+                input: input_key(&bytes, white),
+                copy: copy_key(&bytes),
                 score: label,
                 result: mover,
                 mated,
@@ -220,8 +227,7 @@ pub(super) fn positions(
                 band,
                 pieces,
                 gap,
-            };
-            keep(request, &passed, counts, kept, seen, &mut this_game)?;
+            });
         }
         // A score past the swing cap decides the game, and the positions after it are dropped.
         decided |= request
@@ -229,7 +235,7 @@ pub(super) fn positions(
             .is_some_and(|cap| score != NO_SCORE && score.unsigned_abs() >= cap.unsigned_abs());
         board.play(m);
     }
-    Ok(())
+    Ok(found)
 }
 
 /// The ply a game is cut after, where its scores hold the rule and the seed chose it; every game

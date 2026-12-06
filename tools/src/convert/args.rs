@@ -18,7 +18,7 @@ pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
-     [--disagreement-copy N]]";
+     [--disagreement-copy N]] [--threads N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
@@ -45,6 +45,7 @@ fn blank() -> Request {
         values_scale: 1_000,
         disagreement_keep: None,
         disagreement_copy: None,
+        threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
     }
 }
 
@@ -117,6 +118,10 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
             "--disagreement-copy" => match value.parse::<u16>() {
                 Ok(n) if (1..=1_000).contains(&n) => copy = Some(n),
                 _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
+            },
+            "--threads" => match value.parse::<usize>() {
+                Ok(n) if n >= 1 => request.threads = n,
+                _ => return Err(format!("bad {arg} `{value}`: 1 or more")),
             },
             other => return Err(format!("unknown flag {other}")),
         }
