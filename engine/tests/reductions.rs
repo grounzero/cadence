@@ -428,7 +428,8 @@ fn a_reduced_search_never_runs_deeper_than_the_move_would_unreduced() {
 fn a_re_search_goes_a_ply_deeper_or_shallower_by_the_margin_over_the_best() {
     let best = 40;
     for child in [2u32, 5, 12] {
-        let at = |score| research_depth(child, score, best);
+        // A child of the root, whose line has its whole room.
+        let at = |score| research_depth(child, score, best, 1, child + 1);
         assert_eq!(at(best + DEEPER_MARGIN + 1), child + 1, "{child}: clear");
         assert_eq!(
             at(best + DEEPER_MARGIN),
@@ -447,5 +448,20 @@ fn a_re_search_goes_a_ply_deeper_or_shallower_by_the_margin_over_the_best() {
         );
     }
     // No move searched yet: any score clears minus infinity.
-    assert_eq!(research_depth(4, -30_000, -INFINITE), 5);
+    assert_eq!(research_depth(4, -30_000, -INFINITE, 1, 5), 5);
+}
+
+/// The ply deeper stops where the child's ply and depth would pass twice the root depth, so a run
+/// of them ends; the ply shallower does not.
+#[test]
+fn a_ply_deeper_stops_at_twice_the_root_depth() {
+    let (best, clear, barely) = (40, 40 + DEEPER_MARGIN + 1, 40 + SHALLOWER_MARGIN - 1);
+    assert_eq!(research_depth(4, clear, best, 3, 4), 5, "reaches eight");
+    assert_eq!(research_depth(4, clear, best, 4, 4), 4, "would reach nine");
+    assert_eq!(research_depth(4, clear, best, 9, 4), 4, "far past it");
+    assert_eq!(
+        research_depth(4, barely, best, 9, 4),
+        3,
+        "shallower far past it"
+    );
 }
