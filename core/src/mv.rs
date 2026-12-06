@@ -303,6 +303,9 @@ pub const MAX_MOVES: usize = 256;
 pub struct MoveList {
     moves: [Move; MAX_MOVES],
     len: u16,
+    /// A second array as large as the first, filled as it is and never read: a timing trial of the fill's cost.
+    #[allow(dead_code)]
+    pad: [Move; MAX_MOVES],
 }
 
 impl MoveList {
@@ -311,6 +314,7 @@ impl MoveList {
         MoveList {
             moves: [Move::NULL; MAX_MOVES],
             len: 0,
+            pad: [Move::NULL; MAX_MOVES],
         }
     }
 
@@ -360,7 +364,7 @@ impl Default for MoveList {
 }
 
 // `len` is `u16`: a `u8` would wrap to zero at 256.
-const _: () = assert!(size_of::<MoveList>() == 514);
+const _: () = assert!(size_of::<MoveList>() == 1026);
 const _: () = assert!(align_of::<MoveList>() == 2);
 
 #[cfg(kani)]

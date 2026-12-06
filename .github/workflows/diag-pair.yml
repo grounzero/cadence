@@ -1,0 +1,69 @@
+# A scratch pairing of a change against its base on hosted runners, never merged: bench per
+# position, bounds checks in the hot functions, and a shuffled timing.
+name: diag-pair
+
+on:
+  push:
+    branches: ['diag-pair-*']
+
+jobs:
+  pair:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor'
+      - name: Build the change and its base
+        run: |
+          set -eu
+          base=$(cat .github/diag/base)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence /tmp/trial
+          git fetch -q --depth 1 origin "$base"
+          git worktree add -q /tmp/base-src "$base"
+          (cd /tmp/base-src && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir "$GITHUB_WORKSPACE/target-base")
+          cp target-base/release/cadence /tmp/base
+          for v in base trial; do "/tmp/$v" bench > "/tmp/$v.bench" 2>&1; echo "$v: $(tail -n 1 /tmp/$v.bench)"; done
+          if diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) > /dev/null; then
+            echo "per position: IDENTICAL over $(grep -cE '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) lines"
+          else
+            echo "per position: DIFFERS"; diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) | head -10; exit 1
+          fi
+          head -3 /tmp/base.bench
+      - name: Tests the change names
+        run: if [ -f .github/diag/tests ]; then sh -eux .github/diag/tests; fi
+      - name: Bounds checks and size by function
+        run: |
+          for v in base trial; do
+            objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
+            echo "$v: $(grep -c -E '^\s+[0-9a-f]+:' /tmp/$v.dis) instructions, $(grep -c 'panic_bounds_check' /tmp/$v.dis) bounds-check calls in all"
+          done
+          for f in 7negamax 7quiesce 4next 9make_move 11unmake_move 13generate_noisy 8generate 14has_legal_move 6see_ge 11gives_check 12attackers_to 18compute_check_info 5moved 8net_eval 5probe; do
+            line="$f:"
+            for v in base trial; do
+              n=$(awk -v f="$f" '/^[0-9a-f]+ </ { p = index($0, f) > 0 } p' "/tmp/$v.dis" | grep -c 'panic_bounds_check' || true)
+              line="$line $v $n"
+            done
+            echo "$line"
+          done
+      - name: Fifteen rounds, each build once a round in a seeded shuffled order
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess
+          names = ["base", "trial"]
+          rng, nps = random.Random(20261206), {n: [] for n in names}
+          for _ in range(15):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  out = subprocess.run([f"/tmp/{n}", "bench"], capture_output=True, text=True)
+                  nps[n].append(int((out.stdout + out.stderr).strip().splitlines()[-1].split()[2]))
+          base = statistics.median(nps["base"])
+          for n in names:
+              m = statistics.median(nps[n])
+              print(f"{n}: median {m:.0f} nps, {100 * (m / base - 1):+.2f}% against base, min {min(nps[n])} max {max(nps[n])}")
+          PY
