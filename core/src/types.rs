@@ -401,10 +401,12 @@ impl Square {
         Square((rank as u8) * 8 + (file as u8))
     }
 
+    /// Masked to six bits, so the compiler indexes a 64-entry table without a bounds check; `new`
+    /// keeps every square below 64, and the mask changes none of them.
     #[inline]
     #[must_use]
     pub const fn index(self) -> usize {
-        self.0 as usize
+        (self.0 & 63) as usize
     }
 
     #[inline]
