@@ -6,6 +6,7 @@
 use cadence_core::Move;
 
 use crate::history;
+use crate::score::Score;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
@@ -131,6 +132,28 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
 #[must_use]
 pub fn reduced_depth(child: u32, r: u32) -> u32 {
     child.saturating_sub(r).max(1)
+}
+
+/// A reduced move that beat alpha by more than this over the best score so far is searched again a
+/// ply deeper.
+pub const DEEPER_MARGIN: Score = 53;
+
+/// One that beat it by less than this over the best score so far is searched again a ply shallower.
+pub const SHALLOWER_MARGIN: Score = 8;
+
+/// The depth a reduced move that beat alpha is searched again at, its child at `ply`, read against
+/// the node's best score so far, which is minus infinity until a move is searched. The ply deeper
+/// only gives back a ply the line has lost, so the child's ply and depth never pass the root depth.
+#[must_use]
+pub fn research_depth(child: u32, score: Score, best: Score, ply: usize, root_depth: u32) -> u32 {
+    let within = ply + (child as usize) < root_depth as usize;
+    if score > best.saturating_add(DEEPER_MARGIN) && within {
+        child + 1
+    } else if score < best.saturating_add(SHALLOWER_MARGIN) {
+        child.saturating_sub(1)
+    } else {
+        child
+    }
 }
 
 #[cfg(kani)]

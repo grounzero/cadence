@@ -251,8 +251,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 let child = depth - 1 + ext;
                 // The first move gets the node's own window; every later one is asked the
                 // null-window question first.
-                let mut score = if i == 0 {
-                    self.own_window(board, child, ply, alpha, beta, kind, Via::First)
+                let (mut score, child) = if i == 0 {
+                    let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
+                    (score, child)
                 } else {
                     // The index decides whether to reduce, the history score by how much.
                     let base = reduction(
@@ -267,7 +268,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     );
                     self.count_lmr_losing_capture(base, m);
                     let history = move_history(m, self.heuristics.history.get(us, m));
-                    self.late_move(board, child, base, history, ply, alpha, pv, kind)
+                    self.late_move(board, child, base, history, ply, alpha, best, pv, kind)
                 };
                 // None at or above beta, which is the bound already returned, and none at a
                 // null-window node.

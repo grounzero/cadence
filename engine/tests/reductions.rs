@@ -11,9 +11,11 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::position::Board;
 use cadence_core::{Move, START_FEN, generate_legal, parse_uci};
 use cadence_engine::history::HISTORY_MAX;
+use cadence_engine::score::INFINITE;
 use cadence_engine::search::{
-    Limits, REDUCTION_INDEX, cut_node_reduction, history_reduction, lmr_reduction, losing_capture,
-    move_history, pv_reduction, reduced_depth, reduction,
+    DEEPER_MARGIN, Limits, REDUCTION_INDEX, SHALLOWER_MARGIN, cut_node_reduction,
+    history_reduction, lmr_reduction, losing_capture, move_history, pv_reduction, reduced_depth,
+    reduction, research_depth,
 };
 use cadence_engine::see::see;
 use cadence_engine::tune::Tunables;
@@ -418,4 +420,48 @@ fn a_reduced_search_never_runs_deeper_than_the_move_would_unreduced() {
             }
         }
     }
+}
+
+/// A reduced move that beat alpha is searched again a ply deeper above the deeper margin over the
+/// best score so far, a ply shallower under the shallower one, and at its own depth between.
+#[test]
+fn a_re_search_goes_a_ply_deeper_or_shallower_by_the_margin_over_the_best() {
+    let best = 40;
+    for child in [2u32, 5, 12] {
+        // A child of the root a ply short, so its line has a ply to give back.
+        let at = |score| research_depth(child, score, best, 1, child + 2);
+        assert_eq!(at(best + DEEPER_MARGIN + 1), child + 1, "{child}: clear");
+        assert_eq!(
+            at(best + DEEPER_MARGIN),
+            child,
+            "{child}: at the deeper margin"
+        );
+        assert_eq!(
+            at(best + SHALLOWER_MARGIN),
+            child,
+            "{child}: at the shallower margin"
+        );
+        assert_eq!(
+            at(best + SHALLOWER_MARGIN - 1),
+            child - 1,
+            "{child}: barely"
+        );
+    }
+    // No move searched yet: any score clears minus infinity.
+    assert_eq!(research_depth(4, -30_000, -INFINITE, 1, 6), 5);
+}
+
+/// The ply deeper stops where the child's ply and depth would pass the root depth, so a run of them
+/// ends; the ply shallower does not.
+#[test]
+fn a_ply_deeper_never_takes_a_line_past_the_root_depth() {
+    let (best, clear, barely) = (40, 40 + DEEPER_MARGIN + 1, 40 + SHALLOWER_MARGIN - 1);
+    assert_eq!(research_depth(4, clear, best, 3, 8), 5, "reaches eight");
+    assert_eq!(research_depth(4, clear, best, 4, 8), 4, "would reach nine");
+    assert_eq!(research_depth(4, clear, best, 9, 8), 4, "far past it");
+    assert_eq!(
+        research_depth(4, barely, best, 9, 8),
+        3,
+        "shallower far past it"
+    );
 }

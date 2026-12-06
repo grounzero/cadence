@@ -69,47 +69,65 @@ fn a_null_window_node_hands_its_children_the_other_kind() {
     }
 }
 
-/// One late move searched alone from the middlegame at depth four, and the calls one ply below.
+/// One late move searched alone from the middlegame at depth four, under a root depth of six that
+/// leaves its line room for a ply deeper, against `best` as the node's best score so far. Returns
+/// the calls one ply below.
 #[cfg(debug_assertions)]
-fn late_move_alone(base: u32, alpha: Score, parent: Expected) -> Vec<Call> {
+fn late_move_alone(base: u32, alpha: Score, best: Score, parent: Expected) -> Vec<Call> {
     let stop = AtomicBool::new(false);
     let root = Board::from_fen(MIDDLEGAME).expect("the middlegame");
     let m = parse_uci(&generate_legal(&root), "h2h3").expect("a legal move");
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
     let mut board = Position::new(root);
-    search.root_depth = 4;
+    search.root_depth = 6;
     search.make(&mut board, 0, m);
     let pv = parent == Expected::Pv;
-    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, pv, parent);
+    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, best, pv, parent);
     at(&search, 1)
 }
 
 /// The reduced search's child is expected to cut whatever the parent, and the re-search a
-/// reduced move earns runs at full depth and flips the parent. A high alpha is never beaten, so
-/// nothing is searched again; a low one always is.
+/// reduced move earns flips the parent, a ply deeper over no best and a ply shallower under one far
+/// above. A high alpha is never beaten, so nothing is searched again; a low one always is, unless
+/// the shallower depth is the reduced one, whose answer then stands.
 #[cfg(debug_assertions)]
 #[test]
 fn a_reduced_late_moves_child_is_a_cut_node_and_its_re_search_flips_the_parent() {
     use Expected::{All, Cut, Pv};
     // Two plies off four, one more at a cut parent and one taken back at a PV parent.
     let cases = [
-        (HIGH, Cut, vec![(Via::Reduced, Cut, 1)]),
-        (HIGH, All, vec![(Via::Reduced, Cut, 2)]),
-        (HIGH, Pv, vec![(Via::Reduced, Cut, 3)]),
+        (HIGH, -INFINITE, Cut, vec![(Via::Reduced, Cut, 1)]),
+        (HIGH, -INFINITE, All, vec![(Via::Reduced, Cut, 2)]),
+        (HIGH, -INFINITE, Pv, vec![(Via::Reduced, Cut, 3)]),
         (
             -HIGH,
+            -INFINITE,
             Cut,
-            vec![(Via::Reduced, Cut, 1), (Via::Null, All, 4)],
+            vec![(Via::Reduced, Cut, 1), (Via::Null, All, 5)],
         ),
         (
             -HIGH,
+            -INFINITE,
             All,
-            vec![(Via::Reduced, Cut, 2), (Via::Null, Cut, 4)],
+            vec![(Via::Reduced, Cut, 2), (Via::Null, Cut, 5)],
         ),
+        (
+            -HIGH,
+            HIGH,
+            Cut,
+            vec![(Via::Reduced, Cut, 1), (Via::Null, All, 3)],
+        ),
+        (
+            -HIGH,
+            HIGH,
+            All,
+            vec![(Via::Reduced, Cut, 2), (Via::Null, Cut, 3)],
+        ),
+        (-HIGH, HIGH, Pv, vec![(Via::Reduced, Cut, 3)]),
     ];
-    for (alpha, parent, expected) in cases {
-        let read: Vec<(Via, Expected, u32)> = late_move_alone(2, alpha, parent)
+    for (alpha, best, parent, expected) in cases {
+        let read: Vec<(Via, Expected, u32)> = late_move_alone(2, alpha, best, parent)
             .iter()
             .map(|c| {
                 let (from, via) = c.asked.expect("a derived kind");
@@ -117,7 +135,7 @@ fn a_reduced_late_moves_child_is_a_cut_node_and_its_re_search_flips_the_parent()
                 (via, c.kind, c.depth)
             })
             .collect();
-        assert_eq!(read, expected, "alpha {alpha}, {parent:?}");
+        assert_eq!(read, expected, "alpha {alpha}, best {best}, {parent:?}");
     }
 }
 
@@ -133,7 +151,7 @@ fn an_unreduced_late_move_is_searched_once_at_full_depth() {
         (-HIGH, Cut, All),
         (-HIGH, All, Cut),
     ] {
-        let read: Vec<_> = late_move_alone(0, alpha, parent)
+        let read: Vec<_> = late_move_alone(0, alpha, -INFINITE, parent)
             .iter()
             .map(|c| (c.asked, c.kind, c.depth))
             .collect();
