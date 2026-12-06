@@ -57,6 +57,10 @@ result.
   for that half and bucket and the pieces that differ, where they were rebuilt
   from every piece on the board. Every evaluation is the same, so play is
   unchanged, and a net without buckets is read as before.
+- Speed: whether a move gives check is read from the squares its piece checks
+  from and from the lines to the enemy king, for every move but a castle, an
+  en passant capture and a promotion, which are worked out as before. Every
+  answer is the same, so play is unchanged.
 
 ### Removed
 
