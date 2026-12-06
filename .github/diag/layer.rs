@@ -3,6 +3,7 @@
 
 const QA: i16 = 255;
 
+#[inline(always)]
 fn v0(sums: &[i16], weights: &[i16]) -> i32 {
     sums.iter()
         .zip(weights)
@@ -13,6 +14,7 @@ fn v0(sums: &[i16], weights: &[i16]) -> i32 {
         .sum()
 }
 
+#[inline(always)]
 fn v1(sums: &[i16], weights: &[i16]) -> i32 {
     let (s16, s_rest) = sums.as_chunks::<16>();
     let (w16, w_rest) = weights.as_chunks::<16>();
@@ -27,6 +29,7 @@ fn v1(sums: &[i16], weights: &[i16]) -> i32 {
     acc.iter().sum::<i32>() + v0(s_rest, w_rest)
 }
 
+#[inline(always)]
 fn v2(sums: &[i16], weights: &[i16]) -> i32 {
     let (s16, s_rest) = sums.as_chunks::<16>();
     let (w16, w_rest) = weights.as_chunks::<16>();
@@ -43,6 +46,7 @@ fn v2(sums: &[i16], weights: &[i16]) -> i32 {
     acc.iter().sum::<i32>() + v0(s_rest, w_rest)
 }
 
+#[inline(always)]
 fn v3(sums: &[i16], weights: &[i16]) -> i32 {
     let (s16, s_rest) = sums.as_chunks::<16>();
     let (w16, w_rest) = weights.as_chunks::<16>();
@@ -56,6 +60,7 @@ fn v3(sums: &[i16], weights: &[i16]) -> i32 {
     acc.iter().sum::<i32>() + v0(s_rest, w_rest)
 }
 
+#[inline(always)]
 fn v4(sums: &[i16], weights: &[i16]) -> i32 {
     let (s16, s_rest) = sums.as_chunks::<16>();
     let (w16, w_rest) = weights.as_chunks::<16>();
