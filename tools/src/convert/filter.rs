@@ -68,15 +68,11 @@ pub(super) fn keep(
         seen.insert(key);
     }
     let (bytes, input) = (&p.bytes, p.input);
-    // A training position at the bar or past it is written twice, each copy counted as a record
-    // and held to the cap like any other.
-    let copies = 1 + u8::from(!p.held && twice(p.gap, request.disagreement_copy));
-    for copy in 0..copies {
+    for copy in 0..copies_of(request, p) {
         // The cap reads training only, so validation keeps every copy it held before.
         if !p.held
-            && request
-                .max_copies
-                .is_some_and(|cap| !kept.copies.take(p.copy, cap))
+            && let Some(cap) = request.max_copies
+            && !kept.copies.take(p.copy, cap)?
         {
             counts.past_copies += 1;
             return Ok(());
@@ -109,6 +105,12 @@ pub(super) fn keep(
         }
     }
     Ok(())
+}
+
+/// The copies a passed position is written as: a training position at the disagreement bar or
+/// past it twice, each copy counted as a record and held to the cap like any other.
+pub(super) fn copies_of(request: &Request, p: &Candidate) -> u8 {
+    1 + u8::from(!p.held && twice(p.gap, request.disagreement_copy))
 }
 
 /// A position the base filter left out, counted by its reason and by where it fell.

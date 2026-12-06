@@ -23,9 +23,12 @@ use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 
 use self::args::{USAGE, request_from};
-use self::counts::{ByInput, CopyCounts, Counts, Game, Kept, KeySet, PIECE_ROWS, copies, repeats};
+use self::counts::{
+    ByInput, Cap, CopyCounts, Counts, Decisions, Game, Kept, KeySet, PIECE_ROWS, copies, repeats,
+    shard_of,
+};
 use self::dataset::{Dataset, check_listing, read_manifest};
-use self::filter::{Candidate, VISIT_SALT, candidates, keep};
+use self::filter::{Candidate, VISIT_SALT, candidates, copies_of, keep};
 use self::plan::{GamePlan, for_each_game, plan_games};
 use self::report::{manifest, report, write_synced};
 use self::values::Source;
@@ -83,6 +86,9 @@ pub struct Request {
     /// Games read at once, each on its own thread; the records and their order are the same at any
     /// count.
     pub threads: usize,
+    /// Passes the cap's table is held in, one shard of network inputs each, before the records are
+    /// written; the records are the same at any count.
+    pub copy_shards: usize,
 }
 
 /// Games each thread reads before the batch is kept in order: a few hundred thousand positions a
@@ -179,40 +185,103 @@ fn visit(
     kept: &mut Kept,
 ) -> Result<Option<Source>, String> {
     let mut seen = KeySet::new();
+    in_batches(request, sets, plan, |games| {
+        let (read, found) = read_batch(request, games, counts.len())?;
+        for (sums, ns) in counts.iter_mut().zip(&read) {
+            for (sum, n) in sums.iter_mut().zip(ns) {
+                sum.add(n);
+            }
+        }
+        for (game, found) in games.iter().zip(found) {
+            let at = |e: String| format!("{} game {}: {e}", game.chunk, game.record.index);
+            let count = &mut counts[game.dataset][usize::from(game.record.kind)];
+            for candidate in &found.map_err(at)? {
+                keep(request, candidate, count, kept, &mut seen).map_err(at)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The cap's answers, one pass over every game for each shard of network inputs, so that a pass
+/// holds only its shard's table and the records come out as one table would have written them.
+fn decide(
+    request: &Request,
+    sets: &[Dataset],
+    plan: &GamePlan,
+    cap: u8,
+) -> Result<Vec<Decisions>, String> {
+    let shards = request.copy_shards;
+    let per_shard = plan.train_moves / u64::try_from(shards).unwrap_or(1);
+    let mut all = Vec::with_capacity(shards);
+    for shard in 0..shards {
+        let mut table = CopyCounts::with_capacity(per_shard);
+        let mut answers = Decisions::default();
+        in_batches(request, sets, plan, |games| {
+            let (_, found) = read_batch(request, games, sets.len())?;
+            for (game, found) in games.iter().zip(found) {
+                let found =
+                    found.map_err(|e| format!("{} game {}: {e}", game.chunk, game.record.index))?;
+                for p in found
+                    .iter()
+                    .filter(|p| !p.held && shard_of(p.copy, shards) == shard)
+                {
+                    for _ in 0..copies_of(request, p) {
+                        let taken = table.take(p.copy, cap);
+                        answers.push(taken);
+                        if !taken {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        all.push(answers);
+    }
+    Ok(all)
+}
+
+/// Every chosen game met in order and handed to `flush` in batches, each emptied after; the
+/// values source is returned for the manifest's digest of it.
+fn in_batches(
+    request: &Request,
+    sets: &[Dataset],
+    plan: &GamePlan,
+    mut flush: impl FnMut(&[Game]) -> Result<(), String>,
+) -> Result<Option<Source>, String> {
     // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
     // than the datasets' own, which would favour whichever was listed first.
     let order = request
         .max_copies
         .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
     let mut source = request.values.clone().map(Source::new);
-    let threads = request.threads.max(1);
-    let mut batch = Vec::with_capacity(threads * BATCH_GAMES);
+    let full = request.threads.max(1) * BATCH_GAMES;
+    let mut batch = Vec::with_capacity(full);
     for_each_game(sets, plan, order, source.as_mut(), |game| {
         batch.push(game);
-        if batch.len() < threads * BATCH_GAMES {
+        if batch.len() < full {
             return Ok(());
         }
-        keep_batch(request, &mut batch, threads, counts, kept, &mut seen)
+        let flushed = flush(&batch);
+        batch.clear();
+        flushed
     })?;
-    keep_batch(request, &mut batch, threads, counts, kept, &mut seen)?;
+    flush(&batch)?;
     Ok(source)
 }
 
-/// Each game's candidates read on up to `threads` threads at once, then kept one game after
-/// another in the batch's order, which is the only order the cap, the deduplication and the deal
-/// read; `games` is left empty.
-fn keep_batch(
+type Found = Vec<Result<Vec<Candidate>, String>>;
+
+/// Each game's candidates, read on up to `--threads` threads at once and returned in the games'
+/// order, with the counts their reading made, summed by dataset and start kind.
+fn read_batch(
     request: &Request,
-    games: &mut Vec<Game>,
-    threads: usize,
-    counts: &mut [[Counts; 2]],
-    kept: &mut Kept,
-    seen: &mut KeySet,
-) -> Result<(), String> {
-    type Read = (Vec<[Counts; 2]>, Vec<Result<Vec<Candidate>, String>>);
-    let per = games.len().div_ceil(threads).max(1);
-    let sets = counts.len();
-    let read: Vec<std::thread::Result<Read>> = std::thread::scope(|scope| {
+    games: &[Game],
+    sets: usize,
+) -> Result<(Vec<[Counts; 2]>, Found), String> {
+    let per = games.len().div_ceil(request.threads.max(1)).max(1);
+    let read: Vec<std::thread::Result<(Vec<[Counts; 2]>, Found)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = games
             .chunks(per)
             .map(|part| {
@@ -234,23 +303,18 @@ fn keep_batch(
             .map(std::thread::ScopedJoinHandle::join)
             .collect()
     });
-    for (read, part) in read.into_iter().zip(games.chunks(per)) {
-        let (local, found) = read.map_err(|_| "a thread reading games panicked".to_string())?;
-        for (sums, ns) in counts.iter_mut().zip(&local) {
+    let mut total = vec![[Counts::new(), Counts::new()]; sets];
+    let mut all = Vec::with_capacity(games.len());
+    for part in read {
+        let (local, found) = part.map_err(|_| "a thread reading games panicked".to_string())?;
+        for (sums, ns) in total.iter_mut().zip(&local) {
             for (sum, n) in sums.iter_mut().zip(ns) {
                 sum.add(n);
             }
         }
-        for (game, found) in part.iter().zip(found) {
-            let at = |e: String| format!("{} game {}: {e}", game.chunk, game.record.index);
-            let count = &mut counts[game.dataset][usize::from(game.record.kind)];
-            for candidate in &found.map_err(at)? {
-                keep(request, candidate, count, kept, seen).map_err(at)?;
-            }
-        }
+        all.extend(found);
     }
-    games.clear();
-    Ok(())
+    Ok((total, all))
 }
 
 /// The two passes over the positions, into `staging`, and the unit published from it: each file
@@ -265,13 +329,18 @@ fn convert_into(
 ) -> Result<Converted, String> {
     let buckets = staging.join("buckets");
     let mut counts = vec![[Counts::new(), Counts::new()]; sets.len()];
-    let counter = if request.max_copies.is_some() {
-        CopyCounts::with_capacity(plan.train_moves)
-    } else {
-        CopyCounts::new()
+    let counter = match request.max_copies {
+        Some(cap) if request.copy_shards > 1 => Cap::Decided(decide(request, sets, plan, cap)?),
+        Some(_) => Cap::Counted(CopyCounts::with_capacity(plan.train_moves)),
+        None => Cap::Counted(CopyCounts::new()),
     };
     let mut kept = Kept::new(&buckets, request.shuffle_seed, counter)?;
     let mut source = visit(request, sets, plan, &mut counts, &mut kept)?;
+    if let Cap::Decided(shards) = &kept.copies
+        && !shards.iter().all(Decisions::spent)
+    {
+        return Err("a shard's copy decisions were not all read; nothing was published".into());
+    }
     let (train_len, holdout_len) = (kept.train.len(), kept.holdout.len());
     if train_len == 0 {
         return Err("no training position is left after the filters; nothing was published".into());
@@ -448,6 +517,7 @@ mod tests {
             disagreement_keep: None,
             disagreement_copy: None,
             threads: 2,
+            copy_shards: 1,
         }
     }
 

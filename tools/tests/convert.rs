@@ -1519,3 +1519,61 @@ fn the_records_and_the_report_are_the_same_at_any_thread_count() {
         String::from_utf8_lossy(&seven.4)
     );
 }
+
+/// The cap decided in shards of network inputs, each in a pass of its own, writes the same bytes
+/// and the same report as one table, and sharding is refused where it cannot be the same.
+#[test]
+fn the_cap_decided_in_shards_writes_what_one_table_writes() {
+    let dir = scratch("shards");
+    let manifest = dataset(
+        &dir.join("data"),
+        13,
+        &[
+            games(21, 300, |i| u8::from(i % 2 == 0)),
+            games(22, 300, |i| u8::from(i % 3 == 0)),
+        ],
+    );
+    let unit = |name: &str, shards: &str| {
+        let out = dir.join(name);
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--max-copies",
+            "1",
+            "--threads",
+            "3",
+            "--copy-shards",
+            shards,
+        ];
+        let (ok, text, units) = convert(&[&manifest], &out, &flags);
+        assert!(ok, "{text}");
+        let unit = units[0].clone();
+        let read = |file: &str| std::fs::read(unit.join(file)).expect("reads");
+        (read("train.bin"), read("holdout.bin"), read("report.txt"))
+    };
+    let one = unit("one", "1");
+    let five = unit("five", "5");
+    let refused = [
+        vec!["--shuffle-seed", "5", "--copy-shards", "2"],
+        vec![
+            "--shuffle-seed",
+            "5",
+            "--max-copies",
+            "1",
+            "--dedup",
+            "--copy-shards",
+            "2",
+        ],
+    ]
+    .map(|flags| convert(&[&manifest], &dir.join("refused"), &flags));
+    let _ = std::fs::remove_dir_all(&dir);
+    let report = String::from_utf8_lossy(&one.2).to_string();
+    assert!(report.contains("past 1 copies"), "{report}");
+    assert!(one.0 == five.0, "train.bin differs");
+    assert!(one.1 == five.1, "holdout.bin differs");
+    assert_eq!(report, String::from_utf8_lossy(&five.2));
+    for (ok, text, units) in refused {
+        assert!(!ok && units.is_empty(), "{text}");
+        assert!(text.contains("--copy-shards needs --max-copies"), "{text}");
+    }
+}
