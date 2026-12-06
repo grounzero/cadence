@@ -1,0 +1,25 @@
+# A scratch reading of the output layer's vector width by source form, never merged.
+name: diag-layer
+
+on:
+  push:
+    branches: ['diag-layer-*']
+
+jobs:
+  widths:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Each form's registers at the AVX2 tier
+        run: |
+          rustc --edition 2021 --crate-type lib -C opt-level=3 -C codegen-units=1 -C panic=abort \
+            -C target-feature=+avx2,+bmi1,+popcnt,+lzcnt --emit asm -o layer.s .github/diag/layer.rs
+          for f in form0_512 form1_512 form2_512 form3_512 form4_512 form0_256 form1_256 form2_256 form3_256 form4_256; do
+            awk -v f="$f:" '$1 == f {p=1; next} p && /\.cfi_endproc/ {p=0} p' layer.s > fn.s
+            echo "$f: $(grep -c -E '^\s+[a-z]' fn.s) insns, ymm $(grep -c ymm fn.s), xmm $(grep -c xmm fn.s), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' fn.s) xmm $(grep 'vpmaddwd' fn.s | grep -vc ymm), vpmulld $(grep -c vpmulld fn.s), calls $(grep -c -E '\scall' fn.s)"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: layer-asm
+          path: layer.s
