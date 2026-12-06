@@ -27,6 +27,7 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K]
            [--mate-score N] [--values DIR [--values-scale PERMILLE]
            [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
+           [--threads N]
 
 Turns datasets of packed chunks into the trainer's position records, split by
 game and shuffled, and publishes them under DIR as one directory named by its
@@ -51,6 +52,9 @@ earlier one from another seed is kept once.
   --report-sample N      read the report's repeats, overlaps and copies from one
                          key in N and scale them, for a conversion too large to
                          hold every key; the records written are the same
+  --threads N            read games on N threads at once (by default every core
+                         the host offers); the records and their order are the
+                         same at any count
 
 The report counts the kept positions by the output bucket their piece count
 picks and by the result for the side to move, with what the in-check, capture

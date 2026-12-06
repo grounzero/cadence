@@ -23,9 +23,9 @@ use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 
 use self::args::{USAGE, request_from};
-use self::counts::{ByInput, CopyCounts, Counts, Kept, KeySet, PIECE_ROWS, copies, repeats};
+use self::counts::{ByInput, CopyCounts, Counts, Game, Kept, KeySet, PIECE_ROWS, copies, repeats};
 use self::dataset::{Dataset, check_listing, read_manifest};
-use self::filter::{VISIT_SALT, positions};
+use self::filter::{Candidate, VISIT_SALT, candidates, keep};
 use self::plan::{GamePlan, for_each_game, plan_games};
 use self::report::{manifest, report, write_synced};
 use self::values::Source;
@@ -80,7 +80,14 @@ pub struct Request {
     pub disagreement_keep: Option<(u8, u16)>,
     /// A second training copy of a position this many thousandths apart or more.
     pub disagreement_copy: Option<u16>,
+    /// Games read at once, each on its own thread; the records and their order are the same at any
+    /// count.
+    pub threads: usize,
 }
+
+/// Games each thread reads before the batch is kept in order: a few hundred thousand positions a
+/// thread at most, so a batch stays small beside the converter's tables.
+const BATCH_GAMES: usize = 256;
 
 const NO_COMMIT: &str =
     "this binary was built with no commit known; convert runs only from a git checkout";
@@ -162,6 +169,90 @@ pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, St
     converted
 }
 
+/// Every chosen game's positions through the filters and kept, in batches; the values source is
+/// returned for the manifest's digest of it.
+fn visit(
+    request: &Request,
+    sets: &[Dataset],
+    plan: &GamePlan,
+    counts: &mut [[Counts; 2]],
+    kept: &mut Kept,
+) -> Result<Option<Source>, String> {
+    let mut seen = KeySet::new();
+    // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
+    // than the datasets' own, which would favour whichever was listed first.
+    let order = request
+        .max_copies
+        .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
+    let mut source = request.values.clone().map(Source::new);
+    let threads = request.threads.max(1);
+    let mut batch = Vec::with_capacity(threads * BATCH_GAMES);
+    for_each_game(sets, plan, order, source.as_mut(), |game| {
+        batch.push(game);
+        if batch.len() < threads * BATCH_GAMES {
+            return Ok(());
+        }
+        keep_batch(request, &mut batch, threads, counts, kept, &mut seen)
+    })?;
+    keep_batch(request, &mut batch, threads, counts, kept, &mut seen)?;
+    Ok(source)
+}
+
+/// Each game's candidates read on up to `threads` threads at once, then kept one game after
+/// another in the batch's order, which is the only order the cap, the deduplication and the deal
+/// read; `games` is left empty.
+fn keep_batch(
+    request: &Request,
+    games: &mut Vec<Game>,
+    threads: usize,
+    counts: &mut [[Counts; 2]],
+    kept: &mut Kept,
+    seen: &mut KeySet,
+) -> Result<(), String> {
+    type Read = (Vec<[Counts; 2]>, Vec<Result<Vec<Candidate>, String>>);
+    let per = games.len().div_ceil(threads).max(1);
+    let sets = counts.len();
+    let read: Vec<std::thread::Result<Read>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = games
+            .chunks(per)
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut local = vec![[Counts::new(), Counts::new()]; sets];
+                    let found = part
+                        .iter()
+                        .map(|game| {
+                            let kind = usize::from(game.record.kind);
+                            candidates(request, game, &mut local[game.dataset][kind])
+                        })
+                        .collect();
+                    (local, found)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(std::thread::ScopedJoinHandle::join)
+            .collect()
+    });
+    for (read, part) in read.into_iter().zip(games.chunks(per)) {
+        let (local, found) = read.map_err(|_| "a thread reading games panicked".to_string())?;
+        for (sums, ns) in counts.iter_mut().zip(&local) {
+            for (sum, n) in sums.iter_mut().zip(ns) {
+                sum.add(n);
+            }
+        }
+        for (game, found) in part.iter().zip(found) {
+            let at = |e: String| format!("{} game {}: {e}", game.chunk, game.record.index);
+            let count = &mut counts[game.dataset][usize::from(game.record.kind)];
+            for candidate in &found.map_err(at)? {
+                keep(request, candidate, count, kept, seen).map_err(at)?;
+            }
+        }
+    }
+    games.clear();
+    Ok(())
+}
+
 /// The two passes over the positions, into `staging`, and the unit published from it: each file
 /// synced and the manifest last, then the directory synced, renamed whole to its version id and
 /// its parent synced, so a failure before the rename publishes nothing.
@@ -180,24 +271,7 @@ fn convert_into(
         CopyCounts::new()
     };
     let mut kept = Kept::new(&buckets, request.shuffle_seed, counter)?;
-    let mut seen = KeySet::new();
-    // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
-    // than the datasets' own, which would favour whichever was listed first.
-    let order = request
-        .max_copies
-        .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
-    let mut source = request.values.clone().map(Source::new);
-    for_each_game(sets, plan, order, source.as_mut(), |game| {
-        positions(
-            request,
-            game,
-            &mut counts[game.dataset][usize::from(game.record.kind)],
-            &mut kept,
-            &mut seen,
-        )
-        .map_err(|e| format!("{} game {}: {e}", game.chunk, game.record.index))
-    })?;
-    drop(seen);
+    let mut source = visit(request, sets, plan, &mut counts, &mut kept)?;
     let (train_len, holdout_len) = (kept.train.len(), kept.holdout.len());
     if train_len == 0 {
         return Err("no training position is left after the filters; nothing was published".into());
@@ -373,6 +447,7 @@ mod tests {
             values_scale: 1_000,
             disagreement_keep: None,
             disagreement_copy: None,
+            threads: 2,
         }
     }
 

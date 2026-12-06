@@ -92,6 +92,94 @@ impl Counts {
             ..Counts::default()
         }
     }
+
+    /// `other`'s counts added in, so counts read apart on several threads sum to one reading. Every
+    /// field is named, so a field added later cannot be left out of the sum.
+    pub(super) fn add(&mut self, other: &Counts) {
+        let Counts {
+            games,
+            visited,
+            outside,
+            in_check,
+            noisy,
+            no_score,
+            mate,
+            capped,
+            swung,
+            repeated_dropped,
+            past_copies,
+            train,
+            holdout,
+            within_game,
+            across_games,
+            plies,
+            zeros,
+            unscored,
+            scores,
+            results,
+            magnitudes,
+            dropped,
+            rule_held,
+            rule_wrong,
+            cut_games,
+            after_cut,
+            thinned,
+            contradicted,
+            mates_kept,
+            agreed,
+            second_copies,
+            gaps,
+        } = other;
+        for (sum, n) in [
+            (&mut self.games, games),
+            (&mut self.visited, visited),
+            (&mut self.outside, outside),
+            (&mut self.in_check, in_check),
+            (&mut self.noisy, noisy),
+            (&mut self.no_score, no_score),
+            (&mut self.mate, mate),
+            (&mut self.capped, capped),
+            (&mut self.swung, swung),
+            (&mut self.repeated_dropped, repeated_dropped),
+            (&mut self.past_copies, past_copies),
+            (&mut self.train, train),
+            (&mut self.holdout, holdout),
+            (&mut self.within_game, within_game),
+            (&mut self.across_games, across_games),
+            (&mut self.rule_wrong, rule_wrong),
+            (&mut self.cut_games, cut_games),
+            (&mut self.after_cut, after_cut),
+            (&mut self.thinned, thinned),
+            (&mut self.contradicted, contradicted),
+            (&mut self.mates_kept, mates_kept),
+            (&mut self.agreed, agreed),
+            (&mut self.second_copies, second_copies),
+        ] {
+            *sum += n;
+        }
+        for (sums, ns) in [
+            (&mut self.plies, plies),
+            (&mut self.zeros, zeros),
+            (&mut self.unscored, unscored),
+            (&mut self.scores, scores),
+            (&mut self.magnitudes, magnitudes),
+            (&mut self.gaps, gaps),
+        ] {
+            for (sum, n) in sums.iter_mut().zip(ns) {
+                *sum += n;
+            }
+        }
+        for (sums, ns) in [(&mut self.results, results), (&mut self.dropped, dropped)] {
+            for (row, by) in sums.iter_mut().zip(ns) {
+                for (sum, n) in row.iter_mut().zip(by) {
+                    *sum += n;
+                }
+            }
+        }
+        for (sum, n) in self.rule_held.iter_mut().zip(rule_held) {
+            *sum += n;
+        }
+    }
 }
 
 pub(super) fn bucket(score: i16) -> usize {
