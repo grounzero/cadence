@@ -331,19 +331,7 @@ fn run(flags: &Flags) -> Result<(), String> {
         .map(|d| d.iter().map(String::as_str).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
     let id = one(flags, "--id")?;
-    if COMMIT.len() != 40 || DIRTY != "0" {
-        return Err(format!(
-            "a net names the commit that trained it, and this build's is {COMMIT} (modified {DIRTY})"
-        ));
-    }
-    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
-    let commit_file = Path::new(out).join(COMMIT_FILE);
-    std::fs::write(&commit_file, format!("{COMMIT}\n"))
-        .map_err(|e| format!("{}: {e}", commit_file.display()))?;
-    cadence_train::data::record_manifests(Path::new(out), &verified)?;
-    // A share that moves is recorded, and scored below, as the share the run ends on.
-    cadence_train::data::record_result_share(Path::new(out), share_end)?;
-    cadence_train::data::record_inputs(Path::new(out), inputs)?;
+    record_run(Path::new(out), &verified, share_end, inputs)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let watcher = {
@@ -405,6 +393,29 @@ fn run(flags: &Flags) -> Result<(), String> {
     let validated = validation(&checkpoints, holdout, positions, share_end, share_end);
     stage("validated", started);
     validated
+}
+
+/// The run's directory made and what the net will name written into it: the commit, the manifests
+/// verified, the result share it ends on and the input layout.
+fn record_run(
+    out: &Path,
+    verified: &[&Path],
+    share_end: f32,
+    inputs: Inputs,
+) -> Result<(), String> {
+    if COMMIT.len() != 40 || DIRTY != "0" {
+        return Err(format!(
+            "a net names the commit that trained it, and this build's is {COMMIT} (modified {DIRTY})"
+        ));
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let commit_file = out.join(COMMIT_FILE);
+    std::fs::write(&commit_file, format!("{COMMIT}\n"))
+        .map_err(|e| format!("{}: {e}", commit_file.display()))?;
+    cadence_train::data::record_manifests(out, verified)?;
+    // A share that moves is recorded, and scored below, as the share the run ends on.
+    cadence_train::data::record_result_share(out, share_end)?;
+    cadence_train::data::record_inputs(out, inputs)
 }
 
 /// One line a stage of a run, the seconds since the run started, so the time outside the
