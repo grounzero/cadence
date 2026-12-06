@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicBool;
 use cadence_engine::search::{Learned, Limits};
 use support::table;
 
-/// Deep enough that every table is written and the move order moves the node count.
-const DEPTH: u32 = 6;
+/// Deep enough that every table is written and the move order moves the node count. At six,
+/// reverse futility's improving read leaves Kiwipete's side to move with no history written.
+const DEPTH: u32 = 8;
 
 /// The UCI half's depth, which `tests/tt.rs` already runs through the binary.
 const UCI_DEPTH: u32 = 7;

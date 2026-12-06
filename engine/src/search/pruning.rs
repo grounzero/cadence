@@ -105,9 +105,12 @@ pub fn reverse_futile(
     tunables: &Tunables,
     eval: Option<Score>,
     depth: u32,
+    improving: bool,
     beta: Score,
 ) -> Option<Score> {
-    let bound = eval?.saturating_sub(reverse_futility_margin(tunables, depth));
+    // An improving node is charged one ply less of margin.
+    let plies = depth.saturating_sub(u32::from(improving));
+    let bound = eval?.saturating_sub(reverse_futility_margin(tunables, plies));
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
 
@@ -178,7 +181,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
     ) -> Option<Score> {
-        let bound = reverse_futile(&self.tunables, self.heuristics.evals[ply], depth, beta)?;
+        let evals = &self.heuristics.evals;
+        let bound = reverse_futile(
+            &self.tunables,
+            evals[ply],
+            depth,
+            improving(evals, ply),
+            beta,
+        )?;
         if board.halfmove_clock() >= 100 {
             return None;
         }
@@ -217,7 +227,7 @@ mod proofs {
         if futile_node(&tunables, eval, depth, alpha) {
             assert!(eval.is_some() && !score::is_decisive(alpha));
         }
-        if let Some(cut) = reverse_futile(&tunables, eval, depth, beta) {
+        if let Some(cut) = reverse_futile(&tunables, eval, depth, kani::any(), beta) {
             assert!(cut == beta && eval.is_some() && !score::is_decisive(beta));
         }
         if let Some(raised) = probcut_bound(&tunables, eval, depth, alpha, beta) {

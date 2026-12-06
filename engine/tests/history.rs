@@ -19,8 +19,9 @@ use support::{board, table};
 /// The frozen set, so a gate here reads the constants the rules were written with.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Deep enough that the table is well written before the last iteration sorts a list.
-const ORDER_DEPTH: u32 = 6;
+/// Deep enough that the table is well written before the last iteration sorts a list. At six,
+/// reverse futility's improving read takes every quiet cutoff of Kiwipete's side to move.
+const ORDER_DEPTH: u32 = 8;
 
 /// The reduction reads the tails of the score distribution, which need a well-written table, and
 /// late move pruning gives up most of the refuted moves the malus marks. No reduction is lengthened
