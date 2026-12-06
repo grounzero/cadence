@@ -26,35 +26,58 @@ struct Ctx {
 /// In no defined order.
 #[must_use]
 pub fn generate_legal(board: &Board) -> MoveList {
-    generate::<false, false>(board, Bitboard::FULL)
+    let mut list = MoveList::new();
+    generate::<false, false>(board, Bitboard::FULL, &mut list);
+    list
+}
+
+/// [`generate_legal`] into a list the caller keeps, emptied first.
+pub fn generate_legal_into(board: &Board, list: &mut MoveList) {
+    generate::<false, false>(board, Bitboard::FULL, list);
 }
 
 /// The noisy subsequence of [`generate_legal`], in its order.
 #[must_use]
 pub fn generate_noisy(board: &Board) -> MoveList {
-    generate::<true, false>(board, Bitboard::FULL)
+    let mut list = MoveList::new();
+    generate::<true, false>(board, Bitboard::FULL, &mut list);
+    list
 }
 
 /// Stops at the first block of the generator that yields a move.
 #[must_use]
 pub fn has_legal_move(board: &Board) -> bool {
-    !generate::<false, true>(board, Bitboard::FULL).is_empty()
+    let mut list = MoveList::new();
+    generate::<false, true>(board, Bitboard::FULL, &mut list);
+    !list.is_empty()
 }
 
 /// Whether [`generate_legal`] would yield `m`, from the moves of the piece on its origin alone, so
 /// a move read from a table can be tried before the list is made.
 #[must_use]
 pub fn is_legal(board: &Board, m: Move) -> bool {
-    !m.is_null()
-        && board.by_colour(board.side_to_move()).contains(m.from_sq())
-        && generate::<false, false>(board, m.from_sq().bb()).contains(m)
+    is_legal_in(board, m, &mut MoveList::new())
+}
+
+/// [`is_legal`] with a list of the caller's to work in, left holding anything.
+#[must_use]
+pub fn is_legal_in(board: &Board, m: Move, scratch: &mut MoveList) -> bool {
+    if m.is_null() || !board.by_colour(board.side_to_move()).contains(m.from_sq()) {
+        return false;
+    }
+    generate::<false, false>(board, m.from_sq().bb(), scratch);
+    scratch.contains(m)
 }
 
 /// Both generators walk the branches in one order, which is what makes the noisy list a
 /// subsequence. `ANY` returns at a block boundary once the list holds a move, and only pieces on
 /// `from` move.
-fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -> MoveList {
-    let mut list = MoveList::new();
+fn generate<const NOISY: bool, const ANY: bool>(
+    board: &Board,
+    from: Bitboard,
+    list: &mut MoveList,
+) {
+    list.clear();
     let us = board.side_to_move();
     let them = us.flip();
     let occ = board.occupied();
@@ -80,7 +103,7 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
 
     // Double check: only the king can help.
     if checkers.more_than_one() || (ANY && !list.is_empty()) {
-        return list;
+        return;
     }
 
     let ctx = Ctx {
@@ -113,12 +136,11 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
         }
     }
 
-    pieces::<NOISY, ANY>(board, &ctx, &mut list);
+    pieces::<NOISY, ANY>(board, &ctx, list);
     if ANY && !list.is_empty() {
-        return list;
+        return;
     }
-    pawns::<NOISY>(board, &ctx, &mut list);
-    list
+    pawns::<NOISY>(board, &ctx, list);
 }
 
 fn pieces<const NOISY: bool, const ANY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {

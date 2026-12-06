@@ -5,7 +5,7 @@
 
 use cadence_core::position::Board;
 use cadence_core::{
-    Colour, MAX_MOVES, MAX_PLY, Move, MoveList, generate_legal, has_legal_move, is_legal,
+    Colour, MAX_MOVES, MAX_PLY, Move, MoveList, generate_legal_into, has_legal_move, is_legal_in,
 };
 
 #[cfg(debug_assertions)]
@@ -154,18 +154,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.
-        let stored = if S::STORED_FIRST && is_legal(board, found.tt_move) {
+        let mut legal = MoveList::new();
+        let stored = if S::STORED_FIRST && is_legal_in(board, found.tt_move, &mut legal) {
             found.tt_move
         } else {
             Move::NULL
         };
         self.stats.stored_first.add_if(!stored.is_null());
-        let mut legal = MoveList::new();
         if stored.is_null() {
-            legal = generate_legal(board);
+            generate_legal_into(board, &mut legal);
             if legal.is_empty() {
                 return if in_check { mated_in(ply) } else { DRAW };
             }
+        } else {
+            legal.clear();
         }
         // After the mate check: mate on the hundredth half-move is mate.
         if board.halfmove_clock() >= 100 {
@@ -211,7 +213,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.remember_history(board, ply, &[stored], 0, &searched, depth);
         } else {
             if !stored.is_null() {
-                legal = generate_legal(board);
+                generate_legal_into(board, &mut legal);
             }
             // The rest are keyed by the history as the stored move's search left it.
             let first = if S::STORED_FIRST {
