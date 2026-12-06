@@ -10,6 +10,7 @@ use core::fmt;
 use core::mem::{align_of, size_of};
 
 mod checks;
+pub use checks::CheckSquares;
 mod draw;
 mod make;
 

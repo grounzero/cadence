@@ -2,7 +2,7 @@
 
 //! A skipped move is never looked at again; reductions, which a re-search can undo, are in `depth`.
 
-use cadence_core::position::Board;
+use cadence_core::position::{Board, CheckSquares};
 use cadence_core::{Move, PieceType};
 
 use super::Search;
@@ -138,11 +138,18 @@ pub fn probcut_depth(tunables: &Tunables, depth: u32) -> u32 {
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `gives_check` last: it is the only expensive question, and only a move about to be skipped
     /// has to answer it.
-    pub(super) fn futile(&mut self, board: &Board, futile: bool, m: Move, index: usize) -> bool {
+    pub(super) fn futile(
+        &mut self,
+        board: &Board,
+        squares: &mut Option<CheckSquares>,
+        futile: bool,
+        m: Move,
+        index: usize,
+    ) -> bool {
         if !futility_skips(futile, m, index) {
             return false;
         }
-        if board.gives_check(m) {
+        if board.gives_check_from(squares.get_or_insert_with(|| board.check_squares()), m) {
             self.stats.futility_kept_check.add_one();
             return false;
         }
@@ -154,6 +161,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     pub(super) fn given_up(
         &mut self,
         board: &Board,
+        squares: &mut Option<CheckSquares>,
         from: Option<usize>,
         m: Move,
         killers: [Move; 2],
@@ -162,7 +170,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if !lmp_skips(from, m, killers, index) {
             return false;
         }
-        if board.gives_check(m) {
+        if board.gives_check_from(squares.get_or_insert_with(|| board.check_squares()), m) {
             self.stats.lmp_kept_check.add_one();
             return false;
         }

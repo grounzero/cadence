@@ -226,6 +226,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
+            let mut squares = None;
             while let Some((m, i, quiet_index)) =
                 picker.next(board, &mut legal, &mut self.slots[ply], || {
                     self.heuristics.quiet_tables(us, contexts)
@@ -237,8 +238,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 // Before the move is made, which is the whole saving; above the reduction, which
                 // never sees a move given up.
-                if self.futile(board, futile, m, i)
-                    || self.given_up(board, give_up, m, killers, quiet_index)
+                if self.futile(board, &mut squares, futile, m, i)
+                    || self.given_up(board, &mut squares, give_up, m, killers, quiet_index)
                 {
                     continue;
                 }

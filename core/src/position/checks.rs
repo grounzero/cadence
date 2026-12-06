@@ -9,7 +9,52 @@ use crate::castling::{CastleSide, ci};
 use crate::mv::Move;
 use crate::types::{Colour, PieceType, PromoPiece, Square};
 
+/// Where each kind of piece checks the other side's king from, read once for a node's moves.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckSquares {
+    from: [Bitboard; 6],
+    king: Square,
+    blockers: Bitboard,
+}
+
 impl Board {
+    #[must_use]
+    pub fn check_squares(&self) -> CheckSquares {
+        let them = self.stm.flip();
+        let king = self.king_square(them);
+        let occ = self.occupied();
+        let rook = attacks::rook_attacks(king, occ);
+        let bishop = attacks::bishop_attacks(king, occ);
+        CheckSquares {
+            from: [
+                attacks::pawn_attacks(them, king),
+                attacks::knight_attacks(king),
+                bishop,
+                rook,
+                rook | bishop,
+                Bitboard::EMPTY,
+            ],
+            king,
+            blockers: self.blockers(them),
+        }
+    }
+
+    /// [`Board::gives_check`] from squares read earlier at the same position.
+    ///
+    /// # Panics
+    ///
+    /// If `m.from_sq()` is empty.
+    #[must_use]
+    pub fn gives_check_from(&self, squares: &CheckSquares, m: Move) -> bool {
+        if m.is_castle() || m.is_en_passant() || m.is_promotion() {
+            return self.gives_check(m);
+        }
+        let (from, to) = (m.from_sq(), m.to_sq());
+        let mover = self.mailbox[from.index()].expect("a piece moves");
+        squares.from[mover.piece_type().index()].contains(to)
+            || (squares.blockers.contains(from) && !attacks::aligned(from, squares.king, to))
+    }
+
     /// Both colours, under the caller's occupancy, which castling, evasion and SEE each lift pieces
     /// from.
     #[must_use]

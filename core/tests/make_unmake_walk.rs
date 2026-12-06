@@ -117,6 +117,11 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
     for &m in legal {
         let ctx = format!("{label} {m:?}\n  {fen}");
         let gives_check = board.gives_check(m);
+        assert_eq!(
+            board.gives_check_from(&board.check_squares(), m),
+            gives_check,
+            "{ctx}: gives_check_from"
+        );
         let mover = board.piece_at(m.from_sq()).expect("a piece moves");
         let victim = if m.is_en_passant() {
             Some(Piece::new(us.flip(), PieceType::Pawn))
