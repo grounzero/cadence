@@ -231,6 +231,8 @@ impl Board {
         self.ply -= 1;
     }
 
+    // With `remove_piece` and `move_piece`, the only code that touches the piece sets, the
+    // mailbox and the running key.
     #[inline]
     pub(super) fn put_piece(&mut self, p: Piece, sq: Square) {
         debug_assert!(

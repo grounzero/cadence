@@ -117,7 +117,6 @@ fn assert_pins(label: &str, board: &Board) {
             "{label}: the king is not a blocker"
         );
     }
-    // A blocker of the mover's own colour is exactly a pinned piece.
 }
 
 #[test]
