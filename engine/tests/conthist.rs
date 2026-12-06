@@ -18,7 +18,7 @@ use support::{board, table};
 
 /// The butterfly's gate's depth, deep enough that the rows are well written before the last
 /// iteration orders a list.
-const ORDER_DEPTH: u32 = 6;
+const ORDER_DEPTH: u32 = 8;
 
 /// The butterfly's debit gate's depth, where a node gives up quiet moves the debit must pass over.
 const DEBIT_GATE_DEPTH: u32 = 9;
