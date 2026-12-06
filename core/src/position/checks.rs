@@ -69,6 +69,21 @@ impl Board {
         let from = m.from_sq();
         let to = m.to_sq();
         let mut occ = self.occupied();
+        if !(m.is_castle() || m.is_en_passant() || m.is_promotion()) {
+            // The squares the mover's kind attacks the king from, and a blocker of our own slider
+            // leaving its line.
+            let mover = self.mailbox[from.index()].expect("a piece moves");
+            let direct = match mover.piece_type() {
+                PieceType::Pawn => attacks::pawn_attacks(them, ksq),
+                PieceType::Knight => attacks::knight_attacks(ksq),
+                PieceType::Bishop => attacks::bishop_attacks(ksq, occ),
+                PieceType::Rook => attacks::rook_attacks(ksq, occ),
+                PieceType::Queen => attacks::queen_attacks(ksq, occ),
+                PieceType::King => Bitboard::EMPTY,
+            };
+            return direct.contains(to)
+                || (self.blockers(them).contains(from) && !attacks::aligned(from, ksq, to));
+        }
         let mut rq = self.pieces(us, PieceType::Rook) | self.pieces(us, PieceType::Queen);
         let mut bq = self.pieces(us, PieceType::Bishop) | self.pieces(us, PieceType::Queen);
         let mut knights = self.pieces(us, PieceType::Knight);
