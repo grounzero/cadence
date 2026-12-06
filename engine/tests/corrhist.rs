@@ -5,9 +5,7 @@
 //! it makes the engine stronger is the SPRT's question.
 
 use cadence_core::Colour;
-use cadence_engine::corrhist::{
-    CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION, MAX_WEIGHT,
-};
+use cadence_engine::corrhist::{CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION};
 use cadence_engine::tune::{Tunable, Tunables};
 
 /// The frozen set, so a gate here reads the constants the rules were written with.
@@ -16,6 +14,11 @@ const HCE: &Tunables = &Tunables::HCE;
 /// The frozen set's bound on one update, which a net's default no longer equals.
 fn max_delta() -> i32 {
     HCE.get(Tunable::CorrectionMaxDelta)
+}
+
+/// The frozen set's ceiling on one observation's weight, in 256ths.
+fn max_weight() -> i32 {
+    HCE.get(Tunable::CorrectionMaxWeight)
 }
 
 /// A key that is not any other key used here, so a test that means "a
@@ -57,7 +60,10 @@ fn one_observation_moves_the_entry_by_its_weight_and_no_further() {
     // At the weight ceiling each table moves a sixteenth of the way.
     let mut t = CorrectionHistory::new();
     t.update(HCE, &A, Colour::White, 256, 64);
-    assert_eq!(t.correction(&A, Colour::White), 3 * 256 * MAX_WEIGHT / 256);
+    assert_eq!(
+        t.correction(&A, Colour::White),
+        3 * 256 * max_weight() / 256
+    );
 }
 
 #[test]
@@ -67,13 +73,11 @@ fn the_weight_rises_with_depth_and_then_stops() {
         t.update(HCE, &A, Colour::White, max_delta(), depth);
         t.correction(&A, Colour::White)
     };
+    let cap = max_weight().unsigned_abs();
     assert!(at(0) < at(4), "a deeper observation carries more weight");
-    assert!(
-        at(4) < at(MAX_WEIGHT as u32),
-        "and more again below the cap"
-    );
+    assert!(at(4) < at(cap), "and more again below the cap");
     assert_eq!(
-        at(MAX_WEIGHT as u32),
+        at(cap),
         at(1000),
         "the weight stops at the cap rather than growing with depth"
     );
@@ -285,8 +289,9 @@ fn the_correction_is_bounded_where_the_search_reads_it() {
     // Whatever the table holds, a margin test sees a correction inside the bound, off the mate
     // scale.
     let mut t = CorrectionHistory::new();
+    let deepest = max_weight().unsigned_abs();
     for _ in 0..100_000 {
-        t.update(HCE, &A, Colour::White, max_delta(), MAX_WEIGHT as u32);
+        t.update(HCE, &A, Colour::White, max_delta(), deepest);
     }
     let c = t.correction(&A, Colour::White);
     assert!(c.abs() <= MAX_CORRECTION);

@@ -12,13 +12,6 @@ pub const HISTORY_MAX: i32 = 16_384;
 /// [`Move::from_to`]'s range.
 pub const SPAN: usize = 1 << 12;
 
-/// What makes the ageing term in [`apply`] carry most of a bonus away near the cap. It leaves the
-/// sort's order unchanged, multiplying every entry alike.
-pub(crate) const BONUS_SCALE: i32 = 32;
-
-/// The history a ply of reduction is worth, where no tune moves it.
-pub(crate) const HISTORY_PLY: i32 = 1921;
-
 /// Against a base reduction of one to six plies where the search visits.
 pub const SHIFT_MAX: i32 = 2;
 

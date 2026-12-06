@@ -13,10 +13,6 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
 use crate::tune::Tunable;
 
-/// The least an exchange may win for the quiescence search to try its capture, where no tune moves
-/// it.
-pub(crate) const QUIESCENCE_SEE_MARGIN: Score = -22;
-
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {

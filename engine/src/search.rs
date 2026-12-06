@@ -19,7 +19,7 @@ use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
-use crate::tune::Tunables;
+use crate::tune::{Tunable, Tunables};
 
 mod counters;
 mod depth;
@@ -36,7 +36,6 @@ mod root;
 mod stop;
 
 use counters::Stats;
-pub(crate) use depth::{IIR_DEPTH, LMR_BASE, LMR_FACTOR, NULL_BASE, NULL_DEPTH_FACTOR};
 pub use depth::{
     REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
     lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
@@ -47,18 +46,11 @@ pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
 pub use limits::Limits;
-pub(crate) use pruning::{
-    FUTILITY_DEPTH, FUTILITY_MARGIN, LMP_DEPTH, LMP_MULTIPLIER, PROBCUT_DEPTH, PROBCUT_MARGIN,
-    REVERSE_FUTILITY_MARGIN,
-};
 pub use pruning::{
-    PROBCUT_REDUCTION, futile_node, futility_margin, futility_skips, has_non_pawn_material,
-    improving, lmp_count, lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile,
-    reverse_futility_margin,
+    futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
+    lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
 };
 use pv::PvTable;
-pub(crate) use quiesce::QUIESCENCE_SEE_MARGIN;
-pub(crate) use root::{ASPIRATION_DELTA, ASPIRATION_DEPTH, ASPIRATION_WIDENING};
 pub use stop::PonderHit;
 
 /// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
@@ -513,7 +505,7 @@ impl<'a, S: Settings> Search<'a, S> {
     /// For the gates alone: no UCI option and no `bench` path reaches it. Held below the
     /// shallowest depth the rule reduces, so a shortened node always keeps a ply.
     pub fn set_iir_reduction(&mut self, plies: u32) {
-        self.iir_plies = plies.min(depth::IIR_DEPTH - 1);
+        self.iir_plies = plies.min(Tunables::DEFAULT.unsigned(Tunable::IirDepth) - 1);
     }
 
     /// For the gates alone, in a debug build: every call into the main search from here on is

@@ -16,19 +16,14 @@ const TABLE_SLOTS: usize = 1 << 14;
 /// So the weighted mean does not round a small persistent correction away.
 pub const GRAIN: i32 = 256;
 
-/// The weighted mean's denominator. An observation moves an entry at most `MAX_WEIGHT /
-/// WEIGHT_UNIT` of the distance to itself, where no tune moves the ceiling.
+/// The weighted mean's denominator. An observation moves an entry at most the weight's ceiling,
+/// `correction_max_weight`, over this of the distance to itself.
 const WEIGHT_UNIT: i32 = 256;
-pub const MAX_WEIGHT: i32 = 16;
 
 /// Keeps a corrected evaluation off the decided scale, below the mates and the tablebase band. It
 /// bounds each table and their sum.
 pub const MAX_CORRECTION: Score = 256;
 const _: () = assert!(score::MAX_EVAL + MAX_CORRECTION < score::TB_WIN_IN_MAX_PLY);
-
-/// A larger disagreement is a tactic, not an evaluation error, and would dominate the mean. A
-/// tune moves it no further than `DELTA_CEILING`.
-pub const MAX_DELTA: Score = 797;
 
 /// Holds [`fold`]'s products inside an `i32` at any weight up to [`WEIGHT_UNIT`].
 const DELTA_CEILING: Score = 4096;
