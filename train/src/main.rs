@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bullet_lib::game::inputs::{Chess768, ChessBucketsMirrored};
 use bullet_lib::nn::optimiser::{AdamW, AdamWParams};
@@ -38,6 +38,8 @@ const RESULT_SHARE: f32 = 0.5;
 const OVERFIT_SHARE: f32 = 0.75;
 const SAVE_RATE: usize = 10;
 const THREADS: usize = 2;
+/// Loader threads a run may ask for: past this the host's cores, not the loader, are the limit.
+const MAX_THREADS: usize = 64;
 const BATCH_QUEUE: usize = 32;
 /// Holdout positions each checkpoint's validation loss is read over; the trainer scores them one
 /// at a time, so this bounds what the reading costs.
@@ -62,6 +64,7 @@ const USAGE: &str =
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
            [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
+           [--threads N]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
            [--validation-positions N] [--result-share F] [--score-share F]
        cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE
@@ -287,6 +290,7 @@ fn training<LR: lr::LrScheduler>(
 }
 
 fn run(flags: &Flags) -> Result<(), String> {
+    let started = Instant::now();
     // Before anything is built: a run trains only on the files its manifests name.
     let manifests: Vec<&Path> = flags
         .get("--manifest")
@@ -302,6 +306,7 @@ fn run(flags: &Flags) -> Result<(), String> {
     let holdout = Path::new(one(flags, "--holdout")?);
     cadence_train::data::verify_holdout(holdout, &verified)
         .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
+    stage("data verified", started);
     let out = one(flags, "--out")?;
     cadence_train::data::fresh_run(Path::new(out))?;
     let superbatches = parsed(flags, "--superbatches", SUPERBATCHES)?;
@@ -309,6 +314,7 @@ fn run(flags: &Flags) -> Result<(), String> {
     let result_share = parsed(flags, "--result-share", RESULT_SHARE)?;
     let positions = parsed(flags, "--validation-positions", VALIDATION_POSITIONS)?;
     let share_end = parsed(flags, "--result-share-end", result_share)?;
+    let threads = threads_flag(flags)?;
     let hidden = width_flag(flags)?;
     let stepped = stepped_flag(flags)?;
     let shares = [result_share, share_end];
@@ -344,8 +350,9 @@ fn run(flags: &Flags) -> Result<(), String> {
         let (stop, out, id) = (Arc::clone(&stop), PathBuf::from(out), id.to_string());
         std::thread::spawn(move || watch(&out, &id, hidden, inputs, &stop))
     };
+    println!("loader threads: {threads}");
     let settings = LocalSettings {
-        threads: THREADS,
+        threads,
         test_set: None,
         output_directory: out,
         batch_queue_size: BATCH_QUEUE,
@@ -380,6 +387,7 @@ fn run(flags: &Flags) -> Result<(), String> {
             trainer.run(&training(id, batches, sb, share, lr), &settings, &loader);
         }
     });
+    stage("trained", started);
     stop.store(true, Ordering::Relaxed);
     let mut seen = watcher
         .join()
@@ -393,7 +401,28 @@ fn run(flags: &Flags) -> Result<(), String> {
     let checked =
         cadence_train::checkpoint::check_all(dir, id, hidden, inputs, &checkpoints, &mut seen)?;
     println!("checkpoints: {checked} loaded as an export would load them, every one the run saved");
-    validation(&checkpoints, holdout, positions, share_end, share_end)
+    stage("checkpoints checked", started);
+    let validated = validation(&checkpoints, holdout, positions, share_end, share_end);
+    stage("validated", started);
+    validated
+}
+
+/// One line a stage of a run, the seconds since the run started, so the time outside the
+/// superbatches can be split by stage from the log alone.
+fn stage(name: &str, started: Instant) {
+    println!("stage {name}: {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// `--threads`, the data loader's threads, two unless the run names another count.
+fn threads_flag(flags: &Flags) -> Result<usize, String> {
+    let threads = parsed(flags, "--threads", THREADS)?;
+    if (1..=MAX_THREADS).contains(&threads) {
+        Ok(threads)
+    } else {
+        Err(format!(
+            "--threads {threads}, where a run takes 1 to {MAX_THREADS}\n{USAGE}"
+        ))
+    }
 }
 
 /// `--lr-start`, the cosine's first rate where a run continues another; the recipe's without it.
