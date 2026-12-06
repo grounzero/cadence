@@ -292,26 +292,7 @@ fn training<LR: lr::LrScheduler>(
 fn run(flags: &Flags) -> Result<(), String> {
     let started = Instant::now();
     // Before anything is built: a run trains only on the files its manifests name.
-    let manifests: Vec<&Path> = flags
-        .get("--manifest")
-        .map(|m| m.iter().map(Path::new).collect())
-        .ok_or_else(|| {
-            format!("run needs --manifest, the manifest of the data it trains on\n{USAGE}")
-        })?;
-    let data_paths: Vec<&Path> = flags
-        .get("--data")
-        .map(|d| d.iter().map(Path::new).collect())
-        .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
-    let check = check_flag(flags)?;
-    let (verified, read) = cadence_train::data::matched_by(&data_paths, &manifests, check)?;
-    let holdout = Path::new(one(flags, "--holdout")?);
-    let holdout_read = cadence_train::data::verify_holdout_by(holdout, &verified, check)
-        .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
-    println!(
-        "data check: {check:?}, {} of {} files read to hash",
-        read + usize::from(holdout_read),
-        data_paths.len() + 1
-    );
+    let (verified, holdout) = checked_data(flags)?;
     stage("data verified", started);
     let out = one(flags, "--out")?;
     cadence_train::data::fresh_run(Path::new(out))?;
@@ -422,6 +403,32 @@ fn record_run(
     // A share that moves is recorded, and scored below, as the share the run ends on.
     cadence_train::data::record_result_share(out, share_end)?;
     cadence_train::data::record_inputs(out, inputs)
+}
+
+/// The manifests a run's data matched and its holdout, each file checked by `--verify`, and how
+/// many were read to hash printed.
+fn checked_data(flags: &Flags) -> Result<(Vec<&Path>, &Path), String> {
+    let manifests: Vec<&Path> = flags
+        .get("--manifest")
+        .map(|m| m.iter().map(Path::new).collect())
+        .ok_or_else(|| {
+            format!("run needs --manifest, the manifest of the data it trains on\n{USAGE}")
+        })?;
+    let data_paths: Vec<&Path> = flags
+        .get("--data")
+        .map(|d| d.iter().map(Path::new).collect())
+        .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
+    let check = check_flag(flags)?;
+    let (verified, read) = cadence_train::data::matched_by(&data_paths, &manifests, check)?;
+    let holdout = Path::new(one(flags, "--holdout")?);
+    let holdout_read = cadence_train::data::verify_holdout_by(holdout, &verified, check)
+        .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
+    println!(
+        "data check: {check:?}, {} of {} files read to hash",
+        read + usize::from(holdout_read),
+        data_paths.len() + 1
+    );
+    Ok((verified, holdout))
 }
 
 /// One line a stage of a run, the seconds since the run started, so the time outside the
