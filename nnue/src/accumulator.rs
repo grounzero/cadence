@@ -261,6 +261,33 @@ impl<const H: usize> Network<H> {
                 .all(|&row| row < self.inputs().rows()),
             "a row outside the layout's"
         );
+        // The shapes a move makes: a quiet move or promotion, a capture, a castle. Each is one pass
+        // over rows found once, where the general form finds every row again in every block.
+        match (removed, added) {
+            (&[out], &[into]) => {
+                let (out, into) = (&self.weights[out], &self.weights[into]);
+                for ((to, &from), (&out, &into)) in
+                    child.iter_mut().zip(parent).zip(out.iter().zip(into))
+                {
+                    *to = from - out + into;
+                }
+                return;
+            }
+            (&[out, taken], &[into]) => {
+                let (out, taken) = (&self.weights[out], &self.weights[taken]);
+                let into = &self.weights[into];
+                for (((to, &from), (&out, &taken)), &into) in child
+                    .iter_mut()
+                    .zip(parent)
+                    .zip(out.iter().zip(taken))
+                    .zip(into)
+                {
+                    *to = from - out - taken + into;
+                }
+                return;
+            }
+            _ => {}
+        }
         let (from, _) = parent.as_chunks::<BLOCK>();
         let (to, _) = child.as_chunks_mut::<BLOCK>();
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
