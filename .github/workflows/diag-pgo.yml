@@ -1,0 +1,118 @@
+# A scratch pairing of a profile-guided build against the plain release build on hosted runners,
+# never merged: bench per position and a shuffled timing.
+name: diag-pgo
+
+on:
+  push:
+    branches: ['diag-pgo-*']
+
+jobs:
+  pair:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup component add llvm-tools
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor'
+      - name: Plain, instrumented and profile-guided builds
+        run: |
+          set -eu
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          profdata="$(rustc --print sysroot)/lib/rustlib/$triple/bin/llvm-profdata"
+          "$profdata" --version | grep -i 'llvm version'
+          mkdir -p /tmp/raw-build /tmp/raw-work
+          build() {  # name, extra rustflags as a TOML array body
+            if [ -n "$2" ]; then
+              cargo build --release --locked -v -p cadence-engine --bin cadence --target-dir "target-$1" \
+                --config "target.$triple.rustflags=[$2]" > "/tmp/build-$1.log" 2>&1
+            else
+              cargo build --release --locked -v -p cadence-engine --bin cadence --target-dir "target-$1" \
+                > "/tmp/build-$1.log" 2>&1
+            fi
+            cp "target-$1/release/cadence" "/tmp/$1"
+            grep -E '^ +Running `.*rustc .*--crate-name cadence ' "/tmp/build-$1.log" \
+              | grep -o -e 'target-feature=[^ `]*' -e 'profile-generate=[^ `]*' -e 'profile-use=[^ `]*' \
+              | sort -u | sed "s/^/$1: /"
+          }
+          build base ""
+          build gen '"-Cprofile-generate=/tmp/raw-build"'
+          # The profile: self-play games at the generator's own settings, then shuffled starts searched
+          # deep, none of them a bench position.
+          if cut -d" " -f1 .github/diag/starts.txt | grep -F -f - engine/bench_positions.txt; then echo "a start is a bench position"; exit 1; fi
+          export LLVM_PROFILE_FILE=/tmp/raw-work/work-%p.profraw
+          start=$(date +%s)
+          /tmp/gen datagen play --games 30 --seed 20261206 --threads 1 --out /tmp/games.out | tail -n 2
+          python3 -I - <<'PY'
+          import subprocess
+          starts = [l.strip() for l in open(".github/diag/starts.txt") if l.strip()]
+          eng = subprocess.Popen(["/tmp/gen"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+          def send(s):
+              eng.stdin.write(s + "\n"); eng.stdin.flush()
+          def until(word):
+              while True:
+                  line = eng.stdout.readline()
+                  if not line:
+                      raise SystemExit("the engine closed its output")
+                  if line.startswith(word):
+                      return line.strip()
+          send("uci"); until("uciok")
+          for fen in starts:
+              send("ucinewgame"); send("isready"); until("readyok")
+              send(f"position fen {fen}"); send("go nodes 1500000")
+              print(fen.split()[0], until("bestmove"))
+          send("quit"); eng.wait()
+          PY
+          unset LLVM_PROFILE_FILE
+          echo "workload: $(( $(date +%s) - start )) s"
+          ls -l /tmp/raw-work
+          "$profdata" merge -o /tmp/work.profdata /tmp/raw-work/*.profraw
+          build trial '"-Cprofile-use=/tmp/work.profdata", "-Cllvm-args=-pgo-warn-missing-function"'
+          echo "functions without a profile record: $(grep -c 'no profile data available for function' /tmp/build-trial.log || true)"
+          for v in base trial; do "/tmp/$v" bench > "/tmp/$v.bench" 2>&1; echo "$v: $(tail -n 1 /tmp/$v.bench)"; done
+          if diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) > /dev/null; then
+            echo "per position: IDENTICAL over $(grep -cE '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) lines"
+          else
+            echo "per position: DIFFERS"; diff <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/base.bench) <(grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/trial.bench) | head -10; exit 1
+          fi
+          sha256sum /tmp/base /tmp/trial /tmp/work.profdata
+      - name: Fifteen rounds, each build once a round in a seeded shuffled order
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess
+          names = ["base", "trial"]
+          rng, nps = random.Random(20261206), {n: [] for n in names}
+          for _ in range(15):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  out = subprocess.run([f"/tmp/{n}", "bench"], capture_output=True, text=True)
+                  nps[n].append(int((out.stdout + out.stderr).strip().splitlines()[-1].split()[2]))
+          base = statistics.median(nps["base"])
+          for n in names:
+              m = statistics.median(nps[n])
+              print(f"{n}: median {m:.0f} nps, {100 * (m / base - 1):+.2f}% against base, min {min(nps[n])} max {max(nps[n])}")
+          PY
+      - name: The same pairing on self-play, five rounds
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess, time
+          names = ["base", "trial"]
+          rng, secs = random.Random(20261207), {n: [] for n in names}
+          for _ in range(5):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  t = time.monotonic()
+                  subprocess.run([f"/tmp/{n}", "datagen", "play", "--games", "20", "--seed", "777", "--threads", "1", "--out", f"/tmp/{n}.games"], capture_output=True, check=True)
+                  secs[n].append(time.monotonic() - t)
+          base = statistics.median(secs["base"])
+          for n in names:
+              m = statistics.median(secs[n])
+              print(f"{n}: median {m:.2f} s, {100 * (base / m - 1):+.2f}% speed against base, min {min(secs[n]):.2f} max {max(secs[n]):.2f}")
+          same = open("/tmp/base.games", "rb").read() == open("/tmp/trial.games", "rb").read()
+          print("self-play files:", "IDENTICAL" if same else "DIFFER")
+          PY
