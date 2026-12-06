@@ -219,13 +219,22 @@ fn sort_impl(
 pub struct Slot(u64);
 
 impl Slot {
-    fn new(key: i32, generated: u8, band: Band) -> Slot {
-        Slot((biased(key) << 16) | (u64::from(u8::MAX - generated) << 8) | band as u64)
+    fn new(key: i32, generated: u8, band: Band, m: Move) -> Slot {
+        Slot(
+            (biased(key) << 32)
+                | (u64::from(u8::MAX - generated) << 24)
+                | (u64::from(m.to_bits()) << 8)
+                | band as u64,
+        )
+    }
+
+    fn mv(self) -> Move {
+        Move::from_bits((self.0 >> 8) as u16)
     }
 
     /// The same move's slot under a new key, its generation index and band kept.
     fn rekeyed(self, key: i32) -> Slot {
-        Slot((biased(key) << 16) | (self.0 & 0xffff))
+        Slot((biased(key) << 32) | (self.0 & 0xffff_ffff))
     }
 
     fn band(self) -> Band {
@@ -243,7 +252,7 @@ impl Slot {
 
     /// The greater key, then the earlier generated among equals, as one unsigned word.
     fn rank(self) -> u64 {
-        self.0 >> 8
+        self.0 >> 24
     }
 }
 
@@ -320,9 +329,9 @@ impl Picker {
             let generated = (i - start) as u8;
             slots[i] = if m.is_noisy() {
                 noisy += 1;
-                Slot::new(noisy_key(board, m), generated, Band::Untested)
+                Slot::new(noisy_key(board, m), generated, Band::Untested, m)
             } else {
-                Slot::new(0, generated, Band::Quiet)
+                Slot::new(0, generated, Band::Quiet, m)
             };
         }
         insertion_sort(moves, slots, start, |s, t| {
@@ -488,16 +497,18 @@ fn insertion_sort(
     from: usize,
     ahead: impl Fn(Slot, Slot) -> bool,
 ) {
-    for i in from + 1..moves.len() {
-        let (m, s) = (moves[i], slots[i]);
+    let slots = &mut slots[..moves.len()];
+    for i in from + 1..slots.len() {
+        let s = slots[i];
         let mut j = i;
         while j > from && ahead(s, slots[j - 1]) {
-            moves[j] = moves[j - 1];
             slots[j] = slots[j - 1];
             j -= 1;
         }
-        moves[j] = m;
         slots[j] = s;
+    }
+    for (m, s) in moves.iter_mut().zip(slots.iter()).skip(from) {
+        *m = s.mv();
     }
 }
 
@@ -523,7 +534,7 @@ mod tests {
         let mut list = generate_legal(&board);
         let head = parse_uci(&list, "e2e4").unwrap();
         let start = usize::from(order_first(&mut list, head));
-        let left = Slot::new(0, 0, Band::LosingCapture);
+        let left = Slot::new(0, 0, Band::LosingCapture, Move::NULL);
         let mut slots = [left; MAX_MOVES];
         let mut picker = Picker::new(&board, &mut list, start, [Move::NULL; 2], &mut slots);
         let (m, index, _) = picker
@@ -551,7 +562,10 @@ mod tests {
                     for &gb in &indices {
                         let want = ka > kb || (ka == kb && ga < gb);
                         let (a, b) = (bands[i % 4], bands[(j + 1) % 4]);
-                        let got = outranks(Slot::new(ka, ga, a), Slot::new(kb, gb, b));
+                        let got = outranks(
+                            Slot::new(ka, ga, a, Move::NULL),
+                            Slot::new(kb, gb, b, Move::NULL),
+                        );
                         assert_eq!(got, want, "({ka}, {ga}) against ({kb}, {gb})");
                     }
                 }
@@ -568,7 +582,7 @@ mod tests {
             Band::Quiet,
             Band::LosingCapture,
         ] {
-            let mut slot = Slot::new(-1234, 17, Band::Untested);
+            let mut slot = Slot::new(-1234, 17, Band::Untested, Move::NULL);
             let rank = slot.rank();
             slot.set_band(band);
             assert!(slot.band() == band);
