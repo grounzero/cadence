@@ -8,6 +8,8 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use crate::search::SINGULAR_OFF;
+
 /// The search reads integers only, so a float is converted once, here.
 pub const MILLI: i32 = 1000;
 
@@ -35,6 +37,8 @@ pub enum Tunable {
     FutilityDepth,
     ProbcutDepth,
     ProbcutReduction,
+    SingularDepth,
+    SingularMargin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +327,31 @@ pub const PARAMS: &[Param] = &[
         hce: 4,
         min: 2,
         max: 6,
+        c_end: 0.5,
+        r_end: 0.002,
+    },
+    // The shallowest node that asks whether its table's move is singular, where a net's search
+    // starts. `SINGULAR_OFF` asks nowhere, as the handcrafted evaluation's search does.
+    Param {
+        tunable: Tunable::SingularDepth,
+        name: "singular_depth",
+        kind: Kind::Int,
+        default: 8,
+        hce: SINGULAR_OFF,
+        min: SINGULAR_OFF,
+        max: 12,
+        c_end: 1.0,
+        r_end: 0.002,
+    },
+    // Centipawns a ply below the stored score at which another move counts as holding it.
+    Param {
+        tunable: Tunable::SingularMargin,
+        name: "singular_margin",
+        kind: Kind::Int,
+        default: 2,
+        hce: 2,
+        min: 1,
+        max: 8,
         c_end: 0.5,
         r_end: 0.002,
     },

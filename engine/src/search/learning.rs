@@ -82,6 +82,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         depth: u32,
     ) {
+        // The excluded node's value answers another question.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
         let Some(eval) = self.heuristics.evals[ply] else {
             return;
         };

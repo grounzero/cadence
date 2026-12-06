@@ -94,6 +94,13 @@ pub(super) struct Stats {
     /// Nodes that searched a legal stored move before generating, and those it cut.
     pub(super) stored_first: Counter,
     pub(super) stored_first_cutoffs: Counter,
+    /// Verifications run, those run inside another, the table moves extended as singular, the nodes
+    /// below the outermost verifications, and the nodes multicut returned from.
+    pub(super) singular_tests: Counter,
+    pub(super) singular_nested: Counter,
+    pub(super) singular_extensions: Counter,
+    pub(super) singular_nodes: Counter,
+    pub(super) multicut_cutoffs: Counter,
     /// The first shows the in-check horizon is reached, without which the second proves nothing.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
@@ -178,6 +185,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_refused_by_window => probcut_refused_window;
         /// Nodes searched shallower because their table probe named no move.
         iir_nodes => iir_nodes;
+        /// Verifications run, and those run inside another.
+        singular_tests => singular_tests;
+        singular_nested => singular_nested;
+        /// Table moves a singular verdict extended, and the nodes searched inside the outermost
+        /// verifications.
+        singular_extensions => singular_extensions;
+        singular_nodes => singular_nodes;
+        /// Nodes that returned the singular beta because a move other than the table's beat it.
+        multicut_cutoffs => multicut_cutoffs;
         /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
         evasion_lists => evasion_lists;
         evasion_lists_reordered => evasion_lists_reordered;
