@@ -43,6 +43,38 @@ pub fn prefetch<T>(value: &T) {
     let _ = p;
 }
 
+/// The bits of `value` that `mask` selects, packed into the low end in order; without BMI2 it is
+/// [`pext_twin`].
+#[inline(always)]
+#[must_use]
+pub fn pext(value: u64, mask: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
+    {
+        // SAFETY: PEXT reads two registers and writes one, and the build this is compiled into
+        // has its target feature, BMI2, on for every function.
+        #[allow(unused_unsafe)]
+        unsafe {
+            core::arch::x86_64::_pext_u64(value, mask)
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+    pext_twin(value, mask)
+}
+
+/// The safe twin of [`pext`]: one bit of the mask at a time.
+#[must_use]
+pub const fn pext_twin(value: u64, mut mask: u64) -> u64 {
+    let (mut out, mut bit) = (0u64, 1u64);
+    while mask != 0 {
+        if value & mask & mask.wrapping_neg() != 0 {
+            out |= bit;
+        }
+        bit <<= 1;
+        mask &= mask - 1;
+    }
+    out
+}
+
 /// The safe twin of [`prefetch`]: it does nothing, all a prefetch may be seen to do.
 #[inline(always)]
 pub fn prefetch_twin<T>(value: &T) {

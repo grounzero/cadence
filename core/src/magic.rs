@@ -118,6 +118,32 @@ const fn slider_hash(occ: u64, mask: u64, magic: u64, shift: u32) -> usize {
 }
 
 /// `offset` is where this square's slots begin in the shared table.
+/// Where an occupancy's attacks sit within its square's part of the table.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+#[inline]
+const fn slot(occ: u64, m: &Magic) -> usize {
+    slider_hash(occ, m.mask, m.multiplier, m.shift)
+}
+
+/// Where an occupancy's attacks sit within its square's part of the table, as the table is built.
+#[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
+const fn slot(occ: u64, m: &Magic) -> usize {
+    cadence_unsafe::pext_twin(occ, m.mask) as usize
+}
+
+/// The same place at a lookup.
+#[inline]
+fn slot_at(occ: u64, m: &Magic) -> usize {
+    #[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
+    {
+        cadence_unsafe::pext(occ, m.mask) as usize
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+    {
+        slot(occ, m)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Magic {
     mask: u64,
@@ -165,7 +191,7 @@ const fn build_table<const N: usize>(magics: &[Magic; 64], dirs: &[(i32, i32); 4
         let mut occ = 0u64;
         loop {
             let attacks = slow_attacks(sq as u8, occ, dirs);
-            let idx = m.offset + slider_hash(occ, m.mask, m.multiplier, m.shift);
+            let idx = m.offset + slot(occ, &m);
             assert!(
                 table[idx] == 0 || table[idx] == attacks,
                 "magic collision: two occupancies map to one slot with different attacks"
@@ -205,12 +231,12 @@ static BISHOP_TABLE: [u64; BISHOP_TABLE_SIZE] = build_table(&BISHOP_MAGICS, &BIS
 #[must_use]
 pub(crate) fn rook_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let m = &ROOK_MAGICS[sq.index()];
-    Bitboard(ROOK_TABLE[m.offset + slider_hash(occ.0, m.mask, m.multiplier, m.shift)])
+    Bitboard(ROOK_TABLE[m.offset + slot_at(occ.0, m)])
 }
 
 #[inline]
 #[must_use]
 pub(crate) fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let m = &BISHOP_MAGICS[sq.index()];
-    Bitboard(BISHOP_TABLE[m.offset + slider_hash(occ.0, m.mask, m.multiplier, m.shift)])
+    Bitboard(BISHOP_TABLE[m.offset + slot_at(occ.0, m)])
 }

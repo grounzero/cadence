@@ -11,6 +11,7 @@ repository.workspace   = true
 name = "cadence_core"
 
 [dependencies]
+cadence-unsafe = { path = "../unsafe" }
 
 [lints]
 workspace = true

@@ -1,0 +1,1 @@
+cargo test --release --locked -q -p cadence-core --test attacks --test legal_vs_naive
