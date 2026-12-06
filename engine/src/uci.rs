@@ -285,8 +285,8 @@ impl Session {
                      {ENGINE_VERSION} by {ENGINE_AUTHOR}, {ENGINE_REPOSITORY}"
                 ));
                 // From the table `cadence spsa` prints, so a tuner's names are the names declared
-                // here.
-                for param in tune::PARAMS {
+                // here, in a tune's build only.
+                for param in tune::offered() {
                     say(format_args!("{}", param.uci_option()));
                 }
                 // A refused shipped net leaves the handcrafted evaluation scoring, so a GUI is told.

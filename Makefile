@@ -30,6 +30,15 @@
 
 EXE ?= cadence
 
+# 1 builds the search's constants as UCI options, which a tune's own commit sets and main never
+# does. The environment cannot override this assignment, so only that commit or `make TUNE=1` can.
+TUNE := 0
+ifeq ($(TUNE),1)
+    FEATURES := --features tune
+else
+    FEATURES :=
+endif
+
 # A RUSTFLAGS from the environment would replace the per-target flags in .cargo/config.toml, and a
 # target's own CARGO_TARGET_<triple>_RUSTFLAGS would add to them, so none of these reaches Cargo.
 unexport RUSTFLAGS CARGO_ENCODED_RUSTFLAGS $(filter CARGO_TARGET_%_RUSTFLAGS,$(.VARIABLES))
@@ -43,7 +52,7 @@ endif
 .PHONY: all clean
 
 all:
-	cargo build --locked --release -p cadence-engine
+	cargo build --locked --release -p cadence-engine $(FEATURES)
 	cp target/release/cadence$(EXT) $(EXE)$(EXT)
 
 clean:

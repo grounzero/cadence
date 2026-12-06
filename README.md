@@ -156,14 +156,18 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 | `Use NNUE` | on | Score positions with a network instead of the handcrafted evaluation: the one `EvalFile` loaded, or else the one built into the engine. Off plays with the handcrafted evaluation. |
 | `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256 or 512 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
-| `reverse_futility_margin`, `lmp_multiplier`, `futility_margin`, `probcut_margin`, `aspiration_delta` | 81, 0.878, 144, 62, 30 | Search constants offered to tuners (50 to 400, 0 to 2, 50 to 400, 25 to 250, 8 to 64). Leave them alone for play. |
-| `null_base`, `null_depth_factor`, `lmr_base`, `lmr_factor`, `lmr_history_divisor`, `history_bonus_scale`, `correction_max_weight`, `correction_max_delta`, `aspiration_widening`, `aspiration_depth`, `quiescence_see_margin`, `iir_depth`, `lmp_depth`, `futility_depth`, `probcut_depth`, `probcut_reduction` | 3, 0.334, 1, 0.25, 1024, 16, 16, 1024, 2, 4, 0, 4, 8, 3, 5, 4 | More search constants offered to tuners, each with its range in the `cadence spsa` output. Leave them alone for play. |
 
 The engine holds at most 128 table files open at once, closing the one read
 longest ago, so no open-file limit needs raising for any set. Keep the tables
 on a local disk: if a stalled drive holds a read, `stop` is answered within a
 second and a timed search just past its deadline, with the move of its last
 completed depth.
+
+### Tuning builds
+
+A build made with `make TUNE=1` also lists the search's constants as UCI
+options, for a tuner to set. Release builds do not list them. `cadence spsa`
+prints each one's current default and range.
 
 ### Unusual commands
 
@@ -227,7 +231,7 @@ Engine commands, from `cadence`:
 |---|---|
 | `cadence bench` | The fixed benchmark whose node count must match `bench.txt`. |
 | `cadence perft` | Counting the legal move tree, to check move generation. |
-| `cadence spsa` | Printing the input an SPSA tuner needs. |
+| `cadence spsa` | Printing the input an SPSA tuner needs, for a build made with `make TUNE=1`. |
 | `cadence datagen` | Playing self-play games and cutting them into training positions. |
 
 Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the workspace):

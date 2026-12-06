@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The UCI options, the values a search reads and the `cadence spsa` block all come from
-//! [`PARAMS`]. A net's search reads [`Tunables::DEFAULT`] or what the UCI session moved it to; the
-//! handcrafted evaluation's reads [`Tunables::HCE`], frozen, which `bench` reads by construction.
+//! The tune build's UCI options, the values a search reads and the `cadence spsa` block all come
+//! from [`PARAMS`]. A net's search reads [`Tunables::DEFAULT`] or what the UCI session moved it to;
+//! the handcrafted evaluation's reads [`Tunables::HCE`], frozen, which `bench` reads by
+//! construction.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -445,10 +446,17 @@ impl Param {
     }
 }
 
-/// Case-insensitive, as UCI asks.
+/// The parameters `uci` lists and `setoption` sets: all of them in a build with the `tune` feature,
+/// which a tune's own commit turns on, and none in a release.
+#[must_use]
+pub const fn offered() -> &'static [Param] {
+    if cfg!(feature = "tune") { PARAMS } else { &[] }
+}
+
+/// Case-insensitive, as UCI asks, among the parameters this build offers.
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Param> {
-    PARAMS.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+    offered().iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
 /// No final newline: the tuner's form reads the empty piece after one as a malformed parameter.
