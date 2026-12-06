@@ -1,0 +1,55 @@
+# A scratch timing of the output layer's trial form against the base on one runner, never merged.
+name: diag-s3
+
+on:
+  push:
+    branches: ['diag-s3-*']
+
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor'
+      - name: Build the trial and the base
+        run: |
+          set -eu
+          want=$(cat bench.txt)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence /tmp/trial
+          cp .github/diag/eval_base.rs nnue/src/eval.rs
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence /tmp/base
+          for v in base trial; do
+            got=$("/tmp/$v" bench 2>&1 | tail -n 1); echo "$v: $got"
+            test "$(echo "$got" | awk '{print $1}')" = "$want"
+          done
+      - name: The output layer's instructions
+        run: |
+          for v in base trial; do
+            objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
+            awk '/^[0-9a-f]+ </ && index($0, "8net_eval") {p=1; next} p && /^$/ {p=0} p' "/tmp/$v.dis" > /tmp/fn
+            echo "$v net_eval: $(wc -l < /tmp/fn) lines, ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' /tmp/fn) xmm $(grep vpmaddwd /tmp/fn | grep -vc ymm), smlal $(grep -c smlal /tmp/fn), uzp $(grep -c uzp /tmp/fn), calls $(grep -c -E '\s(call|bl)\s' /tmp/fn)"
+          done
+      - name: Fifteen rounds, each build once a round in a seeded shuffled order
+        run: |
+          python3 -I - <<'PY'
+          import random, statistics, subprocess
+          names = ["base", "trial"]
+          rng, nps = random.Random(20261206), {n: [] for n in names}
+          for _ in range(15):
+              order = names[:]
+              rng.shuffle(order)
+              for n in order:
+                  out = subprocess.run([f"/tmp/{n}", "bench"], capture_output=True, text=True)
+                  nps[n].append(int((out.stdout + out.stderr).strip().splitlines()[-1].split()[2]))
+          base = statistics.median(nps["base"])
+          for n in names:
+              m = statistics.median(nps[n])
+              print(f"{n}: median {m:.0f} nps, {100 * (m / base - 1):+.2f}% against base, min {min(nps[n])} max {max(nps[n])}")
+          PY
