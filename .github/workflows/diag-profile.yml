@@ -1,0 +1,43 @@
+# A scratch profile of a fixed-depth search on a hosted runner, never merged.
+name: diag-profile
+
+on:
+  push:
+    branches: ['diag-profile-*']
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | head -20 && nproc && uname -r
+      - name: perf
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -q linux-tools-generic
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf --version
+      - name: Build with line tables
+        run: CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release --locked -p cadence-engine --bin cadence
+      - name: Bench agrees with bench.txt
+        run: |
+          got=$(./target/release/cadence bench 2>&1 | tail -n 1)
+          echo "$got"
+          test "$(echo "$got" | awk '{print $1}')" = "$(cat bench.txt)"
+      - name: Profile
+        run: |
+          mkdir -p out
+          for i in 1 2 3; do ./target/release/cadence bench 2>&1 | tail -n 1; done | tee out/bench-nps.txt
+          perf stat -e task-clock,cycles,instructions,branches,branch-misses,cache-references,cache-misses -- ./target/release/cadence bench > /dev/null 2> out/stat.txt || true
+          cat out/stat.txt
+          perf record -q -F 1999 -e cpu-clock -o perf.data -- bash -c 'for i in 1 2 3 4 5; do ./target/release/cadence bench > /dev/null 2>&1; done'
+          perf report -q -i perf.data --no-children --sort symbol --percent-limit 0.2 --stdio > out/symbol.txt 2>/dev/null
+          perf report -q -i perf.data --no-children --sort srcfile --percent-limit 0.1 --stdio > out/srcfile.txt 2>/dev/null
+          perf report -q -i perf.data --no-children --sort srcline --percent-limit 0.3 --stdio > out/srcline.txt 2>/dev/null
+          head -60 out/symbol.txt
+          head -60 out/srcfile.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: profile-${{ github.ref_name }}
+          path: out/
