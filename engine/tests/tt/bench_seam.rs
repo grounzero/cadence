@@ -9,9 +9,9 @@ use cadence_engine::tt::{self, Bound, Table};
 use super::{bench_position, one_bucket, search_with, table};
 use crate::support;
 
-/// Not `bench::DEPTH`, which moves: a 16 MB table holds the whole run to depth eleven and saturates
-/// above it, so nine sits three plies clear.
-const SEAM_DEPTH: u32 = 9;
+/// Not `bench::DEPTH`, which moves: a 16 MB table's second pass costs a tenth of the first at depth
+/// eight and nearly all of it from ten, where the table saturates, so eight sits two plies clear.
+const SEAM_DEPTH: u32 = 8;
 
 /// Each position's count must equal its standalone cost; the second half shows an uncleared run
 /// really moves, so the first is testing something.

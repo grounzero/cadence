@@ -365,8 +365,8 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
     assert!(losing > 1_000, "only {losing} losing verdicts asked");
 }
 
-/// Every exchange a search reads is one the picker, `ProbCut`, the quiescence search or the evasion
-/// sort counts where it reads it, so the main search's loop reads none of its own.
+/// Every exchange a search reads is counted where it is read: by the picker, `ProbCut`, the
+/// quiescence search, the evasion sort or the rule giving quiet moves up for their exchange.
 #[test]
 fn a_search_reads_each_exchange_where_it_is_counted() {
     use support::MIDDLEGAME;
@@ -377,7 +377,10 @@ fn a_search_reads_each_exchange_where_it_is_counted() {
     let (all, picked) = (see::reads(), picker::exchanges_read());
     let _ = s.node(&mut b, 8, 0);
     let (all, picked) = (see::reads() - all, picker::exchanges_read() - picked);
-    let others = s.probcut_exchanges() + s.quiescence_exchanges() + s.evasion_exchanges();
+    let others = s.probcut_exchanges()
+        + s.quiescence_exchanges()
+        + s.evasion_exchanges()
+        + s.see_quiet_exchanges();
     assert!(
         picked > 0 && s.quiescence_exchanges() > 0,
         "the search read too few to account for"

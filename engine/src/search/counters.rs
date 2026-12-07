@@ -83,6 +83,9 @@ pub(super) struct Stats {
     pub(super) lmp_nodes: Counter,
     pub(super) lmp_skipped: Counter,
     pub(super) lmp_kept_check: Counter,
+    /// The same pair for a quiet move's exchange.
+    pub(super) see_quiet_skipped: Counter,
+    pub(super) see_quiet_kept_check: Counter,
     /// The refusal count lets a gate see the full-window refusal decide.
     pub(super) reverse_futility_cutoffs: Counter,
     pub(super) reverse_futility_refused_window: Counter,
@@ -102,6 +105,7 @@ pub(super) struct Stats {
     pub(super) probcut_exchanges: Counter,
     pub(super) quiescence_exchanges: Counter,
     pub(super) evasion_exchanges: Counter,
+    pub(super) see_quiet_exchanges: Counter,
     /// Every static reading, the net's or the handcrafted one's, so a timing can price it per node.
     pub(super) static_evals: Counter,
     /// Static evaluations taken from the table in place of a reading.
@@ -166,6 +170,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         corrhist_applied => corrhist_applied;
         lmp_skipped => lmp_skipped;
         lmp_kept_check => lmp_kept_check;
+        /// Quiet moves given up for the material their exchange loses, and those kept for giving
+        /// check.
+        see_quiet_skipped => see_quiet_skipped;
+        see_quiet_kept_check => see_quiet_kept_check;
         reverse_futility_cutoffs => reverse_futility_cutoffs;
         /// Nodes the margin would have returned but for the full window.
         reverse_futility_refused_by_window => reverse_futility_refused_window;
@@ -184,6 +192,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+        see_quiet_exchanges => see_quiet_exchanges;
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.
