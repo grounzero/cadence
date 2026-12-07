@@ -32,7 +32,7 @@ EXE ?= cadence
 
 # 1 builds the search's constants as UCI options, which a tune's own commit sets and main never
 # does. The environment cannot override this assignment, so only that commit or `make TUNE=1` can.
-TUNE := 0
+TUNE := 1
 ifeq ($(TUNE),1)
     FEATURES := --features tune
 else
