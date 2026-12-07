@@ -10,7 +10,8 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{START_FEN, generate_legal};
 use cadence_engine::position::Position;
-use cadence_engine::search::Limits;
+use cadence_engine::search::{Limits, pass_refused};
+use cadence_engine::tt::Bound;
 use support::{PAWN_ENDGAMES, board, table};
 
 /// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn
@@ -84,6 +85,29 @@ fn a_pawn_endgame_refuses_the_null_move() {
              no case and the zero above covers nothing"
         );
     }
+}
+
+/// An entry whose score bounds the node from above below beta refuses the pass, and a middlegame
+/// search meets such a node.
+#[test]
+fn an_upper_bound_below_beta_refuses_the_null_move() {
+    assert!(pass_refused(Some((-1, Bound::Upper)), 0), "below beta");
+    assert!(
+        pass_refused(Some((-1, Bound::Exact)), 0),
+        "exact below beta"
+    );
+    assert!(!pass_refused(Some((0, Bound::Upper)), 0), "at beta");
+    assert!(!pass_refused(Some((-1, Bound::Lower)), 0), "a lower bound");
+    assert!(!pass_refused(None, 0), "no entry");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut b = support::position(&support::standard_fen("kiwipete"));
+    let mut s = support::search(Limits::depth(GATE_DEPTH), &stop, &tt);
+    let _ = s.run(&mut b, &mut Vec::new());
+    assert!(
+        s.null_refused_by_table() > 0,
+        "kiwipete at depth {GATE_DEPTH} presented no node the table refuses"
+    );
 }
 
 /// Each pawn is held only by its king, and no king move keeps its guard, so whichever side is to

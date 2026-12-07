@@ -11,7 +11,7 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index};
+use super::pruning::{futile_node, lmp_index, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -136,7 +136,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return unless_stalemate(board, bound);
         }
 
-        if let Some(score) = self.null_move(board, depth, ply, alpha, beta) {
+        let refused = pass_refused(found.stored, beta);
+        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
             return unless_stalemate(board, score);
         }
 
