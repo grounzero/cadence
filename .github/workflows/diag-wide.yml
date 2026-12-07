@@ -1,0 +1,98 @@
+# A scratch pairing at 768 lanes over four king buckets, never merged: the output layer summed a
+# tile at a time, and the accumulator update by shape, each against the base with a control.
+name: diag-wide
+
+on:
+  push:
+    branches: ['diag-wide-*']
+
+jobs:
+  pair:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|L2|L3'
+      - name: Build the base and the two changes on the widened, bucketed net
+        run: |
+          set -eu
+          want=$(cat bench.txt)
+          for v in base tiles shapes; do
+            mkdir -p "/tmp/src-$v"
+            git archive HEAD | tar -x -C "/tmp/src-$v"
+            python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 4
+            case $v in
+              tiles) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/output-tiles.patch) ;;
+              shapes) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-shapes.patch) ;;
+            esac
+            (cd "/tmp/src-$v" && cargo build --release --locked -q -p cadence-engine --bin cadence)
+            cp "/tmp/src-$v/target/release/cadence" "/tmp/$v"
+            "/tmp/$v" bench > "/tmp/$v.bench" 2>&1
+            got=$(tail -n 1 "/tmp/$v.bench")
+            echo "$v: $got  net $(sha256sum "/tmp/src-$v/nnue/net.cdnn" | cut -c1-16)  binary $(sha256sum "/tmp/$v" | cut -c1-16)"
+            test "$(echo "$got" | awk '{print $1}')" = "$want"
+            grep -E '^ *[0-9]+ +[0-9]+ nodes' "/tmp/$v.bench" | awk '{print $1, $2, $3, $4}' > "/tmp/$v.lines"
+            if cmp -s /tmp/base.lines "/tmp/$v.lines"; then
+              echo "$v per position: IDENTICAL over $(wc -l < "/tmp/$v.lines") lines"
+            else
+              echo "$v per position: DIFFERS"; diff /tmp/base.lines "/tmp/$v.lines" | head -10; exit 1
+            fi
+          done
+          cp /tmp/base /tmp/base2
+          head -3 /tmp/base.bench; sed -n 1,3p /tmp/base.lines
+      - name: The two kernels' instructions
+        run: |
+          for v in base tiles shapes; do
+            objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
+            awk '/^[0-9a-f]+ </ { p = index($0, "8net_eval") > 0 } p' "/tmp/$v.dis" > /tmp/fn
+            echo "$v net_eval: $(wc -l < /tmp/fn) lines, ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' /tmp/fn) xmm $(grep vpmaddwd /tmp/fn | grep -vc ymm), smlal $(grep -c smlal /tmp/fn), uzp $(grep -c uzp /tmp/fn)"
+            awk '/^[0-9a-f]+ </ { p = index($0, "5moved") > 0 } p' "/tmp/$v.dis" > /tmp/fn
+            echo "$v moved: $(wc -l < /tmp/fn) lines, bounds-check calls $(grep -c panic_bounds_check /tmp/fn), ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn)"
+          done
+      - name: Thirty rounds, each pair alternated inside every round
+        run: |
+          python3 -I - <<'PY'
+          import random, re, statistics, subprocess
+          MS = re.compile(r"^depth .*, (\d+) ms$", re.M)
+          NODES = re.compile(r"^(\d+) nodes (\d+) nps$", re.M)
+          WANT = int(open("bench.txt").read().split()[0])
+          PAIRS = [("control", "base", "base2"), ("tiles", "base", "tiles"), ("shapes", "base", "shapes")]
+          ROUNDS, WARMUP = 30, 2
+
+          def bench(name):
+              out = subprocess.run([f"/tmp/{name}", "bench"], capture_output=True, text=True)
+              text = out.stdout + out.stderr
+              ms, nodes = MS.search(text), NODES.search(text)
+              assert ms and nodes and int(nodes.group(1)) == WANT, (name, text[-200:])
+              return int(ms.group(1))
+
+          def interval(xs, reps=10000, seed=0):
+              rng = random.Random(seed)
+              meds = sorted(statistics.median(rng.choices(xs, k=len(xs))) for _ in range(reps))
+              return meds[int(0.025 * reps)], meds[int(0.975 * reps)]
+
+          for _ in range(WARMUP):
+              for name in ("base", "base2", "tiles", "shapes"):
+                  bench(name)
+          print("load after warmup:", open("/proc/loadavg").read().strip())
+          got = {p[0]: [] for p in PAIRS}
+          for r in range(1, ROUNDS + 1):
+              for label, a, b in PAIRS:
+                  ms = {}
+                  for name in ((a, b) if r % 2 == 1 else (b, a)):
+                      ms[name] = bench(name)
+                  got[label].append((ms[a], ms[b]))
+                  print(f"round {r:>2} {label:>7} first {'A' if r % 2 == 1 else 'B'} A {ms[a]} ms B {ms[b]} ms")
+          print("load at the end:", open("/proc/loadavg").read().strip())
+          for label, a, b in PAIRS:
+              deltas = [100 * (y / x - 1) for x, y in got[label]]
+              lo, hi = interval(deltas)
+              print(f"pair {label}: A {a} median {statistics.median(x for x, _ in got[label]):.0f} ms, "
+                    f"B {b} median {statistics.median(y for _, y in got[label]):.0f} ms, "
+                    f"B against A in time {statistics.median(deltas):+.2f}%, 95% {lo:+.2f}% to {hi:+.2f}%, "
+                    f"{ROUNDS} rounds, {WANT} nodes on every run")
+          PY

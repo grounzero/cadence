@@ -1,0 +1,65 @@
+diff --git a/nnue/src/eval.rs b/nnue/src/eval.rs
+index f2462dd..6abe250 100644
+--- a/nnue/src/eval.rs
++++ b/nnue/src/eval.rs
+@@ -6,7 +6,7 @@
+ use cadence_core::Colour;
+ 
+ use crate::accumulator::Accumulator;
+-use crate::net::{Network, OUTPUT_BLOCK, QA, QB, SCALE};
++use crate::net::{Network, QA, QB, SCALE};
+ 
+ impl<const H: usize> Network<H> {
+     /// The fast form, multiplying the clamped activation by its weight in `i16` and widening only
+@@ -56,30 +56,33 @@ fn round_div(n: i64, d: i64) -> i64 {
+     }
+ }
+ 
+-/// One perspective's weighted sum: a net of `OUTPUT_BLOCK` lanes or fewer in one block, as before
+-/// a wider one existed, and a wider net block by block, the blocks adding in `i64`.
++/// Lanes summed at a time, a count every width is a whole number of.
++const TILE: usize = 256;
++
++/// One perspective's weighted sum, a tile at a time, the tiles adding in `i64`.
+ fn layer<const H: usize>(sums: &[i16; H], weights: &[i16; H]) -> i64 {
+-    if H <= OUTPUT_BLOCK {
+-        return i64::from(block(sums, weights));
+-    }
+-    sums.chunks(OUTPUT_BLOCK)
+-        .zip(weights.chunks(OUTPUT_BLOCK))
+-        .map(|(s, w)| i64::from(block(s, w)))
++    const { assert!(H.is_multiple_of(TILE), "a width of whole tiles") };
++    let (sums, _) = sums.as_chunks::<TILE>();
++    let (weights, _) = weights.as_chunks::<TILE>();
++    sums.iter()
++        .zip(weights)
++        .map(|(s, w)| i64::from(tile(s, w)))
+         .sum()
+ }
+ 
+-/// The load check bounds each block's sum inside `i32`, which at a full block holds only for
+-/// output weights of magnitude 64 or less.
++/// Each step fills an array of its own, so the compiler multiplies and adds sixteen lanes at once
++/// where it would take eight from a single loop. The load check bounds a block's sum inside
++/// `i32`, and a tile is part of one.
+ #[inline]
+-fn block(sums: &[i16], weights: &[i16]) -> i32 {
++fn tile(sums: &[i16; TILE], weights: &[i16; TILE]) -> i32 {
+     let ceiling = i16::try_from(QA).unwrap_or(i16::MAX);
+-    sums.iter()
+-        .zip(weights)
+-        .map(|(&s, &w)| {
+-            let c = s.clamp(0, ceiling);
+-            i32::from(c * w) * i32::from(c)
+-        })
+-        .sum()
++    let clamped: [i16; TILE] = core::array::from_fn(|i| sums[i].clamp(0, ceiling));
++    let weighted: [i16; TILE] = core::array::from_fn(|i| clamped[i] * weights[i]);
++    let pairs: [i32; TILE / 2] = core::array::from_fn(|i| {
++        i32::from(weighted[2 * i]) * i32::from(clamped[2 * i])
++            + i32::from(weighted[2 * i + 1]) * i32::from(clamped[2 * i + 1])
++    });
++    pairs.iter().sum()
+ }
+ 
+ #[cfg(test)]
