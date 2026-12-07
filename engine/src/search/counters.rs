@@ -83,6 +83,9 @@ pub(super) struct Stats {
     pub(super) lmp_nodes: Counter,
     pub(super) lmp_skipped: Counter,
     pub(super) lmp_kept_check: Counter,
+    /// The same pair for a quiet move's exchange.
+    pub(super) see_quiet_skipped: Counter,
+    pub(super) see_quiet_kept_check: Counter,
     /// The refusal count lets a gate see the full-window refusal decide.
     pub(super) reverse_futility_cutoffs: Counter,
     pub(super) reverse_futility_refused_window: Counter,
@@ -166,6 +169,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         corrhist_applied => corrhist_applied;
         lmp_skipped => lmp_skipped;
         lmp_kept_check => lmp_kept_check;
+        /// Quiet moves given up for the material their exchange loses, and those kept for giving
+        /// check.
+        see_quiet_skipped => see_quiet_skipped;
+        see_quiet_kept_check => see_quiet_kept_check;
         reverse_futility_cutoffs => reverse_futility_cutoffs;
         /// Nodes the margin would have returned but for the full window.
         reverse_futility_refused_by_window => reverse_futility_refused_window;

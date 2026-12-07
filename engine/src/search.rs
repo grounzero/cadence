@@ -47,8 +47,9 @@ pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
 pub use limits::Limits;
 pub use pruning::{
-    futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
-    lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
+    SEE_QUIET_DEPTH, SEE_QUIET_SCALE, futile_node, futility_margin, futility_skips,
+    has_non_pawn_material, improving, lmp_count, lmp_index, lmp_skips, probcut_bound,
+    probcut_depth, reverse_futile, reverse_futility_margin, see_quiet_skips, see_quiet_threshold,
 };
 use pv::PvTable;
 pub use stop::PonderHit;
