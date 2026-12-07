@@ -475,6 +475,7 @@ mod tests {
             modified: 0,
             cfg_sha256: [0; 32],
             stand_pat_fail_soft: 0,
+            table_margins: 0,
         }
     }
 
@@ -553,6 +554,34 @@ mod tests {
             assert!(
                 refused.is_err_and(|e| e.contains("stand-pat")),
                 "a header and its manifest disagreeing on the stand pat were taken"
+            );
+        }
+    }
+
+    /// A manifest names the margins only where they read the table, and each header must agree.
+    #[test]
+    fn a_header_and_its_manifest_agree_on_the_margins() {
+        let dir =
+            std::env::temp_dir().join(format!("cadence-convert-margins-{}", std::process::id()));
+        let request = fixture(&dir);
+        let manifest = &request.manifests[0];
+        let fixed = read_manifest(manifest).expect("reads");
+        let text = std::fs::read_to_string(manifest).expect("reads");
+        let named = text.replace("chunk-games\t", "margins\ttable\nchunk-games\t");
+        std::fs::write(manifest, named).expect("writes");
+        let table = read_manifest(manifest).expect("reads");
+        let _ = std::fs::remove_dir_all(&dir);
+        let table_header = Header {
+            table_margins: 1,
+            ..test_header()
+        };
+        check_provenance(&fixed, "c", &test_header()).expect("both static");
+        check_provenance(&table, "c", &table_header).expect("both read the table");
+        for (set, header) in [(&fixed, &table_header), (&table, &test_header())] {
+            let refused = check_provenance(set, "c", header);
+            assert!(
+                refused.is_err_and(|e| e.contains("margins")),
+                "a header and its manifest disagreeing on the margins were taken"
             );
         }
     }

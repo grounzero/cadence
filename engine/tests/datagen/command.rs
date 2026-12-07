@@ -117,7 +117,13 @@ fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
         line.play(m);
         moves.push(m);
     }
-    let walked = game::walk(&mut Position::new(start), &moves, nodes, &table(), false);
+    let walked = game::walk(
+        &mut Position::new(start),
+        &moves,
+        nodes,
+        &table(),
+        game::Switches::default(),
+    );
     assert_eq!(
         walked.len(),
         3,
