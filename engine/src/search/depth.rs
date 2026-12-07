@@ -171,7 +171,7 @@ mod proofs {
 
     /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn the_exemptions_hold_through_every_term() {
         let tunables = tunables();
         let (in_check, gives_check, losing) = (kani::any(), kani::any(), kani::any());
@@ -202,7 +202,7 @@ mod proofs {
 
     /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {
         let tunables = tunables();
         let (depth, index): (u32, usize) = (kani::any(), kani::any());
