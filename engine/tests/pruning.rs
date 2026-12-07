@@ -8,9 +8,9 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::{START_FEN, generate_legal};
+use cadence_core::{START_FEN, generate_legal, parse_uci};
 use cadence_engine::position::Position;
-use cadence_engine::search::Limits;
+use cadence_engine::search::{Limits, NULL_THREAT, capture_wins_material};
 use support::{PAWN_ENDGAMES, board, table};
 
 /// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn
@@ -109,4 +109,42 @@ fn a_mutual_zugzwang_scores_against_the_side_to_move() {
             s.score()
         );
     }
+}
+
+/// The pass is refused where it would hand the opponent a capture winning two pawns or more by its
+/// exchange, read here from the opponent's side; a middlegame search meets such a node.
+#[test]
+fn a_capture_the_pass_would_hand_over_refuses_the_null_move() {
+    assert_eq!(NULL_THREAT, 200);
+    let wins = |fen: &str, uci: &str| {
+        let b = board(fen);
+        let m = parse_uci(&generate_legal(&b), uci).unwrap_or_else(|| panic!("{fen}: no {uci}"));
+        capture_wins_material(&b, m)
+    };
+    assert!(
+        wins("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1", "e4d5"),
+        "a rook for nothing"
+    );
+    // The pawn on c6 takes back, so the bishop wins a rook for itself: 200, the threshold.
+    assert!(
+        wins("4k3/8/2p5/3r4/8/8/6B1/4K3 w - - 0 1", "g2d5"),
+        "exactly two pawns"
+    );
+    assert!(
+        !wins("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4d5"),
+        "one pawn is under it"
+    );
+    assert!(
+        !wins("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4e5"),
+        "a quiet move"
+    );
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut b = support::position(&support::standard_fen("kiwipete"));
+    let mut s = support::search(Limits::depth(GATE_DEPTH), &stop, &tt);
+    let _ = s.run(&mut b, &mut Vec::new());
+    assert!(
+        s.null_refused_by_threat() > 0,
+        "kiwipete at depth {GATE_DEPTH} presented no pass handing over a winning capture"
+    );
 }
