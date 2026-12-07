@@ -544,7 +544,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
             let want = if depth < 3 || index < REDUCTION_INDEX {
                 0
             } else {
-                1 + depth.ilog2() * index.ilog2() / 4
+                1000 + 250 * depth.ilog2() * index.ilog2()
             };
             assert_eq!(
                 lmr_reduction(&Tunables::HCE, depth, index),
@@ -556,7 +556,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
     for h in -HISTORY_MAX..=HISTORY_MAX {
         assert_eq!(
             history::shift(&Tunables::HCE, h),
-            (h / 1024).clamp(-2, 2),
+            (h * 1000 / 1024).clamp(-2000, 2000),
             "history {h}"
         );
     }

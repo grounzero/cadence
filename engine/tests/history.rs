@@ -13,7 +13,7 @@ use cadence_engine::datagen;
 use cadence_engine::history::{self, HISTORY_MAX, History, SHIFT_MAX, SPAN};
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, history_reduction, lmr_reduction};
-use cadence_engine::tune::Tunables;
+use cadence_engine::tune::{MILLI, Tunables};
 use support::{board, table};
 
 /// The frozen set, so a gate here reads the constants the rules were written with.
@@ -269,22 +269,22 @@ fn the_update_is_bounded_and_its_return_diminishes() {
 #[test]
 fn the_shift_is_bounded_and_monotone() {
     assert_eq!(history::shift(HCE, 0), 0, "a move with no score was moved");
-    let mut previous = -SHIFT_MAX - 1;
+    let mut previous = -SHIFT_MAX * MILLI - 1;
     for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(97) {
         let s = history::shift(HCE, h);
-        assert!(s.abs() <= SHIFT_MAX, "history {h}: shift {s}");
+        assert!(s.abs() <= SHIFT_MAX * MILLI, "history {h}: shift {s}");
         assert!(s >= previous, "history {h}: the shift fell to {s}");
         assert_eq!(history::shift(HCE, -h), -s, "history {h}: not symmetric");
         previous = s;
     }
     assert_eq!(
         history::shift(HCE, HISTORY_MAX),
-        SHIFT_MAX,
+        SHIFT_MAX * MILLI,
         "the cap is the top"
     );
     assert_eq!(
         history::shift(HCE, -HISTORY_MAX),
-        -SHIFT_MAX,
+        -SHIFT_MAX * MILLI,
         "the floor is the bottom"
     );
 }
@@ -314,7 +314,7 @@ fn history_moves_a_reduction_by_the_shift() {
                 let want = base.saturating_add_signed(-history::shift(HCE, h));
                 assert_eq!(r, want, "depth {depth} index {index} history {h}");
                 assert!(
-                    i64::from(r) <= i64::from(base) + i64::from(SHIFT_MAX),
+                    i64::from(r) <= i64::from(base) + i64::from(SHIFT_MAX * MILLI),
                     "depth {depth} index {index} history {h}: {r} against {base}"
                 );
             }

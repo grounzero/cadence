@@ -52,7 +52,11 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
 /// that can.
 pub const REDUCTION_INDEX: usize = 3;
 
-/// The caller holds the exemptions.
+/// A ply of reduction in the thousandths every term is summed in, dropped to whole plies once by
+/// [`reduction_plies`].
+pub const REDUCTION_PLY: u32 = MILLI.unsigned_abs();
+
+/// In thousandths of a ply. The caller holds the exemptions.
 #[must_use]
 pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
     if depth < 3 || index < REDUCTION_INDEX {
@@ -61,7 +65,7 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
     let logs = u64::from(depth.ilog2()) * u64::from(index.ilog2());
     let milli = u64::from(tunables.unsigned(Tunable::LmrBase))
         + logs * u64::from(tunables.unsigned(Tunable::LmrFactor));
-    u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
+    u32::try_from(milli).unwrap_or(u32::MAX)
 }
 
 /// `losing` is [`losing_capture`]'s answer, read before the move was made.
@@ -85,7 +89,11 @@ pub fn reduction(
     }
     if m.is_noisy() {
         // One ply where a quiet move here would be reduced at all, and only for a losing capture.
-        return u32::from(losing).min(lmr_reduction(tunables, depth, index));
+        return if losing {
+            REDUCTION_PLY.min(lmr_reduction(tunables, depth, index))
+        } else {
+            0
+        };
     }
     lmr_reduction(tunables, depth, index)
 }
@@ -106,8 +114,8 @@ pub fn move_history(m: Move, history: i32) -> i32 {
 /// Adjusts a reduction and never creates one, so every exemption in [`reduction`] holds.
 #[must_use]
 pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
-    if base == 0 {
-        return 0;
+    if base < REDUCTION_PLY {
+        return base;
     }
     base.saturating_add_signed(-history::shift(tunables, history))
 }
@@ -116,14 +124,24 @@ pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
 /// so every exemption in [`reduction`] holds.
 #[must_use]
 pub fn pv_reduction(r: u32, pv: bool) -> u32 {
-    r.saturating_sub(u32::from(pv))
+    r.saturating_sub(REDUCTION_PLY * u32::from(pv))
 }
 
 /// One ply more at an expected cut node, after every other term. It never creates a reduction, so
 /// every exemption in [`reduction`] holds.
 #[must_use]
 pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
-    r + u32::from(cut && r > 0)
+    if cut && r >= REDUCTION_PLY {
+        r.saturating_add(REDUCTION_PLY)
+    } else {
+        r
+    }
+}
+
+/// The whole plies a summed reduction comes to, its fraction dropped here and nowhere else.
+#[must_use]
+pub const fn reduction_plies(r: u32) -> u32 {
+    r / REDUCTION_PLY
 }
 
 /// At least one ply. A reduction is made only from depth 3, where the child has two, so the floor
@@ -169,12 +187,12 @@ mod proofs {
             assert!(base == 0);
         }
         if m.is_noisy() {
-            assert!(base <= u32::from(losing));
+            assert!(base <= REDUCTION_PLY * u32::from(losing));
         }
         let (history, pv, cut): (i32, bool, bool) = (kani::any(), kani::any(), kani::any());
         let shifted = history_reduction(&tunables, base, history);
         let r = cut_node_reduction(pv_reduction(shifted, pv), cut);
-        assert!(base > 0 || r == 0);
+        assert!(base >= REDUCTION_PLY || reduction_plies(r) == 0);
     }
 
     /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
@@ -189,7 +207,7 @@ mod proofs {
         let r = cut_node_reduction(pv_reduction(shifted, pv), cut);
         let child: u32 = kani::any();
         kani::assume(child >= 1);
-        let reduced = reduced_depth(child, r);
+        let reduced = reduced_depth(child, reduction_plies(r));
         assert!(reduced >= 1 && reduced <= child);
     }
 }
