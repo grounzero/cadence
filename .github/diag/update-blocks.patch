@@ -1,0 +1,58 @@
+--- a/nnue/src/accumulator.rs	2026-12-08 12:17:10
++++ b/nnue/src/accumulator.rs	2026-12-08 12:17:10
+@@ -12,7 +12,7 @@
+ use cadence_core::position::Board;
+ use cadence_core::{Colour, DirtyPieces, MAX_DIRTY, MAX_PLY, Piece, PieceType, Square};
+ 
+-use crate::net::{HIDDEN, Inputs, Network};
++use crate::net::{HIDDEN, Inputs, Network, WIDE};
+ 
+ /// Indexed by the perspective's colour, `H` lanes a perspective.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -261,6 +261,46 @@
+                 .all(|&row| row < self.inputs().rows()),
+             "a row outside the layout's"
+         );
++        // A quiet move and a capture each find their rows once and keep the blocks, where the
++        // loop below finds every row again in each block. Only past `WIDE` lanes.
++        if H > WIDE {
++            let (from, _) = parent.as_chunks::<BLOCK>();
++            let (to, _) = child.as_chunks_mut::<BLOCK>();
++            match (removed, added) {
++                (&[out], &[into]) => {
++                    let (out, _) = self.weights[out].as_chunks::<BLOCK>();
++                    let (into, _) = self.weights[into].as_chunks::<BLOCK>();
++                    for ((to, from), (out, into)) in
++                        to.iter_mut().zip(from).zip(out.iter().zip(into))
++                    {
++                        let mut block = *from;
++                        for ((s, &out), &into) in block.iter_mut().zip(out).zip(into) {
++                            *s = *s - out + into;
++                        }
++                        *to = block;
++                    }
++                    return;
++                }
++                (&[out, taken], &[into]) => {
++                    let (out, _) = self.weights[out].as_chunks::<BLOCK>();
++                    let (taken, _) = self.weights[taken].as_chunks::<BLOCK>();
++                    let (into, _) = self.weights[into].as_chunks::<BLOCK>();
++                    for (((to, from), (out, taken)), into) in
++                        to.iter_mut().zip(from).zip(out.iter().zip(taken)).zip(into)
++                    {
++                        let mut block = *from;
++                        for (((s, &out), &taken), &into) in
++                            block.iter_mut().zip(out).zip(taken).zip(into)
++                        {
++                            *s = *s - out - taken + into;
++                        }
++                        *to = block;
++                    }
++                    return;
++                }
++                _ => {}
++            }
++        }
+         let (from, _) = parent.as_chunks::<BLOCK>();
+         let (to, _) = child.as_chunks_mut::<BLOCK>();
+         for (at, (from, to)) in from.iter().zip(to).enumerate() {

@@ -1,5 +1,5 @@
 # A scratch pairing, never merged: the accumulator update by shape past 512 lanes against the
-# base, with a control, at 768 lanes over four king buckets, timed on AMD draws alone.
+# base, with a control, at 768 lanes over four king buckets, as one pass and as blocks.
 name: diag-wide
 
 on:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        draw: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        draw: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         net: [wide]
     runs-on: ubuntu-24.04
     steps:
@@ -19,12 +19,7 @@ jobs:
       - id: cpu
         run: |
           lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|CPU family|^Model:|Stepping|L1d|L2|L3'
-          if lscpu | grep -q AuthenticAMD; then
-            echo "amd=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "amd=false" >> "$GITHUB_OUTPUT"
-            echo "not an AMD draw: nothing is timed"
-          fi
+          echo "amd=true" >> "$GITHUB_OUTPUT"
       - if: steps.cpu.outputs.amd == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - name: Build the base and the change
@@ -33,7 +28,7 @@ jobs:
           set -eu
           want=$(cat bench.txt)
           echo "net: ${{ matrix.net }}"
-          for v in base shapes; do
+          for v in base shapes blocks; do
             mkdir -p "/tmp/src-$v"
             git archive HEAD | tar -x -C "/tmp/src-$v"
             if [ "${{ matrix.net }}" = wide ]; then
@@ -42,6 +37,7 @@ jobs:
             case $v in
               tiles) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/output-tiles.patch) ;;
               shapes) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-shapes.patch) ;;
+              blocks) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-blocks.patch) ;;
             esac
             (cd "/tmp/src-$v" && cargo build --release --locked -q -p cadence-engine --bin cadence)
             cp "/tmp/src-$v/target/release/cadence" "/tmp/$v"
@@ -61,7 +57,7 @@ jobs:
       - name: The two kernels' instructions
         if: steps.cpu.outputs.amd == 'true'
         run: |
-          for v in base shapes; do
+          for v in base shapes blocks; do
             objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
             awk '/^[0-9a-f]+ </ { p = index($0, "8net_eval") > 0 } p' "/tmp/$v.dis" > /tmp/fn
             echo "$v net_eval: $(wc -l < /tmp/fn) lines, ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' /tmp/fn) xmm $(grep vpmaddwd /tmp/fn | grep -vc ymm), smlal $(grep -c smlal /tmp/fn), uzp $(grep -c uzp /tmp/fn)"
@@ -76,7 +72,7 @@ jobs:
           MS = re.compile(r"^depth .*, (\d+) ms$", re.M)
           NODES = re.compile(r"^(\d+) nodes (\d+) nps$", re.M)
           WANT = int(open("bench.txt").read().split()[0])
-          PAIRS = [("control", "base", "base2"), ("shapes", "base", "shapes")]
+          PAIRS = [("control", "base", "base2"), ("shapes", "base", "shapes"), ("blocks", "base", "blocks")]
           ROUNDS, WARMUP = 40, 2
 
           def bench(name):
@@ -92,7 +88,7 @@ jobs:
               return meds[int(0.025 * reps)], meds[int(0.975 * reps)]
 
           for _ in range(WARMUP):
-              for name in ("base", "base2", "shapes"):
+              for name in ("base", "base2", "shapes", "blocks"):
                   bench(name)
           print("load after warmup:", open("/proc/loadavg").read().strip())
           got = {p[0]: [] for p in PAIRS}
