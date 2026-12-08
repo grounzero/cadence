@@ -64,6 +64,10 @@ result.
   from and from the lines to the enemy king, for every move but a castle, an
   en passant capture and a promotion, which are worked out as before. Every
   answer is the same, so play is unchanged.
+- Speed, for a net 768 wide: after a quiet move or a capture, the first layer's
+  sums are updated in one pass over the rows that changed, where each row was
+  found again for every block of lanes. Every evaluation is the same, so play
+  is unchanged, and a narrower net is updated as before.
 
 ### Removed
 

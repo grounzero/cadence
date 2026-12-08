@@ -12,7 +12,7 @@ use cadence_core::features::{
 use cadence_core::position::Board;
 use cadence_core::{Colour, DirtyPieces, MAX_DIRTY, MAX_PLY, Piece, PieceType, Square};
 
-use crate::net::{HIDDEN, Inputs, Network};
+use crate::net::{HIDDEN, Inputs, Network, WIDE};
 
 /// Indexed by the perspective's colour, `H` lanes a perspective.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +261,36 @@ impl<const H: usize> Network<H> {
                 .all(|&row| row < self.inputs().rows()),
             "a row outside the layout's"
         );
+        // A quiet move and a capture each run as one pass over rows found once, where the blocks
+        // below find every row again in each. Only past `WIDE` lanes: at `WIDE` the pass measured
+        // slower on arm64.
+        if H > WIDE {
+            match (removed, added) {
+                (&[out], &[into]) => {
+                    let (out, into) = (&self.weights[out], &self.weights[into]);
+                    for ((to, &from), (&out, &into)) in
+                        child.iter_mut().zip(parent).zip(out.iter().zip(into))
+                    {
+                        *to = from - out + into;
+                    }
+                    return;
+                }
+                (&[out, taken], &[into]) => {
+                    let (out, taken) = (&self.weights[out], &self.weights[taken]);
+                    let into = &self.weights[into];
+                    for (((to, &from), (&out, &taken)), &into) in child
+                        .iter_mut()
+                        .zip(parent)
+                        .zip(out.iter().zip(taken))
+                        .zip(into)
+                    {
+                        *to = from - out - taken + into;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let (from, _) = parent.as_chunks::<BLOCK>();
         let (to, _) = child.as_chunks_mut::<BLOCK>();
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
