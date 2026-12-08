@@ -1,5 +1,5 @@
-# A scratch pairing, never merged: the accumulator update by shape past 512 lanes against the
-# base, with a control, at 768 lanes over four king buckets, at the AVX2 and AVX-512 tiers.
+# A scratch check, never merged: the generator built as a generation host builds it, at the AVX2
+# tier and at the AVX-512 tier, must write the same games from one run seed.
 name: diag-wide
 
 on:
@@ -7,107 +7,108 @@ on:
     branches: ['diag-wide-*']
 
 jobs:
-  pair:
+  tiers:
     strategy:
       fail-fast: false
       matrix:
-        draw: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        net: [wide]
+        draw: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
+    env:
+      PIN: 42d9fbc6cabb67e4327b602c95cc028aa66449f6
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: cpu
         run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|CPU family|^Model:|Stepping|L1d|L2|L3'
+          lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|CPU family|^Model:'
           if grep -qw avx512f /proc/cpuinfo && grep -qw avx512bw /proc/cpuinfo; then
-            echo "timed=true" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "timed=false" >> "$GITHUB_OUTPUT"
-            echo "no AVX-512 on this draw: nothing is timed"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "no AVX-512 on this draw: nothing is built"
           fi
-      - if: steps.cpu.outputs.timed == 'true'
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Build the base and the change at both tiers
-        if: steps.cpu.outputs.timed == 'true'
+      - name: Build the generator at both tiers from a clone
+        if: steps.cpu.outputs.run == 'true'
         run: |
           set -eu
-          want=$(cat bench.txt)
-          for v in base shapes; do
-            mkdir -p "/tmp/src-$v"
-            git archive HEAD | tar -x -C "/tmp/src-$v"
-            python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 4
-            case $v in
-              shapes) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-shapes.patch) ;;
-            esac
-            (cd "/tmp/src-$v" && cargo build --release --locked -q -p cadence-engine --bin cadence)
-            cp "/tmp/src-$v/target/release/cadence" "/tmp/$v"
-            (cd "/tmp/src-$v" && cargo build --release --locked -q --config .cargo/x86-64-avx512.toml --target-dir target-512 -p cadence-engine --bin cadence)
-            cp "/tmp/src-$v/target-512/release/cadence" "/tmp/${v}512"
-            for b in "$v" "${v}512"; do
-              "/tmp/$b" bench > "/tmp/$b.bench" 2>&1
-              got=$(tail -n 1 "/tmp/$b.bench")
-              echo "$b: $got  net $(sha256sum "/tmp/src-$v/nnue/net.cdnn" | cut -c1-16)  binary $(sha256sum "/tmp/$b" | cut -c1-16)"
-              test "$(echo "$got" | awk '{print $1}')" = "$want"
-              grep -E '^ *[0-9]+ +[0-9]+ nodes' "/tmp/$b.bench" | awk '{print $1, $2, $3, $4}' > "/tmp/$b.lines"
-              if cmp -s /tmp/base.lines "/tmp/$b.lines"; then
-                echo "$b per position: IDENTICAL over $(wc -l < "/tmp/$b.lines") lines"
-              else
-                echo "$b per position: DIFFERS"; diff /tmp/base.lines "/tmp/$b.lines" | head -10; exit 1
-              fi
+          git clone -q https://github.com/grounzero/cadence /tmp/src
+          cd /tmp/src
+          git checkout -q "$PIN"
+          test "$(git rev-parse HEAD)" = "$PIN"
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --locked --release -q -p cadence-engine --features packed-datagen
+          cp target/release/cadence /tmp/avx2
+          cargo build --locked --release -q -p cadence-engine --features packed-datagen \
+            --config .cargo/x86-64-avx512.toml --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/cadence /tmp/avx512
+          want=$(tr -d '[:space:]' < bench.txt)
+          for b in avx2 avx512; do
+            "/tmp/$b" bench > "/tmp/$b.bench" 2>&1
+            got=$(tail -n 1 "/tmp/$b.bench" | cut -d' ' -f1)
+            echo "$b: bench $got  binary $(sha256sum "/tmp/$b" | cut -c1-16)  zmm lines $(objdump -d "/tmp/$b" | grep -c zmm || true)"
+            test "$got" = "$want"
+            grep -E '^ *[0-9]+ +[0-9]+ nodes' "/tmp/$b.bench" | awk '{print $1, $2, $3, $4}' > "/tmp/$b.lines"
+            cmp /tmp/avx2.lines "/tmp/$b.lines"
+            echo "$b per position: IDENTICAL over $(wc -l < "/tmp/$b.lines") lines"
+          done
+      - name: One run seed at both tiers
+        if: steps.cpu.outputs.run == 'true'
+        run: |
+          set -eu
+          # One run to its first finished chunk, then stopped: binary, directory, seed, threads.
+          play() {
+            mkdir -p "$2"
+            "/tmp/$1" datagen run --out "$2" --run-seed "$3" --threads "$4" --chunk-games 100 \
+              --host tier-check > "$2.log" 2>&1 &
+            pid=$!
+            until [ -n "$(find "$2" -maxdepth 1 -name '*.cdg' -print -quit)" ]; do
+              kill -0 "$pid" 2> /dev/null || { echo "the run ended with no chunk"; tail -5 "$2.log"; exit 1; }
+              sleep 1
             done
+            touch "$2/STOP"
+            wait "$pid"
+            ls -l "$2"
+          }
+          # The first chunk without its 512-byte header and 20-byte trailer, which hold the start
+          # time, the build's features and a sum over the header.
+          body() {
+            f=$(find "$1" -maxdepth 1 -name '*.cdg' | sort | head -n 1)
+            n=$(stat -c %s "$f")
+            tail -c +513 "$f" | head -c $((n - 532)) | sha256sum | cut -d' ' -f1
+          }
+          features() {
+            f=$(find "$1" -maxdepth 1 -name '*.cdg' | sort | head -n 1)
+            dd if="$f" bs=1 skip=92 count=64 2> /dev/null | tr -d '\0'
+          }
+          for t in 4 1; do
+            play avx2 "/tmp/run-avx2-$t" 5eed0001 "$t"
+            play avx2 "/tmp/run-avx2-again-$t" 5eed0001 "$t"
+            play avx512 "/tmp/run-avx512-$t" 5eed0001 "$t"
+            a=$(body "/tmp/run-avx2-$t") c=$(body "/tmp/run-avx2-again-$t") z=$(body "/tmp/run-avx512-$t")
+            echo "threads $t: games avx2 $a"
+            echo "threads $t: games avx2 again $c"
+            echo "threads $t: games avx512 $z"
+            echo "threads $t: header features avx2 [$(features "/tmp/run-avx2-$t")] avx512 [$(features "/tmp/run-avx512-$t")]"
+            if [ "$a" = "$c" ]; then echo "RESULT threads $t control: IDENTICAL"; else echo "RESULT threads $t control: DIFFERS"; fi
+            if [ "$a" = "$z" ]; then echo "RESULT threads $t tiers: IDENTICAL"; else echo "RESULT threads $t tiers: DIFFERS"; fi
           done
-          cp /tmp/base /tmp/base2
-          cp /tmp/base512 /tmp/base5122
-      - name: The update's instructions
-        if: steps.cpu.outputs.timed == 'true'
+      - name: The AVX2 build reads the AVX-512 build's chunk, and one manifest over both
+        if: steps.cpu.outputs.run == 'true'
         run: |
-          for v in base shapes base512 shapes512; do
-            objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
-            awk '/^[0-9a-f]+ </ { p = index($0, "5moved") > 0 } p' "/tmp/$v.dis" > /tmp/fn
-            echo "$v moved: $(wc -l < /tmp/fn) lines, bounds-check calls $(grep -c panic_bounds_check /tmp/fn), zmm $(grep -c zmm /tmp/fn), ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn)"
-          done
-      - name: Forty rounds, each pair alternated inside every round
-        if: steps.cpu.outputs.timed == 'true'
-        run: |
-          python3 -I - <<'PY'
-          import random, re, statistics, subprocess
-          MS = re.compile(r"^depth .*, (\d+) ms$", re.M)
-          NODES = re.compile(r"^(\d+) nodes (\d+) nps$", re.M)
-          WANT = int(open("bench.txt").read().split()[0])
-          PAIRS = [("control", "base", "base2"), ("shapes", "base", "shapes"),
-                   ("control512", "base512", "base5122"), ("shapes512", "base512", "shapes512")]
-          ROUNDS, WARMUP = 40, 2
-
-          def bench(name):
-              out = subprocess.run([f"/tmp/{name}", "bench"], capture_output=True, text=True)
-              text = out.stdout + out.stderr
-              ms, nodes = MS.search(text), NODES.search(text)
-              assert ms and nodes and int(nodes.group(1)) == WANT, (name, text[-200:])
-              return int(ms.group(1))
-
-          def interval(xs, reps=10000, seed=0):
-              rng = random.Random(seed)
-              meds = sorted(statistics.median(rng.choices(xs, k=len(xs))) for _ in range(reps))
-              return meds[int(0.025 * reps)], meds[int(0.975 * reps)]
-
-          for _ in range(WARMUP):
-              for name in ("base", "base2", "shapes", "base512", "base5122", "shapes512"):
-                  bench(name)
-          print("load after warmup:", open("/proc/loadavg").read().strip())
-          got = {p[0]: [] for p in PAIRS}
-          for r in range(1, ROUNDS + 1):
-              for label, a, b in PAIRS:
-                  ms = {}
-                  for name in ((a, b) if r % 2 == 1 else (b, a)):
-                      ms[name] = bench(name)
-                  got[label].append((ms[a], ms[b]))
-                  print(f"round {r:>2} {label:>10} first {'A' if r % 2 == 1 else 'B'} A {ms[a]} ms B {ms[b]} ms")
-          print("load at the end:", open("/proc/loadavg").read().strip())
-          for label, a, b in PAIRS:
-              deltas = [100 * (y / x - 1) for x, y in got[label]]
-              lo, hi = interval(deltas)
-              print(f"pair {label}: A {a} median {statistics.median(x for x, _ in got[label]):.0f} ms, "
-                    f"B {b} median {statistics.median(y for _, y in got[label]):.0f} ms, "
-                    f"B against A in time {statistics.median(deltas):+.2f}%, 95% {lo:+.2f}% to {hi:+.2f}%, "
-                    f"{ROUNDS} rounds, {WANT} nodes on every run")
-          PY
+          set -u
+          /tmp/avx2 datagen verify /tmp/run-avx512-4 --replay 1/1 --threads 4
+          echo "RESULT replay of the AVX-512 chunks by the AVX2 build: exit $?"
+          /tmp/avx512 datagen verify /tmp/run-avx512-4 --replay 1/100 --threads 4 --manifest
+          echo "RESULT own manifest at the AVX-512 tier: exit $?"
+          mkdir -p /tmp/run-other
+          /tmp/avx512 datagen run --out /tmp/run-other --run-seed 5eed0002 --threads 4 --chunk-games 100 \
+            --host tier-check > /tmp/run-other.log 2>&1 &
+          pid=$!
+          until [ -n "$(find /tmp/run-other -maxdepth 1 -name '*.cdg' -print -quit)" ]; do sleep 1; done
+          touch /tmp/run-other/STOP
+          wait "$pid"
+          mkdir -p /tmp/mixed
+          cp /tmp/run-avx2-4/*.cdg /tmp/run-other/*.cdg /tmp/mixed/
+          ls -l /tmp/mixed
+          /tmp/avx2 datagen verify /tmp/mixed --replay 1/100 --threads 4 --manifest
+          echo "RESULT one manifest over chunks of both tiers: exit $?"
+          /tmp/avx2 datagen verify /tmp/mixed --replay 1/100 --threads 4
+          echo "RESULT verify without a manifest over chunks of both tiers: exit $?"
