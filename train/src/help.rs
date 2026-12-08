@@ -22,7 +22,7 @@ usage: cadence-train run --data FILE... --manifest FILE... --holdout FILE --out 
            [--validation-positions N] [--hidden 256|512|768]
            [--lr-schedule cosine|step]
            [--result-share-end F] [--from CHECKPOINT] [--lr-start F]
-           [--inputs plain|mirrored|bucketed]
+           [--inputs plain|mirrored|bucketed] [--threads N] [--verify stamp|full]
 
 Trains the network on the trainer's position records with bullet. It needs a
 GPU and the cuda feature.
@@ -32,7 +32,10 @@ Each data file must hash to the training file a manifest names, written by
 starts. Two files with the same records are refused, the holdout must be the
 holdout split of a manifest a data file matched, and a run never shares its
 directory with another's. The manifests it verified are listed by SHA-256 in
-`verified-manifests` beside the checkpoints. After training, each saved
+`verified-manifests` beside the checkpoints. A file `cadence-tools convert`
+wrote takes the hash the conversion recorded in the unit's verified.tsv while
+its size and modification time are the ones recorded there, so it is not read
+again; any other file is read and hashed. After training, each saved
 checkpoint is scored over the holdout's first 20,000 records by the trainer's
 own forward pass, and its validation loss is printed beside the training loss
 it logged.
@@ -65,11 +68,17 @@ target half result and half score, 256 units a perspective. The shipped net is
                              bucket, with columns the buckets share that
                              are added in when a checkpoint is saved; the
                              validation then writes each checkpoint's
-                             folded.bin, its raw weights with them added";
+                             folded.bin, its raw weights with them added
+  --threads N                the data loader's threads, 1 to 64, 2 unless named;
+                             the log prints the count, and a line for each stage
+                             with the seconds since the run started
+  --verify stamp|full        stamp unless named; full reads and hashes every
+                             file, the conversion's stamp or not";
 
 const VALIDATE: &str = "\
 usage: cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
            [--validation-positions N] [--result-share F] [--score-share F]
+           [--verify stamp|full]
 
 Prints the validation loss `run` prints, for checkpoints already saved. It needs
 a GPU and the cuda feature. The checkpoints must come from runs at one result
@@ -78,7 +87,8 @@ share. A bucketed checkpoint gets its folded.bin, as `run` writes it.
   --validation-positions N   holdout records each checkpoint is scored over
   --result-share F           the result share for a run that did not record one
   --score-share F            score the loss at this result share instead of the
-                             run's, to compare nets trained at different blends";
+                             run's, to compare nets trained at different blends
+  --verify stamp|full        as `run`: full reads and hashes the holdout";
 
 const EXPORT: &str = "\
 usage: cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE
@@ -106,10 +116,12 @@ a manifest beside them names both; an export hashes it into the net's header.";
 
 const OVERFIT: &str = "\
 usage: cadence-train overfit --out DIR [--data FILE... --manifest FILE...]
+           [--verify stamp|full]
 
 The check before a full run: a small synthetic set must be memorised at the
 stated result share, or the check fails. With --data and --manifest it also
-reads real data's loss against a constant guess's.";
+reads real data's loss against a constant guess's, the data checked as `run`
+checks it.";
 
 const EVAL: &str = "\
 usage: cadence-train eval --checkpoint DIR --fens FILE

@@ -14,6 +14,7 @@ use std::time::Duration;
 use cadence_dataset::chunk::{Chunk, HEADER_LEN, Header, TRAILER_LEN, Trailer, chunk_name};
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::sha256::{hex, sha256};
+use cadence_engine::datagen::game::Switches;
 use cadence_engine::datagen::packed::{self, Build, Settings};
 use cadence_engine::datagen::{HASH_MB, verify};
 use cadence_engine::tt::Table;
@@ -36,18 +37,18 @@ fn written(dir: &Path, seed: u64) -> PathBuf {
 
 /// As `written`, played by `net` where one is given and its header naming it.
 fn written_by(dir: &Path, seed: u64, net: Option<&AnyNetwork>) -> PathBuf {
-    written_with(dir, seed, net, false)
+    written_with(dir, seed, net, Switches::default())
 }
 
-/// As `written_by`, with the stand pat failing soft where `fail_soft` is set.
-fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, fail_soft: bool) -> PathBuf {
+/// As `written_by`, its searches compiled for `switches`.
+fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, switches: Switches) -> PathBuf {
     let settings = Settings {
         dir: dir.to_path_buf(),
         run_seed: seed,
         threads: 2,
         chunk_games: 3,
         standard_share: 50,
-        stand_pat_fail_soft: fail_soft,
+        switches,
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -66,7 +67,7 @@ fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, fail_soft: bool
         if index == 2 {
             std::fs::write(dir.join("STOP"), "").expect("writes");
         }
-        packed::play(s, index, share, fail_soft, tt, net)
+        packed::play(s, index, share, switches, tt, net)
     };
     packed::run(&settings, &build, &stop).expect("a run");
     std::fs::remove_file(dir.join("STOP")).expect("the stop is removed");
@@ -147,7 +148,7 @@ fn a_chunk_played_by_the_shipped_net_names_it_and_regenerates_with_it() {
         seed,
         first.index,
         read.header.standard_share,
-        false,
+        Switches::default(),
         &tt,
         None,
     );
@@ -412,7 +413,11 @@ fn the_manifest_refuses_chunks_of_different_builds() {
 #[test]
 fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     let (soft_dir, hard_dir) = (scratch("stand-pat-soft"), scratch("stand-pat-hard"));
-    let soft = written_with(&soft_dir, SEED, None, true);
+    let fail_soft = Switches {
+        stand_pat_fail_soft: true,
+        ..Switches::default()
+    };
+    let soft = written_with(&soft_dir, SEED, None, fail_soft);
     let hard = written(&hard_dir, SEED);
     let (soft_sum, hard_sum) = (check(&soft, Some(1)), check(&hard, None));
     let soft_bytes = std::fs::read(&soft).expect("the chunk");
@@ -447,6 +452,53 @@ fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     assert!(
         verify::manifest(&[soft_sum, other]).is_err_and(|e| e.contains("different builds")),
         "fail-soft and fail-hard chunks were listed together"
+    );
+}
+
+/// A run whose margins read the table names it in its header and its manifest, plays other games
+/// than one whose margins are static, and regenerates only as it was played.
+#[test]
+fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
+    let (table_dir, fixed_dir) = (scratch("margins-table"), scratch("margins-static"));
+    let switches = Switches {
+        table_margins: true,
+        ..Switches::default()
+    };
+    let table = written_with(&table_dir, SEED, None, switches);
+    let fixed = written(&fixed_dir, SEED);
+    let (table_sum, fixed_sum) = (check(&table, Some(1)), check(&fixed, None));
+    let table_bytes = std::fs::read(&table).expect("the chunk");
+    let fixed_bytes = std::fs::read(&fixed).expect("the chunk");
+    replace(&table, &with_header(&table_bytes, |h| h.table_margins = 0));
+    let claimed_static = check(&table, Some(1));
+    let _ = std::fs::remove_dir_all(&table_dir);
+    let _ = std::fs::remove_dir_all(&fixed_dir);
+    let (table_sum, fixed_sum) = (
+        table_sum.expect("regenerates"),
+        fixed_sum.expect("verifies"),
+    );
+    assert_eq!(table_sum.header.table_margins, 1);
+    assert_eq!(table_sum.replayed, 3);
+    assert_eq!(fixed_sum.header.table_margins, 0);
+    let records = |bytes: &[u8]| Chunk::read(bytes).expect("reads").records;
+    assert_ne!(
+        records(&table_bytes),
+        records(&fixed_bytes),
+        "the switch changed no game"
+    );
+    assert!(
+        claimed_static.is_err_and(|e| e.contains("does not regenerate")),
+        "a chunk whose margins read the table and whose header says static was taken"
+    );
+    let named = verify::manifest(std::slice::from_ref(&table_sum)).expect("listed");
+    assert!(named.contains("\nmargins\ttable\n"), "{named}");
+    let unnamed = verify::manifest(std::slice::from_ref(&fixed_sum)).expect("listed");
+    assert!(!unnamed.contains("margins"), "{unnamed}");
+    let mut other = fixed_sum;
+    other.name = "other".to_string();
+    assert!(
+        verify::manifest(&[table_sum, other]).is_err_and(|e| e.contains("different builds")),
+        "chunks with and without the table's margins were listed together"
     );
 }
 

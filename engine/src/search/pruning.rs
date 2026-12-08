@@ -9,6 +9,7 @@ use super::Search;
 use super::depth::REDUCTION_INDEX;
 use crate::score::{self, Score};
 use crate::see;
+use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The zugzwang guard: passing is what a side in zugzwang wants and may not have, so the null
@@ -94,6 +95,22 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
+}
+
+/// The evaluation the margins read: the table's score where its bound says the static one is too
+/// low or too high, unless it is decisive. Improving and the correction keep the static one.
+#[must_use]
+pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Option<Score> {
+    let eval = eval?;
+    let Some((value, bound)) = stored.filter(|&(value, _)| !score::is_decisive(value)) else {
+        return Some(eval);
+    };
+    let agrees = match bound {
+        Bound::Exact => true,
+        Bound::Lower => value > eval,
+        Bound::Upper => value < eval,
+    };
+    Some(if agrees { value } else { eval })
 }
 
 /// The check exemption is the caller's.
@@ -185,11 +202,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &mut self,
         board: &Board,
         depth: u32,
-        ply: usize,
+        eval: Option<Score>,
         alpha: Score,
         beta: Score,
     ) -> Option<Score> {
-        let bound = reverse_futile(&self.tunables, self.heuristics.evals[ply], depth, beta)?;
+        let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
         if board.halfmove_clock() >= 100 {
             return None;
         }
