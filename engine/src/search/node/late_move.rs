@@ -4,7 +4,9 @@
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::depth::{cut_node_reduction, history_reduction, pv_reduction, reduced_depth};
+use crate::search::depth::{
+    cut_node_reduction, history_reduction, pv_reduction, reduced_depth, reduction_plies,
+};
 use crate::search::{Expected, Search, Via};
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -25,7 +27,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         kind: Expected,
     ) -> Score {
         // The history term first, then the PV and cut-node terms on what each leaves, each counted
-        // where it acted.
+        // where it acted. All are thousandths of a ply, dropped to whole plies once at the end.
         let shifted = history_reduction(&self.tunables, base, history);
         self.stats.history_reduced_less.add_if(shifted < base);
         self.stats.history_reduced_more.add_if(shifted > base);
@@ -33,12 +35,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
         let r = cut_node_reduction(lessened, kind == Expected::Cut);
         self.stats.lmr_cut_reduced_more.add_if(r > lessened);
-        if r == 0 {
+        let plies = reduction_plies(r);
+        if plies == 0 {
             let full = self.derive(kind, Via::Null);
             return -self.negamax(board, child, ply + 1, -alpha - 1, -alpha, full);
         }
         self.stats.lmr_reductions.add_one();
-        let reduced = reduced_depth(child, r);
+        let reduced = reduced_depth(child, plies);
         let cut = self.derive(kind, Via::Reduced);
         let score = -self.negamax(board, reduced, ply + 1, -alpha - 1, -alpha, cut);
         if score > alpha && !self.run.aborted {

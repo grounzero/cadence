@@ -196,15 +196,15 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 
 /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", 17),
+    ("e2e3", 15),
     ("d5e6", -25),
     ("b4f4", 53),
     ("c4c5", -332),
-    ("d7c8q", 510),
+    ("d7c8q", 509),
     ("c3d5", 80),
-    ("e2e3", 17),
-    ("c2c4", 23),
-    ("f2f4", 57),
+    ("e2e3", 15),
+    ("d1e3", 38),
+    ("e1d3", 63),
     ("b2b3", 107),
     ("h1h7", 519),
     ("f1f5", 541),

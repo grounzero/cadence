@@ -295,7 +295,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     pub(super) fn count_lmr_losing_capture(&mut self, base: u32, m: Move) {
         self.stats
             .lmr_losing_captures
-            .add_if(base > 0 && m.is_noisy());
+            .add_if(super::depth::reduction_plies(base) > 0 && m.is_noisy());
     }
 
     pub(super) fn elapsed_ms(&self) -> u64 {

@@ -12,8 +12,8 @@ use cadence_core::position::Board;
 use cadence_core::{Move, START_FEN, generate_legal, parse_uci};
 use cadence_engine::history::HISTORY_MAX;
 use cadence_engine::search::{
-    Limits, REDUCTION_INDEX, cut_node_reduction, history_reduction, lmr_reduction, losing_capture,
-    move_history, pv_reduction, reduced_depth, reduction,
+    Limits, REDUCTION_INDEX, REDUCTION_PLY, cut_node_reduction, history_reduction, lmr_reduction,
+    losing_capture, move_history, pv_reduction, reduced_depth, reduction, reduction_plies,
 };
 use cadence_engine::see::see;
 use cadence_engine::tune::Tunables;
@@ -93,7 +93,10 @@ fn the_reduction_is_monotone_past_the_thresholds() {
     for depth in 3..64 {
         for index in 3..128 {
             let r = lmr_reduction(HCE, depth, index);
-            assert!(r >= 1, "depth {depth} index {index}: no reduction");
+            assert!(
+                r >= REDUCTION_PLY,
+                "depth {depth} index {index}: no reduction"
+            );
             assert!(
                 lmr_reduction(HCE, depth + 1, index) >= r,
                 "depth {depth} index {index}: shrank with depth"
@@ -162,7 +165,7 @@ fn the_documented_table_is_the_table() {
     for (depth, cells) in table {
         for &(index, expected) in cells {
             assert_eq!(
-                lmr_reduction(HCE, depth, index),
+                reduction_plies(lmr_reduction(HCE, depth, index)),
                 expected,
                 "depth {depth} index {index}"
             );
@@ -185,9 +188,17 @@ fn a_null_window_reduction_is_unchanged() {
 /// One ply off at a PV node, so a move whose reduction would be one is searched unreduced.
 #[test]
 fn a_pv_move_takes_one_ply_less() {
-    assert_eq!(pv_reduction(1, true), 0, "a reduction of one at a PV node");
+    assert_eq!(
+        pv_reduction(REDUCTION_PLY, true),
+        0,
+        "a reduction of one at a PV node"
+    );
     for r in 1..64 {
-        assert_eq!(pv_reduction(r, true), r - 1, "reduction {r}");
+        assert_eq!(
+            pv_reduction(r * REDUCTION_PLY, true),
+            (r - 1) * REDUCTION_PLY,
+            "reduction {r}"
+        );
     }
 }
 
@@ -205,7 +216,7 @@ fn the_pv_term_never_creates_a_reduction() {
         HISTORY_MAX / 4,
         HISTORY_MAX,
     ];
-    for base in 0..16 {
+    for base in (0..16).map(|half| half * REDUCTION_PLY / 2) {
         for history in scores {
             let shifted = history_reduction(HCE, base, history);
             for pv in [false, true] {
@@ -214,8 +225,12 @@ fn the_pv_term_never_creates_a_reduction() {
                     r <= shifted,
                     "base {base} history {history} pv {pv}: raised"
                 );
-                if shifted == 0 {
-                    assert_eq!(r, 0, "base {base} history {history} pv {pv}: created");
+                if reduction_plies(shifted) == 0 {
+                    assert_eq!(
+                        reduction_plies(r),
+                        0,
+                        "base {base} history {history} pv {pv}: created"
+                    );
                 }
             }
         }
@@ -286,7 +301,7 @@ fn a_losing_capture_is_reduced_one_ply_where_a_quiet_move_would_be() {
     let none = [Move::NULL; 2];
     for depth in 0..24 {
         for index in 0..64 {
-            let quiet = u32::from(lmr_reduction(HCE, depth, index) > 0);
+            let quiet = REDUCTION_PLY * u32::from(lmr_reduction(HCE, depth, index) > 0);
             assert_eq!(
                 reduction(HCE, false, false, m, true, none, depth, index),
                 quiet,
@@ -360,17 +375,29 @@ fn a_search_reduces_some_losing_captures() {
 #[test]
 fn a_late_move_at_an_expected_cut_node_takes_one_ply_more() {
     for r in 1..16 {
-        assert_eq!(cut_node_reduction(r, true), r + 1, "r {r}");
+        assert_eq!(
+            cut_node_reduction(r * REDUCTION_PLY, true),
+            (r + 1) * REDUCTION_PLY,
+            "r {r}"
+        );
     }
 }
 
-/// Every other node keeps the reduction, and zero stays zero at a cut node too.
+/// Every other node keeps the reduction, and less than a ply stays as it was at a cut node too.
 #[test]
 fn the_cut_node_term_leaves_other_nodes_and_never_creates_a_reduction() {
     for r in 0..16 {
-        assert_eq!(cut_node_reduction(r, false), r, "r {r}");
+        assert_eq!(
+            cut_node_reduction(r * REDUCTION_PLY, false),
+            r * REDUCTION_PLY,
+            "r {r}"
+        );
     }
     assert_eq!(cut_node_reduction(0, true), 0);
+    assert_eq!(
+        cut_node_reduction(REDUCTION_PLY - 1, true),
+        REDUCTION_PLY - 1
+    );
 }
 
 /// The term reaches the search: a depth-eight search of a middlegame raises some reductions at
@@ -406,16 +433,33 @@ fn a_reduced_search_never_runs_deeper_than_the_move_would_unreduced() {
                         pv_reduction(history_reduction(HCE, base, history), pv),
                         cut,
                     );
-                    if r > 0 {
+                    let plies = reduction_plies(r);
+                    if plies > 0 {
                         assert!(
-                            reduced_depth(child, r) <= child,
+                            reduced_depth(child, plies) <= child,
                             "depth {depth}, index {index}, history {history}, pv {pv}, cut {cut}: \
                              reduced to {} from {child}",
-                            reduced_depth(child, r)
+                            reduced_depth(child, plies)
                         );
                     }
                 }
             }
         }
     }
+}
+
+/// A history score under the divisor moves a reduction, which a whole-ply shift could not, and the
+/// fraction is dropped only once the terms are summed.
+#[test]
+fn a_fraction_of_a_ply_carries_to_the_sum() {
+    // Depth 8 and the eighth move: 1,000 plus 250 times 9 thousandths, three plies whole.
+    let base = lmr_reduction(HCE, 8, 8);
+    assert_eq!(base, 3_250);
+    assert_eq!(reduction_plies(base), 3);
+    // 300 of the 1,024 a ply is worth shortens it by 292 thousandths, to 2,958.
+    let shifted = history_reduction(HCE, base, 300);
+    assert_eq!(shifted, 2_958);
+    assert_eq!(reduction_plies(shifted), 2);
+    assert_eq!(reduction_plies(cut_node_reduction(shifted, true)), 3);
+    assert_eq!(reduction_plies(pv_reduction(shifted, true)), 1);
 }

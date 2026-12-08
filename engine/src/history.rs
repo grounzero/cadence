@@ -4,7 +4,7 @@
 
 use cadence_core::{Colour, Move};
 
-use crate::tune::{Tunable, Tunables};
+use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The scale everything else here is expressed against.
 pub const HISTORY_MAX: i32 = 16_384;
@@ -35,12 +35,16 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
     (e + b - e * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
 }
 
-/// Positive shortens the reduction; the caller subtracts. Total, so gateable without a search.
+/// In thousandths of a ply, positive shortening the reduction; the caller subtracts. Total, so
+/// gateable without a search.
 #[must_use]
 pub fn shift(tunables: &Tunables, history: i32) -> i32 {
     // At least one, so the division is total whatever a range admits.
-    let ply = tunables.get(Tunable::LmrHistoryDivisor).max(1);
-    (history / ply).clamp(-SHIFT_MAX, SHIFT_MAX)
+    let ply = i64::from(tunables.get(Tunable::LmrHistoryDivisor).max(1));
+    let cap = i64::from(SHIFT_MAX * MILLI);
+    let milli = (i64::from(history) * i64::from(MILLI) / ply).clamp(-cap, cap);
+    // The clamp holds the quotient within two thousand, so the fallback is never taken.
+    i32::try_from(milli).unwrap_or(0)
 }
 
 /// Thirty-two kibibytes, on the heap: `Search` is returned by value.
