@@ -1,5 +1,5 @@
-# A scratch pairing at 768 lanes over four king buckets, never merged: the output layer summed a
-# tile at a time, and the accumulator update by shape, each against the base with a control.
+# A scratch pairing with the net as shipped, never merged: the accumulator update by shape
+# against the base, with a control.
 name: diag-wide
 
 on:
@@ -17,14 +17,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: rustup show active-toolchain || rustup toolchain install
       - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|L2|L3'
-      - name: Build the base and the two changes on the widened, bucketed net
+      - name: Build the base and the change on the net as shipped
         run: |
           set -eu
           want=$(cat bench.txt)
-          for v in base tiles shapes; do
+          for v in base shapes; do
             mkdir -p "/tmp/src-$v"
             git archive HEAD | tar -x -C "/tmp/src-$v"
-            python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 4
             case $v in
               tiles) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/output-tiles.patch) ;;
               shapes) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-shapes.patch) ;;
@@ -46,22 +45,22 @@ jobs:
           head -3 /tmp/base.bench; sed -n 1,3p /tmp/base.lines
       - name: The two kernels' instructions
         run: |
-          for v in base tiles shapes; do
+          for v in base shapes; do
             objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
             awk '/^[0-9a-f]+ </ { p = index($0, "8net_eval") > 0 } p' "/tmp/$v.dis" > /tmp/fn
             echo "$v net_eval: $(wc -l < /tmp/fn) lines, ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn), vpmaddwd ymm $(grep -c 'vpmaddwd.*ymm' /tmp/fn) xmm $(grep vpmaddwd /tmp/fn | grep -vc ymm), smlal $(grep -c smlal /tmp/fn), uzp $(grep -c uzp /tmp/fn)"
             awk '/^[0-9a-f]+ </ { p = index($0, "5moved") > 0 } p' "/tmp/$v.dis" > /tmp/fn
             echo "$v moved: $(wc -l < /tmp/fn) lines, bounds-check calls $(grep -c panic_bounds_check /tmp/fn), ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn)"
           done
-      - name: Thirty rounds, each pair alternated inside every round
+      - name: Forty rounds, each pair alternated inside every round
         run: |
           python3 -I - <<'PY'
           import random, re, statistics, subprocess
           MS = re.compile(r"^depth .*, (\d+) ms$", re.M)
           NODES = re.compile(r"^(\d+) nodes (\d+) nps$", re.M)
           WANT = int(open("bench.txt").read().split()[0])
-          PAIRS = [("control", "base", "base2"), ("tiles", "base", "tiles"), ("shapes", "base", "shapes")]
-          ROUNDS, WARMUP = 30, 2
+          PAIRS = [("control", "base", "base2"), ("shapes", "base", "shapes")]
+          ROUNDS, WARMUP = 40, 2
 
           def bench(name):
               out = subprocess.run([f"/tmp/{name}", "bench"], capture_output=True, text=True)
@@ -76,7 +75,7 @@ jobs:
               return meds[int(0.025 * reps)], meds[int(0.975 * reps)]
 
           for _ in range(WARMUP):
-              for name in ("base", "base2", "tiles", "shapes"):
+              for name in ("base", "base2", "shapes"):
                   bench(name)
           print("load after warmup:", open("/proc/loadavg").read().strip())
           got = {p[0]: [] for p in PAIRS}
