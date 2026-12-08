@@ -69,7 +69,8 @@ refuses an input with repeated seeds or games, or an edited header.";
 const DATAGEN_RUN: &str = "\
 usage: cadence datagen run --out DIR --run-seed HEX|fresh [--threads N]
                            [--chunk-games N] [--standard-share P]
-                           [--stand-pat fail-hard|fail-soft] [--host NAME]
+                           [--stand-pat fail-hard|fail-soft]
+                           [--margins static|table] [--host NAME]
 
 Writes packed chunks of games into DIR until a STOP file appears there; a PAUSE
 file pauses it. The games are played with the network built into the engine,
@@ -84,6 +85,9 @@ packed-datagen feature.
   --stand-pat fail-soft  a quiescence stand-pat cut answers with the stand pat
                          rather than beta; recorded in each chunk's header, and
                          off (fail-hard) by default
+  --margins table        the pruning margins read the table's score where its
+                         bound beats the static evaluation; recorded in each
+                         chunk's header, and off (static) by default
   --host NAME            the machine name recorded with the run, by default
                          the hostname";
 
@@ -118,7 +122,8 @@ packed-datagen feature.
   --manifest     write a directory's MANIFEST.tsv once every chunk in it passes";
 
 const DATAGEN_WALK: &str = "\
-usage: cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft] [--handcrafted]
+usage: cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft]
+                            [--margins static|table] [--handcrafted]
 
 Reads lines from standard input, each a FEN optionally followed by `moves` and
 a line of moves, and searches every position of the line with datagen's own
@@ -131,6 +136,8 @@ taking its rook, and the score `none` where no depth finished.
   --stand-pat fail-soft
                        datagen's fail-soft stand pat, off (fail-hard) by
                        default
+  --margins table      datagen's margins reading the table's score, off
+                       (static) by default
   --handcrafted        the handcrafted evaluation, not the shipped network";
 
 #[cfg(test)]

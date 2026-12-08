@@ -175,32 +175,42 @@ pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
 ///
 /// If the search returns an illegal move.
 pub fn play(board: &mut Position, nodes: u64, tt: &Table) -> Played {
-    play_as(board, nodes, tt, false)
+    play_as(board, nodes, tt, Switches::default())
 }
 
-/// As [`play`], with every search's quiescence stand-pat cut answering with the stand pat where
-/// `stand_pat_fail_soft` is set.
+/// The settings only datagen's searches may take, each off as play has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Switches {
+    /// A quiescence stand-pat cut answers with the stand pat rather than beta.
+    pub stand_pat_fail_soft: bool,
+    /// The margins read the table's score where its bound beats the static evaluation.
+    pub table_margins: bool,
+}
+
+/// As [`play`], with every search's copy compiled for `switches`.
 ///
 /// # Panics
 ///
 /// If the search returns an illegal move.
-pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, stand_pat_fail_soft: bool) -> Played {
-    if stand_pat_fail_soft {
-        play_with(board, nodes, tt, SoftStandPat(()))
-    } else {
-        play_with(board, nodes, tt, Play)
+pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches) -> Played {
+    match (switches.stand_pat_fail_soft, switches.table_margins) {
+        (false, false) => play_with(board, nodes, tt, Play),
+        (true, false) => play_with(board, nodes, tt, Datagen::<true, false>(())),
+        (false, true) => play_with(board, nodes, tt, Datagen::<false, true>(())),
+        (true, true) => play_with(board, nodes, tt, Datagen::<true, true>(())),
     }
 }
 
-/// Datagen's copy of the search, whose quiescence stand-pat cut answers with the stand pat. Private
-/// to this module and made from a private field, so play cannot name or make it.
+/// Datagen's copies of the search, one for each setting of [`Switches`] but both off, which is
+/// play's. Private to this module and made from a private field, so play cannot name or make one.
 #[derive(Clone, Copy, Debug)]
-struct SoftStandPat(());
+struct Datagen<const SOFT_STAND_PAT: bool, const TABLE_MARGINS: bool>(());
 
-impl sealed::Sealed for SoftStandPat {}
+impl<const SOFT: bool, const TABLE: bool> sealed::Sealed for Datagen<SOFT, TABLE> {}
 
-impl Settings for SoftStandPat {
-    const SOFT_STAND_PAT: bool = true;
+impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
+    const SOFT_STAND_PAT: bool = SOFT;
+    const TABLE_MARGINS: bool = TABLE;
 }
 
 /// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
@@ -211,13 +221,14 @@ pub fn walk(
     moves: &[Move],
     nodes: u64,
     tt: &Table,
-    stand_pat_fail_soft: bool,
+    switches: Switches,
 ) -> Vec<(Move, Option<Score>)> {
     // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
-    if stand_pat_fail_soft {
-        walk_with(board, moves, nodes, tt, SoftStandPat(()))
-    } else {
-        walk_with(board, moves, nodes, tt, Play)
+    match (switches.stand_pat_fail_soft, switches.table_margins) {
+        (false, false) => walk_with(board, moves, nodes, tt, Play),
+        (true, false) => walk_with(board, moves, nodes, tt, Datagen::<true, false>(())),
+        (false, true) => walk_with(board, moves, nodes, tt, Datagen::<false, true>(())),
+        (true, true) => walk_with(board, moves, nodes, tt, Datagen::<true, true>(())),
     }
 }
 
@@ -320,6 +331,49 @@ mod tests {
         let stand_pat = eval::evaluate(&board);
         let beta = stand_pat - 100;
         assert_eq!(cut(Play, beta), beta, "play's copy");
-        assert_eq!(cut(SoftStandPat(()), beta), stand_pat, "datagen's copy");
+        assert_eq!(
+            cut(Datagen::<true, false>(()), beta),
+            stand_pat,
+            "datagen's copy"
+        );
+        assert_eq!(
+            cut(Datagen::<true, true>(()), beta),
+            stand_pat,
+            "with the table's margins"
+        );
+        assert_eq!(
+            cut(Datagen::<false, true>(()), beta),
+            beta,
+            "the table's margins alone"
+        );
+    }
+
+    /// Kiwipete, a middlegame with captures on both sides.
+    const MARGINS: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+
+    /// The same search in play's copy and in each of datagen's.
+    fn nodes_at<S: Settings>(settings: S, depth: u32) -> u64 {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let mut board = Position::new(Board::from_fen(MARGINS).expect("a fen"));
+        let mut search = Search::with_settings(&stop, &tt, settings);
+        search.set_limits(Limits {
+            depth: Some(depth),
+            ..Limits::default()
+        });
+        search.run(&mut board, &mut io::sink());
+        search.nodes()
+    }
+
+    /// The table's margins reach the tree in datagen's copy, and its other copies search play's.
+    #[test]
+    fn the_tables_margins_reach_datagen_s_copy_and_not_play_s() {
+        let play = nodes_at(Play, 6);
+        assert_ne!(
+            nodes_at(Datagen::<false, true>(()), 6),
+            play,
+            "the table's margins"
+        );
+        assert_eq!(nodes_at(Datagen::<false, false>(()), 6), play, "both off");
     }
 }

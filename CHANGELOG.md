@@ -21,6 +21,9 @@ result.
 
 ### Added
 
+- Datagen: `--margins table` has reverse futility and futility pruning read the
+  table's score where its bound beats the static evaluation. It is off by
+  default, recorded in each chunk's header, and taken by `datagen walk` too.
 - Training: a bucketed run writes each checkpoint's `folded.bin`, its
   unquantised weights with the columns the buckets share added in, and checks
   that each such weight quantises to the checkpoint's own. `cadence-tools
@@ -38,6 +41,10 @@ result.
 
 ### Changed
 
+- Training: `cadence-tools convert` records in each unit, as `verified.tsv`,
+  the hash of each file it wrote with the file's size and modification time.
+  `cadence-train` takes that hash for a file unchanged since, where it read and
+  hashed the whole file on every run, and `--verify full` reads it as before.
 - Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
   only once it has been published for seven days. A build from source needs
   Rust 1.100 or later.
@@ -53,6 +60,10 @@ result.
   for that half and bucket and the pieces that differ, where they were rebuilt
   from every piece on the board. Every evaluation is the same, so play is
   unchanged, and a net without buckets is read as before.
+- Speed: whether a move gives check is read from the squares its piece checks
+  from and from the lines to the enemy king, for every move but a castle, an
+  en passant capture and a promotion, which are worked out as before. Every
+  answer is the same, so play is unchanged.
 
 ### Removed
 

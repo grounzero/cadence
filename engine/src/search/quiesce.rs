@@ -52,7 +52,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
         let key = board.key();
         let pv = beta > alpha + 1;
-        let (tt_move, cutoff, hit_pv, stored) = self.probe(board, key, 0, ply, alpha, beta);
+        let (tt_move, cutoff, hit_pv, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
             return score;

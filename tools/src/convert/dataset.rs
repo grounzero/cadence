@@ -104,6 +104,21 @@ pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<
             "{name}: stand-pat {have} in its header, and the manifest says {want}"
         ));
     }
+    // And the margins only where they read the table.
+    let have = if h.table_margins == 0 {
+        "static"
+    } else {
+        "table"
+    };
+    let want = set
+        .provenance
+        .get("margins")
+        .map_or("static", String::as_str);
+    if have != want {
+        return Err(format!(
+            "{name}: margins {have} in its header, and the manifest says {want}"
+        ));
+    }
     Ok(())
 }
 
