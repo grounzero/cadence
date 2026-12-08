@@ -8,22 +8,23 @@ use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
 
 use super::command::Failure;
+use super::game::Switches;
 use super::{HASH_MB, NODES, game};
 use crate::position::Position;
 use crate::search::search_thread;
 use crate::tt::Table;
 
-/// `walk`'s settings: datagen's node count, its stand-pat setting and the shipped net by default.
+/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default.
 struct WalkArgs {
     nodes: u64,
-    stand_pat_fail_soft: bool,
+    switches: Switches,
     handcrafted: bool,
 }
 
 fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
     let mut out = WalkArgs {
         nodes: NODES,
-        stand_pat_fail_soft: false,
+        switches: Switches::default(),
         handcrafted: false,
     };
     let mut it = args.iter();
@@ -38,13 +39,18 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
                     .ok_or_else(|| format!("--nodes {v} is not a count above zero"))?;
             }
             "--stand-pat" => match it.next().map(String::as_str) {
-                Some("fail-hard") => out.stand_pat_fail_soft = false,
-                Some("fail-soft") => out.stand_pat_fail_soft = true,
+                Some("fail-hard") => out.switches.stand_pat_fail_soft = false,
+                Some("fail-soft") => out.switches.stand_pat_fail_soft = true,
                 other => {
                     return Err(format!(
                         "--stand-pat {other:?} is not fail-hard or fail-soft"
                     ));
                 }
+            },
+            "--margins" => match it.next().map(String::as_str) {
+                Some("static") => out.switches.table_margins = false,
+                Some("table") => out.switches.table_margins = true,
+                other => return Err(format!("--margins {other:?} is not static or table")),
             },
             "--handcrafted" => out.handcrafted = true,
             other => return Err(format!("{other} is not a walk option")),
@@ -100,13 +106,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
             line_moves.push(m);
         }
         let mut position = Position::scored_by(board, net.clone());
-        let found = game::walk(
-            &mut position,
-            &line_moves,
-            args.nodes,
-            &tt,
-            args.stand_pat_fail_soft,
-        );
+        let found = game::walk(&mut position, &line_moves, args.nodes, &tt, args.switches);
         for (ply, (m, score)) in found.iter().enumerate() {
             let score = score.map_or_else(|| "none".to_string(), |s| s.to_string());
             writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())
