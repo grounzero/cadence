@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::shipped_net_sha256;
+use crate::datagen::game::Switches;
 use crate::datagen::{AHEAD, number, split};
 use crate::version;
 
@@ -17,8 +18,8 @@ pub struct Settings {
     pub threads: usize,
     pub chunk_games: u32,
     pub standard_share: u8,
-    /// `--stand-pat fail-soft`: a quiescence stand-pat cut answers with the stand pat, not beta.
-    pub stand_pat_fail_soft: bool,
+    /// `--stand-pat fail-soft` and `--margins table`, each recorded in every chunk's header.
+    pub switches: Switches,
     pub host: String,
     /// Games handed out past the next to be written, at least the thread count.
     pub ahead: u32,
@@ -67,7 +68,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     }
     let (mut dir, mut run_seed, mut threads, mut chunk_games, mut share, mut host) =
         (None, None, 1, 1_000, 50, None);
-    let mut stand_pat_fail_soft = false;
+    let mut switches = Switches::default();
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => dir = Some(PathBuf::from(value)),
@@ -84,10 +85,17 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
             }
             "--host" => host = Some(value.clone()),
             "--stand-pat" => {
-                stand_pat_fail_soft = match value.as_str() {
+                switches.stand_pat_fail_soft = match value.as_str() {
                     "fail-hard" => false,
                     "fail-soft" => true,
                     _ => return Err(format!("bad --stand-pat `{value}`: fail-hard or fail-soft")),
+                };
+            }
+            "--margins" => {
+                switches.table_margins = match value.as_str() {
+                    "static" => false,
+                    "table" => true,
+                    _ => return Err(format!("bad --margins `{value}`: static or table")),
                 };
             }
             other => return Err(format!("unknown flag {other}")),
@@ -106,7 +114,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
         threads,
         chunk_games,
         standard_share: share,
-        stand_pat_fail_soft,
+        switches,
         host,
         ahead,
         poll: Duration::from_secs(1),

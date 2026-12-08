@@ -94,6 +94,22 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
 }
 
+/// The evaluation the margins read: the table's score where its bound says the static one is too
+/// low or too high, unless it is decisive. Improving and the correction keep the static one.
+#[must_use]
+pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Option<Score> {
+    let eval = eval?;
+    let Some((value, bound)) = stored.filter(|&(value, _)| !score::is_decisive(value)) else {
+        return Some(eval);
+    };
+    let agrees = match bound {
+        Bound::Exact => true,
+        Bound::Lower => value > eval,
+        Bound::Upper => value < eval,
+    };
+    Some(if agrees { value } else { eval })
+}
+
 /// The check exemption is the caller's.
 #[must_use]
 pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
@@ -183,11 +199,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &mut self,
         board: &Board,
         depth: u32,
-        ply: usize,
+        eval: Option<Score>,
         alpha: Score,
         beta: Score,
     ) -> Option<Score> {
-        let bound = reverse_futile(&self.tunables, self.heuristics.evals[ply], depth, beta)?;
+        let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
         if board.halfmove_clock() >= 100 {
             return None;
         }
