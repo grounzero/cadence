@@ -1,5 +1,5 @@
-# A scratch pairing with the net as shipped, never merged: the accumulator update by shape
-# against the base, with a control.
+# A scratch pairing, never merged: the accumulator update by shape past 512 lanes against the
+# base, with a control, at the net as shipped and at 768 lanes over four king buckets.
 name: diag-wide
 
 on:
@@ -12,18 +12,23 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        net: [shipped, wide]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: rustup show active-toolchain || rustup toolchain install
       - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|L2|L3'
-      - name: Build the base and the change on the net as shipped
+      - name: Build the base and the change
         run: |
           set -eu
           want=$(cat bench.txt)
+          echo "net: ${{ matrix.net }}"
           for v in base shapes; do
             mkdir -p "/tmp/src-$v"
             git archive HEAD | tar -x -C "/tmp/src-$v"
+            if [ "${{ matrix.net }}" = wide ]; then
+              python3 -I .github/diag/spread_net.py nnue/net.cdnn "/tmp/src-$v/nnue/net.cdnn" --width 768 --buckets 4
+            fi
             case $v in
               tiles) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/output-tiles.patch) ;;
               shapes) (cd "/tmp/src-$v" && patch -p1 --no-backup-if-mismatch < .github/diag/update-shapes.patch) ;;
