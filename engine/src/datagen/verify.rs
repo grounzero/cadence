@@ -15,7 +15,7 @@ use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::AnyNetwork;
 
 use super::extract::{BALANCE_CAP, balance};
-use super::game::{Ending, Outcome, ending};
+use super::game::{Ending, Outcome, Switches, ending};
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::packed::{self, chunk_seed};
 use super::{HASH_MB, NODES, game_seed};
@@ -99,12 +99,15 @@ pub fn chunk(
         replay(record, &mut summary).map_err(game)?;
         if replay_every.is_some_and(|n| n > 0 && record.index.is_multiple_of(n)) {
             let header = &read.header;
-            let fail_soft = header.stand_pat_fail_soft != 0;
+            let switches = Switches {
+                stand_pat_fail_soft: header.stand_pat_fail_soft != 0,
+                table_margins: header.table_margins != 0,
+            };
             let again = packed::play(
                 seed,
                 record.index,
                 header.standard_share,
-                fail_soft,
+                switches,
                 tt,
                 player,
             );
@@ -283,8 +286,8 @@ pub fn manifest(summaries: &[Summary]) -> Result<String, String> {
             h.random_plies,
             h.window,
             h.standard_share,
-            // Paired, as the standard library compares tuples of at most twelve.
-            (h.games_planned, h.stand_pat_fail_soft),
+            // Grouped, as the standard library compares tuples of at most twelve.
+            (h.games_planned, h.stand_pat_fail_soft, h.table_margins),
         )
     };
     if let Some(other) = summaries
@@ -319,9 +322,12 @@ pub fn manifest(summaries: &[Summary]) -> Result<String, String> {
         "random-plies\t{}\nwindow\t{}\nstandard-share\t{}",
         h.random_plies, h.window, h.standard_share
     );
-    // Named only where it is on, so a dataset made without the switch has the manifest it had.
+    // Each named only where it is on, so a dataset made without them has the manifest it had.
     if h.stand_pat_fail_soft != 0 {
         let _ = writeln!(text, "stand-pat\tfail-soft");
+    }
+    if h.table_margins != 0 {
+        let _ = writeln!(text, "margins\ttable");
     }
     let _ = writeln!(text, "chunk-games\t{}", h.games_planned);
     let _ = writeln!(text, "run-seeds\t{}", seeds.join(" "));

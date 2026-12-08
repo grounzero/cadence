@@ -18,6 +18,7 @@ use cadence_dataset::chunk::{
 };
 use cadence_dataset::durable::Logged;
 use cadence_dataset::sha256::{hex, sha256};
+use cadence_engine::datagen::game::Switches;
 use cadence_engine::datagen::game_seed;
 use cadence_engine::datagen::opening::{RANDOM_PLIES, SCREEN_NODES};
 use cadence_engine::datagen::packed::{
@@ -43,7 +44,7 @@ fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
         threads,
         chunk_games,
         standard_share: 50,
-        stand_pat_fail_soft: false,
+        switches: Switches::default(),
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -154,7 +155,15 @@ fn a_refused_start_is_drawn_again_under_its_kind() {
             game::probe(board, SCREEN_NODES, tt)
         }
     };
-    let record = packed::play_with(chunk_seed(SEED, 0), 0, 100, false, &tt, &probe, None);
+    let record = packed::play_with(
+        chunk_seed(SEED, 0),
+        0,
+        100,
+        Switches::default(),
+        &tt,
+        &probe,
+        None,
+    );
     assert_eq!(record.kind, KIND_STANDARD);
     assert_eq!((record.white, record.black), (518, 518));
     assert_eq!(record.refused, 3);
@@ -169,7 +178,7 @@ fn a_chunk_holds_the_same_records_at_any_thread_count() {
             if index == 2 {
                 std::fs::write(dir.join("STOP"), "").expect("writes");
             }
-            packed::play(seed, index, share, false, tt, None)
+            packed::play(seed, index, share, Switches::default(), tt, None)
         };
         let written = packed::run(&settings(&dir, 3, threads), &build(), &stop_after);
         assert_eq!(written.expect("a run").chunks, 1);
@@ -522,15 +531,24 @@ fn start_and_moves(
 }
 
 /// Walked from its start at datagen's node count, a recorded game gives exactly the move and score
-/// the record holds at every position, under both stand-pat settings.
+/// the record holds at every position, under each setting of datagen's switches.
 #[test]
 fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
     use cadence_dataset::chunk::{NO_SCORE, encode_move};
     use cadence_engine::position::Position;
     let net = packed::shipped_net().expect("the shipped net may generate");
     let tt = Table::new(HASH_MB).expect("a datagen table");
-    for (index, fail_soft) in [(0, false), (1, true), (2, false), (3, true)] {
-        let record = packed::play(SEED, index, 50, fail_soft, &tt, net.as_ref());
+    for (index, stand_pat_fail_soft, table_margins) in [
+        (0, false, false),
+        (1, true, false),
+        (2, false, true),
+        (3, true, true),
+    ] {
+        let switches = Switches {
+            stand_pat_fail_soft,
+            table_margins,
+        };
+        let record = packed::play(SEED, index, 50, switches, &tt, net.as_ref());
         let (board, moves) = start_and_moves(&record);
         let mut position = match &net {
             Some(net) => Position::with_net(board, net.clone()),
@@ -541,7 +559,7 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             &moves,
             cadence_engine::datagen::NODES,
             &tt,
-            fail_soft,
+            switches,
         );
         assert_eq!(
             walked.len(),

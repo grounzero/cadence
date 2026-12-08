@@ -48,7 +48,8 @@ pub(crate) use limits::KEYWORDS;
 pub use limits::Limits;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
-    lmp_index, lmp_skips, probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
+    lmp_index, lmp_skips, margin_eval, probcut_bound, probcut_depth, reverse_futile,
+    reverse_futility_margin,
 };
 use pv::PvTable;
 pub use stop::PonderHit;
@@ -114,6 +115,8 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
 pub trait Settings: sealed::Sealed + Copy {
     /// A quiescence stand-pat cut answers with the stand pat rather than beta.
     const SOFT_STAND_PAT: bool;
+    /// The margins read the table's score where its bound beats the static evaluation.
+    const TABLE_MARGINS: bool;
     /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
     /// which takes it through the move loop instead so the two can be compared.
     const STORED_FIRST: bool = true;
@@ -127,6 +130,7 @@ impl sealed::Sealed for Play {}
 
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
+    const TABLE_MARGINS: bool = false;
 }
 
 /// A test's copy whose stored move is searched first by the move loop, as one ordered first.
@@ -140,6 +144,7 @@ impl sealed::Sealed for StoredInLoop {}
 #[cfg(test)]
 impl Settings for StoredInLoop {
     const SOFT_STAND_PAT: bool = false;
+    const TABLE_MARGINS: bool = false;
     const STORED_FIRST: bool = false;
 }
 

@@ -95,6 +95,7 @@ fn header(run_seed: u64, chunk_index: u32) -> Header {
         modified: 0,
         cfg_sha256: [0; 32],
         stand_pat_fail_soft: 0,
+        table_margins: 0,
     }
 }
 
@@ -1456,5 +1457,124 @@ fn a_values_file_that_is_not_its_chunks_is_refused() {
     for (ok, text, units, why) in outcomes {
         assert!(!ok && text.contains(why), "{why}: {text}");
         assert_eq!(units, 0, "{why}: a unit was published");
+    }
+}
+
+/// A conversion read on one thread and on several writes the same bytes and the same report, with
+/// every filter whose choices depend on the order of the games turned on.
+#[test]
+fn the_records_and_the_report_are_the_same_at_any_thread_count() {
+    let dir = scratch("threads");
+    let manifest = dataset(
+        &dir.join("data"),
+        9,
+        &[
+            games(11, 300, |i| u8::from(i % 2 == 0)),
+            games(12, 300, |i| u8::from(i % 5 == 0)),
+        ],
+    );
+    let flags = [
+        "--shuffle-seed",
+        "3",
+        "--dedup",
+        "--max-copies",
+        "2",
+        "--swing-cap",
+        "250",
+        "--adjudicate",
+        "200,6,20,10",
+        "--adjudicate-share",
+        "50",
+        "--contradiction-skip",
+        "300",
+    ];
+    let unit = |name: &str, threads: &str| {
+        let out = dir.join(name);
+        let mut extra = flags.to_vec();
+        extra.extend(["--threads", threads]);
+        let (ok, text, units) = convert(&[&manifest], &out, &extra);
+        assert!(ok, "{text}");
+        let unit = units[0].clone();
+        let read = |file: &str| std::fs::read(unit.join(file)).expect("reads");
+        (
+            unit.file_name().map(std::ffi::OsStr::to_os_string),
+            read("train.bin"),
+            read("holdout.bin"),
+            read("report.txt"),
+            read("MANIFEST.tsv"),
+        )
+    };
+    let one = unit("one", "1");
+    let seven = unit("seven", "7");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!one.1.is_empty() && !one.2.is_empty(), "nothing was kept");
+    assert_eq!(one.0, seven.0, "the unit's name differs");
+    assert!(one.1 == seven.1, "train.bin differs");
+    assert!(one.2 == seven.2, "holdout.bin differs");
+    assert_eq!(
+        String::from_utf8_lossy(&one.3),
+        String::from_utf8_lossy(&seven.3)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&one.4),
+        String::from_utf8_lossy(&seven.4)
+    );
+}
+
+/// The cap decided in shards of network inputs, each in a pass of its own, writes the same bytes
+/// and the same report as one table, and sharding is refused where it cannot be the same.
+#[test]
+fn the_cap_decided_in_shards_writes_what_one_table_writes() {
+    let dir = scratch("shards");
+    let manifest = dataset(
+        &dir.join("data"),
+        13,
+        &[
+            games(21, 300, |i| u8::from(i % 2 == 0)),
+            games(22, 300, |i| u8::from(i % 3 == 0)),
+        ],
+    );
+    let unit = |name: &str, shards: &str| {
+        let out = dir.join(name);
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--max-copies",
+            "1",
+            "--threads",
+            "3",
+            "--copy-shards",
+            shards,
+        ];
+        let (ok, text, units) = convert(&[&manifest], &out, &flags);
+        assert!(ok, "{text}");
+        let unit = units[0].clone();
+        let read = |file: &str| std::fs::read(unit.join(file)).expect("reads");
+        (read("train.bin"), read("holdout.bin"), read("report.txt"))
+    };
+    let one = unit("one", "1");
+    let five = unit("five", "5");
+    let refused = [
+        vec!["--shuffle-seed", "5", "--copy-shards", "2"],
+        vec![
+            "--shuffle-seed",
+            "5",
+            "--max-copies",
+            "1",
+            "--dedup",
+            "--copy-shards",
+            "2",
+        ],
+    ]
+    .map(|flags| convert(&[&manifest], &dir.join("refused"), &flags));
+    let _ = std::fs::remove_dir_all(&dir);
+    let report = String::from_utf8_lossy(&one.2).to_string();
+    assert!(report.contains("past 1 copies"), "{report}");
+    assert!(one.0 == five.0, "train.bin differs");
+    assert!(one.1 == five.1, "holdout.bin differs");
+    assert_eq!(report, String::from_utf8_lossy(&five.2));
+    for (ok, text, units) in refused {
+        assert!(!ok && units.is_empty(), "{text}");
+        assert!(text.contains("--copy-shards needs --max-copies"), "{text}");
     }
 }
