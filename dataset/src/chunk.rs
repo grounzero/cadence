@@ -98,6 +98,10 @@ pub struct Header {
     /// 1 where each quiescence stand-pat cut answered with the stand pat rather than beta, else 0.
     /// It was a reserved byte, so a chunk written without the switch reads as before.
     pub stand_pat_fail_soft: u8,
+    /// 1 where the pruning margins read the table's score where its bound beat the static
+    /// evaluation, else 0. It was a reserved byte, so a chunk written without the switch reads as
+    /// before.
+    pub table_margins: u8,
 }
 
 /// Where each string field starts and how long it is.
@@ -108,15 +112,20 @@ const HOST_FIELD: (usize, usize) = (186, 32);
 const MODIFIED_AT: usize = 258;
 const CFG_AT: usize = 259;
 const STAND_PAT_AT: usize = 291;
-const RESERVED_AT: usize = 292;
+const MARGINS_AT: usize = 292;
+const RESERVED_AT: usize = 293;
 
 impl Header {
     /// # Errors
     ///
-    /// A string too long for its field or not ASCII, or a stand-pat byte other than 0 or 1.
+    /// A string too long for its field or not ASCII, or a stand-pat or margins byte other than 0
+    /// or 1.
     pub fn encode(&self) -> Result<[u8; HEADER_LEN], String> {
         if self.stand_pat_fail_soft > 1 {
             return Err(format!("a stand-pat byte of {}", self.stand_pat_fail_soft));
+        }
+        if self.table_margins > 1 {
+            return Err(format!("a margins byte of {}", self.table_margins));
         }
         let mut b = [0_u8; HEADER_LEN];
         b[0..4].copy_from_slice(&MAGIC);
@@ -141,13 +150,15 @@ impl Header {
         b[MODIFIED_AT] = self.modified;
         b[CFG_AT..STAND_PAT_AT].copy_from_slice(&self.cfg_sha256);
         b[STAND_PAT_AT] = self.stand_pat_fail_soft;
+        b[MARGINS_AT] = self.table_margins;
         Ok(b)
     }
 
     /// # Errors
     ///
     /// A magic, format version or header length not this format's, a string field that is not
-    /// NUL-padded ASCII, a stand-pat byte other than 0 or 1, or a reserved byte that is not zero.
+    /// NUL-padded ASCII, a stand-pat or margins byte other than 0 or 1, or a reserved byte that is
+    /// not zero.
     pub fn decode(b: &[u8; HEADER_LEN]) -> Result<Header, String> {
         if b[0..4] != MAGIC {
             return Err("not a chunk: the magic is wrong".to_string());
@@ -165,6 +176,9 @@ impl Header {
         }
         if b[STAND_PAT_AT] > 1 {
             return Err(format!("a stand-pat byte of {}", b[STAND_PAT_AT]));
+        }
+        if b[MARGINS_AT] > 1 {
+            return Err(format!("a margins byte of {}", b[MARGINS_AT]));
         }
         let mut commit = [0; 20];
         commit.copy_from_slice(&b[8..28]);
@@ -192,6 +206,7 @@ impl Header {
             modified: b[MODIFIED_AT],
             cfg_sha256,
             stand_pat_fail_soft: b[STAND_PAT_AT],
+            table_margins: b[MARGINS_AT],
         })
     }
 }
@@ -556,6 +571,7 @@ mod tests {
             modified: 0,
             cfg_sha256: [7; 32],
             stand_pat_fail_soft: 0,
+            table_margins: 0,
         }
     }
 
@@ -648,6 +664,28 @@ mod tests {
             ..header()
         };
         assert!(two.encode().is_err(), "a stand-pat byte of 2 was written");
+        let table = Header {
+            table_margins: 1,
+            ..header()
+        };
+        let table_bytes = table.encode().expect("encodes");
+        assert_eq!(
+            (table_bytes[291], table_bytes[292]),
+            (0, 1),
+            "the margins byte"
+        );
+        assert_eq!(Header::decode(&table_bytes).expect("decodes"), table);
+        let mut bad = table_bytes;
+        bad[292] = 2;
+        assert!(
+            Header::decode(&bad).is_err(),
+            "a margins byte of 2 was read"
+        );
+        let two = Header {
+            table_margins: 2,
+            ..header()
+        };
+        assert!(two.encode().is_err(), "a margins byte of 2 was written");
     }
 
     #[test]

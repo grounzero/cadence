@@ -11,7 +11,8 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::score::{MATE_IN_MAX_PLY, Score, mate_in, mated_in};
-use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips};
+use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips, margin_eval};
+use cadence_engine::tt::Bound;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
@@ -240,4 +241,47 @@ fn each_exemption_alone_keeps_the_move() {
         .expect("Kiwipete has a noisy move");
     assert!(!futility_skips(true, noisy, 5), "noisy");
     assert!(!futility_skips(true, Move::NULL, 0), "the null move");
+}
+
+/// The margins read the table's score only where its bound says the static evaluation is too low or
+/// too high, never a decisive score, and nothing in check.
+#[test]
+fn the_margins_read_the_tables_score_where_its_bound_agrees() {
+    let eval = Some(40);
+    assert_eq!(margin_eval(eval, None), eval, "no entry");
+    assert_eq!(
+        margin_eval(eval, Some((90, Bound::Lower))),
+        Some(90),
+        "a floor above"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((10, Bound::Lower))),
+        eval,
+        "a floor below"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((10, Bound::Upper))),
+        Some(10),
+        "a ceiling below"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((90, Bound::Upper))),
+        eval,
+        "a ceiling above"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((-70, Bound::Exact))),
+        Some(-70),
+        "exact"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((mate_in(3), Bound::Lower))),
+        eval,
+        "decisive"
+    );
+    assert_eq!(
+        margin_eval(None, Some((90, Bound::Exact))),
+        None,
+        "in check"
+    );
 }

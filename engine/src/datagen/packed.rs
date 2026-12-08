@@ -16,7 +16,7 @@ use cadence_dataset::sha256::sha256;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
-use super::game;
+use super::game::{self, Switches};
 use super::opening::{self, Probe};
 use super::{NODES, game_seed};
 use crate::tt::Table;
@@ -47,20 +47,12 @@ pub fn play(
     chunk_seed: u64,
     index: u32,
     share: u8,
-    stand_pat_fail_soft: bool,
+    switches: Switches,
     tt: &Table,
     net: Option<&AnyNetwork>,
 ) -> GameRecord {
     let probe = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
-    play_with(
-        chunk_seed,
-        index,
-        share,
-        stand_pat_fail_soft,
-        tt,
-        &probe,
-        net,
-    )
+    play_with(chunk_seed, index, share, switches, tt, &probe, net)
 }
 
 /// The net a build ships, of either width, which every game of its runs plays with: `None` where
@@ -84,8 +76,8 @@ pub fn shipped_net_sha256() -> [u8; 32] {
     }
 }
 
-/// `probe` screens a start, so a test can refuse some. The switch reaches the game's searches and
-/// not the screen's, so both settings draw the same starts.
+/// `probe` screens a start, so a test can refuse some. The switches reach the game's searches and
+/// not the screen's, so every setting draws the same starts.
 ///
 /// # Panics
 ///
@@ -94,7 +86,7 @@ pub fn play_with(
     chunk_seed: u64,
     index: u32,
     share: u8,
-    stand_pat_fail_soft: bool,
+    switches: Switches,
     tt: &Table,
     probe: &Probe<'_>,
     net: Option<&AnyNetwork>,
@@ -104,7 +96,7 @@ pub fn play_with(
     let kind = start_kind(&mut rng, share);
     let (mut start, refused) =
         opening::next_of_kind(&mut rng, tt, kind == KIND_STANDARD, probe, net);
-    let played = game::play_as(&mut start.board, NODES, tt, stand_pat_fail_soft);
+    let played = game::play_as(&mut start.board, NODES, tt, switches);
     let label = |score: Option<i32>| {
         score.map_or(NO_SCORE, |s| {
             i16::try_from(s)
