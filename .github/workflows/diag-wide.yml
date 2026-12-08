@@ -1,5 +1,5 @@
 # A scratch pairing, never merged: the accumulator update by shape past 512 lanes against the
-# base, with a control, at the net as shipped and at 768 lanes over four king buckets.
+# base, with a control, at 768 lanes over four king buckets, timed on AMD draws alone.
 name: diag-wide
 
 on:
@@ -11,14 +11,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        net: [shipped, wide]
-    runs-on: ${{ matrix.os }}
+        draw: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        net: [wide]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|L2|L3'
+      - id: cpu
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|CPU family|^Model:|Stepping|L1d|L2|L3'
+          if lscpu | grep -q AuthenticAMD; then
+            echo "amd=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "amd=false" >> "$GITHUB_OUTPUT"
+            echo "not an AMD draw: nothing is timed"
+          fi
+      - if: steps.cpu.outputs.amd == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
       - name: Build the base and the change
+        if: steps.cpu.outputs.amd == 'true'
         run: |
           set -eu
           want=$(cat bench.txt)
@@ -49,6 +59,7 @@ jobs:
           cp /tmp/base /tmp/base2
           head -3 /tmp/base.bench; sed -n 1,3p /tmp/base.lines
       - name: The two kernels' instructions
+        if: steps.cpu.outputs.amd == 'true'
         run: |
           for v in base shapes; do
             objdump -d --no-show-raw-insn "/tmp/$v" > "/tmp/$v.dis"
@@ -58,6 +69,7 @@ jobs:
             echo "$v moved: $(wc -l < /tmp/fn) lines, bounds-check calls $(grep -c panic_bounds_check /tmp/fn), ymm $(grep -c ymm /tmp/fn), xmm $(grep -c xmm /tmp/fn)"
           done
       - name: Forty rounds, each pair alternated inside every round
+        if: steps.cpu.outputs.amd == 'true'
         run: |
           python3 -I - <<'PY'
           import random, re, statistics, subprocess
