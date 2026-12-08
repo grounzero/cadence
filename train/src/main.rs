@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bullet_lib::game::inputs::{Chess768, ChessBucketsMirrored};
 use bullet_lib::nn::optimiser::{AdamW, AdamWParams};
@@ -24,7 +24,7 @@ use cadence_core::features::{KING_BUCKET, KING_BUCKETS, NUM_INPUTS};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::net::{QA, QB, SCALE};
 use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE, WIDER};
-use cadence_train::data::{BOOK_HEADER, COMMIT_FILE};
+use cadence_train::data::{BOOK_HEADER, COMMIT_FILE, Check};
 use cadence_train::export::BUCKETED_INPUT_CLIP;
 use cadence_train::schedule;
 
@@ -38,6 +38,8 @@ const RESULT_SHARE: f32 = 0.5;
 const OVERFIT_SHARE: f32 = 0.75;
 const SAVE_RATE: usize = 10;
 const THREADS: usize = 2;
+/// Loader threads a run may ask for: past this the host's cores, not the loader, are the limit.
+const MAX_THREADS: usize = 64;
 const BATCH_QUEUE: usize = 32;
 /// Holdout positions each checkpoint's validation loss is read over; the trainer scores them one
 /// at a time, so this bounds what the reading costs.
@@ -62,12 +64,13 @@ const USAGE: &str =
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
            [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
+           [--threads N] [--verify stamp|full]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
-           [--validation-positions N] [--result-share F] [--score-share F]
+           [--validation-positions N] [--result-share F] [--score-share F] [--verify stamp|full]
        cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE
            [--scale-factor F]
        cadence-train book --in FILE --out FILE --seed HEX [--every N]
-       cadence-train overfit --out DIR [--data FILE... --manifest FILE...]
+       cadence-train overfit --out DIR [--data FILE... --manifest FILE... [--verify stamp|full]]
        cadence-train eval --checkpoint DIR --fens FILE";
 
 /// The network at `$hidden` units a perspective over `$inputs` and its saved format, built the same
@@ -287,21 +290,10 @@ fn training<LR: lr::LrScheduler>(
 }
 
 fn run(flags: &Flags) -> Result<(), String> {
+    let started = Instant::now();
     // Before anything is built: a run trains only on the files its manifests name.
-    let manifests: Vec<&Path> = flags
-        .get("--manifest")
-        .map(|m| m.iter().map(Path::new).collect())
-        .ok_or_else(|| {
-            format!("run needs --manifest, the manifest of the data it trains on\n{USAGE}")
-        })?;
-    let data_paths: Vec<&Path> = flags
-        .get("--data")
-        .map(|d| d.iter().map(Path::new).collect())
-        .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
-    let verified = cadence_train::data::matched(&data_paths, &manifests)?;
-    let holdout = Path::new(one(flags, "--holdout")?);
-    cadence_train::data::verify_holdout(holdout, &verified)
-        .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
+    let (verified, holdout) = checked_data(flags)?;
+    stage("data verified", started);
     let out = one(flags, "--out")?;
     cadence_train::data::fresh_run(Path::new(out))?;
     let superbatches = parsed(flags, "--superbatches", SUPERBATCHES)?;
@@ -309,6 +301,7 @@ fn run(flags: &Flags) -> Result<(), String> {
     let result_share = parsed(flags, "--result-share", RESULT_SHARE)?;
     let positions = parsed(flags, "--validation-positions", VALIDATION_POSITIONS)?;
     let share_end = parsed(flags, "--result-share-end", result_share)?;
+    let threads = threads_flag(flags)?;
     let hidden = width_flag(flags)?;
     let stepped = stepped_flag(flags)?;
     let shares = [result_share, share_end];
@@ -325,27 +318,16 @@ fn run(flags: &Flags) -> Result<(), String> {
         .map(|d| d.iter().map(String::as_str).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
     let id = one(flags, "--id")?;
-    if COMMIT.len() != 40 || DIRTY != "0" {
-        return Err(format!(
-            "a net names the commit that trained it, and this build's is {COMMIT} (modified {DIRTY})"
-        ));
-    }
-    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
-    let commit_file = Path::new(out).join(COMMIT_FILE);
-    std::fs::write(&commit_file, format!("{COMMIT}\n"))
-        .map_err(|e| format!("{}: {e}", commit_file.display()))?;
-    cadence_train::data::record_manifests(Path::new(out), &verified)?;
-    // A share that moves is recorded, and scored below, as the share the run ends on.
-    cadence_train::data::record_result_share(Path::new(out), share_end)?;
-    cadence_train::data::record_inputs(Path::new(out), inputs)?;
+    record_run(Path::new(out), &verified, share_end, inputs)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let watcher = {
         let (stop, out, id) = (Arc::clone(&stop), PathBuf::from(out), id.to_string());
         std::thread::spawn(move || watch(&out, &id, hidden, inputs, &stop))
     };
+    println!("loader threads: {threads}");
     let settings = LocalSettings {
-        threads: THREADS,
+        threads,
         test_set: None,
         output_directory: out,
         batch_queue_size: BATCH_QUEUE,
@@ -380,6 +362,7 @@ fn run(flags: &Flags) -> Result<(), String> {
             trainer.run(&training(id, batches, sb, share, lr), &settings, &loader);
         }
     });
+    stage("trained", started);
     stop.store(true, Ordering::Relaxed);
     let mut seen = watcher
         .join()
@@ -393,7 +376,88 @@ fn run(flags: &Flags) -> Result<(), String> {
     let checked =
         cadence_train::checkpoint::check_all(dir, id, hidden, inputs, &checkpoints, &mut seen)?;
     println!("checkpoints: {checked} loaded as an export would load them, every one the run saved");
-    validation(&checkpoints, holdout, positions, share_end, share_end)
+    stage("checkpoints checked", started);
+    let validated = validation(&checkpoints, holdout, positions, share_end, share_end);
+    stage("validated", started);
+    validated
+}
+
+/// The run's directory made and what the net will name written into it: the commit, the manifests
+/// verified, the result share it ends on and the input layout.
+fn record_run(
+    out: &Path,
+    verified: &[&Path],
+    share_end: f32,
+    inputs: Inputs,
+) -> Result<(), String> {
+    if COMMIT.len() != 40 || DIRTY != "0" {
+        return Err(format!(
+            "a net names the commit that trained it, and this build's is {COMMIT} (modified {DIRTY})"
+        ));
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let commit_file = out.join(COMMIT_FILE);
+    std::fs::write(&commit_file, format!("{COMMIT}\n"))
+        .map_err(|e| format!("{}: {e}", commit_file.display()))?;
+    cadence_train::data::record_manifests(out, verified)?;
+    // A share that moves is recorded, and scored below, as the share the run ends on.
+    cadence_train::data::record_result_share(out, share_end)?;
+    cadence_train::data::record_inputs(out, inputs)
+}
+
+/// The manifests a run's data matched and its holdout, each file checked by `--verify`, and how
+/// many were read to hash printed.
+fn checked_data(flags: &Flags) -> Result<(Vec<&Path>, &Path), String> {
+    let manifests: Vec<&Path> = flags
+        .get("--manifest")
+        .map(|m| m.iter().map(Path::new).collect())
+        .ok_or_else(|| {
+            format!("run needs --manifest, the manifest of the data it trains on\n{USAGE}")
+        })?;
+    let data_paths: Vec<&Path> = flags
+        .get("--data")
+        .map(|d| d.iter().map(Path::new).collect())
+        .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
+    let check = check_flag(flags)?;
+    let (verified, read) = cadence_train::data::matched_by(&data_paths, &manifests, check)?;
+    let holdout = Path::new(one(flags, "--holdout")?);
+    let holdout_read = cadence_train::data::verify_holdout_by(holdout, &verified, check)
+        .map_err(|e| format!("{e}, and only a manifest naming a --data file counts"))?;
+    println!(
+        "data check: {check:?}, {} of {} files read to hash",
+        read + usize::from(holdout_read),
+        data_paths.len() + 1
+    );
+    Ok((verified, holdout))
+}
+
+/// One line a stage of a run, the seconds since the run started, so the time outside the
+/// superbatches can be split by stage from the log alone.
+fn stage(name: &str, started: Instant) {
+    println!("stage {name}: {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// `--verify`, how the data's hashes are found: from each conversion's stamp unless `full` is
+/// named.
+fn check_flag(flags: &Flags) -> Result<Check, String> {
+    match flags.get("--verify").map(Vec::as_slice) {
+        None => Ok(Check::Stamp),
+        Some([v]) if v == "stamp" => Ok(Check::Stamp),
+        Some([v]) if v == "full" => Ok(Check::Full),
+        Some(_) => Err(format!("--verify takes stamp or full, once\n{USAGE}")),
+    }
+}
+
+/// `--threads`, the data loader's threads, two unless the run names another count.
+fn threads_flag(flags: &Flags) -> Result<usize, String> {
+    let threads = parsed(flags, "--threads", THREADS)?;
+    if (1..=MAX_THREADS).contains(&threads) {
+        Ok(threads)
+    } else {
+        Err(format!(
+            "--threads {threads}, where a run takes 1 to {MAX_THREADS}\n{USAGE}"
+        ))
+    }
 }
 
 /// `--lr-start`, the cosine's first rate where a run continues another; the recipe's without it.
@@ -473,7 +537,7 @@ fn validate(flags: &Flags) -> Result<(), String> {
         .map(|m| m.iter().map(Path::new).collect())
         .ok_or_else(|| format!("validate needs --manifest, the holdout's manifest\n{USAGE}"))?;
     let holdout = Path::new(one(flags, "--holdout")?);
-    cadence_train::data::verify_holdout(holdout, &manifests)?;
+    cadence_train::data::verify_holdout_by(holdout, &manifests, check_flag(flags)?)?;
     let positions = parsed(flags, "--validation-positions", VALIDATION_POSITIONS)?;
     let given = match flags.get("--result-share").map(Vec::as_slice) {
         None => None,
@@ -719,7 +783,7 @@ fn overfit(flags: &Flags) -> Result<(), String> {
         (Some(data), Some(manifests)) => {
             let paths: Vec<&Path> = data.iter().map(Path::new).collect();
             let manifests: Vec<&Path> = manifests.iter().map(Path::new).collect();
-            cadence_train::data::matched(&paths, &manifests)?;
+            cadence_train::data::matched_by(&paths, &manifests, check_flag(flags)?)?;
             Some(data.clone())
         }
         _ => {
