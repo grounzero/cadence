@@ -6,6 +6,7 @@
 use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
+use crate::conthist;
 use crate::corrhist::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
@@ -17,6 +18,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+    }
+
+    /// Corrected as the main search's evaluation is, by every key, the moves that reached the
+    /// position and the side to move.
+    fn path_correction(&self, board: &Position, ply: usize) -> Score {
+        let keys = CorrectionKeys::on_path(board, &self.heuristics.frames, ply);
+        self.heuristics
+            .corrhist
+            .correction(&keys, board.side_to_move())
     }
 
     /// Stands pat only out of check: a side in check must answer it.
@@ -75,11 +85,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // Corrected as the main search's evaluation is, by all three keys and the side to move.
-            let correction = self
-                .heuristics
-                .corrhist
-                .correction(&CorrectionKeys::of(board), board.side_to_move());
+            let correction = self.path_correction(board, ply);
             self.stats.corrhist_applied.add_if(correction != 0);
             let raw = match stored {
                 Some(eval) => self.table_eval(board, eval),
@@ -114,6 +120,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if !in_check && self.loses_too_much(board, m) {
                 continue;
             }
+            // The frame is what the node below reads its continuation correction by.
+            self.heuristics.frames[ply] = conthist::frame(board, m);
             // As in the main search's `make`: the child's bucket is read before the accumulator.
             let tt = self.tt;
             board.make_move_then(m, |key| tt.touch(key));

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A static evaluation is wrong in ways that repeat, so the difference is held per pawn structure,
-//! per each side's other pieces and per side to move, and offered back to any rule comparing a
-//! static score against a bound.
+//! per each side's other pieces, per side to move and per pair of moves that reached the position,
+//! and offered back to any rule comparing a static score against a bound.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, PieceType};
 
+use crate::conthist::{self, Frame, PIECE_TO};
 use crate::score::{self, Score};
 use crate::tune::{Tunable, Tunables};
 
@@ -37,12 +38,23 @@ const TABLES: usize = 3;
 /// The most one table's slot holds, which an update clamps it to.
 const LIMIT: i32 = MAX_CORRECTION * GRAIN;
 
+/// The continuation table: an entry per move and the move before it, whose pieces' colours name
+/// the side to move.
+const PAIRS: usize = PIECE_TO * PIECE_TO;
+
+/// A continuation entry is 16 bits, so its limit is about half a slot's: 127 centipawns.
+const PAIR_LIMIT: i32 = i16::MAX as i32;
+const _: () = assert!(PAIR_LIMIT < LIMIT);
+
 /// What a position reads the tables by, taken once per node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CorrectionKeys {
     pub pawn: u64,
     /// Indexed by colour: that side's knights, bishops, rooks, queens and king.
     pub non_pawn: [u64; 2],
+    /// The move before the last and the last, as one continuation entry. `None` after a null move
+    /// and within two plies of the root.
+    pub continuation: Option<u32>,
 }
 
 impl CorrectionKeys {
@@ -55,8 +67,25 @@ impl CorrectionKeys {
         CorrectionKeys {
             pawn: board.pawn_key(),
             non_pawn,
+            continuation: None,
         }
     }
+
+    /// The board's keys with the two moves that reached it, read from the path's frames.
+    #[must_use]
+    pub fn on_path(board: &Board, frames: &[Frame], ply: usize) -> CorrectionKeys {
+        CorrectionKeys {
+            continuation: pair(frames, ply),
+            ..CorrectionKeys::of(board)
+        }
+    }
+}
+
+/// Below `PAIRS` for any two frames, each below `PIECE_TO`.
+fn pair(frames: &[Frame], ply: usize) -> Option<u32> {
+    let before = conthist::context(frames, ply, 2)?;
+    let last = conthist::context(frames, ply, 1)?;
+    Some(u32::from(before) * PIECE_TO as u32 + u32::from(last))
 }
 
 /// Read from the piece sets rather than kept move by move. Each multiply spreads its low bits
@@ -78,9 +107,11 @@ fn non_pawn_key(board: &Board, colour: Colour) -> u64 {
     key ^ (key >> 29)
 }
 
-/// Per `Search`, not shared between threads, which keeps a node count a function of the code.
+/// Per `Search`, not shared between threads, which keeps a node count a function of the code. The
+/// continuation entries take 1,179,648 bytes, as the continuation history does.
 pub struct CorrectionHistory {
     slots: Box<[i32]>,
+    pairs: Box<[i16]>,
 }
 
 impl CorrectionHistory {
@@ -88,18 +119,20 @@ impl CorrectionHistory {
     pub fn new() -> CorrectionHistory {
         CorrectionHistory {
             slots: vec![0; TABLES * 2 * TABLE_SLOTS].into_boxed_slice(),
+            pairs: vec![0; PAIRS].into_boxed_slice(),
         }
     }
 
     pub fn clear(&mut self) {
         self.slots.fill(0);
+        self.pairs.fill(0);
     }
 
     /// For the gates: whether every entry reads as a new table's.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
-        self.slots.iter().all(|&v| v == 0)
+        self.slots.iter().all(|&v| v == 0) && self.pairs.iter().all(|&v| v == 0)
     }
 
     /// For the gates: the correction a position reads, from its own keys and side to move.
@@ -124,11 +157,15 @@ impl CorrectionHistory {
     /// The tables' sum, so a structure seen before still corrects a new set of pieces in part.
     #[must_use]
     pub fn correction(&self, keys: &CorrectionKeys, side: Colour) -> Score {
+        let pair = keys
+            .continuation
+            .map_or(0, |p| i32::from(self.pairs[p as usize]));
         read(
             Self::indices(keys, side)
                 .iter()
                 .map(|&i| self.slots[i])
-                .sum(),
+                .sum::<i32>()
+                + pair,
         )
     }
 
@@ -143,7 +180,13 @@ impl CorrectionHistory {
         depth: u32,
     ) {
         for i in Self::indices(keys, side) {
-            self.slots[i] = fold(tunables, self.slots[i], delta, depth);
+            self.slots[i] = fold(tunables, self.slots[i], delta, depth, LIMIT);
+        }
+        if let Some(p) = keys.continuation {
+            let entry = &mut self.pairs[p as usize];
+            // The fold's limit holds the entry within 16 bits, so the narrowing loses nothing.
+            *entry = i16::try_from(fold(tunables, i32::from(*entry), delta, depth, PAIR_LIMIT))
+                .unwrap_or(0);
         }
     }
 
@@ -168,7 +211,7 @@ impl Default for CorrectionHistory {
 }
 
 /// A weighted mean of the slot and the delta, whose weight grows with depth up to the ceiling.
-fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
+fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32, limit: i32) -> i32 {
     let widest = tunables
         .get(Tunable::CorrectionMaxDelta)
         .clamp(0, DELTA_CEILING);
@@ -181,7 +224,7 @@ fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
         .saturating_add(1)
         .min(ceiling);
     let next = (slot * (WEIGHT_UNIT - weight) + delta * GRAIN * weight) / WEIGHT_UNIT;
-    next.clamp(-LIMIT, LIMIT)
+    next.clamp(-limit, limit)
 }
 
 fn read(sum: i32) -> Score {
@@ -192,8 +235,8 @@ fn read(sum: i32) -> Score {
 mod proofs {
     use super::*;
 
-    /// Any sum of three slots reads within `MAX_CORRECTION`, too little to make an evaluation
-    /// decisive.
+    /// Any sum of three slots and a continuation entry reads within `MAX_CORRECTION`, too little to
+    /// make an evaluation decisive.
     #[kani::proof]
     fn a_corrected_evaluation_is_never_decisive() {
         let slot = || {
@@ -201,7 +244,8 @@ mod proofs {
             kani::assume((-LIMIT..=LIMIT).contains(&v));
             v
         };
-        let correction = read(slot() + slot() + slot());
+        let pair = i32::from(kani::any::<i16>());
+        let correction = read(slot() + slot() + slot() + pair);
         assert!(correction.abs() <= MAX_CORRECTION);
         let eval: Score = kani::any();
         kani::assume(eval > -score::MAX_EVAL && eval < score::MAX_EVAL);
@@ -217,8 +261,30 @@ mod proofs {
         }
         let slot: i32 = kani::any();
         kani::assume((-LIMIT..=LIMIT).contains(&slot));
-        let next = fold(&tunables, slot, kani::any(), kani::any());
+        let next = fold(&tunables, slot, kani::any(), kani::any(), LIMIT);
         assert!((-LIMIT..=LIMIT).contains(&next));
+    }
+
+    /// A continuation entry's update stays within 16 bits, so its narrowing is lossless.
+    #[kani::proof]
+    fn a_continuation_update_narrows_without_loss() {
+        let mut tunables = Tunables::DEFAULT;
+        for which in [Tunable::CorrectionMaxWeight, Tunable::CorrectionMaxDelta] {
+            crate::tune::PARAMS[which as usize].set(&mut tunables, kani::any());
+        }
+        let entry = i32::from(kani::any::<i16>());
+        let next = fold(&tunables, entry, kani::any(), kani::any(), PAIR_LIMIT);
+        assert!(i16::try_from(next).is_ok());
+    }
+
+    /// Any two frames below `PIECE_TO` index an entry of the continuation table.
+    #[kani::proof]
+    fn every_pair_of_frames_indexes_an_entry() {
+        let (before, last): (u16, u16) = (kani::any(), kani::any());
+        kani::assume(usize::from(before) < PIECE_TO && usize::from(last) < PIECE_TO);
+        let frames = [Some(before), Some(last)];
+        let p = pair(&frames, 2).expect("both frames are present");
+        assert!((p as usize) < PAIRS);
     }
 
     /// Every table, key and side index a slot of the tables.
