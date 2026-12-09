@@ -105,3 +105,67 @@ fn the_fifty_move_boundary_matrix() {
     println!("BOUNDARY {asked} questions, {} wrong", wrong.len());
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The highest half-move count any node of a traced search stood at, and how many stood at a
+/// hundred or more, read by replaying each recorded call's line from the node searched.
+fn clocks_reached(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> (u32, usize) {
+    let mut b = board(fen);
+    let mut path: Vec<cadence_core::Move> = Vec::new();
+    let (mut highest, mut past) = (0_u32, 0_usize);
+    for c in calls {
+        let below = c.ply - root_ply;
+        while path.len() + 1 > below.max(1) && !path.is_empty() {
+            let m = path.pop().expect("a move");
+            if m.is_null() {
+                b.unmake_null_move();
+            } else {
+                b.unmake_move(m);
+            }
+        }
+        if below > 0 {
+            if c.moved.is_null() {
+                b.make_null_move();
+            } else {
+                b.make_move(c.moved);
+            }
+            path.push(c.moved);
+        }
+        let clock = u32::from(b.halfmove_clock());
+        highest = highest.max(clock);
+        past += usize::from(clock >= 100);
+    }
+    (highest, past)
+}
+
+/// The guard stores a node at full depth where its clock plus its depth is under a hundred, which
+/// assumes no line it searched reached the hundredth half-move. Each node here is searched at the
+/// highest clock the guard stores it at, and its traced tree is asked whether any node did.
+#[test]
+fn a_node_the_guard_stores_searched_no_line_to_the_hundredth_half_move() {
+    const DEPTH: u32 = 8;
+    let mut wrong = Vec::new();
+    for placement in [
+        "7k/8/8/8/8/3Q4/8/K7 w",
+        "7k/8/8/8/8/8/R7/1R4K1 w",
+        "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w",
+        "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w",
+    ] {
+        for (rule, clock) in [("clock plus depth", 99 - DEPTH), ("clock plus twice the depth and one", 98 - 2 * DEPTH)] {
+            let fen = format!("{placement} - - {clock} 60");
+            let stop = AtomicBool::new(false);
+            let tt = table();
+            let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
+            search.trace_calls();
+            let value = search.node_window(&mut position(&fen), DEPTH, 1, -INFINITE, INFINITE);
+            let (highest, past) = clocks_reached(&fen, search.calls(), 1);
+            println!(
+                "LINES {placement} at clock {clock} ({rule} 99), depth {DEPTH}: {} calls, the highest clock reached {highest}, {past} nodes at 100 or more, value {value}",
+                search.calls().len()
+            );
+            if rule == "clock plus depth" && past > 0 {
+                wrong.push(format!("{placement} at clock {clock}: {past} nodes at the hundredth half-move or later"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
