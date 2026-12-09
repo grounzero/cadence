@@ -1,0 +1,95 @@
+# A scratch reading, never merged: four search defects asked of main, and each asked again with a
+# candidate fix applied, with the tablebase reads on the fixture tables and on a full five-man set.
+name: diag-search-defects
+
+on:
+  push:
+    branches: ['diag-search-defects']
+
+jobs:
+  ask:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, floor, clock, last-ply, quiescence]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Apply the fix
+        if: matrix.tree != 'main'
+        run: git apply ".github/diag/${{ matrix.tree }}.patch" && git diff --stat
+      - name: Fixture tables
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy"
+          mkdir -p "$dir"
+          while read -r _ file; do
+            case "$file" in
+              *.rtbw) group=3-4-5-wdl ;;
+              *.rtbz) group=3-4-5-dtz ;;
+              *) echo "not a table: $file"; exit 1 ;;
+            esac
+            curl -fsS --retry 3 --retry-all-errors -o "$dir/$file" \
+              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
+          done < tests/fixtures/syzygy.sha256
+          (cd "$dir" && sha256sum -c "$GITHUB_WORKSPACE/tests/fixtures/syzygy.sha256")
+      - name: Full five-man WDL set
+        run: |
+          set -eu
+          five="$RUNNER_TEMP/five"
+          mkdir -p "$five"
+          base=https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl
+          curl -fsS --retry 3 "$base/" | grep -oE 'K[QRBNP]*vK[QRBNP]*\.rtbw' | sort -u > "$RUNNER_TEMP/wdl.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/wdl.txt") WDL files listed"
+          [ "$(wc -l < "$RUNNER_TEMP/wdl.txt")" -ge 100 ]
+          xargs -P 8 -I{} curl -fsS --retry 3 --retry-all-errors -o "$five/{}" "$base/{}" < "$RUNNER_TEMP/wdl.txt"
+          # The distances the clock test reads, from the fixtures, held to their checksums above.
+          cp "$RUNNER_TEMP"/syzygy/*.rtbz "$five/"
+          (cd "$RUNNER_TEMP/syzygy" && for f in *.rtbw; do cmp "$f" "$five/$f"; done)
+          du -sh "$five"; ls "$five" | wc -l
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          tree='${{ matrix.tree }}'
+          fix="$RUNNER_TEMP/syzygy" five="$RUNNER_TEMP/five"
+          result() { echo "RESULT $tree $1: exit $2"; }
+          cargo test --locked -q -p cadence-engine --test search_defects -- --nocapture
+          result search_defects $?
+          CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
+            --ignored --nocapture defects:: --skip sweep_
+          result tables-fixture $?
+          CADENCE_SYZYGY_PATH="$five" cargo test --locked -q -p cadence-engine --test syzygy -- \
+            --ignored --nocapture defects:: --skip sweep_
+          result tables-five-man $?
+          if [ "$tree" = main ] || [ "$tree" = floor ]; then
+            CADENCE_SYZYGY_PATH="$five" cargo test --locked -q -p cadence-engine --test syzygy -- \
+              --ignored --nocapture --exact defects::sweep_real_searches_for_a_pv_node_given_a_null_window
+            result sweep $?
+          fi
+          if [ "$tree" != main ]; then
+            cargo clippy --locked --workspace -q -- -D warnings
+            result clippy $?
+            git diff --name-only -- engine/src | xargs rustfmt --check --edition 2024
+            result fmt $?
+            cargo test --locked -q --workspace --no-fail-fast -- \
+              --skip quiescence_takes_a_repetition --skip the_last_ply_scores 2>&1 \
+              | grep -E '^test result|FAILED|panicked|^failures' | sort | uniq -c
+            result workspace-tests ${PIPESTATUS[0]}
+            CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
+              --ignored --skip defects:: 2>&1 | grep -E '^test result|FAILED|panicked'
+            result syzygy-gates ${PIPESTATUS[0]}
+          fi
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          echo "BENCH $tree: $(./target/release/cadence bench 2>&1 | tail -n 1), bench.txt $(cat bench.txt)"
+          if [ "$tree" = main ]; then
+            python3 -I .github/diag/deep.py ./target/release/cadence 300 \
+              '8/8/8/2k5/2p5/2P5/2K5/8 w - - 0 1' \
+              '4k3/8/8/1p1p1p1p/1P1P1P1P/8/8/4K3 w - - 0 1'
+          fi
+          exit 0

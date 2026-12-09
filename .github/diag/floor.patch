@@ -1,0 +1,17 @@
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index 77e9439..ff2329b 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -184,7 +184,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.stats.futility_nodes.add_if(futile);
+ 
+         let original_alpha = alpha;
+-        alpha = alpha.max(found.bounds.0);
++        // Not where it would leave an open window a point wide, since the node's kind reads the
++        // width; the floor still holds the value below.
++        if found.bounds.0 < beta - 1 {
++            alpha = alpha.max(found.bounds.0);
++        }
+         let mut best = -INFINITE;
+         let mut best_move = Move::NULL;
+         // Written at one site above `make_move`, so every rule giving a move up is excluded unasked.

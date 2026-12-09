@@ -1,0 +1,37 @@
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index 45af389..4eff477 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -38,12 +38,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         if ply >= MAX_PLY {
+             return self.static_eval(board);
+         }
++        // A move back to an earlier position draws, so a side below the draw stands pat on it, and
++        // no score stored under another history cuts here.
++        let repeats = ply > 0 && alpha < DRAW && board.has_upcoming_repetition();
++        if repeats && DRAW >= beta {
++            return DRAW;
++        }
+ 
+         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
+         let key = board.key();
+         let pv = beta > alpha + 1;
+         let (tt_move, cutoff, hit_pv, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
+-        if let Some(score) = cutoff.filter(|_| !pv) {
++        if let Some(score) = cutoff.filter(|_| !pv && !repeats) {
+             self.stats.quiescence_table_cutoffs.add_one();
+             return score;
+         }
+@@ -85,7 +91,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 Some(eval) => self.table_eval(board, eval),
+                 None => self.static_eval(board),
+             };
+-            let stand_pat = raw + correction;
++            let stand_pat = if repeats {
++                (raw + correction).max(DRAW)
++            } else {
++                raw + correction
++            };
+             if stand_pat >= beta {
+                 // A stand-pat cut on a stalemate would score it as the evaluation.
+                 if !has_legal_move(board) {
