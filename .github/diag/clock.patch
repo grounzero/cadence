@@ -18,7 +18,7 @@ index 77e9439..304ecfc 100644
          self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
          best
 diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
-index 9da164b..d793a4b 100644
+index 9da164b..015bf66 100644
 --- a/engine/src/search/node/lookup.rs
 +++ b/engine/src/search/node/lookup.rs
 @@ -14,6 +14,10 @@ use crate::tt::{Bound, MOVE_ONLY};
@@ -32,13 +32,17 @@ index 9da164b..d793a4b 100644
  /// A stored score and its bound, read whatever the entry's depth.
  pub(in crate::search) type Stored = (Score, Bound);
  
-@@ -232,7 +236,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -232,7 +236,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
          };
          if cuts {
              // The table's move stays, so a later visit that does not cut still tries it first.
 -            self.store(key, ply, depth, score, tt_move, bound, None);
 +            // A draw stays one at any later clock.
-+            let held = if bound == Bound::Exact { depth } else { TABLE_DEPTH };
++            let held = if bound == Bound::Exact {
++                depth
++            } else {
++                TABLE_DEPTH
++            };
 +            self.store(key, ply, held, score, tt_move, bound, None);
              return Err(score);
          }

@@ -74,8 +74,8 @@ fn mover_gives_check(board_field: &str, side: char) -> bool {
 /// knight on b1, and its distance in plies.
 fn longest_win(tables: &Tables) -> (String, i32) {
     let mut best = (String::new(), 0);
-    for wk in 0..64 {
-        for bk in 0..64 {
+    for wk in 0..64_usize {
+        for bk in 0..64_usize {
             let (wf, wr, bf, br) = (wk % 8, wk / 8, bk % 8, bk / 8);
             if [1, 2].contains(&wk) || [1, 2].contains(&bk) || wk == bk {
                 continue;

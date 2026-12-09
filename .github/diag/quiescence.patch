@@ -1,8 +1,16 @@
 diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
-index 45af389..4eff477 100644
+index 45af389..a6cf971 100644
 --- a/engine/src/search/quiesce.rs
 +++ b/engine/src/search/quiesce.rs
-@@ -38,12 +38,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -20,6 +20,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     }
+ 
+     /// Stands pat only out of check: a side in check must answer it.
++    #[allow(clippy::too_many_lines, reason = "a scratch reading of the repetition check")]
+     pub(super) fn quiesce(
+         &mut self,
+         board: &mut Position,
+@@ -38,12 +39,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
          if ply >= MAX_PLY {
              return self.static_eval(board);
          }
@@ -22,7 +30,7 @@ index 45af389..4eff477 100644
              self.stats.quiescence_table_cutoffs.add_one();
              return score;
          }
-@@ -85,7 +91,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -85,7 +92,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  Some(eval) => self.table_eval(board, eval),
                  None => self.static_eval(board),
              };

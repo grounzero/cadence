@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [main, floor, clock, last-ply, quiescence]
+        tree: [main, floor, clock, last-ply, quiescence, fifty]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -61,6 +61,8 @@ jobs:
           result() { echo "RESULT $tree $1: exit $2"; }
           cargo test --locked -q -p cadence-engine --test search_defects -- --nocapture
           result search_defects $?
+          cargo test --locked -q -p cadence-engine --test search_defects_wider -- --nocapture --test-threads 1
+          result search_defects_wider $?
           CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
             --ignored --nocapture defects:: --skip sweep_
           result tables-fixture $?
@@ -73,12 +75,14 @@ jobs:
             result sweep $?
           fi
           if [ "$tree" != main ]; then
+            # The existing suite alone: the scratch tests fail on every tree but their own fix's.
+            rm engine/tests/search_defects.rs engine/tests/search_defects_wider.rs engine/tests/syzygy/defects.rs
+            sed -i '/defects/d' engine/tests/syzygy.rs
             cargo clippy --locked --workspace -q -- -D warnings
             result clippy $?
             git diff --name-only -- engine/src | xargs rustfmt --check --edition 2024
             result fmt $?
-            cargo test --locked -q --workspace --no-fail-fast -- \
-              --skip quiescence_takes_a_repetition --skip the_last_ply_scores 2>&1 \
+            cargo test --locked -q --workspace --no-fail-fast 2>&1 \
               | grep -E '^test result|FAILED|panicked|^failures' | sort | uniq -c
             result workspace-tests ${PIPESTATUS[0]}
             CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
@@ -87,9 +91,4 @@ jobs:
           fi
           cargo build --release --locked -q -p cadence-engine --bin cadence
           echo "BENCH $tree: $(./target/release/cadence bench 2>&1 | tail -n 1), bench.txt $(cat bench.txt)"
-          if [ "$tree" = main ]; then
-            python3 -I .github/diag/deep.py ./target/release/cadence 300 \
-              '8/8/8/2k5/2p5/2P5/2K5/8 w - - 0 1' \
-              '4k3/8/8/1p1p1p1p/1P1P1P1P/8/8/4K3 w - - 0 1'
-          fi
           exit 0

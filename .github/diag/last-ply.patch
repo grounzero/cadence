@@ -12,10 +12,10 @@ index 77e9439..743b6f0 100644
  
          // Before generation: that saving is most of what the table is for.
 diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
-index 45af389..0399e7f 100644
+index 45af389..df5f43d 100644
 --- a/engine/src/search/quiesce.rs
 +++ b/engine/src/search/quiesce.rs
-@@ -19,6 +19,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -19,6 +19,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
          !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
      }
  
@@ -23,7 +23,11 @@ index 45af389..0399e7f 100644
 +    /// evaluation: the last ply the stack holds is scored without a move made.
 +    pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
 +        if !has_legal_move(board) {
-+            return if board.in_check() { mated_in(ply) } else { DRAW };
++            return if board.in_check() {
++                mated_in(ply)
++            } else {
++                DRAW
++            };
 +        }
 +        if board.halfmove_clock() >= 100 {
 +            return DRAW;
@@ -34,7 +38,7 @@ index 45af389..0399e7f 100644
      /// Stands pat only out of check: a side in check must answer it.
      pub(super) fn quiesce(
          &mut self,
-@@ -36,7 +48,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -36,7 +52,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
              return DRAW;
          }
          if ply >= MAX_PLY {
