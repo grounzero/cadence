@@ -1,0 +1,49 @@
+# A scratch reading, never merged: the bench's queen against a bare king, with the search's counts
+# and its iterations, for each tree that splits reductions summed in thousandths from the null move
+# the table refuses.
+name: diag-kqk-lmr-null
+
+on:
+  push:
+    branches: ['diag-kqk-lmr-null']
+
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: base, sha: 42d9fbc6cabb67e4327b602c95cc028aa66449f6, table: false, edit: none}
+          - {name: fractional, sha: e22b54000137515e83b064c15d2c13022beac41a, table: false, edit: none}
+          - {name: refused, sha: 9e5d0d909cfbbb6c5763370ebb03f726df55fc07, table: true, edit: none}
+          - {name: both, sha: 45235606b0863fa9e6c94838e648c555fe26f3aa, table: true, edit: none}
+          - {name: both-no-mate-bounds, sha: 45235606b0863fa9e6c94838e648c555fe26f3aa, table: true, edit: decisive}
+          - {name: both-extend-once, sha: 45235606b0863fa9e6c94838e648c555fe26f3aa, table: true, edit: extend}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree
+        run: |
+          set -eu
+          mkdir -p /tmp/src
+          git archive "${{ matrix.sha }}" | tar -x -C /tmp/src
+          cp .github/diag/kqk.rs /tmp/src/engine/tests/diag_kqk.rs
+          if [ "${{ matrix.table }}" = true ]; then
+            sed -i 's|//TABLE|println!("RESULT null refused_table {}", search.null_refused_by_table());|' /tmp/src/engine/tests/diag_kqk.rs
+          fi
+          case "${{ matrix.edit }}" in
+            decisive)
+              sed -i 's/&& score < beta)/\&\& score < beta \&\& !crate::score::is_decisive(score))/' /tmp/src/engine/src/search/pruning.rs
+              grep -n 'is_decisive(score))' /tmp/src/engine/src/search/pruning.rs ;;
+            extend)
+              sed -i 's/^const EXTEND_WITHIN: usize = 2;/const EXTEND_WITHIN: usize = 1;/' /tmp/src/engine/src/search/depth.rs
+              grep -n 'EXTEND_WITHIN: usize = 1' /tmp/src/engine/src/search/depth.rs ;;
+          esac
+      - run: cd /tmp/src && (rustup show active-toolchain || rustup toolchain install)
+      - name: Position 23 at the bench's depth
+        run: |
+          cd /tmp/src
+          cargo test --release --locked -q -p cadence-engine --test diag_kqk -- --nocapture 2>&1 | grep -E '^(info depth|RESULT)'
