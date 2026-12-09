@@ -231,8 +231,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len())
-                .filter(|_| clock_open);
+            let give_up =
+                lmp_index(&self.tunables, in_check, pv, depth, legal.len()).filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =

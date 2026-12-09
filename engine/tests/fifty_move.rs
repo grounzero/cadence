@@ -33,12 +33,48 @@ fn at_zero(fen: &str) -> String {
 fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
     // The value at ply one, exact or a lower bound, and the shallowest depth that sees it.
     let cases: [(&str, &str, Score, bool, u32); 8] = [
-        ("mated at 100", "7k/6Q1/6K1/8/8/8/8/8 b - - 100 60", mated_in(1), true, 0),
-        ("stalemate at 100", "7k/5Q2/6K1/8/8/8/8/8 b - - 100 60", DRAW, true, 0),
-        ("a queen up at 100", "7k/8/8/8/8/3Q4/8/K7 w - - 100 60", DRAW, true, 0),
-        ("mate in one at 99", "7k/8/6K1/8/8/8/Q7/8 w - - 99 60", mate_in(2), true, 1),
-        ("a queen up at 99", "7k/8/8/8/8/3Q4/8/K7 w - - 99 60", DRAW, true, 0),
-        ("a queen down at 99", "7k/8/8/8/8/3Q4/8/K7 b - - 99 60", DRAW, true, 0),
+        (
+            "mated at 100",
+            "7k/6Q1/6K1/8/8/8/8/8 b - - 100 60",
+            mated_in(1),
+            true,
+            0,
+        ),
+        (
+            "stalemate at 100",
+            "7k/5Q2/6K1/8/8/8/8/8 b - - 100 60",
+            DRAW,
+            true,
+            0,
+        ),
+        (
+            "a queen up at 100",
+            "7k/8/8/8/8/3Q4/8/K7 w - - 100 60",
+            DRAW,
+            true,
+            0,
+        ),
+        (
+            "mate in one at 99",
+            "7k/8/6K1/8/8/8/Q7/8 w - - 99 60",
+            mate_in(2),
+            true,
+            1,
+        ),
+        (
+            "a queen up at 99",
+            "7k/8/8/8/8/3Q4/8/K7 w - - 99 60",
+            DRAW,
+            true,
+            0,
+        ),
+        (
+            "a queen down at 99",
+            "7k/8/8/8/8/3Q4/8/K7 b - - 99 60",
+            DRAW,
+            true,
+            0,
+        ),
         (
             "a queen down at 99 with a good capture first",
             "4r2k/Q7/8/4N3/8/8/8/K7 b - - 99 60",
@@ -127,7 +163,10 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
     for placement in [
         "7k/8/8/8/8/3Q4/8/K7 w",
         "7k/8/8/8/8/8/R7/1R4K1 w",
-        support::MIDDLEGAME.split(" - ").next().expect("a placement"),
+        support::MIDDLEGAME
+            .split(" - ")
+            .next()
+            .expect("a placement"),
     ] {
         for clock in [70, 76, 82, 85, 88, 91] {
             let fen = format!("{placement} - - {clock} 60");
