@@ -1,0 +1,54 @@
+# A scratch timing, never merged: won endings played by 0.7.1+7, 0.7.1+8 and 0.7.1+8 with the
+# reductions summed in thousandths, each against 0.7.1+7 defending, at 8+0.08 and 40+0.4.
+name: diag-won-endings
+
+on:
+  push:
+    branches: ['diag-won-endings']
+
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Build the three engines
+        run: |
+          set -eu
+          mkdir -p /tmp/bin
+          for v in v0.7.1+7:42d9fbc6cabb67e4327b602c95cc028aa66449f6 \
+                   v0.7.1+8:9e5d0d909cfbbb6c5763370ebb03f726df55fc07 \
+                   v0.7.1+8-fractional:45235606b0863fa9e6c94838e648c555fe26f3aa; do
+            name=${v%%:*}; sha=${v#*:}
+            mkdir -p "/tmp/src-$name"
+            git archive "$sha" | tar -x -C "/tmp/src-$name"
+            (cd "/tmp/src-$name" && (rustup show active-toolchain >/dev/null || rustup toolchain install) \
+              && cargo build --release --locked -q -p cadence-engine --bin cadence)
+            cp "/tmp/src-$name/target/release/cadence" "/tmp/bin/$name"
+            echo "$name: $(/tmp/bin/$name bench 2>&1 | tail -n 1)"
+          done
+      - name: The tables, held to the fixture list
+        run: |
+          set -eu
+          mkdir -p /tmp/syzygy
+          while read -r _ file; do
+            case "$file" in
+              *.rtbw) group=3-4-5-wdl ;;
+              *.rtbz) group=3-4-5-dtz ;;
+            esac
+            curl -fsS --retry 3 --retry-all-errors -o "/tmp/syzygy/$file" \
+              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
+          done < tests/fixtures/syzygy.sha256
+          (cd /tmp/syzygy && sha256sum -c "$GITHUB_WORKSPACE/tests/fixtures/syzygy.sha256")
+      - run: python3 -m pip install --quiet chess==1.11.2
+      - name: Play the position
+        run: |
+          python3 -I .github/diag/won_endings.py ${{ matrix.index }} /tmp/syzygy \
+            /tmp/bin/v0.7.1+7,/tmp/bin/v0.7.1+8,/tmp/bin/v0.7.1+8-fractional /tmp/bin/v0.7.1+7
