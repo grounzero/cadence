@@ -114,7 +114,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Above the sort, where the first read past the arrays would be; release has only a bounds
         // check.
         if ply >= MAX_PLY {
-            return self.static_eval(board);
+            return self.last_ply(board, ply);
         }
 
         // Before generation: that saving is most of what the table is for.
@@ -184,7 +184,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
-        alpha = alpha.max(found.bounds.0);
+        // A table's floor raises alpha only where the window stays open, since the node's kind reads
+        // its width; `within` still holds the value to the floor.
+        if found.bounds.0 < beta - 1 {
+            alpha = alpha.max(found.bounds.0);
+        }
         let mut best = -INFINITE;
         let mut best_move = Move::NULL;
         // Written at one site above `make_move`, so every rule giving a move up is excluded unasked.
