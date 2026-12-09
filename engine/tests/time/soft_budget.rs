@@ -398,6 +398,67 @@ fn the_prediction_stops_the_largest_stretch() {
     }
 }
 
+/// The next iteration starts only if it is predicted to end within one and a half times the
+/// stretched soft budget and inside hard, both moved by the time pondered.
+#[test]
+fn the_next_iteration_is_predicted_against_the_stretched_budget() {
+    let (mut refused, mut started) = (0, 0);
+    for time in TIMES {
+        for inc in INCS {
+            for mtg in MTG {
+                let l = clocked(time, inc, mtg);
+                let b = budget(&l, Colour::White).expect("a clock gives a budget");
+                for run in [1, 2, 4, 9] {
+                    for scale in [1000, 1300, DROP_SCALE_MAX] {
+                        let soft = soft_for_drop(&l, b, soft_for_run(&l, b, run), scale);
+                        // Soft equal to hard predicts nothing, and within a few milliseconds of
+                        // soft the rounding decides.
+                        if b.hard <= b.soft || soft * 3 / 2 <= b.soft {
+                            continue;
+                        }
+                        let end = (soft * 3 / 2).min(b.hard);
+                        for offset in [0, 500] {
+                            // A ladder of t / 4, t / 2 and t predicts 2t exactly, an EBF of 2.
+                            let under = (end + offset) / 8 * 8;
+                            for (predicted, goes) in [(under, true), (under + 8, false)] {
+                                let t = predicted / 2;
+                                if t < 4 || t >= soft + offset || predicted > b.hard + offset {
+                                    continue;
+                                }
+                                let completed = [t / 4, t / 2, t];
+                                assert_eq!(
+                                    starts_another(&l, b, &completed, run, scale, offset),
+                                    goes,
+                                    "{time}+{inc} at run {run}, {scale}: {completed:?} against an \
+                                     end of {end} moved by {offset}"
+                                );
+                                if goes {
+                                    started += 1;
+                                } else {
+                                    refused += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        refused > 0 && started > 0,
+        "{refused} refused and {started} started, so the bound was met on one side only"
+    );
+
+    // A `movetime` is the time to spend, so no prediction refuses its next iteration.
+    let l = limits("movetime 500");
+    let b = budget(&l, Colour::White).expect("a movetime gives a budget");
+    let completed = [b.soft / 40, b.soft / 20, b.soft * 4 / 5];
+    assert!(
+        starts_another(&l, b, &completed, 9, 1000, 0),
+        "{completed:?} under `movetime 500`"
+    );
+}
+
 /// With no increment every move left pays the lag again, so a move never spends the time the
 /// floor's moves will lose to it, however late the game.
 #[test]
