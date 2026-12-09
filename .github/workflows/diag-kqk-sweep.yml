@@ -1,0 +1,44 @@
+# A scratch sweep, never merged: forty queen against bare king positions at the bench's depth, for
+# each tree that splits reductions summed in thousandths from the null move the table refuses.
+name: diag-kqk-sweep
+
+on:
+  push:
+    branches: ['diag-kqk-lmr-null']
+
+jobs:
+  sweep:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: base, sha: 42d9fbc6cabb67e4327b602c95cc028aa66449f6, edit: none}
+          - {name: fractional, sha: e22b54000137515e83b064c15d2c13022beac41a, edit: none}
+          - {name: refused, sha: 9e5d0d909cfbbb6c5763370ebb03f726df55fc07, edit: none}
+          - {name: both, sha: 45235606b0863fa9e6c94838e648c555fe26f3aa, edit: none}
+          - {name: both-extend-once, sha: 45235606b0863fa9e6c94838e648c555fe26f3aa, edit: extend}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree and the positions
+        run: |
+          set -eu
+          python3 -m pip install --quiet chess==1.11.2
+          python3 -I .github/diag/kqk_fens.py > /tmp/kqk.txt
+          wc -l < /tmp/kqk.txt
+          mkdir -p /tmp/src
+          git archive "${{ matrix.sha }}" | tar -x -C /tmp/src
+          cp .github/diag/kqk_sweep.rs /tmp/src/engine/tests/diag_kqk_sweep.rs
+          if [ "${{ matrix.edit }}" = extend ]; then
+            sed -i 's/^const EXTEND_WITHIN: usize = 2;/const EXTEND_WITHIN: usize = 1;/' /tmp/src/engine/src/search/depth.rs
+            grep -n 'EXTEND_WITHIN: usize = 1' /tmp/src/engine/src/search/depth.rs
+          fi
+      - run: cd /tmp/src && (rustup show active-toolchain || rustup toolchain install)
+      - name: Forty positions at the bench's depth
+        run: |
+          cd /tmp/src
+          KQK_FENS=/tmp/kqk.txt cargo test --release --locked -q -p cadence-engine --test diag_kqk_sweep \
+            -- --nocapture 2>&1 | grep -E '^SWEEP'
