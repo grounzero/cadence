@@ -77,7 +77,11 @@ fn next_position(rng: &mut Rng, tables: &Tables) -> String {
     loop {
         let (white, black) = MATERIALS[rng.below(MATERIALS.len())];
         let mut pieces: Vec<(usize, char)> = Vec::new();
-        for p in ['K', 'k'].into_iter().chain(white.chars()).chain(black.chars()) {
+        for p in ['K', 'k']
+            .into_iter()
+            .chain(white.chars())
+            .chain(black.chars())
+        {
             let s = free(rng, &pieces, p.eq_ignore_ascii_case(&'p'));
             pieces.push((s, p));
         }
