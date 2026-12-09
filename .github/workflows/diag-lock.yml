@@ -92,9 +92,41 @@ jobs:
           ca, cb = bodies(A), bodies(B)
           oa, ob = ca - cb, cb - ca
           print(f'by body, symbols masked: {sum(oa.values())} only before, {sum(ob.values())} only after')
-          for label, lst in (('differ', differ), ('only before', only_a), ('only after', only_b)):
-              for n in lst[:40]:
-                  print(f'  {label}: {n[-140:]}')
+          def mnem(T):
+              c = collections.Counter()
+              for n, lst in T.items():
+                  for text in lst:
+                      c[(n, tuple(l.split()[0] if l.split() else '' for l in text.split('\n')))] += 1
+              return c
+          ma, mb = mnem(A), mnem(B)
+          xa, xb = ma - mb, mb - ma
+          print(f'by name and mnemonics alone: {sum(xa.values())} only before, {sum(xb.values())} only after')
+          def anon(T):
+              c = collections.Counter()
+              for lst in T.values():
+                  for text in lst:
+                      c[tuple(l.split()[0] if l.split() else '' for l in text.split('\n'))] += 1
+              return c
+          ya, yb = anon(A) - anon(B), anon(B) - anon(A)
+          print(f'by mnemonics alone, names ignored: {sum(ya.values())} only before, {sum(yb.values())} only after')
+          for (n, seq) in sorted(xa)[:60]:
+              others = [len(s) for (m, s) in xb if m == n]
+              print(f'  mnemonics differ: {len(seq)} before, {others} after: {n[:60]} ... {n[-110:]}')
+          for (n, seq) in sorted(xb)[:60]:
+              if not any(m == n for (m, s) in xa):
+                  print(f'  mnemonics only after: {len(seq)}: {n[:60]} ... {n[-110:]}')
+          import difflib
+          shown = 0
+          for (n, seq) in sorted(xa):
+              for (m, seq2) in sorted(xb):
+                  if m == n and shown < 12:
+                      ta = A[n][0].split('\n'); tb = B[n][0].split('\n')
+                      d = [l for l in difflib.unified_diff(ta, tb, lineterm='', n=1)]
+                      print(f'--- {n[-120:]}: {len(d)} diff lines')
+                      for l in d[:60]:
+                          print('   ', l[:150])
+                      shown += 1
+                      break
           PY
 
       - name: Install cargo-deny 0.20.2
@@ -129,3 +161,7 @@ jobs:
             after/bench.txt
             before/Cargo.lock
             after/Cargo.lock
+            before/cadence.dis
+            after/cadence.dis
+            before/cadence
+            after/cadence
