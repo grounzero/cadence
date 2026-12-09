@@ -1,0 +1,32 @@
+# A scratch comparison, never merged: the bench position by position for reductions summed in
+# thousandths alone, for the null move refused by the table alone, and for the two merged.
+name: diag-lmr-null
+
+on:
+  push:
+    branches: ['diag-lmr-null']
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Bench each tree, position by position
+        run: |
+          set -u
+          for v in fractional:e22b54000137515e83b064c15d2c13022beac41a \
+                   refused:9e5d0d909cfbbb6c5763370ebb03f726df55fc07 \
+                   both:45235606b0863fa9e6c94838e648c555fe26f3aa; do
+            name=${v%%:*}; sha=${v#*:}
+            mkdir -p "/tmp/src-$name"
+            git archive "$sha" | tar -x -C "/tmp/src-$name"
+            (cd "/tmp/src-$name" && cargo build --release --locked -q -p cadence-engine --bin cadence)
+            start=$(date +%s)
+            timeout 1500 "/tmp/src-$name/target/release/cadence" bench > "/tmp/$name.bench" 2>&1
+            echo "== $name $sha: exit $? after $(( $(date +%s) - start )) s"
+            cat "/tmp/$name.bench"
+          done
