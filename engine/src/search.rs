@@ -37,9 +37,9 @@ mod stop;
 
 use counters::Stats;
 pub use depth::{
-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
-    reduction,
+    EXTEND_LEAD, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
+    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
+    pv_reduction, reduced_depth, reduction,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
