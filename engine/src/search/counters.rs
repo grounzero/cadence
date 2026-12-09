@@ -61,6 +61,8 @@ pub(super) struct Stats {
     pub(super) null_cutoffs: Counter,
     /// Lets the zugzwang gate see the refusal decide, not merely no null move.
     pub(super) null_refused_material: Counter,
+    /// The same for an entry's bound below beta.
+    pub(super) null_refused_table: Counter,
     pub(super) lmr_reductions: Counter,
     pub(super) lmr_researches: Counter,
     pub(super) lmr_pv_lessened: Counter,
@@ -138,6 +140,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         null_attempts => null_attempts;
         null_cutoffs => null_cutoffs;
         null_refused_by_material => null_refused_material;
+        null_refused_by_table => null_refused_table;
         /// Late moves first searched at reduced depth.
         lmr_reductions => lmr_reductions;
         /// Reduced searches that beat alpha and were re-run at full depth.

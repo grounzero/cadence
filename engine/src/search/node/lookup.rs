@@ -19,8 +19,8 @@ pub(in crate::search) type Stored = (Score, Bound);
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// The move comes back whatever the depth says, so the two halves return separately, and the
-    /// hit's flag, static evaluation and score beside them. The score comes back only to a copy whose
-    /// margins read it, held to the clock's guards but not the depth's.
+    /// hit's flag, static evaluation and score beside them. The score is held to the clock's guards
+    /// but not the depth's.
     pub(in crate::search) fn probe(
         &self,
         board: &Board,
@@ -36,17 +36,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let eval = hit.eval.map(Score::from);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
-        let shallow = u32::from(hit.depth) < depth;
-        if (shallow && !S::TABLE_MARGINS)
-            || hit.score == MOVE_ONLY
+        if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + u32::from(hit.depth) >= 100
         {
             return (hit.mv, None, hit.pv, eval, None);
         }
         let score = score::from_tt(hit.score, ply);
-        let stored = S::TABLE_MARGINS.then_some((score, hit.bound));
-        if shallow {
+        let stored = Some((score, hit.bound));
+        if u32::from(hit.depth) < depth {
             return (hit.mv, None, hit.pv, eval, stored);
         }
         let cutoff = match hit.bound {
