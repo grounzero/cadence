@@ -10,10 +10,13 @@ mod support;
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, START_FEN, generate_legal};
+use cadence_engine::eval::evaluate;
 use cadence_engine::picker;
-use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
+use cadence_engine::position::{Position, shipped_net};
+use cadence_engine::score::{MATE_IN_MAX_PLY, Score, is_decisive, mated_in};
 use cadence_engine::search::{
-    Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
+    Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
+    lmr_reduction,
 };
 use cadence_engine::tune::Tunables;
 use support::{board, table};
@@ -228,9 +231,9 @@ fn each_exemption_alone_keeps_the_move() {
     assert!(!lmp_skips(from, noisy, [Move::NULL; 2], 8), "noisy");
 }
 
-/// At the root of a depth-one search only the root can be admitted, and alpha on the mate scale
-/// keeps futility and every cut out of its loop, so each quiet past the count is asked. Kiwipete
-/// sorts more captures ahead of its quiets than the count, which would spend it on captures alone.
+/// At the root of a depth-one search only the root can be admitted, and alpha a point under the
+/// futility margin above the evaluation keeps futility and every cut out of its loop, so each quiet
+/// past the count is asked. Kiwipete sorts more captures ahead of its quiets than the count.
 #[test]
 fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
     let fen = support::standard_fen("kiwipete");
@@ -249,7 +252,8 @@ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
         .skip(count)
         .filter(|m| !b.gives_check(*m))
         .count();
-    let (_, nodes, skipped, _) = window_node(&fen, 1, MATE_IN_MAX_PLY, MATE_IN_MAX_PLY + 1);
+    let alpha = evaluate(&b) + futility_margin(HCE, 1) - 1;
+    let (_, nodes, skipped, _) = window_node(&fen, 1, alpha, alpha + 1);
     assert_eq!(nodes, 1, "the root was not the one node admitted");
     assert_eq!(
         skipped,
@@ -331,4 +335,53 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
         score > -MATE_IN_MAX_PLY && score < MATE_IN_MAX_PLY,
         "the node returned {score}, which is not a score a move produced"
     );
+}
+
+/// Black threatens mate in one, and one quiet White move that gives no check stops every such
+/// mate, sorted past the count. Asked on the mate scale whether White escapes, a depth-one node can
+/// return mated in one only by giving that move up.
+#[test]
+fn the_only_defence_against_mate_is_not_given_up() {
+    for (fen, defence) in [
+        ("8/2k5/8/8/5nq1/8/5PPP/1B1N2K1 w - - 0 1", "d1e3"),
+        ("8/3N4/6r1/8/3N2q1/8/5PPP/3k2K1 w - - 0 1", "g2g3"),
+        ("8/8/8/8/1B4q1/5b2/3B1PPP/3k2K1 w - - 0 1", "g2g3"),
+        ("6k1/2N3q1/8/8/8/5b2/5PPP/5RK1 w - - 0 1", "g2g3"),
+        ("3k4/8/8/7N/6n1/8/1q3PPP/1B4KR w - - 0 1", "b1c2"),
+        ("5N2/8/8/8/5qn1/1B6/5PPP/2k3KB w - - 0 1", "f2f3"),
+        ("8/Bk6/q7/8/7B/8/5PPP/2r2NK1 w - - 0 1", "h2h3"),
+        ("8/2N5/B7/1N6/6q1/5b2/3k1PPP/6K1 w - - 0 1", "g2g3"),
+    ] {
+        let b = board(fen);
+        let mut list = generate_legal(&b);
+        picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
+        let at = list
+            .iter()
+            .position(|m| m.to_uci_chess960() == defence)
+            .expect("the defence is legal");
+        assert!(
+            at >= lmp_count(HCE, 1),
+            "{fen}: {defence} sorts at {at}, inside the count"
+        );
+        let (score, _, _, _) = window_node(fen, 1, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
+        assert!(
+            score > mated_in(2),
+            "{fen}: mated in one, {defence} given up ({score})"
+        );
+    }
+}
+
+/// Black threatens Qxg2 mate and White has quiet defences (Nh4, Ne1 and g3 among them). Searched
+/// with the shipped net at depth two and a null window, the node may give quiet moves up, but not
+/// return a mate for a position that is not lost.
+#[test]
+fn a_node_that_gives_moves_up_returns_no_mate_for_a_position_not_lost() {
+    let fen = "r3kbnr/p1p2ppp/1pp3q1/4p3/4P3/3P1N1b/PPP2PP1/RNBQ1RK1 w ha - 0 8";
+    let net = shipped_net().expect("the shipped net");
+    let mut position = Position::scored_by(board(fen), net);
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = Search::new(&stop, &tt);
+    let got = search.node_window(&mut position, 2, 1, 47, 48);
+    assert!(!is_decisive(got), "the node returned {got}");
 }
