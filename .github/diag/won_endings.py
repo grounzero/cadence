@@ -38,14 +38,28 @@ def random_win(rng, tb, white, black, least):
             for letter in pieces:
                 square = squares.pop()
                 piece = chess.Piece.from_symbol(letter if colour == chess.WHITE else letter.lower())
-                if piece.piece_type == chess.PAWN and chess.square_rank(square) in (0, 7):
+                # Pawns stay off the last three ranks, so no table past the fixture list is probed.
+                if piece.piece_type == chess.PAWN and chess.square_rank(square) not in (1, 2, 3, 4):
                     ok = False
                 board.set_piece_at(square, piece)
         board.turn = chess.WHITE
         if not ok or not board.is_valid() or board.is_game_over():
             continue
-        if tb.probe_wdl(board) == 2 and tb.probe_dtz(board) >= least:
+        try:
+            if tb.probe_wdl(board) != 2:
+                continue
+        except chess.syzygy.MissingTableError:
+            continue
+        dtz = probe_dtz(tb, board)
+        if dtz is None or dtz >= least:
             return board.fen()
+
+
+def probe_dtz(tb, board):
+    try:
+        return tb.probe_dtz(board)
+    except chess.syzygy.MissingTableError:
+        return None
 
 
 def positions(tb):
@@ -119,7 +133,7 @@ def main():
     with chess.syzygy.open_tablebase(tables) as tb:
         name, fen = positions(tb)[index]
         board = chess.Board(fen)
-        wdl, dtz = tb.probe_wdl(board), tb.probe_dtz(board)
+        wdl, dtz = tb.probe_wdl(board), probe_dtz(tb, board)
     print(f"POSITION {name} {fen} wdl {wdl} dtz {dtz}", flush=True)
     if wdl != 2:
         print(f"SKIP {name}: not a win for the side to move", flush=True)
