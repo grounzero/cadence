@@ -4,10 +4,10 @@
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::{MAX_PLY, generate_legal};
+use cadence_core::{MAX_PLY, START_FEN, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::score::{self, mate_in};
-use cadence_engine::search::{Limits, extension};
+use cadence_engine::search::{Limits, checks_from_ahead, extension};
 
 use super::{EXTEND_WITHIN, pv_bound, sample};
 use crate::support::{self, searched as search, table};
@@ -17,20 +17,47 @@ use crate::support::{self, searched as search, table};
 /// question.
 #[test]
 fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
+    // Level material, so only the cap decides.
+    let board = support::position(START_FEN);
     for root_depth in [0u32, 1, 2, 7, 20] {
         let cap = EXTEND_WITHIN * root_depth as usize;
         for ply in 0..cap + 4 {
             assert_eq!(
-                extension(false, ply, root_depth),
+                extension(&board, false, ply, root_depth),
                 0,
                 "root depth {root_depth}, ply {ply}: a move that gave no check extended"
             );
             assert_eq!(
-                extension(true, ply, root_depth),
+                extension(&board, true, ply, root_depth),
                 u32::from(ply < cap),
                 "root depth {root_depth}, ply {ply}: the cap is {cap}"
             );
         }
+    }
+}
+
+/// A check from a side five pawns ahead is not extended, while one from a pawn short of that is,
+/// and so is one from the side behind.
+#[test]
+fn a_check_from_a_side_far_ahead_is_not_extended() {
+    for (fen, extended) in [
+        // A queen against a bare king.
+        ("k7/8/8/8/8/8/8/Q6K b - - 0 1", 0),
+        // A rook against a bare king, exactly the lead.
+        ("k7/8/8/8/8/8/8/R6K b - - 0 1", 0),
+        // A rook against a pawn, a pawn short of it.
+        ("k7/7p/8/8/8/8/8/R6K b - - 0 1", 1),
+        // A rook against a queen, from the side behind.
+        ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", 1),
+    ] {
+        let board = support::position(fen);
+        assert!(board.in_check(), "{fen}: no check to extend");
+        assert_eq!(checks_from_ahead(&board), extended == 0, "{fen}: the lead");
+        assert_eq!(
+            extension(&board, true, 1, 10),
+            extended,
+            "{fen}: the extension"
+        );
     }
 }
 
@@ -48,8 +75,8 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
             2,
             2,
         ),
-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
-        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
+        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#, with a pawn on a7 keeping White's lead under the bound.
+        ("5rk1/p4Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
     ] {
         let mut b = support::position(fen);
         let r = search(&mut b, Limits::depth(depth));

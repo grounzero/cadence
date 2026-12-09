@@ -285,7 +285,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.name_current(m, i + 1, legal, out);
             self.make(board, 0, m);
             // The root extends a checking move like any node.
-            let ext = extension(board.in_check(), 1, depth);
+            let ext = extension(board, board.in_check(), 1, depth);
             let child = depth - 1 + ext;
             let mut score = if searched == 0 {
                 let first = self.derive(Expected::Pv, Via::First);
