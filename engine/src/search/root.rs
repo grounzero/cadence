@@ -139,7 +139,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             // The soft budget, scaled by how long the move has stood and how far its score has
             // fallen, says this move has had its share; the prediction says the next iteration
-            // would not finish.
+            // would end too far past it.
             if let Some(b) = self.clock.budget
                 && !time::starts_another(
                     &self.limits,
