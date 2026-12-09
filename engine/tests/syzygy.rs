@@ -17,6 +17,9 @@ mod rank;
 #[path = "syzygy/band.rs"]
 mod band;
 
+#[path = "syzygy/defects.rs"]
+mod defects;
+
 use std::path::{Path, PathBuf};
 
 use cadence_core::Move;
