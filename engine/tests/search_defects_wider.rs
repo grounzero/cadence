@@ -136,30 +136,46 @@ fn at_the_ninety_ninth_half_move_no_margin_or_stand_pat_claims_a_win() {
     assert!(wrong.is_empty(), "a bound above the draw: {wrong:?}");
 }
 
-/// Black threatens Qxg2 mate, and only the quiet Ne3 stops it. On the mate scale the node asks
-/// whether White escapes the mate, and the count gives up quiet moves past it.
+/// Positions where Black threatens mate and one quiet move of White's alone stops it, found by a
+/// seeded search. On the mate scale the node asks whether White escapes, and the count gives up
+/// quiet moves past it.
 #[test]
 fn late_move_pruning_does_not_give_up_the_only_defence_against_mate() {
-    let fen = "8/2k5/8/8/5nq1/8/5PPP/1B1N2K1 w - - 0 1";
-    let b = board(fen);
-    let mut list = generate_legal(&b);
-    picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
-    let defence = list
-        .iter()
-        .position(|m| m.to_uci_chess960() == "d1e3")
-        .expect("Ne3 is legal");
+    let cases = [
+        ("8/2k5/8/8/5nq1/8/5PPP/1B1N2K1 w - - 0 1", "d1e3"),
+        ("8/5N2/8/8/6r1/5q2/2k2PPP/4BRK1 w - - 0 1", "g2g3"),
+        ("8/3N4/6r1/8/3N2q1/8/5PPP/3k2K1 w - - 0 1", "g2g3"),
+        ("8/8/8/8/1B4q1/5b2/3B1PPP/3k2K1 w - - 0 1", "g2g3"),
+        ("6k1/2N3q1/8/8/8/5b2/5PPP/5RK1 w - - 0 1", "g2g3"),
+        ("3k4/8/8/7N/6n1/8/1q3PPP/1B4KR w - - 0 1", "b1c2"),
+        ("8/8/8/2N4k/6q1/8/1B3PPP/3N2Kb w - - 0 1", "d1e3"),
+        ("8/B7/2k5/6q1/8/7b/5PPP/2N3K1 w - - 0 1", "g1f1"),
+        ("5N2/8/8/8/5qn1/1B6/5PPP/2k3KB w - - 0 1", "f2f3"),
+        ("8/Bk6/q7/8/7B/8/5PPP/2r2NK1 w - - 0 1", "h2h3"),
+        ("8/2N5/B7/1N6/6q1/5b2/3k1PPP/6K1 w - - 0 1", "g2g3"),
+    ];
     let mut wrong = Vec::new();
-    for depth in 1..=3 {
-        let count = lmp_count(&Tunables::HCE, depth);
-        let got = node(&table(), fen, depth, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
-        println!(
-            "LMP depth {depth}: Ne3 sorts at {defence}, the handcrafted count is {count}, the node returned {got}"
-        );
-        if got <= -MATE_IN_MAX_PLY {
-            wrong.push(format!("depth {depth}: {got}"));
+    for (fen, defence) in cases {
+        let b = board(fen);
+        let mut list = generate_legal(&b);
+        picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
+        let at = list
+            .iter()
+            .position(|m| m.to_uci_chess960() == defence)
+            .expect("the defence is legal");
+        for depth in 1..=3 {
+            let count = lmp_count(&Tunables::HCE, depth);
+            let got = node(&table(), fen, depth, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
+            println!(
+                "LMP {fen} depth {depth}: {defence} sorts at {at} of {}, the handcrafted count is {count}, the node returned {got}",
+                list.len()
+            );
+            if got <= -MATE_IN_MAX_PLY {
+                wrong.push(format!("{fen} depth {depth}: {got}"));
+            }
         }
     }
-    assert!(wrong.is_empty(), "the node claimed White is mated: {wrong:?}");
+    assert!(wrong.is_empty(), "the node claimed White is mated: {wrong:#?}");
 }
 
 /// A second search of the same position on the same table, whose PV nodes now find exact entries.
