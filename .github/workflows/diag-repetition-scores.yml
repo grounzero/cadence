@@ -1,0 +1,43 @@
+# A scratch reading, never merged: one drawn game's middlegame searched by four builds, the release
+# the game was played with, main either side of the upcoming-repetition change, and the current tag.
+name: diag-repetition-scores
+
+on:
+  push:
+    branches: ['diag-repetition-scores']
+
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - release:e39acdb4bf6f426aa9d5389a8d155361c60b8db2
+          - without-upcoming:fcec472007499e804bb299a45401d914f9447289
+          - with-upcoming:df5afcd9c00dae7c7fb78c055e667173a60be264
+          - current:9e5d0d909cfbbb6c5763370ebb03f726df55fc07
+        run:
+          - fresh 36,38,40,42,44,46
+          - fresh 37,39,41,43,45,47
+          - game 9-32
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Build
+        run: |
+          set -eu
+          tree='${{ matrix.tree }}'
+          mkdir -p /tmp/src /tmp/bin
+          git archive "${tree#*:}" | tar -x -C /tmp/src
+          (cd /tmp/src && (rustup show active-toolchain >/dev/null || rustup toolchain install) \
+            && cargo build --release --locked -q -p cadence-engine --bin cadence)
+          cp /tmp/src/target/release/cadence /tmp/bin/cadence
+          echo "${tree%%:*}: $(/tmp/bin/cadence bench 2>&1 | tail -n 1), bench.txt $(cat /tmp/src/bench.txt)"
+      - name: Search
+        run: |
+          set -- ${{ matrix.run }}
+          python3 -I .github/diag/repetition_scores.py .github/diag/repetition_game.json "$1" "$2" /tmp/bin/cadence
