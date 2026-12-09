@@ -33,6 +33,9 @@ const DEPTH: u32 = 8;
 /// A net's search at `DEPTH` costs a subprocess many times the handcrafted one's.
 const NET_DEPTH: u32 = 6;
 
+/// The first depth at which the net's search of `MIDDLEGAME` reads the null move's depth factor.
+const NET_DEEPER: u32 = 8;
+
 /// A tunable spelled like one of these would be answered by the wrong handler.
 const FIXED_OPTIONS: [&str; 5] = ["UCI_Chess960", "Hash", "Threads", "MultiPV", "Ponder"];
 
@@ -103,10 +106,15 @@ fn nodes_after(setup: &[&str]) -> u64 {
 
 /// The same with the seeded net scoring, at `NET_DEPTH`.
 fn net_nodes_after(setup: &[&str]) -> u64 {
+    net_nodes_at(setup, NET_DEPTH)
+}
+
+/// The same with the seeded net scoring, at `depth`.
+fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
     let net = net_options();
     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
     lines.extend_from_slice(setup);
-    nodes_at(&lines, NET_DEPTH)
+    nodes_at(&lines, depth)
 }
 
 /// Of the last iteration line at `depth`.
@@ -469,17 +477,25 @@ fn a_nets_search_reads_every_option_in_its_range() {
         Tunable::ProbcutDepth,
         Tunable::ProbcutReduction,
     ];
+    // The position's search reads this one only from `NET_DEEPER`, so it is read there.
+    const DEEPER: [Tunable; 1] = [Tunable::NullDepthFactor];
     let untouched = net_nodes_after(&[]);
+    let deeper_untouched = net_nodes_at(&[], NET_DEEPER);
     let mut unread = Vec::new();
     for p in PARAMS {
         if AT_THE_RULE.contains(&p.tunable) {
             continue;
         }
+        let deeper = DEEPER.contains(&p.tunable);
         let moved: Vec<bool> = [p.min, p.max]
             .iter()
             .map(|&end| {
                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
-                net_nodes_after(&[&set]) != untouched
+                if deeper {
+                    net_nodes_at(&[&set], NET_DEEPER) != deeper_untouched
+                } else {
+                    net_nodes_after(&[&set]) != untouched
+                }
             })
             .collect();
         let read = if BOTH_ENDS.contains(&p.tunable) {

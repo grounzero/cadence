@@ -8,9 +8,9 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::{START_FEN, generate_legal};
+use cadence_core::{START_FEN, generate_legal, parse_uci};
 use cadence_engine::position::Position;
-use cadence_engine::search::{Limits, pass_refused};
+use cadence_engine::search::{Limits, pass_refused, see_quiet_skips, see_quiet_threshold};
 use cadence_engine::tt::Bound;
 use support::{PAWN_ENDGAMES, board, table};
 
@@ -133,4 +133,41 @@ fn a_mutual_zugzwang_scores_against_the_side_to_move() {
             s.score()
         );
     }
+}
+
+/// A quiet move is given up where its exchange loses more than 100 centipawns a ply of depth, to
+/// depth 5 at a null window out of check; a middlegame search meets such a move.
+#[test]
+fn a_quiet_move_losing_its_exchange_is_given_up() {
+    for depth in 1..=5 {
+        assert_eq!(
+            see_quiet_threshold(false, false, depth),
+            Some(-100 * i32::try_from(depth).unwrap())
+        );
+    }
+    assert_eq!(see_quiet_threshold(false, false, 6), None, "past the depth");
+    assert_eq!(see_quiet_threshold(false, true, 1), None, "a full window");
+    assert_eq!(see_quiet_threshold(true, false, 1), None, "in check");
+    // The pawn on d3 takes on c2 and e2, and the king, queen and knight guard e2.
+    let b = board("k7/8/8/8/8/3p4/8/2NQK3 w - - 0 1");
+    let legal = generate_legal(&b);
+    let mv = |uci: &str| parse_uci(&legal, uci).unwrap_or_else(|| panic!("no {uci}"));
+    let at = |depth: u32, uci: &str, index: usize| {
+        see_quiet_skips(see_quiet_threshold(false, false, depth), &b, mv(uci), index)
+    };
+    assert!(at(1, "c1e2", 1), "a knight for a pawn at depth 1");
+    assert!(!at(2, "c1e2", 1), "200 lost is not below depth 2's 200");
+    assert!(at(5, "d1e2", 1), "a queen for a pawn at depth 5");
+    assert!(at(5, "d1c2", 1), "a queen for nothing at depth 5");
+    assert!(!at(1, "d1d2", 1), "an even exchange");
+    assert!(!at(1, "d1e2", 0), "the first move");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut p = support::position(&support::standard_fen("kiwipete"));
+    let mut s = support::search(Limits::depth(GATE_DEPTH), &stop, &tt);
+    let _ = s.run(&mut p, &mut Vec::new());
+    assert!(
+        s.see_quiet_skipped() > 0,
+        "kiwipete at depth {GATE_DEPTH} gave up no quiet move for its exchange"
+    );
 }

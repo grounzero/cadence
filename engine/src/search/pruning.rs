@@ -8,6 +8,7 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::REDUCTION_INDEX;
 use crate::score::{self, Score};
+use crate::see;
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
@@ -116,6 +117,34 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
     futile && index > 0 && !m.is_noisy()
 }
 
+/// The deepest node at which a quiet move is given up for the material its exchange loses.
+pub const SEE_QUIET_DEPTH: u32 = 5;
+/// Centipawns a quiet move's exchange may lose for each ply of depth and still be searched.
+pub const SEE_QUIET_SCALE: i32 = 100;
+
+/// The exchange a quiet move must reach to be searched, or `None` where none is asked: at a full
+/// window, in check, or past [`SEE_QUIET_DEPTH`].
+#[must_use]
+pub fn see_quiet_threshold(in_check: bool, pv: bool, depth: u32) -> Option<i32> {
+    if in_check || pv || depth > SEE_QUIET_DEPTH {
+        return None;
+    }
+    let d = i32::try_from(depth).unwrap_or(i32::MAX);
+    Some(SEE_QUIET_SCALE.saturating_mul(d).saturating_neg())
+}
+
+/// Whether a quiet move's exchange is read at all: a quiet move after the first, where a threshold
+/// is asked.
+fn see_quiet_reads(threshold: Option<i32>, m: Move, index: usize) -> bool {
+    threshold.is_some() && index > 0 && !m.is_noisy()
+}
+
+/// The check exemption is the caller's, as in [`futility_skips`].
+#[must_use]
+pub fn see_quiet_skips(threshold: Option<i32>, board: &Board, m: Move, index: usize) -> bool {
+    see_quiet_reads(threshold, m, index) && threshold.is_some_and(|t| !see::see_ge(board, m, t))
+}
+
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
     // Saturating, for [`futility_margin`]'s reason.
@@ -192,6 +221,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return false;
         }
         self.stats.lmp_skipped.add_one();
+        true
+    }
+
+    /// `gives_check` last, as in [`Search::futile`].
+    pub(super) fn exchange_lost(
+        &mut self,
+        board: &Board,
+        threshold: Option<i32>,
+        m: Move,
+        index: usize,
+    ) -> bool {
+        if !see_quiet_reads(threshold, m, index) {
+            return false;
+        }
+        self.stats.see_quiet_exchanges.add_one();
+        if !see_quiet_skips(threshold, board, m, index) {
+            return false;
+        }
+        if board.gives_check(m) {
+            self.stats.see_quiet_kept_check.add_one();
+            return false;
+        }
+        self.stats.see_quiet_skipped.add_one();
         true
     }
 
