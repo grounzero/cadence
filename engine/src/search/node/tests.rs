@@ -463,3 +463,29 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
         );
     }
 }
+
+/// A helper given a depth limit is asked to search on until the stop, since the primary's own
+/// iterations may run past where the helper's limit ends.
+#[test]
+fn a_helper_searches_until_the_stop() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(16).expect("a table");
+    let nodes = [AtomicU64::new(0), AtomicU64::new(0)];
+    let early = std::thread::scope(|scope| {
+        let helper = scope.spawn(|| {
+            let mut search = Search::new(&stop, &tt);
+            search.set_limits(crate::search::Limits::depth(2));
+            search.set_parallel(1, &nodes);
+            let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame"));
+            let _ = search.run(&mut board, &mut std::io::sink());
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let early = helper.is_finished();
+        stop.store(true, Ordering::Relaxed);
+        helper.join().expect("the helper's thread");
+        early
+    });
+    println!("HELPER returned before the stop: {early}");
+    assert!(!early, "the helper returned on its own depth limit before the stop");
+}

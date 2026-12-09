@@ -1,0 +1,26 @@
+# A scratch reading, never merged: a stopped iteration's better move, a repetition at hand with
+# alpha at the draw, and a helper's own depth limit, each asked of 0.7.1+8 as it stands.
+name: diag-review-four
+
+on:
+  push:
+    branches: ['diag-review-four']
+
+jobs:
+  ask:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          cargo test --locked -q -p cadence-engine --test scratch_review_four -- --nocapture --test-threads 1 2>&1 | tail -n 30
+          echo "RESULT scratch_review_four: exit ${PIPESTATUS[0]}"
+          cargo test --locked -q -p cadence-engine --lib search::node::tests::a_helper_searches_until_the_stop -- --nocapture 2>&1 | tail -n 15
+          echo "RESULT helper: exit ${PIPESTATUS[0]}"
+          exit 0
