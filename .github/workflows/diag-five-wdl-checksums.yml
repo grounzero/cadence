@@ -1,0 +1,27 @@
+# A scratch reading, never merged: the SHA-256 of every 3-4-5 WDL file on the mirror CI fetches from,
+# read twice from two separate downloads so a bad transfer shows as a mismatch.
+name: diag-five-wdl-checksums
+
+on:
+  push:
+    branches: ['diag-five-wdl-checksums']
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch and hash
+        run: |
+          set -eu
+          base=https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl
+          curl -fsS --retry 3 "$base/" | grep -oE 'K[QRBNP]*vK[QRBNP]*\.rtbw' | sort -u > list.txt
+          echo "$(wc -l < list.txt) files listed"
+          for pass in a b; do
+            mkdir -p "$pass"
+            xargs -P 8 -I{} curl -fsS --retry 3 --retry-all-errors -o "$pass/{}" "$base/{}" < list.txt
+            (cd "$pass" && sha256sum $(cat ../list.txt)) > "sums-$pass.txt"
+          done
+          cmp sums-a.txt sums-b.txt && echo "the two downloads agree"
+          du -sh a
+          sed 's/^/SUM /' sums-a.txt
