@@ -1,5 +1,5 @@
-# A scratch timing, never merged: won endings played by 0.7.1+7, 0.7.1+8 and 0.7.1+8 with the
-# reductions summed in thousandths, each against 0.7.1+7 defending, at 8+0.08 and 40+0.4.
+# A scratch timing, never merged: won endings played by 0.7.1+8 and by 0.7.1+8 with no check
+# extension for a side five pawns ahead, each against 0.7.1+7 defending, at 8+0.08 and 40+0.4.
 name: diag-won-endings
 
 on:
@@ -25,10 +25,11 @@ jobs:
           mkdir -p /tmp/bin
           for v in v0.7.1+7:42d9fbc6cabb67e4327b602c95cc028aa66449f6 \
                    v0.7.1+8:9e5d0d909cfbbb6c5763370ebb03f726df55fc07 \
-                   v0.7.1+8-fractional:45235606b0863fa9e6c94838e648c555fe26f3aa; do
+                   v0.7.1+8-material5:9e5d0d909cfbbb6c5763370ebb03f726df55fc07; do
             name=${v%%:*}; sha=${v#*:}
             mkdir -p "/tmp/src-$name"
             git archive "$sha" | tar -x -C "/tmp/src-$name"
+            if [ "$name" = v0.7.1+8-material5 ]; then python3 -I .github/diag/bound.py "/tmp/src-$name" material:5; fi
             (cd "/tmp/src-$name" && (rustup show active-toolchain >/dev/null || rustup toolchain install) \
               && cargo build --release --locked -q -p cadence-engine --bin cadence)
             cp "/tmp/src-$name/target/release/cadence" "/tmp/bin/$name"
@@ -51,4 +52,4 @@ jobs:
       - name: Play the position
         run: |
           /tmp/venv/bin/python -I .github/diag/won_endings.py ${{ matrix.index }} /tmp/syzygy \
-            /tmp/bin/v0.7.1+7,/tmp/bin/v0.7.1+8,/tmp/bin/v0.7.1+8-fractional /tmp/bin/v0.7.1+7
+            /tmp/bin/v0.7.1+8,/tmp/bin/v0.7.1+8-material5 /tmp/bin/v0.7.1+7
