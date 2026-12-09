@@ -13,7 +13,7 @@ use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval::evaluate;
 use cadence_engine::picker;
 use cadence_engine::position::{Position, shipped_net};
-use cadence_engine::score::{MATE_IN_MAX_PLY, Score, is_decisive, mated_in};
+use cadence_engine::score::{MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mated_in};
 use cadence_engine::search::{
     Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
     lmr_reduction,
@@ -93,7 +93,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
             );
             assert!(
                 !lmp_skips(
-                    lmp_index(HCE, false, false, depth, 64),
+                    lmp_index(HCE, false, false, depth, 64, 0),
                     quiet,
                     [Move::NULL; 2],
                     index
@@ -128,12 +128,12 @@ fn the_count_is_the_documented_count() {
 #[test]
 fn no_pruning_past_the_depth_limit() {
     assert!(
-        lmp_index(HCE, false, false, 8, 256).is_some(),
+        lmp_index(HCE, false, false, 8, 256, 0).is_some(),
         "depth eight"
     );
     for depth in 9..64 {
         assert!(
-            lmp_index(HCE, false, false, depth, 256).is_none(),
+            lmp_index(HCE, false, false, depth, 256, 0).is_none(),
             "depth {depth}: the node was admitted past the limit"
         );
     }
@@ -145,7 +145,7 @@ fn a_node_in_check_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, true, false, depth, moves).is_none(),
+                lmp_index(HCE, true, false, depth, moves, 0).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -158,7 +158,7 @@ fn a_pv_node_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, false, true, depth, moves).is_none(),
+                lmp_index(HCE, false, true, depth, moves, 0).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -183,11 +183,11 @@ fn a_node_inside_the_count_is_not_admitted() {
     for depth in 1..=8 {
         let count = lmp_count(HCE, depth);
         assert!(
-            lmp_index(HCE, false, false, depth, count).is_none(),
+            lmp_index(HCE, false, false, depth, count, 0).is_none(),
             "depth {depth}: a node of exactly the count was admitted"
         );
         assert!(
-            lmp_index(HCE, false, false, depth, count + 1).is_some(),
+            lmp_index(HCE, false, false, depth, count + 1, 0).is_some(),
             "depth {depth}: a node one past the count was refused"
         );
     }
@@ -334,6 +334,29 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
     assert!(
         score > -MATE_IN_MAX_PLY && score < MATE_IN_MAX_PLY,
         "the node returned {score}, which is not a score a move produced"
+    );
+}
+
+/// On the decided scale a skipped quiet move may be the one defence against a mate, or a mate, so
+/// no count gives one up there, whichever side the score favours.
+#[test]
+fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
+    for alpha in [
+        MATE_IN_MAX_PLY,
+        -MATE_IN_MAX_PLY,
+        TB_WIN_IN_MAX_PLY,
+        -TB_WIN_IN_MAX_PLY,
+    ] {
+        for depth in 1..=8 {
+            assert!(
+                lmp_index(HCE, false, false, depth, 256, alpha).is_none(),
+                "depth {depth}, alpha {alpha}"
+            );
+        }
+    }
+    assert!(
+        lmp_index(HCE, false, false, 1, 256, TB_WIN_IN_MAX_PLY - 1).is_some(),
+        "just under the decided scale"
     );
 }
 
