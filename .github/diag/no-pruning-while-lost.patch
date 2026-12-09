@@ -1,0 +1,268 @@
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index 77e9439..284d0f1 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -17,7 +17,7 @@ use crate::conthist::{self, Frame, OFFSETS};
+ use crate::corrhist::CorrectionKeys;
+ use crate::picker::{Picker, Tables};
+ use crate::position::Position;
+-use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
++use crate::score::{ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
+ use crate::tt::Bound;
+ use lookup::Lookup;
+ 
+@@ -228,7 +228,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
+             // is asked first keeps the moves it takes.
+-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
++            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha);
+             self.stats.lmp_nodes.add_if(give_up.is_some());
+ 
+             while let Some((m, i, quiet_index)) =
+@@ -240,10 +240,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 if i == 0 && !stored.is_null() {
+                     continue;
+                 }
++                // While every move searched so far loses to a mate or a table, none is given up,
++                // since fail-soft would return that loss as the node's.
++                let lost = best <= -TB_WIN_IN_MAX_PLY;
+                 // Before the move is made, which is the whole saving; above the reduction, which
+                 // never sees a move given up.
+-                if self.futile(board, futile, m, i)
+-                    || self.given_up(board, give_up, m, killers, quiet_index)
++                if !lost
++                    && (self.futile(board, futile, m, i)
++                        || self.given_up(board, give_up, m, killers, quiet_index))
+                 {
+                     continue;
+                 }
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 95e9185..792ade8 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -54,8 +54,9 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
+     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
+ }
+ 
+-/// Refused in check, where a wrong skip loses a mate defence, and at PV nodes, whose line is the
+-/// one reported. Unlike a reduction, a skip is never re-searched.
++/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
++/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
++/// re-searched.
+ #[must_use]
+ pub fn lmp_index(
+     tunables: &Tunables,
+@@ -63,10 +64,12 @@ pub fn lmp_index(
+     pv: bool,
+     depth: u32,
+     moves: usize,
++    alpha: Score,
+ ) -> Option<usize> {
+     let count = lmp_count(tunables, depth);
+     let deepest = tunables.unsigned(Tunable::LmpDepth);
+-    (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
++    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
++        .then_some(count)
+ }
+ 
+ /// The check exemption is the caller's.
+@@ -250,16 +253,20 @@ mod proofs {
+         }
+     }
+ 
+-    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node.
++    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
++    /// nor with alpha on the decided scale.
+     #[kani::proof]
+     #[kani::unwind(22)]
+     fn late_move_pruning_keeps_its_exemptions() {
+         let tunables = tunables();
+         let (in_check, pv) = (kani::any(), kani::any());
+         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
++        let alpha: Score = kani::any();
++        kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
+         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
+-        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
+-            assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
++        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
++            assert!(!in_check && !pv && !score::is_decisive(alpha));
++            assert!(count >= REDUCTION_INDEX && moves > count);
+         }
+     }
+ }
+diff --git a/engine/tests/late_move_pruning.rs b/engine/tests/late_move_pruning.rs
+index 69a3fd6..a497357 100644
+--- a/engine/tests/late_move_pruning.rs
++++ b/engine/tests/late_move_pruning.rs
+@@ -10,10 +10,13 @@ mod support;
+ use std::sync::atomic::AtomicBool;
+ 
+ use cadence_core::{Move, START_FEN, generate_legal};
++use cadence_engine::eval::evaluate;
+ use cadence_engine::picker;
+-use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
++use cadence_engine::position::{Position, shipped_net};
++use cadence_engine::score::{MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mated_in};
+ use cadence_engine::search::{
+-    Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
++    Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
++    lmr_reduction,
+ };
+ use cadence_engine::tune::Tunables;
+ use support::{board, table};
+@@ -90,7 +93,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
+             );
+             assert!(
+                 !lmp_skips(
+-                    lmp_index(HCE, false, false, depth, 64),
++                    lmp_index(HCE, false, false, depth, 64, 0),
+                     quiet,
+                     [Move::NULL; 2],
+                     index
+@@ -125,12 +128,12 @@ fn the_count_is_the_documented_count() {
+ #[test]
+ fn no_pruning_past_the_depth_limit() {
+     assert!(
+-        lmp_index(HCE, false, false, 8, 256).is_some(),
++        lmp_index(HCE, false, false, 8, 256, 0).is_some(),
+         "depth eight"
+     );
+     for depth in 9..64 {
+         assert!(
+-            lmp_index(HCE, false, false, depth, 256).is_none(),
++            lmp_index(HCE, false, false, depth, 256, 0).is_none(),
+             "depth {depth}: the node was admitted past the limit"
+         );
+     }
+@@ -142,7 +145,7 @@ fn a_node_in_check_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, true, false, depth, moves).is_none(),
++                lmp_index(HCE, true, false, depth, moves, 0).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -155,7 +158,7 @@ fn a_pv_node_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, false, true, depth, moves).is_none(),
++                lmp_index(HCE, false, true, depth, moves, 0).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -180,11 +183,11 @@ fn a_node_inside_the_count_is_not_admitted() {
+     for depth in 1..=8 {
+         let count = lmp_count(HCE, depth);
+         assert!(
+-            lmp_index(HCE, false, false, depth, count).is_none(),
++            lmp_index(HCE, false, false, depth, count, 0).is_none(),
+             "depth {depth}: a node of exactly the count was admitted"
+         );
+         assert!(
+-            lmp_index(HCE, false, false, depth, count + 1).is_some(),
++            lmp_index(HCE, false, false, depth, count + 1, 0).is_some(),
+             "depth {depth}: a node one past the count was refused"
+         );
+     }
+@@ -228,9 +231,9 @@ fn each_exemption_alone_keeps_the_move() {
+     assert!(!lmp_skips(from, noisy, [Move::NULL; 2], 8), "noisy");
+ }
+ 
+-/// At the root of a depth-one search only the root can be admitted, and alpha on the mate scale
+-/// keeps futility and every cut out of its loop, so each quiet past the count is asked. Kiwipete
+-/// sorts more captures ahead of its quiets than the count, which would spend it on captures alone.
++/// At the root of a depth-one search only the root can be admitted, and alpha a point under the
++/// futility margin above the evaluation keeps futility and every cut out of its loop, so each quiet
++/// past the count is asked. Kiwipete sorts more captures ahead of its quiets than the count.
+ #[test]
+ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
+     let fen = support::standard_fen("kiwipete");
+@@ -249,7 +252,8 @@ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
+         .skip(count)
+         .filter(|m| !b.gives_check(*m))
+         .count();
+-    let (_, nodes, skipped, _) = window_node(&fen, 1, MATE_IN_MAX_PLY, MATE_IN_MAX_PLY + 1);
++    let alpha = evaluate(&b) + futility_margin(HCE, 1) - 1;
++    let (_, nodes, skipped, _) = window_node(&fen, 1, alpha, alpha + 1);
+     assert_eq!(nodes, 1, "the root was not the one node admitted");
+     assert_eq!(
+         skipped,
+@@ -332,3 +336,75 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
+         "the node returned {score}, which is not a score a move produced"
+     );
+ }
++
++/// On the decided scale a skipped quiet move may be the one defence against a mate, or a mate, so
++/// no count gives one up there, whichever side the score favours.
++#[test]
++fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
++    for alpha in [
++        MATE_IN_MAX_PLY,
++        -MATE_IN_MAX_PLY,
++        TB_WIN_IN_MAX_PLY,
++        -TB_WIN_IN_MAX_PLY,
++    ] {
++        for depth in 1..=8 {
++            assert!(
++                lmp_index(HCE, false, false, depth, 256, alpha).is_none(),
++                "depth {depth}, alpha {alpha}"
++            );
++        }
++    }
++    assert!(
++        lmp_index(HCE, false, false, 1, 256, TB_WIN_IN_MAX_PLY - 1).is_some(),
++        "just under the decided scale"
++    );
++}
++
++/// Black threatens mate in one, and one quiet White move that gives no check stops every such
++/// mate, sorted past the count. Asked on the mate scale whether White escapes, a depth-one node can
++/// return mated in one only by giving that move up.
++#[test]
++fn the_only_defence_against_mate_is_not_given_up() {
++    for (fen, defence) in [
++        ("8/2k5/8/8/5nq1/8/5PPP/1B1N2K1 w - - 0 1", "d1e3"),
++        ("8/3N4/6r1/8/3N2q1/8/5PPP/3k2K1 w - - 0 1", "g2g3"),
++        ("8/8/8/8/1B4q1/5b2/3B1PPP/3k2K1 w - - 0 1", "g2g3"),
++        ("6k1/2N3q1/8/8/8/5b2/5PPP/5RK1 w - - 0 1", "g2g3"),
++        ("3k4/8/8/7N/6n1/8/1q3PPP/1B4KR w - - 0 1", "b1c2"),
++        ("5N2/8/8/8/5qn1/1B6/5PPP/2k3KB w - - 0 1", "f2f3"),
++        ("8/Bk6/q7/8/7B/8/5PPP/2r2NK1 w - - 0 1", "h2h3"),
++        ("8/2N5/B7/1N6/6q1/5b2/3k1PPP/6K1 w - - 0 1", "g2g3"),
++    ] {
++        let b = board(fen);
++        let mut list = generate_legal(&b);
++        picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
++        let at = list
++            .iter()
++            .position(|m| m.to_uci_chess960() == defence)
++            .expect("the defence is legal");
++        assert!(
++            at >= lmp_count(HCE, 1),
++            "{fen}: {defence} sorts at {at}, inside the count"
++        );
++        let (score, _, _, _) = window_node(fen, 1, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
++        assert!(
++            score > mated_in(2),
++            "{fen}: mated in one, {defence} given up ({score})"
++        );
++    }
++}
++
++/// Black threatens Qxg2 mate and White has quiet defences (Nh4, Ne1 and g3 among them). Searched
++/// with the shipped net at depth two and a null window, the node may give quiet moves up, but not
++/// return a mate for a position that is not lost.
++#[test]
++fn a_node_that_gives_moves_up_returns_no_mate_for_a_position_not_lost() {
++    let fen = "r3kbnr/p1p2ppp/1pp3q1/4p3/4P3/3P1N1b/PPP2PP1/RNBQ1RK1 w ha - 0 8";
++    let net = shipped_net().expect("the shipped net");
++    let mut position = Position::scored_by(board(fen), net);
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let mut search = Search::new(&stop, &tt);
++    let got = search.node_window(&mut position, 2, 1, 47, 48);
++    assert!(!is_decisive(got), "the node returned {got}");
++}

@@ -1,5 +1,5 @@
-# A scratch reading, never merged: each correctness change's tests asked without the change and with
-# it, on the fixture tables and, for the sweep, on every five-man WDL table.
+# A scratch reading, never merged: late-move pruning widened to give nothing up while every move
+# searched is lost, its gates asked on main and the change's bench read position by position.
 name: diag-correctness-gates
 
 on:
@@ -11,84 +11,42 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree:
-          - floor-tests:199d5c9
-          - floor-change:6503ac9
-          - lmp-tests:5d34403
-          - lmp-change:ea60d68
+        tree: [main, tests-alone, widened]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-      - name: Check out the tree
+      - name: Set the tree
         run: |
           set -eu
-          git fetch -q origin tablebase-floor-and-last-ply fifty-move-clock-guards late-move-pruning-mate-scale
-          tree='${{ matrix.tree }}'
-          git checkout -q "${tree#*:}"
-          git log --oneline -1
-      - name: Fixture tables
-        run: |
-          set -eu
-          dir="$RUNNER_TEMP/syzygy"
-          mkdir -p "$dir"
-          while read -r _ file; do
-            case "$file" in
-              *.rtbw) group=3-4-5-wdl ;;
-              *.rtbz) group=3-4-5-dtz ;;
-            esac
-            curl -fsS --retry 3 --retry-all-errors -o "$dir/$file" \
-              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
-          done < tests/fixtures/syzygy.sha256
-          (cd "$dir" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tests/fixtures/syzygy.sha256")
+          case '${{ matrix.tree }}' in
+            tests-alone) cp .github/diag/lmp-gate.rs.txt engine/tests/late_move_pruning.rs ;;
+            widened) git apply .github/diag/no-pruning-while-lost.patch ;;
+          esac
+          git diff --stat
       - name: Ask
         shell: bash
         run: |
           set +e
           (rustup show active-toolchain > /dev/null || rustup toolchain install)
           tree='${{ matrix.tree }}'
-          name=${tree%%:*}
-          fix="$RUNNER_TEMP/syzygy"
-          result() { echo "RESULT $name $1: exit $2"; }
-          case "$name" in
-            floor-*)
-              cargo test --locked -q -p cadence-engine --test search -- outcomes::the_last_ply 2>&1 | tail -n 25
-              result last-ply ${PIPESTATUS[0]}
-              CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
-                --ignored tables::a_floor_one_under_beta 2>&1 | tail -n 25
-              result floor ${PIPESTATUS[0]}
-              five="$RUNNER_TEMP/five"
-              mkdir -p "$five"
-              cut -c67- tests/fixtures/syzygy-five-wdl.sha256 | xargs -P 8 -I{} curl -fsS --retry 3 \
-                --retry-all-errors -o "$five/{}" "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/{}"
-              (cd "$five" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tests/fixtures/syzygy-five-wdl.sha256")
-              result five-checksums $?
-              CADENCE_SYZYGY_PATH="$five" cargo test --locked -q -p cadence-engine --test syzygy_sweep -- \
-                --ignored 2>&1 | grep -E "searches panicked|test result|panicked at engine/tests" | head -n 5
-              result sweep ${PIPESTATUS[0]}
-              ;;
-            lmp-*)
-              cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 | tail -n 40
-              result late_move_pruning ${PIPESTATUS[0]}
-              ;;
-            fifty-*)
-              cargo test --locked -q -p cadence-engine --test fifty_move 2>&1 | tail -n 60
-              result fifty_move ${PIPESTATUS[0]}
-              cargo test --locked -q -p cadence-engine --test search -- outcomes::the_fifty_move_rule 2>&1 | tail -n 15
-              result outcomes ${PIPESTATUS[0]}
-              cargo test --locked -q -p cadence-engine --test tt -- bench_seam::a_deep_result 2>&1 | tail -n 15
-              result bench-seam ${PIPESTATUS[0]}
-              CADENCE_SYZYGY_PATH="$fix" cargo test --locked -q -p cadence-engine --test syzygy -- \
-                --ignored tables:: 2>&1 | tail -n 25
-              result syzygy-tables ${PIPESTATUS[0]}
-              cargo test --locked -q -p cadence-engine --lib uci::go::tests 2>&1 | tail -n 8
-              result go ${PIPESTATUS[0]}
-              ;;
-          esac
+          result() { echo "RESULT $tree $1: exit $2"; }
+          if [ "$tree" != main ]; then
+            cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 | tail -n 30
+            result late_move_pruning ${PIPESTATUS[0]}
+          fi
+          if [ "$tree" = widened ]; then
+            cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings 2>&1 | tail -n 30
+            result clippy ${PIPESTATUS[0]}
+            cargo fmt --all -- --check 2>&1 | tail -n 30
+            result fmt ${PIPESTATUS[0]}
+            cargo test --locked -q --workspace --no-fail-fast 2>&1 \
+              | grep -E '^test result|FAILED|panicked|took [0-9]+ nodes' | sort | uniq -c
+            result workspace-tests ${PIPESTATUS[0]}
+          fi
           cargo build --release --locked -q -p cadence-engine --bin cadence
-          echo "BENCH $name: $(./target/release/cadence bench 2>&1 | tail -n 1), bench.txt $(cat bench.txt)"
+          ./target/release/cadence bench 2>&1 | sed "s/^/BENCH-$tree /"
+          echo "bench.txt $(cat bench.txt), handcrafted-bench.txt $(cat handcrafted-bench.txt)"
           exit 0
