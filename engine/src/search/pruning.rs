@@ -8,6 +8,7 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::REDUCTION_INDEX;
 use crate::score::{self, Score};
+use crate::see;
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
@@ -81,6 +82,16 @@ pub fn futility_margin(tunables: &Tunables, depth: u32) -> Score {
     // keeps the pair from overflowing at any depth.
     let per_ply = tunables.get(Tunable::FutilityMargin);
     per_ply.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX))
+}
+
+/// What an opponent's capture must win by its exchange, once the turn is passed to it, for the null
+/// move not to be tried.
+pub const NULL_THREAT: i32 = 200;
+
+/// Read with the turn passed: a capture of the side to move winning at least [`NULL_THREAT`].
+#[must_use]
+pub fn capture_wins_material(board: &Board, m: Move) -> bool {
+    m.is_capture() && see::see_ge(board, m, NULL_THREAT)
 }
 
 /// Alpha on the decided scale refuses it; in check `eval` is `None`, so it cannot fire.

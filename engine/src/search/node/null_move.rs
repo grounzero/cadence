@@ -4,11 +4,12 @@
 
 #[cfg(debug_assertions)]
 use cadence_core::Move;
+use cadence_core::generate_noisy;
 
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
 use crate::search::depth::null_reduction;
-use crate::search::pruning::has_non_pawn_material;
+use crate::search::pruning::{capture_wins_material, has_non_pawn_material};
 use crate::search::{Expected, Search};
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -37,6 +38,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.stats.null_refused_table.add_one();
             return None;
         }
+        if self.pass_hands_a_capture(board) {
+            self.stats.null_refused_threat.add_one();
+            return None;
+        }
         self.stats.null_attempts.add_one();
         let r = null_reduction(&self.tunables, depth);
         let reduced = depth.saturating_sub(r.saturating_add(1));
@@ -62,5 +67,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
             });
         }
         None
+    }
+
+    /// Whether passing hands the opponent a capture that wins material, each exchange read counted
+    /// here. The pass is made and taken back, so the position is unchanged.
+    fn pass_hands_a_capture(&mut self, board: &mut Position) -> bool {
+        board.make_null_move();
+        let noisy = generate_noisy(board);
+        let mut threat = false;
+        for m in noisy.iter().filter(|m| m.is_capture()) {
+            self.stats.null_threat_exchanges.add_one();
+            if capture_wins_material(board, m) {
+                threat = true;
+                break;
+            }
+        }
+        board.unmake_null_move();
+        threat
     }
 }

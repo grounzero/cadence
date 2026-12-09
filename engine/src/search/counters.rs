@@ -63,6 +63,8 @@ pub(super) struct Stats {
     pub(super) null_refused_material: Counter,
     /// The same for an entry's bound below beta.
     pub(super) null_refused_table: Counter,
+    /// The same for a capture the opponent would win material with once handed the move.
+    pub(super) null_refused_threat: Counter,
     pub(super) lmr_reductions: Counter,
     pub(super) lmr_researches: Counter,
     pub(super) lmr_pv_lessened: Counter,
@@ -104,6 +106,7 @@ pub(super) struct Stats {
     pub(super) probcut_exchanges: Counter,
     pub(super) quiescence_exchanges: Counter,
     pub(super) evasion_exchanges: Counter,
+    pub(super) null_threat_exchanges: Counter,
     /// Every static reading, the net's or the handcrafted one's, so a timing can price it per node.
     pub(super) static_evals: Counter,
     /// Static evaluations taken from the table in place of a reading.
@@ -141,6 +144,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         null_cutoffs => null_cutoffs;
         null_refused_by_material => null_refused_material;
         null_refused_by_table => null_refused_table;
+        null_refused_by_threat => null_refused_threat;
         /// Late moves first searched at reduced depth.
         lmr_reductions => lmr_reductions;
         /// Reduced searches that beat alpha and were re-run at full depth.
@@ -187,6 +191,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+        null_threat_exchanges => null_threat_exchanges;
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.
