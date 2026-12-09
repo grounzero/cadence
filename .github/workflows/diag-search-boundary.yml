@@ -1,0 +1,31 @@
+# A scratch reading, never merged: the table's replacement of a deeper entry and the fifty-move
+# boundary matrix, asked of main and of main with the fifty-move family's candidate fix.
+name: diag-search-boundary
+
+on:
+  push:
+    branches: ['diag-search-boundary']
+
+jobs:
+  ask:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, fifty]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply the fix
+        if: matrix.tree != 'main'
+        run: git apply ".github/diag/${{ matrix.tree }}.patch" && git diff --stat
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          cargo test --locked -q -p cadence-engine --test search_defects_extra -- --nocapture --test-threads 1
+          echo "RESULT ${{ matrix.tree }} search_defects_extra: exit $?"
+          exit 0
