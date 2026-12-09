@@ -157,7 +157,7 @@ fn the_null_moves_child_is_an_all_node() {
     search.root_depth = DEPTH;
     search.make(&mut board, 0, m);
     search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"
@@ -246,7 +246,7 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     let stale = 11 * 64;
     search.heuristics.frames[1] = Some(stale);
     search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
 
     // Nodes below it try their own, but only after this one was admitted.
     assert!(
