@@ -26,8 +26,9 @@ jobs:
       - name: The tree and the positions
         run: |
           set -eu
-          python3 -m pip install --quiet chess==1.11.2
-          python3 -I .github/diag/kqk_fens.py > /tmp/kqk.txt
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          /tmp/venv/bin/python -I .github/diag/kqk_fens.py > /tmp/kqk.txt
           wc -l < /tmp/kqk.txt
           mkdir -p /tmp/src
           git archive "${{ matrix.sha }}" | tar -x -C /tmp/src
