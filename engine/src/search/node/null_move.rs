@@ -20,6 +20,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
+        refused: bool,
     ) -> Option<Score> {
         let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
             && beta == alpha + 1
@@ -31,6 +32,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         if !has_non_pawn_material(board) {
             self.stats.null_refused_material.add_one();
+            return None;
+        }
+        if refused {
+            self.stats.null_refused_table.add_one();
             return None;
         }
         if self.pass_hands_a_capture(board) {
