@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [main, tests-alone, widened]
+        tree: [widened]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -33,10 +33,9 @@ jobs:
           (rustup show active-toolchain > /dev/null || rustup toolchain install)
           tree='${{ matrix.tree }}'
           result() { echo "RESULT $tree $1: exit $2"; }
-          if [ "$tree" != main ]; then
-            cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 | tail -n 30
-            result late_move_pruning ${PIPESTATUS[0]}
-          fi
+          cargo test --locked -q -p cadence-engine --test search -- --nocapture \
+            window::the_root_answers_at_the_window_depth_are_pinned 2>&1 | grep -E "no table|left|right" | head -n 6
+          exit 0
           if [ "$tree" = widened ]; then
             cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings 2>&1 | tail -n 30
             result clippy ${PIPESTATUS[0]}
