@@ -1,0 +1,131 @@
+# A scratch run that updates one locked crate and compares the release binary before and after,
+# function by function, never merged.
+name: diag-lock
+
+on:
+  push:
+    branches: ['diag-code-lock-*']
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustc --version && cargo --version && uname -m && lscpu | grep -E '^Model name:' || true
+
+      - name: Build and bench before
+        run: |
+          cargo build --release --locked -p cadence-engine --bin cadence
+          mkdir before after
+          cp target/release/cadence before/cadence
+          ./before/cadence bench > before/bench.txt 2>&1
+          tail -n 1 before/bench.txt
+          objdump -d --no-show-raw-insn before/cadence > before/cadence.dis
+
+      - name: Update the one crate
+        run: |
+          cp Cargo.lock before/Cargo.lock
+          cargo update -p pin-project-lite 2>&1 | tee update.log
+          git diff Cargo.lock | tee lock.diff
+          git diff --stat Cargo.lock
+          cp Cargo.lock after/Cargo.lock
+
+      - name: Build and bench after
+        run: |
+          cargo build --release --locked -p cadence-engine --bin cadence
+          cp target/release/cadence after/cadence
+          ./after/cadence bench > after/bench.txt 2>&1
+          tail -n 1 after/bench.txt
+          objdump -d --no-show-raw-insn after/cadence > after/cadence.dis
+
+      - name: Compare the two binaries
+        run: |
+          sha256sum before/cadence after/cadence
+          ls -l before/cadence after/cadence
+          cmp before/cadence after/cadence && echo "binaries: byte identical" || echo "binaries: differ"
+          python3 - <<'PY'
+          import collections, hashlib, re
+          CS = re.compile(r'Cs[0-9A-Za-z]{1,16}_')
+          LEGACY = re.compile(r'17h[0-9a-f]{16}E')
+          def table(v):
+              funcs = collections.defaultdict(list); name = None; body = []
+              def flush():
+                  if name is not None:
+                      funcs[name].append('\n'.join(body))
+              for line in open(f'{v}/cadence.dis'):
+                  line = line.rstrip('\n')
+                  m = re.match(r'^[0-9a-f]+ <(.+)>:$', line)
+                  if m:
+                      flush(); name = LEGACY.sub('', CS.sub('Cs_', m.group(1))); body = []; continue
+                  m = re.match(r'^\s+[0-9a-f]+:\s+(.*)$', line)
+                  if m and name is not None:
+                      ins = m.group(1)
+                      ins = re.sub(r'\b[0-9a-f]{5,16} <', '<', ins)
+                      ins = re.sub(r'0x[0-9a-f]+\(%rip\)', 'X(%rip)', ins)
+                      ins = re.sub(r'#\s*[0-9a-f]+ <.*', '', ins)
+                      ins = re.sub(r'\+0x[0-9a-f]+>', '>', ins)
+                      ins = LEGACY.sub('', CS.sub('Cs_', ins))
+                      body.append(ins.strip())
+              flush()
+              return funcs
+          A, B = table('before'), table('after')
+          na = sum(len(v) for v in A.values()); nb = sum(len(v) for v in B.values())
+          ia = sum(len(t.split('\n')) for v in A.values() for t in v)
+          ib = sum(len(t.split('\n')) for v in B.values() for t in v)
+          print(f'functions: {na} before, {nb} after; instructions: {ia} before, {ib} after')
+          names = set(A) | set(B)
+          only_a = sorted(n for n in names if n not in B); only_b = sorted(n for n in names if n not in A)
+          differ = sorted(n for n in names if n in A and n in B and sorted(A[n]) != sorted(B[n]))
+          print(f'by name: {len(differ)} differ, {len(only_a)} only before, {len(only_b)} only after')
+          def bodies(T):
+              c = collections.Counter()
+              for lst in T.values():
+                  for text in lst:
+                      c[tuple(re.sub(r'<[^>]*>', '<S>', l) for l in text.split('\n'))] += 1
+              return c
+          ca, cb = bodies(A), bodies(B)
+          oa, ob = ca - cb, cb - ca
+          print(f'by body, symbols masked: {sum(oa.values())} only before, {sum(ob.values())} only after')
+          for label, lst in (('differ', differ), ('only before', only_a), ('only after', only_b)):
+              for n in lst[:40]:
+                  print(f'  {label}: {n[-140:]}')
+          PY
+
+      - name: Install cargo-deny 0.20.2
+        run: cargo install --locked cargo-deny --version 0.20.2
+
+      - name: The audit before and after
+        run: |
+          cp before/Cargo.lock Cargo.lock
+          status=0
+          cargo deny --locked check > deny-before.log 2>&1 || status=$?
+          echo "before: cargo deny check exited $status"
+          grep -nE 'error\[|warning\[|yanked|advisories|bans|licenses|sources' deny-before.log | head -n 40 || true
+          cp after/Cargo.lock Cargo.lock
+          status=0
+          cargo deny --locked check > deny-after.log 2>&1 || status=$?
+          echo "after: cargo deny check exited $status"
+          grep -nE 'error\[|warning\[|yanked|advisories|bans|licenses|sources' deny-after.log | head -n 40 || true
+          status=0
+          cargo deny --locked check advisories > deny-after-advisories.log 2>&1 || status=$?
+          echo "after: cargo deny check advisories exited $status"
+          tail -n 5 deny-after-advisories.log
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: lock-${{ matrix.os }}
+          path: |
+            lock.diff
+            update.log
+            deny-*.log
+            before/bench.txt
+            after/bench.txt
+            before/Cargo.lock
+            after/Cargo.lock
