@@ -48,8 +48,8 @@ pub(crate) use limits::KEYWORDS;
 pub use limits::Limits;
 pub use pruning::{
     NULL_THREAT, capture_wins_material, futile_node, futility_margin, futility_skips,
-    has_non_pawn_material, improving, lmp_count, lmp_index, lmp_skips, margin_eval, probcut_bound,
-    probcut_depth, reverse_futile, reverse_futility_margin,
+    has_non_pawn_material, improving, lmp_count, lmp_index, lmp_skips, margin_eval, pass_refused,
+    probcut_bound, probcut_depth, reverse_futile, reverse_futility_margin,
 };
 use pv::PvTable;
 pub use stop::PonderHit;

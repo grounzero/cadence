@@ -11,7 +11,7 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index, margin_eval};
+use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -131,15 +131,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
         // A copy whose margins read the table takes its score where its bound beats the static
-        // evaluation, and play's probe hands over none. The row keeps the static one.
-        let eval = margin_eval(self.heuristics.evals[ply], found.stored);
+        // evaluation, and play's margins take none. The row keeps the static one.
+        let margins = found.stored.filter(|_| S::TABLE_MARGINS);
+        let eval = margin_eval(self.heuristics.evals[ply], margins);
 
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
             return unless_stalemate(board, bound);
         }
 
-        if let Some(score) = self.null_move(board, depth, ply, alpha, beta) {
+        let refused = pass_refused(found.stored, beta);
+        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
             return unless_stalemate(board, score);
         }
 
