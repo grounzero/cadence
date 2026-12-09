@@ -1,0 +1,45 @@
+# A scratch reading, never merged: the check extension bounded along a line or by material, on main
+# and on main with reductions summed in thousandths, over the bench and forty queen endings.
+name: diag-extension-bound
+
+on:
+  push:
+    branches: ['diag-kqk-lmr-null']
+
+jobs:
+  bound:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - main:9e5d0d909cfbbb6c5763370ebb03f726df55fc07
+          - both:45235606b0863fa9e6c94838e648c555fe26f3aa
+        variant: ['line:1', 'line:2', 'line:4', 'material:5']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree, bounded, and the positions
+        run: |
+          set -eu
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          /tmp/venv/bin/python -I .github/diag/kqk_fens.py > /tmp/kqk.txt
+          tree='${{ matrix.tree }}'
+          mkdir -p /tmp/src
+          git archive "${tree#*:}" | tar -x -C /tmp/src
+          python3 -I .github/diag/bound.py /tmp/src '${{ matrix.variant }}'
+          cp .github/diag/kqk_sweep.rs /tmp/src/engine/tests/diag_kqk_sweep.rs
+      - run: cd /tmp/src && (rustup show active-toolchain || rustup toolchain install)
+      - name: The bench, position by position
+        run: |
+          cd /tmp/src
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench 2>&1
+      - name: Forty queen endings at the bench's depth
+        run: |
+          cd /tmp/src
+          KQK_FENS=/tmp/kqk.txt cargo test --release --locked -q -p cadence-engine --test diag_kqk_sweep \
+            -- --nocapture 2>&1 | grep -E '^SWEEP'
