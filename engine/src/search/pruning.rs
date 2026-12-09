@@ -11,6 +11,14 @@ use crate::score::{self, Score};
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
+/// Whether the table refuses a pass: an entry whose score bounds the node from above below beta
+/// says it scored under beta when last searched, at whatever depth, so a pass is unlikely to cut.
+#[must_use]
+pub fn pass_refused(stored: Option<(Score, Bound)>, beta: Score) -> bool {
+    stored
+        .is_some_and(|(score, bound)| matches!(bound, Bound::Upper | Bound::Exact) && score < beta)
+}
+
 /// The zugzwang guard: passing is what a side in zugzwang wants and may not have, so the null
 /// move's evidence is inverted exactly there.
 #[must_use]
