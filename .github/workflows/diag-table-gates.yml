@@ -1,0 +1,38 @@
+# A scratch reading, never merged: the two table gates' figures on main and with the check
+# extension bound by material, each with and without the main search reading the table's move.
+name: diag-table-gates
+
+on:
+  push:
+    branches: ['diag-check-extension-lead']
+
+jobs:
+  gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - main:9e5d0d909cfbbb6c5763370ebb03f726df55fc07
+          - bound:226d104d27a989edf03f6bc0e5d4a79200b7fdf1
+        move: [read, passed-by]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree
+        run: |
+          set -eu
+          tree='${{ matrix.tree }}'
+          mkdir -p /tmp/src
+          git archive "${tree#*:}" | tar -x -C /tmp/src
+          if [ '${{ matrix.move }}' = passed-by ]; then python3 -I .github/diag/pass_by.py /tmp/src; fi
+      - run: cd /tmp/src && (rustup show active-toolchain || rustup toolchain install)
+      - name: The two gates' figures
+        run: |
+          cd /tmp/src
+          cargo test --locked -q -p cadence-engine --test ordering stored_move::the_tables_move_saves_nodes \
+            -- --exact --nocapture 2>&1 | grep -E '^depth|panicked|test result' || true
+          cargo test --locked -q -p cadence-engine --test tt search::the_table_saves_nodes \
+            -- --exact --nocapture 2>&1 | grep -E '^depth|panicked|test result' || true
