@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         tree:
-          - floor-tests:199d5c9ac9c2cb2a2abda9e33f04b5193fa8a3a8
-          - floor-change:6503ac96a1bfaa79dea29b6c9e924d3d4f1e8ad8
-          - fifty-tests:b8f31cd
-          - fifty-change:fa0d1fa
+          - floor-tests:199d5c9
+          - floor-change:6503ac9
+          - lmp-tests:5d34403
+          - lmp-change:ea60d68
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -27,7 +27,7 @@ jobs:
       - name: Check out the tree
         run: |
           set -eu
-          git fetch -q origin tablebase-floor-and-last-ply fifty-move-clock-guards
+          git fetch -q origin tablebase-floor-and-last-ply fifty-move-clock-guards late-move-pruning-mate-scale
           tree='${{ matrix.tree }}'
           git checkout -q "${tree#*:}"
           git log --oneline -1
@@ -70,6 +70,10 @@ jobs:
               CADENCE_SYZYGY_PATH="$five" cargo test --locked -q -p cadence-engine --test syzygy_sweep -- \
                 --ignored 2>&1 | grep -E "searches panicked|test result|panicked at engine/tests" | head -n 5
               result sweep ${PIPESTATUS[0]}
+              ;;
+            lmp-*)
+              cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 | tail -n 40
+              result late_move_pruning ${PIPESTATUS[0]}
               ;;
             fifty-*)
               cargo test --locked -q -p cadence-engine --test fifty_move 2>&1 | tail -n 60
