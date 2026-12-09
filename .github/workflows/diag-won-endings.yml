@@ -47,8 +47,8 @@ jobs:
               "https://tablebase.lichess.ovh/tables/standard/$group/$file"
           done < tests/fixtures/syzygy.sha256
           (cd /tmp/syzygy && sha256sum -c "$GITHUB_WORKSPACE/tests/fixtures/syzygy.sha256")
-      - run: python3 -m pip install --quiet chess==1.11.2
+      - run: python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet chess==1.11.2
       - name: Play the position
         run: |
-          python3 -I .github/diag/won_endings.py ${{ matrix.index }} /tmp/syzygy \
+          /tmp/venv/bin/python -I .github/diag/won_endings.py ${{ matrix.index }} /tmp/syzygy \
             /tmp/bin/v0.7.1+7,/tmp/bin/v0.7.1+8,/tmp/bin/v0.7.1+8-fractional /tmp/bin/v0.7.1+7
