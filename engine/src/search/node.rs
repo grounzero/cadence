@@ -10,7 +10,7 @@ use cadence_core::{
 
 #[cfg(debug_assertions)]
 use super::Call;
-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+use super::depth::{extension, iir_reduction, line_plies, losing_capture, move_history, reduction};
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
@@ -29,7 +29,7 @@ mod probcut;
 /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
 /// is stored at depth 0, where no probe cuts with the score, and only its move is used.
 fn stored_depth(board: &Board, depth: u32) -> u32 {
-    if u32::from(board.halfmove_clock()) + depth >= 100 {
+    if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
         0
     } else {
         depth
@@ -177,10 +177,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
 
+        // At the ninety-ninth half-move every quiet move but a pawn's draws, so neither the margin
+        // nor the count gives one up there.
+        let clock_open = board.halfmove_clock() < 99;
         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
         // so the placement saves the test at every node the null move cuts. An open window refuses
         // it, as it refuses every other margin rule.
-        let futile = !pv && futile_node(&self.tunables, eval, depth, alpha);
+        let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
@@ -228,7 +231,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
+            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len())
+                .filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =
@@ -311,10 +315,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
             }
         }
+        // A value the table's floor or ceiling set is stored as the table's own result is.
+        let tabled = best < found.bounds.0 || best > found.bounds.1;
         // Fail-soft, so the bound follows the value, not the window it was found in. Nothing an
         // aborted search computed is stored: the loop returns before this.
         let (best, bound) = within(best, original_alpha, beta, found.bounds);
-        let depth_stored = stored_depth(board, depth);
+        let depth_stored = if tabled {
+            lookup::TABLE_DEPTH
+        } else {
+            stored_depth(board, depth)
+        };
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
         best
