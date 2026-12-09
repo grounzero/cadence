@@ -1,0 +1,45 @@
+# A scratch check, never merged: the gate before and after the change to the predicted end, and
+# the engine's format, lints and tests after it.
+name: diag-predict-soft
+
+on:
+  push:
+    branches: ['diag-predict-against-stretched-soft']
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - tests-alone:4ce11338bb52d823206309e305dc6f32010d1e69
+          - change:d2f89d09b9174f5c48c989a6e08c45379e32e754
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree
+        run: |
+          set -eu
+          tree='${{ matrix.tree }}'
+          mkdir -p /tmp/src
+          git archive "${tree#*:}" | tar -x -C /tmp/src
+      - run: cd /tmp/src && (rustup show active-toolchain || rustup toolchain install)
+      - name: The gate
+        run: |
+          cd /tmp/src
+          cargo test --locked -q -p cadence-engine --test time \
+            soft_budget::the_next_iteration_is_predicted_against_the_stretched_budget \
+            -- --exact --nocapture 2>&1 | grep -E 'panicked|refused|left|right|test result' || true
+      - name: Format, lints and the engine's tests
+        if: startsWith(matrix.tree, 'change:')
+        run: |
+          set -eu
+          cd /tmp/src
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace -- -D warnings
+          cargo test --locked -p cadence-engine 2>&1 | grep -E 'panicked|FAILED|test result|failures:|^    [a-z_:]+$' || true
+          cargo test --locked -p cadence-engine
