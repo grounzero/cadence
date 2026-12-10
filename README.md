@@ -196,8 +196,9 @@ You can also check:
 - **Move generation**, against a published set of positions with known
   answers: the [perft corpus](docs/testing/perft.md).
 
-The worker setup is in `openbench/`; run
-`python3 openbench/setup-worker.py --help` for its options.
+Testing currently runs on the project's own machines. Their worker setup is
+in `openbench/`; run `python3 openbench/setup-worker.py --help` for its
+options.
 
 ## For developers
 
