@@ -185,6 +185,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // it, as it refuses every other margin rule.
         let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
         self.stats.futility_nodes.add_if(futile);
+        self.stats.d531_clock99_futility.add_if(
+            !clock_open && !pv && futile_node(&self.tunables, eval, depth, alpha),
+        );
 
         let original_alpha = alpha;
         alpha = alpha.max(found.bounds.0);
@@ -234,6 +237,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let give_up =
                 lmp_index(&self.tunables, in_check, pv, depth, legal.len()).filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
+            self.stats.d531_clock99_lmp.add_if(
+                !clock_open && lmp_index(&self.tunables, in_check, pv, depth, legal.len()).is_some(),
+            );
 
             while let Some((m, i, quiet_index)) =
                 picker.next(board, &mut legal, &mut self.slots[ply], || {
@@ -325,6 +331,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             stored_depth(board, depth)
         };
+        let diag_clock = u32::from(board.halfmove_clock());
+        let diag_base_depth = if diag_clock + depth >= 100 { 0 } else { depth };
+        self.stats.d531_store_tabled.add_if(tabled && depth_stored != diag_base_depth);
+        self.stats.d531_store_line.add_if(!tabled && depth_stored != diag_base_depth);
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
         best

@@ -110,6 +110,15 @@ pub(super) struct Stats {
     pub(super) table_evals: Counter,
     /// Quiescence nodes the table answered before their stand pat.
     pub(super) quiescence_table_cutoffs: Counter,
+    pub(super) d531_store_tabled: Counter,
+    pub(super) d531_store_line: Counter,
+    pub(super) d531_table_cut_store: Counter,
+    pub(super) d531_probe_discarded: std::sync::atomic::AtomicU64,
+    pub(super) d531_probe_discarded_cut: std::sync::atomic::AtomicU64,
+    pub(super) d531_rfp_refused: Counter,
+    pub(super) d531_clock99_futility: Counter,
+    pub(super) d531_clock99_lmp: Counter,
+    pub(super) d531_stand_pat: Counter,
 }
 
 /// Each a reading of one count, compiled only with the `counters` feature and named as the
@@ -187,6 +196,23 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn diag_counts(&self) -> Vec<(&'static str, u64)> {
+        let s = &self.stats;
+        vec![
+            ("table floor or ceiling result stored at 49", s.d531_store_tabled.get()),
+            ("searched result stored at depth 0 by the line guard", s.d531_store_line.get()),
+            ("table cut stored at 49", s.d531_table_cut_store.get()),
+            ("stored score refused by the line guard", s.d531_probe_discarded.load(Ordering::Relaxed)),
+            ("  of which 0.7.1+8 would cut on it", s.d531_probe_discarded_cut.load(Ordering::Relaxed)),
+            ("reverse futility refused by the line guard", s.d531_rfp_refused.get()),
+            ("futility refused at clock 99 (nodes)", s.d531_clock99_futility.get()),
+            ("move-count pruning refused at clock 99 (nodes)", s.d531_clock99_lmp.get()),
+            ("quiescence stand pat changed at clock 99", s.d531_stand_pat.get()),
+        ]
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.

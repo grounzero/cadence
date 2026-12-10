@@ -87,6 +87,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 None => self.static_eval(board),
             };
             let stand_pat = stand_pat_at(board, raw + correction);
+            self.stats.d531_stand_pat.add_if(stand_pat != raw + correction);
             if stand_pat >= beta {
                 // A stand-pat cut on a stalemate would score it as the evaluation.
                 if !has_legal_move(board) {

@@ -42,6 +42,23 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let eval = hit.eval.map(Score::from);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
+        {
+            let (c, d) = (u32::from(clock), u32::from(hit.depth));
+            if hit.score != MOVE_ONLY && clock < CUTOFF_CLOCK && c + d < 100 && c + line_plies(d) >= 100 {
+                let relaxed = std::sync::atomic::Ordering::Relaxed;
+                self.stats.d531_probe_discarded.fetch_add(1, relaxed);
+                let s = score::from_tt(hit.score, ply);
+                let cut = d >= depth
+                    && match hit.bound {
+                        Bound::Exact => true,
+                        Bound::Lower => s >= beta,
+                        Bound::Upper => s <= alpha,
+                    };
+                if cut {
+                    self.stats.d531_probe_discarded_cut.fetch_add(1, relaxed);
+                }
+            }
+        }
         if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
@@ -244,6 +261,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             } else {
                 TABLE_DEPTH
             };
+            self.stats.d531_table_cut_store.add_if(held != depth);
             self.store(key, ply, held, score, tt_move, bound, None);
             return Err(score);
         }

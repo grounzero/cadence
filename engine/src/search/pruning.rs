@@ -204,6 +204,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
     ) -> Option<Score> {
         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
+        let diag_clock = u32::from(board.halfmove_clock());
+        self.stats.d531_rfp_refused.add_if(
+            diag_clock < 100 && diag_clock + line_plies(depth) >= 100 && beta == alpha + 1,
+        );
         // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
         if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
             return None;
