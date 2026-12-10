@@ -37,6 +37,14 @@ jobs:
           done
           cp /tmp/bin/base /tmp/bin/base2
           for v in base trial; do echo "$v: $(/tmp/bin/$v bench 2>&1 | tail -n 1)"; done
+      - name: Size of the hot functions, and which helpers stand alone
+        shell: bash
+        run: |
+          set +e +o pipefail
+          for v in base trial; do
+            nm -S -C "/tmp/bin/$v" | grep -E 'negamax|quiesce|futile|given_up|lmp_index|own_window' \
+              | while read -r addr size kind name; do echo "$v $((16#$size)) $name"; done | sort -k3
+          done
       - name: Rounds over UCI, each build once a round in a seeded shuffled order, pinned to one core
         env:
           ROUNDS: '30'
@@ -75,15 +83,17 @@ jobs:
                   nodes = [int(m.group(1)) for l in lines if (m := re.search(r" nodes (\d+)", l))]
                   return nodes[-1], t
 
-          engines = {a: Engine(f"/tmp/bin/{a}") for a in arms}
           rng = random.Random(20261210 + int(os.environ["SEED"]))
-          for a in arms:
-              for f in fens:
-                  engines[a].search(f)
           times = {a: [[] for _ in fens] for a in arms}
           nodes = {a: [None] * len(fens) for a in arms}
           for _ in range(int(os.environ["ROUNDS"])):
+              # Fresh processes each round, started in a shuffled order: a long-lived one keeps
+              # whatever its start gave its memory.
               order = arms[:]
+              rng.shuffle(order)
+              engines = {a: Engine(f"/tmp/bin/{a}") for a in order}
+              for a in order:
+                  engines[a].search(fens[0])
               rng.shuffle(order)
               for a in order:
                   for i, f in enumerate(fens):
@@ -91,12 +101,15 @@ jobs:
                       assert nodes[a][i] in (None, n), (a, i, n, nodes[a][i])
                       nodes[a][i] = n
                       times[a][i].append(t)
+              for e in engines.values():
+                  e.send("quit")
+                  e.p.wait()
           assert nodes["base"] == nodes["base2"]
+          rounds = int(os.environ["ROUNDS"])
           same = [i for i in range(len(fens)) if nodes["trial"][i] == nodes["base"][i]]
           diff = [i for i in range(len(fens)) if i not in same]
           print("RAW " + json.dumps({"times": times, "nodes": nodes, "same": same}))
           print(f"positions with the same tree {len(same)}, differing {len(diff)}: {diff}")
-          rounds = int(os.environ["ROUNDS"])
           for label, idx in [("same tree", same), ("differing tree", diff), ("all", list(range(len(fens))))]:
               if not idx:
                   continue
@@ -106,8 +119,11 @@ jobs:
                   d = []
                   for r in range(rounds):
                       tb = sum(times["base"][i][r] for i in idx)
+                      t2 = sum(times["base2"][i][r] for i in idx)
                       ta = sum(times[a][i][r] for i in idx)
-                      d.append(math.log(ta / tb))
+                      # The change against both copies' mean; the copies against each other.
+                      ref = math.log(tb) if a == "base2" else (math.log(tb) + math.log(t2)) / 2
+                      d.append(math.log(ta) - ref)
                   m, s = statistics.mean(d), statistics.stdev(d)
                   h = 2.045 * s / math.sqrt(rounds)
                   print(f"RESULT {label}: {a} time {100*m:+.2f}% +- {100*h:.2f} against base;"
