@@ -35,14 +35,22 @@ jobs:
             (cd "/tmp/$v-src" && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir "/tmp/target-$v")
             cp "/tmp/target-$v/release/cadence" "/tmp/bin/$v"
           done
+          cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir /tmp/target-fix
+          cp /tmp/target-fix/release/cadence /tmp/bin/fix
           cp /tmp/bin/base /tmp/bin/base2
-          for v in base trial; do echo "$v: $(/tmp/bin/$v bench 2>&1 | tail -n 1)"; done
+          for v in base trial fix; do
+            /tmp/bin/$v bench > /tmp/$v.bench 2>&1
+            echo "$v: $(tail -n 1 /tmp/$v.bench)"
+            grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/$v.bench > /tmp/$v.lines || true
+          done
+          diff /tmp/trial.lines /tmp/fix.lines && echo "fix per position: IDENTICAL to the change"
+          tail -n 1 /tmp/fix.bench | grep -q '^7479360 nodes'
       - name: Size of the hot functions, and which helpers stand alone
         shell: bash
         run: |
           set +e +o pipefail
-          for v in base trial; do
-            nm -S -C "/tmp/bin/$v" | grep -E 'negamax|quiesce|futile|given_up|lmp_index|own_window' \
+          for v in base trial fix; do
+            nm -S -C "/tmp/bin/$v" | grep -E 'Search>::negamax|Search>::quiesce|Picker>::next' \
               | while read -r addr size kind name; do echo "$v $((16#$size)) $name"; done | sort -k3
           done
       - name: Rounds over UCI, each build once a round in a seeded shuffled order, pinned to one core
@@ -53,7 +61,7 @@ jobs:
           python3 -I - engine/bench_positions.txt <<'PY'
           import json, math, os, random, re, statistics, subprocess, sys, time
           fens = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")]
-          arms = ["base", "base2", "trial"]
+          arms = ["base", "base2", "trial", "fix"]
 
           class Engine:
               def __init__(self, path):
@@ -106,6 +114,7 @@ jobs:
                   e.p.wait()
           assert nodes["base"] == nodes["base2"]
           rounds = int(os.environ["ROUNDS"])
+          assert nodes["trial"] == nodes["fix"]
           same = [i for i in range(len(fens)) if nodes["trial"][i] == nodes["base"][i]]
           diff = [i for i in range(len(fens)) if i not in same]
           print("RAW " + json.dumps({"times": times, "nodes": nodes, "same": same}))
@@ -115,7 +124,7 @@ jobs:
                   continue
               n_b = sum(nodes["base"][i] for i in idx)
               n_t = sum(nodes["trial"][i] for i in idx)
-              for a in ["base2", "trial"]:
+              for a in ["base2", "trial", "fix"]:
                   d = []
                   for r in range(rounds):
                       tb = sum(times["base"][i][r] for i in idx)
@@ -127,5 +136,5 @@ jobs:
                   m, s = statistics.mean(d), statistics.stdev(d)
                   h = 2.045 * s / math.sqrt(rounds)
                   print(f"RESULT {label}: {a} time {100*m:+.2f}% +- {100*h:.2f} against base;"
-                        f" nodes {n_t if a == 'trial' else n_b} against {n_b}")
+                        f" nodes {n_b if a == 'base2' else n_t} against {n_b}")
           PY

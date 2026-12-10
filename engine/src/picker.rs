@@ -346,6 +346,9 @@ impl Picker {
     /// of it, which late move pruning reads; every move yielded counts, searched or given up. The
     /// tables are asked for once, when the quiet moves are reached, so they hold what the searches
     /// of the moves before them learned.
+    // Forced, since a search loop a few lines longer tipped the compiler into calling it and cost
+    // about one percent of the bench's speed.
+    #[inline(always)]
     pub fn next<'t>(
         &mut self,
         board: &Board,
