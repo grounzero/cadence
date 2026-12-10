@@ -65,6 +65,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // search with the same times would not have started the iteration running, its last
             // completed one answers.
             if self.absorb_ponder_hit() && !self.would_have_started() {
+                self.run.refused_at_hit = true;
                 self.run.aborted = true;
                 return true;
             }

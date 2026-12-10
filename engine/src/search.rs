@@ -307,12 +307,17 @@ impl Default for Learned {
 /// `begin`.
 struct Run {
     nodes: u64,
-    /// The iteration's partial result is discarded unless it is the first.
+    /// The iteration's partial result is discarded unless it is the first, or a later root move
+    /// beat the first in it.
     aborted: bool,
+    /// The stop was a ponderhit's, where a fresh search with the same times would not have started
+    /// the iteration running, so the last completed one answers whole.
+    refused_at_hit: bool,
     completed_depth: u32,
     best: Move,
+    /// Of the last completed iteration, whatever move a stop plays.
     score: Score,
-    /// Of the last completed iteration.
+    /// Of the last completed iteration, or of the move a stop played from the one it cut short.
     pv: Vec<Move>,
     /// Read by nothing that decides anything.
     seldepth: usize,
@@ -329,6 +334,9 @@ struct Run {
     /// What a level samples among; separate from `lines`, which an aborted iteration leaves
     /// partial.
     accepted: Vec<RootLine>,
+    /// A root move searched after the first that raised alpha in the root search running, with
+    /// its line: shown better than the move the last iteration chose, so a stop plays it.
+    improved: Option<RootLine>,
 }
 
 impl Run {
@@ -336,6 +344,7 @@ impl Run {
         Run {
             nodes: 0,
             aborted: false,
+            refused_at_hit: false,
             completed_depth: 0,
             best: Move::NULL,
             score: ABORTED,
@@ -346,12 +355,14 @@ impl Run {
             root_count: 0,
             lines: Vec::new(),
             accepted: Vec::new(),
+            improved: None,
         }
     }
 
     fn clear(&mut self) {
         self.nodes = 0;
         self.aborted = false;
+        self.refused_at_hit = false;
         self.completed_depth = 0;
         self.best = Move::NULL;
         self.score = ABORTED;
@@ -362,6 +373,7 @@ impl Run {
         self.root_count = 0;
         self.lines.clear();
         self.accepted.clear();
+        self.improved = None;
     }
 }
 

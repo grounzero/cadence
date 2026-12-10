@@ -311,6 +311,35 @@ mod tests {
     /// stand pat alone.
     const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
 
+    /// A stop that plays a move other than the completed iteration's labels the position with the
+    /// completed iteration's score, which scores the whole position, and not that move's bound.
+    #[test]
+    fn a_stop_that_plays_another_move_labels_with_the_completed_iteration_s_score() {
+        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let mut other = 0;
+        for fen in crate::bench::positions() {
+            for nodes in [2_000, 5_000, 12_000, 30_000] {
+                tt.clear();
+                let stop = AtomicBool::new(false);
+                let mut search = Search::new(&stop, &tt);
+                search.set_limits(node_limit(nodes));
+                let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
+                let best = search.run(&mut board, &mut io::sink());
+                let Some(&(completed, score)) = search.iteration_roots().last() else {
+                    continue;
+                };
+                if best != completed {
+                    other += 1;
+                    assert_eq!(label(&search), Some(score), "{fen}, {nodes} nodes");
+                }
+            }
+        }
+        assert!(
+            other > 0,
+            "no stop played a move other than the completed iteration's"
+        );
+    }
+
     fn cut<S: Settings>(settings: S, beta: Score) -> Score {
         let stop = AtomicBool::new(false);
         let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
