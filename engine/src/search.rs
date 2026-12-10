@@ -337,6 +337,9 @@ struct Run {
     /// A root move searched after the first that raised alpha in the root search running, with
     /// its line: shown better than the move the last iteration chose, so a stop plays it.
     improved: Option<RootLine>,
+    /// The later move an earlier window of this line failed high on, scored by its bound, until a
+    /// re-search searches it again or another move reaches the bound. A stop plays it first.
+    carried: Option<RootLine>,
 }
 
 impl Run {
@@ -356,6 +359,7 @@ impl Run {
             lines: Vec::new(),
             accepted: Vec::new(),
             improved: None,
+            carried: None,
         }
     }
 
@@ -374,6 +378,7 @@ impl Run {
         self.lines.clear();
         self.accepted.clear();
         self.improved = None;
+        self.carried = None;
     }
 }
 

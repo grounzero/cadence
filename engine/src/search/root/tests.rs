@@ -53,16 +53,18 @@ fn a_stop_plays_a_later_root_move_that_beat_the_first() {
             let row = search.table.line(0).to_vec();
             let later = row.first().is_some_and(|&m| m != completed);
             let want = if later { row[0] } else { completed };
+            // A move the row does not name failed high in an earlier window, which the row forgot.
+            let carried = best != want && best != completed;
             let reported = last_line(&out);
             let spelled = reported.as_ref().map(|(first, _)| first.clone());
             let marked = reported.is_some_and(|(_, bound)| bound);
             let named = spelled == Some(to_uci(best, &generate_legal(&board), false));
-            let pv_held = !later || search.pv() == row.as_slice();
-            if best != want
+            let pv_held = !later || carried || search.pv() == row.as_slice();
+            if later && best == completed
                 || search.score() != score
                 || !pv_held
                 || !named
-                || marked != later
+                || marked != (best != completed)
                 || search.pv().first() != Some(&best)
             {
                 wrong.push(format!(
@@ -181,4 +183,63 @@ fn a_stop_in_the_wider_re_search_plays_the_move_that_failed_high() {
     search.play_kept(&mut board, &mut out);
     assert_eq!(search.run.best, later, "a2a3 was played");
     assert_eq!(search.run.score, lost, "the score moved");
+}
+
+/// A carried line stands until a re-search searches its move again or another move reaches its
+/// bound.
+#[test]
+fn a_carried_line_falls_to_its_own_move_or_to_one_reaching_its_bound() {
+    let tt = Table::new(16).expect("a table");
+    let stop = AtomicBool::new(false);
+    let mut board = Position::new(Board::from_fen(QUEEN_HANGS).expect("a position"));
+    let legal = generate_legal(&board);
+    let (losing, saving) = (
+        parse_uci(&legal, "a2a3").expect("legal"),
+        parse_uci(&legal, "d4a4").expect("legal"),
+    );
+    let mut search = Search::new(&stop, &tt);
+    search.begin(&board);
+    let full = (-INFINITE, INFINITE);
+    let saved = root(&mut search, &mut board, &[saving], full);
+    for (moves, over, stands) in [
+        (&[saving][..], 200, true),
+        (&[saving][..], -200, false),
+        (&[saving, losing][..], 200, false),
+    ] {
+        search.run.improved = Some(RootLine {
+            mv: losing,
+            score: saved + over,
+            pv: vec![losing],
+        });
+        root(&mut search, &mut board, moves, full);
+        assert_eq!(
+            search.run.carried.is_some(),
+            stands,
+            "{moves:?} under a bound {over} from {saved}"
+        );
+    }
+}
+
+/// Nothing found better in one line reaches the next, which starts with nothing carried.
+#[test]
+fn a_line_starts_with_nothing_carried() {
+    let tt = Table::new(16).expect("a table");
+    let stop = AtomicBool::new(true);
+    let mut board = Position::new(Board::from_fen(QUEEN_HANGS).expect("a position"));
+    let legal = generate_legal(&board);
+    let moves: Vec<Move> = legal.iter().collect();
+    let mut search = Search::new(&stop, &tt);
+    search.begin(&board);
+    for planted in [&mut search.run.improved, &mut search.run.carried] {
+        *planted = Some(RootLine {
+            mv: moves[1],
+            score: 0,
+            pv: vec![moves[1]],
+        });
+    }
+    let mut out = Vec::new();
+    search.aspirate(&mut board, (&legal, &moves[..]), DEPTH, &mut out, None);
+    assert!(search.run.aborted, "the line was not stopped");
+    assert!(search.run.improved.is_none(), "a line found better remained");
+    assert!(search.run.carried.is_none(), "a carried line remained");
 }

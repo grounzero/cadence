@@ -166,7 +166,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.multipv != 1 || self.run.refused_at_hit {
             return;
         }
-        let Some(line) = self.run.improved.take() else {
+        // A carried line's bound is above any score the window running raised alpha to.
+        let Some(line) = self.run.carried.take().or_else(|| self.run.improved.take()) else {
             return;
         };
         // The score stays the completed iteration's, which scores the whole position.
@@ -226,6 +227,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         out: &mut dyn Write,
         previous: Option<Score>,
     ) -> (Move, Score) {
+        // A move shown better carries between the windows of one line, never between lines.
+        self.run.improved = None;
         let shallowest = self.tunables.unsigned(Tunable::AspirationDepth);
         let centre = previous
             .filter(|&p| self.multipv == 1 && depth >= shallowest && !score::is_decisive(p));
@@ -291,7 +294,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.tt_pv[0] = true;
         let mut best = Move::NULL;
         let mut best_score = -INFINITE;
-        self.run.improved = None;
+        // The later move the last window failed high on stands until this one settles it.
+        self.run.carried = self.run.improved.take();
         // Not the list index once an earlier line has taken a move.
         let mut searched = 0;
         for (i, &m) in moves.iter().enumerate() {
@@ -321,6 +325,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             searched += 1;
             if self.run.aborted {
                 break;
+            }
+            // Its own move searched again, or any move reaching its bound, settles a carried line.
+            let settles = |line: &RootLine| line.mv == m || score >= line.score;
+            if self.run.carried.as_ref().is_some_and(settles) {
+                self.run.carried = None;
             }
             if score > best_score {
                 best_score = score;
