@@ -42,7 +42,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// `multipv` is left out at one line, which is what every rating list reads.
     pub(super) fn report(&self, board: &mut Position, number: usize, out: &mut dyn Write) {
-        self.write_line(board, &self.run.lines[number - 1], number, out);
+        self.write_line(board, &self.run.lines[number - 1], number, "", out);
+    }
+
+    /// The move a stop played from the iteration it cut short, at the depth last completed, so the
+    /// last line a GUI reads is the move played. Its score bounds the root from below, except where
+    /// the tables ranked the root and report their own.
+    pub(super) fn report_kept(&self, board: &mut Position, line: &RootLine, out: &mut dyn Write) {
+        let bound = if self.root_rank.is_none() {
+            " lowerbound"
+        } else {
+            ""
+        };
+        self.write_line(board, line, 1, bound, out);
     }
 
     /// After `sample`, the set it drew from as `info string` lines, and the played move's own line
@@ -66,7 +78,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 .iter()
                 .find(|line| line.mv == self.run.best)
         {
-            self.write_line(board, played, 1, out);
+            self.write_line(board, played, 1, "", out);
         }
         let _ = out.flush();
     }
@@ -81,6 +93,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board: &mut Position,
         reported: &RootLine,
         number: usize,
+        bound: &str,
         out: &mut dyn Write,
     ) {
         let ms = self.reported_ms();
@@ -95,7 +108,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             .tables
             .map_or(String::new(), |tables| format!(" tbhits {}", tables.hits()));
         let mut line = format!(
-            "info depth {} seldepth {}{numbered} score {} nodes {} nps {nps} hashfull {}{tbhits} time {ms} pv",
+            "info depth {} seldepth {}{numbered} score {}{bound} nodes {} nps {nps} hashfull {}{tbhits} time {ms} pv",
             self.run.completed_depth,
             self.run.seldepth,
             score::uci(self.shown_score(reported.score)),

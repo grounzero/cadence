@@ -3,11 +3,11 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
-use cadence_core::{generate_legal, to_uci};
+use cadence_core::{START_FEN, generate_legal, parse_uci, to_uci};
 
 use crate::bench::positions;
 use crate::position::Position;
-use crate::search::{Limits, Search};
+use crate::search::{Limits, RootLine, Search};
 use crate::tt::Table;
 
 /// Node limits that stop the bench positions' searches inside an iteration, after one completed.
@@ -79,4 +79,51 @@ fn a_stop_plays_a_later_root_move_that_beat_the_first() {
         later_played > 0,
         "no stop came after a later root move beat the first"
     );
+}
+
+/// A stop a ponderhit made where a fresh search would not have started the iteration it cut short
+/// keeps the completed iteration's move whole, as does a search of more than one line.
+#[test]
+fn a_ponderhit_s_stop_and_a_second_line_keep_the_completed_iteration_s_move() {
+    let tt = Table::new(1).expect("a table");
+    let stop = AtomicBool::new(false);
+    let mut board = Position::new(Board::from_fen(START_FEN).expect("the start"));
+    let legal = generate_legal(&board);
+    let (first, later) = (
+        parse_uci(&legal, "e2e4").expect("legal"),
+        parse_uci(&legal, "d2d4").expect("legal"),
+    );
+    for (refused, lines) in [(false, 1), (true, 1), (false, 2)] {
+        let mut search = Search::new(&stop, &tt);
+        search.set_lines(lines, None);
+        search.run.completed_depth = 4;
+        search.run.best = first;
+        search.run.score = 30;
+        search.run.pv = vec![first];
+        search.run.improved = Some(RootLine {
+            mv: later,
+            score: 45,
+            pv: vec![later],
+        });
+        search.run.refused_at_hit = refused;
+        let mut out = Vec::new();
+        search.play_kept(&mut board, &mut out);
+        let played = !refused && lines == 1;
+        let want = if played { later } else { first };
+        assert_eq!(
+            (search.run.best, search.run.score, search.run.pv.clone()),
+            (want, 30, vec![want]),
+            "refused {refused}, {lines} lines"
+        );
+        let reported = if played {
+            Some(("d2d4".to_string(), true))
+        } else {
+            None
+        };
+        assert_eq!(
+            last_line(&out),
+            reported,
+            "refused {refused}, {lines} lines"
+        );
+    }
 }

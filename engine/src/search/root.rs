@@ -7,7 +7,7 @@ use std::io::Write;
 use cadence_core::{Move, MoveList, generate_legal};
 
 use super::depth::extension;
-use super::{Expected, MAX_DEPTH, Search, Via};
+use super::{Expected, MAX_DEPTH, RootLine, Search, Via};
 use crate::level;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
@@ -94,6 +94,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         self.run.score = if score == -INFINITE { ABORTED } else { score };
                         self.run.pv.push(best);
                     }
+                } else {
+                    self.play_kept(board, out);
                 }
                 break;
             }
@@ -156,6 +158,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.wait_if_open_ended();
         self.publish_nodes();
         self.run.best
+    }
+
+    /// After a stop that followed a completed iteration, a later root move that beat that
+    /// iteration's in the one cut short is played, unless a ponderhit refused the iteration whole.
+    fn play_kept(&mut self, board: &mut Position, out: &mut dyn Write) {
+        if self.multipv != 1 || self.run.refused_at_hit {
+            return;
+        }
+        let Some(line) = self.run.improved.take() else {
+            return;
+        };
+        // The score stays the completed iteration's, which scores the whole position.
+        self.run.best = line.mv;
+        self.run.pv.clear();
+        self.run.pv.extend_from_slice(&line.pv);
+        self.report_kept(board, &line, out);
     }
 
     /// Called after `run`, so a level costs the search nothing. The set it drew from is reported
@@ -273,6 +291,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.tt_pv[0] = true;
         let mut best = Move::NULL;
         let mut best_score = -INFINITE;
+        self.run.improved = None;
         // Not the list index once an earlier line has taken a move.
         let mut searched = 0;
         for (i, &m) in moves.iter().enumerate() {
@@ -309,6 +328,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 if score > alpha {
                     alpha = score;
                     self.table.update(0, m);
+                    // After the first move searched, which is the last iteration's choice.
+                    if searched > 1 {
+                        self.run.improved = Some(RootLine {
+                            mv: m,
+                            score,
+                            pv: self.table.line(0).to_vec(),
+                        });
+                    }
                     if alpha >= beta {
                         break;
                     }
