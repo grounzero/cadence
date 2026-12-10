@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cadence_core::position::Board;
-use cadence_core::{START_FEN, generate_legal, parse_uci, to_uci};
+use cadence_core::{Move, START_FEN, generate_legal, parse_uci, to_uci};
 
 use crate::bench::positions;
 use crate::position::Position;
+use crate::score::{INFINITE, Score};
 use crate::search::{Limits, RootLine, Search};
 use crate::tt::Table;
 
@@ -126,4 +127,58 @@ fn a_ponderhit_s_stop_and_a_second_line_keep_the_completed_iteration_s_move() {
             "refused {refused}, {lines} lines"
         );
     }
+}
+
+/// White's queen stands attacked by two pawns: `a2a3` loses it and `d4a4` saves it with check.
+const QUEEN_HANGS: &str = "rnbqkbnr/pp3ppp/8/2ppp3/3Q4/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1";
+
+/// Deep enough for the queen's loss to be seen, shallow enough to cost nothing.
+const DEPTH: u32 = 4;
+
+/// The root searched over `moves` in that order.
+fn root(
+    search: &mut Search<'_>,
+    board: &mut Position,
+    moves: &[Move],
+    (lo, hi): (Score, Score),
+) -> Score {
+    let legal = generate_legal(board);
+    let list = (&legal, moves);
+    let mut out = Vec::new();
+    search.search_root(board, list, DEPTH, &mut out, lo, hi).1
+}
+
+/// A later root move that failed high in a window under its score keeps its claim through the
+/// wider re-search, so a stop that comes before the re-search settles anything plays it.
+#[test]
+fn a_stop_in_the_wider_re_search_plays_the_move_that_failed_high() {
+    let tt = Table::new(16).expect("a table");
+    let stop = AtomicBool::new(false);
+    let mut board = Position::new(Board::from_fen(QUEEN_HANGS).expect("a position"));
+    let legal = generate_legal(&board);
+    let (first, later) = (
+        parse_uci(&legal, "a2a3").expect("legal"),
+        parse_uci(&legal, "d4a4").expect("legal"),
+    );
+    let mut search = Search::new(&stop, &tt);
+    search.begin(&board);
+    let full = (-INFINITE, INFINITE);
+    let lost = root(&mut search, &mut board, &[first], full);
+    let saved = root(&mut search, &mut board, &[later], full);
+    assert!(saved - lost >= 300, "a2a3 scored {lost} and d4a4 {saved}");
+    // A third of the gap inside each score, so the first fails low and the later one high.
+    let (alpha, beta) = (lost + (saved - lost) / 3, saved - (saved - lost) / 3);
+    let high = root(&mut search, &mut board, &[first, later], (alpha, beta));
+    assert!(high >= beta, "d4a4 scored {high} in ({alpha}, {beta})");
+    stop.store(true, Ordering::Relaxed);
+    root(&mut search, &mut board, &[first, later], (alpha, INFINITE));
+    assert!(search.run.aborted, "the re-search was not stopped");
+    search.run.completed_depth = DEPTH - 1;
+    search.run.best = first;
+    search.run.score = lost;
+    search.run.pv = vec![first];
+    let mut out = Vec::new();
+    search.play_kept(&mut board, &mut out);
+    assert_eq!(search.run.best, later, "a2a3 was played");
+    assert_eq!(search.run.score, lost, "the score moved");
 }
