@@ -71,11 +71,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Score {
-        // So the extension cap reads this depth, not what the last iteration left, and no frame or
-        // flag is read from an earlier run.
+        // So the extension cap reads this depth, not what the last iteration left, and no frame is
+        // read from an earlier run.
         self.root_depth = depth;
         self.heuristics.frames.fill(None);
-        self.tt_pv.fill(false);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }

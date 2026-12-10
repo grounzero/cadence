@@ -42,12 +42,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
         let key = board.key();
         let pv = beta > alpha + 1;
-        let (tt_move, cutoff, hit_pv, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
+        let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
             return score;
         }
-        let pv = pv || hit_pv;
 
         let in_check = board.in_check();
         let (moves, mut best, eval) = if in_check {
@@ -92,7 +91,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     return DRAW;
                 }
                 let value = if S::SOFT_STAND_PAT { stand_pat } else { beta };
-                self.store_quiescence(board, key, ply, value, tt_move, beta, pv, Some(raw));
+                self.store_quiescence(board, key, ply, value, tt_move, beta, Some(raw));
                 return value;
             }
             if stand_pat > alpha {
@@ -139,7 +138,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             best_move
         };
-        self.store_quiescence(board, key, ply, best, mv, beta, pv, eval);
+        self.store_quiescence(board, key, ply, best, mv, beta, eval);
         best
     }
 }
