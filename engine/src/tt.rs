@@ -125,6 +125,13 @@ impl Entry {
         ((self.0 >> AGE_SHIFT) as u8) & AGE_MASK
     }
 
+    /// The same entry at another age, masked to six bits, every other field kept.
+    #[must_use]
+    const fn with_age(self, age: u8) -> Entry {
+        let mask = (AGE_MASK as u64) << AGE_SHIFT;
+        Entry((self.0 & !mask) | (((age & AGE_MASK) as u64) << AGE_SHIFT))
+    }
+
     /// The bound decides: zero is not a bound, so a never-written slot decodes to nothing whatever
     /// its other bits say.
     #[must_use]
@@ -310,12 +317,19 @@ impl Table {
         self.generation.load(Ordering::Relaxed)
     }
 
+    /// A hit on an entry from an earlier search moves it to this one, so a full bucket gives up an
+    /// entry nobody has read first. Only the age is rewritten, through a store's two-word write.
     #[must_use]
     pub fn probe(&self, key: u64) -> Option<Hit> {
         let bucket = self.bucket(key)?;
         for slot in &bucket.slots {
             let (word0, word1) = slot.read();
             if let Some(hit) = verify(word0, word1, key) {
+                let entry = Entry::from_bits(word1);
+                let generation = self.generation();
+                if entry.age() != generation {
+                    slot.write(key, entry.with_age(generation));
+                }
                 return Some(hit);
             }
         }
@@ -454,6 +468,16 @@ mod proofs {
         };
         assert!(entry.decode() == Some(hit));
         assert!(entry.age() == age & AGE_MASK);
+    }
+
+    /// A refresh moves the age and keeps every other bit.
+    #[kani::proof]
+    fn a_refresh_moves_only_the_age() {
+        let (bits, age): (u64, u8) = (kani::any(), kani::any());
+        let refreshed = Entry::from_bits(bits).with_age(age);
+        let rest = !((AGE_MASK as u64) << AGE_SHIFT);
+        assert!(refreshed.age() == age & AGE_MASK);
+        assert!(refreshed.to_bits() & rest == bits & rest);
     }
 
     /// A slot read back answers the key it was written under and no other.
