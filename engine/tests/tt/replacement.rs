@@ -168,10 +168,7 @@ fn a_probe_keeps_an_old_entry_from_being_the_first_given_up() {
         t.probe(keys[0]).is_some(),
         "the entry read in this search was given up"
     );
-    let gone = keys[1..4]
-        .iter()
-        .filter(|&&k| t.probe(k).is_none())
-        .count();
+    let gone = keys[1..4].iter().filter(|&&k| t.probe(k).is_none()).count();
     assert_eq!(
         gone, 1,
         "one entry unread since the last search goes, {gone} went"
