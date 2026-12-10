@@ -1,0 +1,82 @@
+# A scratch reading, never merged: a stop rule's gate at its own commit and at the fix, the fix's
+# lints and tests, and which move each stop plays before and after it.
+name: diag-kept-across-re-search
+
+on:
+  push:
+    branches: ['diag-kept-across-re-search']
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate at ${{ matrix.commit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [5e1955e, b5d12ed]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Run the root's tests
+        run: |
+          set +e
+          git checkout -q ${{ matrix.commit }}
+          git log --oneline -1
+          cargo test --locked -p cadence-engine --lib search::root::tests 2>&1 | tail -n 60
+          echo "RESULT gate ${{ matrix.commit }}: exit ${PIPESTATUS[0]}"
+
+  checks:
+    name: lints and tests at b5d12ed
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Format, lint and test
+        run: |
+          set +e
+          git checkout -q b5d12ed
+          cargo fmt --all -- --check
+          echo "RESULT fmt: exit $?"
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings 2>&1 | tail -n 40
+          echo "RESULT clippy all: exit ${PIPESTATUS[0]}"
+          cargo clippy --locked --workspace -- -D warnings 2>&1 | tail -n 20
+          echo "RESULT clippy lib: exit ${PIPESTATUS[0]}"
+          cargo test --locked --workspace --release 2>&1 | grep -E '^test result|FAILED|panicked|Running' | tail -n 120
+          echo "RESULT tests: exit ${PIPESTATUS[0]}"
+          cargo build --locked --release 2>&1 | tail -n 2
+          echo "RESULT bench: $(./target/release/cadence bench | tail -n 1), bench.txt $(cat bench.txt)"
+
+  measure:
+    name: stops at ${{ matrix.commit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [38bd958, b5d12ed]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Count the moves stops play
+        run: |
+          set +e
+          cp diag/kept.rs "$RUNNER_TEMP/kept.rs"
+          git checkout -q ${{ matrix.commit }}
+          cp "$RUNNER_TEMP/kept.rs" engine/src/search/root/kept.rs
+          printf '\n#[cfg(test)]\nmod kept;\n' >> engine/src/search/root.rs
+          cargo test --locked --release -p cadence-engine --lib search::root::kept -- --nocapture 2>&1 | grep -E 'DIAG|test result|panicked'
+          echo "RESULT measure ${{ matrix.commit }}: exit ${PIPESTATUS[0]}"
