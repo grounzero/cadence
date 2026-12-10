@@ -1,0 +1,31 @@
+# A scratch build, never merged: the boundary checker built in a clean tree at a named commit on a
+# hosted macOS runner, for a worktree's commit hook where no cargo may run.
+name: diag-xtask-macos
+
+on:
+  push:
+    branches: ['diag-xtask-macos']
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: fc24e5fd6be8d18d6121dc560958a7b495a521ec
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: uname -m; sw_vers; test "$(git rev-parse HEAD)" = fc24e5fd6be8d18d6121dc560958a7b495a521ec
+      - name: Build the checker
+        run: |
+          set -eu
+          cargo build --locked -q --manifest-path xtask/Cargo.toml
+          file xtask/target/debug/xtask
+          shasum -a 256 xtask/target/debug/xtask
+          strings xtask/target/debug/xtask | grep -c "a Markdown file not on the public list"
+          xtask/target/debug/xtask check-boundary | tail -n 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xtask-macos
+          path: xtask/target/debug/xtask
+          retention-days: 3
