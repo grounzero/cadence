@@ -1,0 +1,53 @@
+# A scratch reading, never merged: a pruning fix split into its two guards, each read for the bench
+# and for the fix's gate tests, beside the gate's own commit and the whole fix.
+name: diag-pruning-split
+
+on:
+  push:
+    branches: ['diag-pruning-split']
+
+permissions:
+  contents: read
+
+jobs:
+  split:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [gate, whole, lost-only, decided-only]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Read the bench and the gate tests
+        run: |
+          set +e
+          git fetch -q origin no-pruning-while-lost
+          case "${{ matrix.variant }}" in
+            gate) git checkout -q dbe1030 ;;
+            *) git checkout -q 53d488e ;;
+          esac
+          node=engine/src/search/node.rs
+          pruning=engine/src/search/pruning.rs
+          case "${{ matrix.variant }}" in
+            lost-only)
+              sed -i 's/!score::is_decisive(alpha) && depth/(score::is_decisive(alpha) || true) \&\& depth/' "$pruning" ;;
+            decided-only)
+              sed -i 's/let lost = best <= -TB_WIN_IN_MAX_PLY;/let lost = best < -INFINITE;/' "$node" ;;
+          esac
+          git log --oneline -1
+          git diff --stat
+          git diff
+          cargo build --locked --release -p cadence-engine 2>&1 | tail -n 3
+          ./target/release/cadence bench > bench.out
+          cat bench.out
+          echo "RESULT ${{ matrix.variant }} bench: $(tail -n 1 bench.out)"
+          cargo test --locked --release -p cadence-engine --test late_move_pruning 2>&1 | tail -n 60
+          echo "RESULT ${{ matrix.variant }} gates: exit ${PIPESTATUS[0]}"
+          cargo test --locked --release -p cadence-engine --test bench -- \
+            the_handcrafted_count_equals_handcrafted_bench_txt 2>&1 | grep -E 'handcrafted search took|test result'
