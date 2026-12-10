@@ -230,6 +230,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // is asked first keeps the moves it takes.
             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha);
             self.stats.lmp_nodes.add_if(give_up.is_some());
+            let diag_old_give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), DRAW);
+            let mut diag_acted = false;
 
             while let Some((m, i, quiet_index)) =
                 picker.next(board, &mut legal, &mut self.slots[ply], || {
@@ -243,6 +245,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 // While every move searched so far loses to a mate or a table, none is given up,
                 // since fail-soft would return that loss as the node's.
                 let lost = best <= -TB_WIN_IN_MAX_PLY;
+                let diag_base = self.futile(board, futile, m, i)
+                    || self.given_up(board, diag_old_give_up, m, killers, quiet_index);
+                let diag_now = self.futile(board, futile, m, i)
+                    || self.given_up(board, give_up, m, killers, quiet_index);
+                if diag_base && (lost || !diag_now) {
+                    self.stats.d532_kept_lost.add_if(lost);
+                    self.stats.d532_kept_decided.add_if(!lost);
+                    if !diag_acted {
+                        diag_acted = true;
+                        self.stats.d532_nodes.add_one();
+                    }
+                }
                 // Before the move is made, which is the whole saving; above the reduction, which
                 // never sees a move given up.
                 if !lost
