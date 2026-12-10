@@ -37,31 +37,54 @@ jobs:
           done
           cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir /tmp/target-fix
           cp /tmp/target-fix/release/cadence /tmp/bin/fix
+          git worktree add -q --detach /tmp/fix2-src HEAD
+          f=/tmp/fix2-src/engine/src/picker.rs
+          test "$(grep -c "^    fn place<'t>($" $f)" = 1
+          sed -i "s/^    fn place<'t>($/    #[inline(always)]\n    fn place<'t>(/" $f
+          (cd /tmp/fix2-src && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir /tmp/target-fix2)
+          cp /tmp/target-fix2/release/cadence /tmp/bin/fix2
           cp /tmp/bin/base /tmp/bin/base2
-          for v in base trial fix; do
+          for v in base trial fix fix2; do
             /tmp/bin/$v bench > /tmp/$v.bench 2>&1
             echo "$v: $(tail -n 1 /tmp/$v.bench)"
             grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/$v.bench > /tmp/$v.lines || true
           done
           diff /tmp/trial.lines /tmp/fix.lines && echo "fix per position: IDENTICAL to the change"
+          diff /tmp/trial.lines /tmp/fix2.lines && echo "fix2 per position: IDENTICAL to the change"
           tail -n 1 /tmp/fix.bench | grep -q '^7479360 nodes'
-      - name: Size of the hot functions, and which helpers stand alone
-        shell: bash
+      - name: Functions each build has that the base lacks, and the reverse
         run: |
-          set +e +o pipefail
-          for v in base trial fix; do
-            nm -S -C "/tmp/bin/$v" | grep -E 'Search>::negamax|Search>::quiesce|Picker>::next' \
-              | while read -r addr size kind name; do echo "$v $((16#$size)) $name"; done | sort -k3
+          for v in base trial fix fix2; do
+            nm -S -C --defined-only "/tmp/bin/$v" | awk '$3 == "t" || $3 == "T"' > "/tmp/$v.syms"
           done
+          python3 -I - <<'PY'
+          def syms(v):
+              out = {}
+              for line in open(f"/tmp/{v}.syms"):
+                  parts = line.rstrip("\n").split(" ", 3)
+                  if len(parts) == 4 and "cadence" in parts[3]:
+                      out[parts[3]] = out.get(parts[3], 0) + int(parts[1], 16)
+              return out
+          base = syms("base")
+          for v in ["trial", "fix", "fix2"]:
+              other = syms(v)
+              for name in sorted(set(other) - set(base)):
+                  print(f"{v} only: {other[name]} {name[:200]}")
+              for name in sorted(set(base) - set(other)):
+                  print(f"{v} lacks: {base[name]} {name[:200]}")
+              for name in sorted(set(base) & set(other)):
+                  if abs(other[name] - base[name]) > 200:
+                      print(f"{v} resized: {base[name]} -> {other[name]} {name[:200]}")
+          PY
       - name: Rounds over UCI, each build once a round in a seeded shuffled order, pinned to one core
         env:
-          ROUNDS: '30'
+          ROUNDS: '24'
           SEED: ${{ strategy.job-index }}
         run: |
           python3 -I - engine/bench_positions.txt <<'PY'
           import json, math, os, random, re, statistics, subprocess, sys, time
           fens = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")]
-          arms = ["base", "base2", "trial", "fix"]
+          arms = ["base", "base2", "trial", "fix", "fix2"]
 
           class Engine:
               def __init__(self, path):
@@ -114,7 +137,7 @@ jobs:
                   e.p.wait()
           assert nodes["base"] == nodes["base2"]
           rounds = int(os.environ["ROUNDS"])
-          assert nodes["trial"] == nodes["fix"]
+          assert nodes["trial"] == nodes["fix"] == nodes["fix2"]
           same = [i for i in range(len(fens)) if nodes["trial"][i] == nodes["base"][i]]
           diff = [i for i in range(len(fens)) if i not in same]
           print("RAW " + json.dumps({"times": times, "nodes": nodes, "same": same}))
@@ -124,7 +147,7 @@ jobs:
                   continue
               n_b = sum(nodes["base"][i] for i in idx)
               n_t = sum(nodes["trial"][i] for i in idx)
-              for a in ["base2", "trial", "fix"]:
+              for a in ["base2", "trial", "fix", "fix2"]:
                   d = []
                   for r in range(rounds):
                       tb = sum(times["base"][i][r] for i in idx)
