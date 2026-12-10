@@ -391,7 +391,7 @@ mod tests {
         let mut after = Board::from_fen(QUEEN_TAKEN).expect("a fen");
         after.play(take);
         let reply = parse_uci(&generate_legal(&after), "e8d7").expect("a legal reply");
-        tt.store(after.key(), reply, -900, 40, Bound::Exact, true);
+        tt.store(after.key(), reply, -900, 40, Bound::Exact);
 
         let mut board = Position::new(root);
         let mut search = Search::new(&stop, &tt);
@@ -415,7 +415,7 @@ mod tests {
         let elsewhere = Board::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").expect("a fen");
         let illegal = parse_uci(&generate_legal(&elsewhere), "a1a8").expect("a legal move there");
         let wrong = Table::new(1).expect("a one mebibyte table");
-        wrong.store(after.key(), illegal, 0, 40, Bound::Exact, true);
+        wrong.store(after.key(), illegal, 0, 40, Bound::Exact);
         assert_eq!(
             ponder_move(&mut board, best, &pv, &wrong, false),
             None,
