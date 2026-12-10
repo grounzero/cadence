@@ -1,5 +1,5 @@
-# A scratch reading, never merged: the stop's gate tests at their own commit, where they should fail,
-# and at the fix, where they should pass.
+# A scratch reading, never merged: a change's gate tests at their own commit, where they should
+# fail, and at the fix, where they should pass.
 name: diag-stop-gate
 
 on:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        commit: [67b9f96, 38bd958]
+        commit: [240227b, 3aebd46]
     env:
       CARGO_TERM_COLOR: never
     steps:
@@ -27,9 +27,9 @@ jobs:
       - name: Run the gate tests
         run: |
           set +e
-          git fetch -q origin better-move-at-stop
+          git fetch -q origin refresh-age-on-hit
           git checkout -q ${{ matrix.commit }}
           git log --oneline -1
-          cargo test --locked -p cadence-engine --lib -- \
-            search::root::tests datagen::game::tests::a_stop_that 2>&1 | tail -n 80
+          cargo test --locked -p cadence-engine --test tt -- \
+            replacement::a_probe_keeps replacement::an_entry_read 2>&1 | tail -n 80
           echo "RESULT ${{ matrix.commit }}: exit ${PIPESTATUS[0]}"
