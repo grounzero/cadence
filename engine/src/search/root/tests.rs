@@ -240,6 +240,6 @@ fn a_line_starts_with_nothing_carried() {
     let mut out = Vec::new();
     search.aspirate(&mut board, (&legal, &moves[..]), DEPTH, &mut out, None);
     assert!(search.run.aborted, "the line was not stopped");
-    assert!(search.run.improved.is_none(), "a line found better remained");
+    assert!(search.run.improved.is_none(), "a better line remained");
     assert!(search.run.carried.is_none(), "a carried line remained");
 }
