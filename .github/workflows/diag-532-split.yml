@@ -1,0 +1,115 @@
+# A scratch reading, never merged: a fix timed position by position against its base over UCI, so
+# the positions whose trees match split the code's cost from the tree's.
+name: diag-532-split
+
+on:
+  push:
+    branches: ['diag-532-split']
+
+env:
+  TRIAL: 53d488e2236b50f3fa59dc88468550793c1abd47
+  BASE: 9e5d0d909cfbbb6c5763370ebb03f726df55fc07
+
+jobs:
+  split:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        rep: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Build the change and its base
+        run: |
+          set -eu
+          mkdir -p /tmp/bin
+          for v in trial base; do
+            sha=$TRIAL; [ "$v" = trial ] || sha=$BASE
+            git fetch -q --depth 1 origin "$sha"
+            git worktree add -q --detach "/tmp/$v-src" "$sha"
+            test "$(git -C /tmp/$v-src rev-parse HEAD)" = "$sha"
+            (cd "/tmp/$v-src" && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir "/tmp/target-$v")
+            cp "/tmp/target-$v/release/cadence" "/tmp/bin/$v"
+          done
+          cp /tmp/bin/base /tmp/bin/base2
+          for v in base trial; do echo "$v: $(/tmp/bin/$v bench 2>&1 | tail -n 1)"; done
+      - name: Rounds over UCI, each build once a round in a seeded shuffled order, pinned to one core
+        env:
+          ROUNDS: '30'
+          SEED: ${{ strategy.job-index }}
+        run: |
+          python3 -I - engine/bench_positions.txt <<'PY'
+          import json, math, os, random, re, statistics, subprocess, sys, time
+          fens = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")]
+          arms = ["base", "base2", "trial"]
+
+          class Engine:
+              def __init__(self, path):
+                  self.p = subprocess.Popen(["taskset", "-c", "1", path], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, text=True, bufsize=1)
+                  self.send("uci"); self.until("uciok")
+                  self.send("setoption name Hash value 16"); self.ready()
+              def send(self, s):
+                  self.p.stdin.write(s + "\n"); self.p.stdin.flush()
+              def until(self, word):
+                  lines = []
+                  while True:
+                      line = self.p.stdout.readline()
+                      if not line:
+                          raise SystemExit("engine exited")
+                      lines.append(line)
+                      if line.startswith(word):
+                          return lines
+              def ready(self):
+                  self.send("isready"); self.until("readyok")
+              def search(self, fen):
+                  self.send("ucinewgame"); self.send("position fen " + fen); self.ready()
+                  t0 = time.perf_counter()
+                  self.send("go depth 13")
+                  lines = self.until("bestmove")
+                  t = time.perf_counter() - t0
+                  nodes = [int(m.group(1)) for l in lines if (m := re.search(r" nodes (\d+)", l))]
+                  return nodes[-1], t
+
+          engines = {a: Engine(f"/tmp/bin/{a}") for a in arms}
+          rng = random.Random(20261210 + int(os.environ["SEED"]))
+          for a in arms:
+              for f in fens:
+                  engines[a].search(f)
+          times = {a: [[] for _ in fens] for a in arms}
+          nodes = {a: [None] * len(fens) for a in arms}
+          for _ in range(int(os.environ["ROUNDS"])):
+              order = arms[:]
+              rng.shuffle(order)
+              for a in order:
+                  for i, f in enumerate(fens):
+                      n, t = engines[a].search(f)
+                      assert nodes[a][i] in (None, n), (a, i, n, nodes[a][i])
+                      nodes[a][i] = n
+                      times[a][i].append(t)
+          assert nodes["base"] == nodes["base2"]
+          same = [i for i in range(len(fens)) if nodes["trial"][i] == nodes["base"][i]]
+          diff = [i for i in range(len(fens)) if i not in same]
+          print("RAW " + json.dumps({"times": times, "nodes": nodes, "same": same}))
+          print(f"positions with the same tree {len(same)}, differing {len(diff)}: {diff}")
+          rounds = int(os.environ["ROUNDS"])
+          for label, idx in [("same tree", same), ("differing tree", diff), ("all", list(range(len(fens))))]:
+              if not idx:
+                  continue
+              n_b = sum(nodes["base"][i] for i in idx)
+              n_t = sum(nodes["trial"][i] for i in idx)
+              for a in ["base2", "trial"]:
+                  d = []
+                  for r in range(rounds):
+                      tb = sum(times["base"][i][r] for i in idx)
+                      ta = sum(times[a][i][r] for i in idx)
+                      d.append(math.log(ta / tb))
+                  m, s = statistics.mean(d), statistics.stdev(d)
+                  h = 2.045 * s / math.sqrt(rounds)
+                  print(f"RESULT {label}: {a} time {100*m:+.2f}% +- {100*h:.2f} against base;"
+                        f" nodes {n_t if a == 'trial' else n_b} against {n_b}")
+          PY
