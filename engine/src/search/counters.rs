@@ -110,6 +110,9 @@ pub(super) struct Stats {
     pub(super) table_evals: Counter,
     /// Quiescence nodes the table answered before their stand pat.
     pub(super) quiescence_table_cutoffs: Counter,
+    pub(super) d532_nodes: Counter,
+    pub(super) d532_kept_lost: Counter,
+    pub(super) d532_kept_decided: Counter,
 }
 
 /// Each a reading of one count, compiled only with the `counters` feature and named as the
@@ -187,6 +190,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+    }
+
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn diag_counts(&self) -> Vec<(&'static str, u64)> {
+        let s = &self.stats;
+        vec![
+            ("nodes where a guard searches a move 0.7.1+8 gives up", s.d532_nodes.get()),
+            ("  of which moves kept while every move searched loses", s.d532_kept_lost.get()),
+            ("  of which moves kept with alpha decided", s.d532_kept_decided.get()),
+        ]
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.

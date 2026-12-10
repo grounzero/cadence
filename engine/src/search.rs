@@ -34,6 +34,8 @@ mod quiesce;
 mod report;
 mod root;
 mod stop;
+#[cfg(test)]
+mod diag;
 
 use counters::Stats;
 pub use depth::{

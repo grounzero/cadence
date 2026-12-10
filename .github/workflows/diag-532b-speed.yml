@@ -1,0 +1,143 @@
+# A scratch reading, never merged: a fix timed against its base with controls, and how often each
+# part acts, on hosted runners.
+name: diag-532b-speed
+
+on:
+  push:
+    branches: ['diag-532b-speed']
+
+env:
+  TRIAL: 4beb32be7a9e039a6d9229d583c475bcf445176a
+  TRIAL_BENCH: '7479360'
+  OLD: 53d488e2236b50f3fa59dc88468550793c1abd47
+  BASE: 9e5d0d909cfbbb6c5763370ebb03f726df55fc07
+
+jobs:
+  timing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        rep: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Vendor|MHz'; nproc
+      - name: Build the change, its base, and the base with a cost added to every main-search node
+        run: |
+          set -eu
+          mkdir -p /tmp/bin
+          for v in trial base slow old; do
+            case $v in trial) sha=$TRIAL ;; old) sha=$OLD ;; *) sha=$BASE ;; esac
+            git fetch -q --depth 1 origin "$sha"
+            git worktree add -q --detach "/tmp/$v-src" "$sha"
+            test "$(git -C /tmp/$v-src rev-parse HEAD)" = "$sha"
+          done
+          f=/tmp/slow-src/engine/src/search/node.rs
+          test "$(grep -c '^        self\.visit(ply);$' $f)" = 1
+          sed -i 's/^        self\.visit(ply);$/        self.visit(ply);\n        { let mut x = ply; for _ in 0..4 { x = std::hint::black_box(x + 1); } std::hint::black_box(x); }/' $f
+          test "$(grep -c 'std::hint::black_box(x + 1)' $f)" = 1
+          git -C /tmp/slow-src diff --stat
+          for v in trial base slow old; do
+            (cd "/tmp/$v-src" && cargo build --release --locked -q -p cadence-engine --bin cadence --target-dir "/tmp/target-$v")
+            cp "/tmp/target-$v/release/cadence" "/tmp/bin/$v"
+          done
+          cp /tmp/bin/base /tmp/bin/base2
+          sha256sum /tmp/bin/*
+      - name: Every build searches the same nodes position by position
+        run: |
+          set -eu
+          for v in base trial slow; do
+            /tmp/bin/$v bench > /tmp/$v.bench 2>&1
+            echo "$v: $(tail -n 1 /tmp/$v.bench)"
+            grep -E '^ *[0-9]+ +[0-9]+ nodes' /tmp/$v.bench > /tmp/$v.lines || true
+          done
+          test "$(wc -l < /tmp/base.lines)" -gt 30
+          diff /tmp/base.lines /tmp/slow.lines
+          echo "base and added cost per position: IDENTICAL over $(wc -l < /tmp/base.lines) lines"
+          tail -n 1 /tmp/base.bench | grep -q '^7498944 nodes'
+          tail -n 1 /tmp/trial.bench | grep -q "^$TRIAL_BENCH nodes"
+          if diff -q /tmp/base.lines /tmp/trial.lines > /dev/null; then echo "trial per position: IDENTICAL"; else echo "trial per position: DIFFERS in $(diff /tmp/base.lines /tmp/trial.lines | grep -c '^<') lines"; fi
+      - name: Rounds, each build once a round in a seeded shuffled order, pinned to one core
+        env:
+          ROUNDS: '40'
+          SEED: ${{ strategy.job-index }}
+        run: |
+          python3 -I - <<'PY'
+          import json, math, os, random, statistics, subprocess
+          arms = ["base", "base2", "trial", "slow", "old"]
+          rounds = int(os.environ["ROUNDS"])
+          rng = random.Random(20261210 + int(os.environ["SEED"]))
+          want = {"base": "7498944", "base2": "7498944", "slow": "7498944",
+                  "trial": os.environ["TRIAL_BENCH"], "old": os.environ["TRIAL_BENCH"]}
+          def bench(a):
+              out = subprocess.run(["taskset", "-c", "1", f"/tmp/bin/{a}", "bench"],
+                                   capture_output=True, text=True, check=True)
+              last = (out.stdout + out.stderr).strip().splitlines()[-1].split()
+              assert last[0] == want[a], last
+              return int(last[2])
+          for a in arms:
+              bench(a)
+          nps = {a: [] for a in arms}
+          for _ in range(rounds):
+              order = arms[:]
+              rng.shuffle(order)
+              for a in order:
+                  nps[a].append(bench(a))
+          print("RAW " + json.dumps(nps))
+          t975 = 2.023
+          for a in arms[1:]:
+              d = [math.log(x / b) for x, b in zip(nps[a], nps["base"])]
+              m, s = statistics.mean(d), statistics.stdev(d)
+              h = t975 * s / math.sqrt(len(d))
+              pct = lambda v: 100 * (math.exp(v) - 1)
+              med = 100 * (statistics.median([x / b for x, b in zip(nps[a], nps["base"])]) - 1)
+              print(f"RESULT {a} vs base: {pct(m):+.3f}% (95% {pct(m - h):+.3f} to {pct(m + h):+.3f}),"
+                    f" median {med:+.3f}%, base median {statistics.median(nps['base']):.0f} nps")
+          PY
+
+  counts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: The five-man WDL tables, held to .github/diag/syzygy-five-wdl.sha256
+        shell: bash
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy-five"
+          mkdir -p "$dir"
+          cut -c67- .github/diag/syzygy-five-wdl.sha256 | xargs -P 8 -I{} curl -fsS --retry 3 \
+            --retry-all-errors -o "$dir/{}" "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/{}"
+          (cd "$dir" && sha256sum -c --quiet "$GITHUB_WORKSPACE/.github/diag/syzygy-five-wdl.sha256")
+          echo "CADENCE_SYZYGY_PATH=$dir" >> "$GITHUB_ENV"
+      - name: A seeded sample of the positions searched in the last gauntlet's games
+        run: |
+          set -eu
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q chess==1.11.1
+          /tmp/venv/bin/python -I - docs/calibration/gauntlet-2026-11-26.pgn /tmp/fens.txt <<'PY'
+          import random, sys
+          import chess.pgn
+          searched, games = [], 0
+          with open(sys.argv[1]) as f:
+              while (game := chess.pgn.read_game(f)) is not None:
+                  games += 1
+                  board = game.board()
+                  for node in game.mainline():
+                      if node.comment.strip() != "book":
+                          searched.append(board.fen())
+                      board.push(node.move)
+          sample = random.Random(20261210).sample(searched, 3000)
+          open(sys.argv[2], "w").write("\n".join(sample) + "\n")
+          print(f"{games} games, {len(searched)} searched positions, 3000 sampled")
+          PY
+          echo "CADENCE_DIAG_FENS=/tmp/fens.txt" >> "$GITHUB_ENV"
+      - name: The counts, on the bench and on the sample
+        env:
+          CADENCE_DIAG_NODES: '200000'
+        run: |
+          cargo test --release --locked -q -p cadence-engine --lib diag_fix -- --nocapture --test-threads 1 2>&1 | grep -E 'DIAG|test result|panicked|error'
