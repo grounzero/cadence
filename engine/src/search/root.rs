@@ -318,3 +318,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         (best, best_score)
     }
 }
+
+#[cfg(test)]
+mod tests;
