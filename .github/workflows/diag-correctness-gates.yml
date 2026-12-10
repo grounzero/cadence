@@ -1,5 +1,5 @@
-# A scratch reading, never merged: late-move pruning widened to give nothing up while every move
-# searched is lost, its gates asked on main and the change's bench read position by position.
+# A scratch reading, never merged: the UCI stress on Windows at the fifty-move change's head, with
+# its output kept whatever happens, since a stalled run on the pull request left no log.
 name: diag-correctness-gates
 
 on:
@@ -7,45 +7,35 @@ on:
     branches: ['diag-correctness-gates']
 
 jobs:
-  ask:
-    strategy:
-      fail-fast: false
-      matrix:
-        tree: [widened]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+  stress:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     env:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Set the tree
+        with:
+          fetch-depth: 0
+      - name: Check out the change
         run: |
-          set -eu
-          case '${{ matrix.tree }}' in
-            tests-alone) cp .github/diag/lmp-gate.rs.txt engine/tests/late_move_pruning.rs ;;
-            widened) git apply .github/diag/no-pruning-while-lost.patch ;;
-          esac
-          git diff --stat
-      - name: Ask
-        shell: bash
+          git fetch -q origin fifty-move-clock-guards
+          git checkout -q b8a101e
+          git log --oneline -1
+      - name: Stress, each build under its own limit
         run: |
           set +e
-          (rustup show active-toolchain > /dev/null || rustup toolchain install)
-          tree='${{ matrix.tree }}'
-          result() { echo "RESULT $tree $1: exit $2"; }
-          cargo test --locked -q -p cadence-engine --test search -- --nocapture \
-            window::the_root_answers_at_the_window_depth_are_pinned 2>&1 | grep -E "no table|left|right" | head -n 6
-          exit 0
-          if [ "$tree" = widened ]; then
-            cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings 2>&1 | tail -n 30
-            result clippy ${PIPESTATUS[0]}
-            cargo fmt --all -- --check 2>&1 | tail -n 30
-            result fmt ${PIPESTATUS[0]}
-            cargo test --locked -q --workspace --no-fail-fast 2>&1 \
-              | grep -E '^test result|FAILED|panicked|took [0-9]+ nodes' | sort | uniq -c
-            result workspace-tests ${PIPESTATUS[0]}
-          fi
+          rustup show active-toolchain
           cargo build --release --locked -q -p cadence-engine --bin cadence
-          ./target/release/cadence bench 2>&1 | sed "s/^/BENCH-$tree /"
-          echo "bench.txt $(cat bench.txt), handcrafted-bench.txt $(cat handcrafted-bench.txt)"
+          bin=$(cygpath -w "$PWD/target/release/cadence.exe")
+          for build in test release; do
+            if [ "$build" = release ]; then export CADENCE_BIN="$bin" CADENCE_STRESS_SECS=60; else unset CADENCE_BIN; export CADENCE_STRESS_SECS=30; fi
+            start=$(date +%s)
+            timeout 1500 cargo test --locked -p cadence-engine --test uci_stream -- --ignored --test-threads 1 --nocapture > "stress-$build.log" 2>&1
+            status=$?
+            echo "RESULT $build: exit $status after $(( $(date +%s) - start )) s"
+            tail -n 60 "stress-$build.log"
+          done
           exit 0
