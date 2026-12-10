@@ -1,0 +1,35 @@
+# A scratch reading, never merged: the stop's gate tests at their own commit, where they should fail,
+# and at the fix, where they should pass.
+name: diag-stop-gate
+
+on:
+  push:
+    branches: ['diag-stop-gate']
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate at ${{ matrix.commit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [67b9f96, 38bd958]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Run the gate tests
+        run: |
+          set +e
+          git fetch -q origin better-move-at-stop
+          git checkout -q ${{ matrix.commit }}
+          git log --oneline -1
+          cargo test --locked -p cadence-engine --lib -- \
+            search::root::tests datagen::game::tests::a_stop_that 2>&1 | tail -n 80
+          echo "RESULT ${{ matrix.commit }}: exit ${PIPESTATUS[0]}"
