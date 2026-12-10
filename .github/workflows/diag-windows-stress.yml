@@ -1,0 +1,188 @@
+# A scratch reading, never merged: the UCI stress step on Windows ten times at a change and ten at
+# its base, each build watched so that a stall leaves its processes' stacks and a dump behind.
+name: diag-windows-stress
+
+on:
+  push:
+    branches: ['diag-windows-stress']
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: stress ${{ matrix.commit }} run ${{ matrix.run }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        commit: [b8a101e, 0bd28f0]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CDB: C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Check out the commit
+        run: |
+          git fetch -q origin main fifty-move-clock-guards
+          git checkout -q ${{ matrix.commit }}
+          git log --oneline -1
+          echo "image $ImageOS $ImageVersion, $NUMBER_OF_PROCESSORS processors"
+          if [ -f "$(cygpath -u "$CDB")" ]; then echo "cdb present"; else echo "cdb absent"; fi
+
+      - name: Build as the check job does
+        run: |
+          rustup show active-toolchain
+          cargo build --locked --workspace --release
+          cargo test --locked -p cadence-engine --test uci_stream --no-run
+
+      # The step's own script, each build run in the background under a watchdog: past ten minutes
+      # the engine and harness processes are listed, their threads' stacks read and dumped, then
+      # stopped by process id.
+      - name: UCI stress at one thread and four, watched
+        timeout-minutes: 45
+        env:
+          TEST_SECS: 30
+          RELEASE_SECS: 60
+        run: |
+          set +e +o pipefail
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          cat > "$tmp/sample.ps1" <<'EOF'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $free = [int]($os.FreePhysicalMemory / 1024)
+          $procs = Get-Process -Name cadence, 'uci_stream*' -ErrorAction SilentlyContinue |
+            ForEach-Object {
+              '{0}:{1} ws={2}MB cpu={3:N1}s threads={4}' -f $_.ProcessName, $_.Id,
+                [int]($_.WorkingSet64 / 1MB), $_.CPU, $_.Threads.Count
+            }
+          "free=${free}MB " + ($procs -join ' ')
+          EOF
+          cat > "$tmp/hang.ps1" <<'EOF'
+          param([string]$Out, [string]$Cdb, [string]$Syms)
+          Get-CimInstance Win32_Process |
+            Select-Object ProcessId, ParentProcessId, Name, CommandLine |
+            Format-Table -AutoSize -Wrap | Out-String -Width 400 |
+            Set-Content "$Out\processes.txt"
+          $dbghelp = @'
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          public static class Dump {
+            [DllImport("dbghelp.dll", SetLastError = true)]
+            static extern bool MiniDumpWriteDump(IntPtr process, uint pid, IntPtr file, uint type,
+              IntPtr exception, IntPtr user, IntPtr callback);
+            public static bool Write(System.Diagnostics.Process p, string path) {
+              using (var f = new FileStream(path, FileMode.Create)) {
+                return MiniDumpWriteDump(p.Handle, (uint)p.Id, f.SafeFileHandle.DangerousGetHandle(),
+                  2, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+              }
+            }
+          }
+          '@
+          $haveCdb = Test-Path $Cdb
+          if (-not $haveCdb) { Add-Type -TypeDefinition $dbghelp }
+          $watched = @(Get-Process -Name cadence, 'uci_stream*' -ErrorAction SilentlyContinue)
+          foreach ($p in $watched) {
+            $base = "$Out\$($p.ProcessName)-$($p.Id)"
+            "start $($p.StartTime) ws $([int]($p.WorkingSet64 / 1MB))MB cpu $($p.CPU)s" |
+              Set-Content "$base-threads.txt"
+            $p.Threads |
+              Select-Object Id, ThreadState, WaitReason, TotalProcessorTime, UserProcessorTime |
+              Format-Table -AutoSize | Out-String -Width 300 | Add-Content "$base-threads.txt"
+            if ($haveCdb) {
+              & $Cdb -pv -p $p.Id -y $Syms -c ".symfix+; .reload; ~*k 50; .dump /ma $base.dmp; q" *> "$base-stacks.txt"
+            } else {
+              "dbghelp dump: $([Dump]::Write($p, "$base.dmp"))" | Set-Content "$base-stacks.txt"
+            }
+          }
+          foreach ($p in $watched) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            "stopped $($p.ProcessName) $($p.Id)"
+          }
+          EOF
+          bin="$PWD/target/release/cadence"
+          bin=$(cygpath -w "$bin.exe")
+          syms="$(cygpath -w "$PWD/target/release");$(cygpath -w "$PWD/target/debug");$(cygpath -w "$PWD/target/debug/deps")"
+          mkdir -p diag
+          bad=0
+          for build in test release; do
+            if [ "$build" = release ]; then
+              export CADENCE_BIN="$bin" CADENCE_STRESS_SECS="$RELEASE_SECS"
+            else
+              unset CADENCE_BIN
+              export CADENCE_STRESS_SECS="$TEST_SECS"
+            fi
+            log="diag/stress-$build.log"
+            start=$(date +%s)
+            {
+              cargo test --locked -p cadence-engine --test uci_stream \
+                -- --ignored --test-threads 1 --nocapture 2>&1 | tee "$log"
+              echo "${PIPESTATUS[0]}" > "diag/status-$build"
+            } &
+            watched=$!
+            hung=0
+            ticks=0
+            while kill -0 "$watched" 2>/dev/null; do
+              sleep 5
+              ticks=$((ticks + 1))
+              elapsed=$(( $(date +%s) - start ))
+              if [ $((ticks % 6)) -eq 0 ]; then
+                echo "SAMPLE $build +${elapsed}s $(powershell -NoProfile -File "$(cygpath -w "$tmp/sample.ps1")")"
+              fi
+              if [ "$elapsed" -ge 600 ]; then
+                hung=1
+                break
+              fi
+            done
+            elapsed=$(( $(date +%s) - start ))
+            if [ "$hung" = 1 ]; then
+              out="diag/hang-$build"
+              mkdir -p "$out"
+              timeout 600 powershell -NoProfile -File "$(cygpath -w "$tmp/hang.ps1")" \
+                -Out "$(cygpath -w "$PWD/$out")" -Cdb "$CDB" -Syms "$syms"
+              cp target/release/cadence.exe target/release/cadence.pdb "$out/" 2>/dev/null || true
+              mkdir -p "$out/debug"
+              cp target/debug/cadence.exe target/debug/cadence.pdb "$out/debug/" 2>/dev/null || true
+              cp target/debug/deps/uci_stream-*.exe target/debug/deps/uci_stream-*.pdb "$out/debug/" 2>/dev/null || true
+              for f in "$out"/*-threads.txt "$out"/*-stacks.txt; do
+                [ -f "$f" ] && { echo "=== $f"; head -n 400 "$f"; }
+              done
+              for _ in $(seq 60); do kill -0 "$watched" 2>/dev/null || break; sleep 1; done
+              kill "$watched" 2>/dev/null || true
+              result="HUNG past 600 s"
+              bad=1
+            else
+              wait "$watched"
+              status=$(cat "diag/status-$build" 2>/dev/null || echo unread)
+              result="exit $status"
+              if [ "$status" != 0 ] \
+                || ! grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored' "$log"; then
+                bad=1
+              fi
+            fi
+            line="RESULT ${{ matrix.commit }} run ${{ matrix.run }} $build build: $result after ${elapsed} s"
+            echo "$line"
+            {
+              echo "$line"
+              grep -h -e ' streams, ' -e '^test result:' "$log" | sed 's/^/    /' || true
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$bad"
+
+      - name: Keep what the runs left
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stress-${{ matrix.commit }}-run-${{ matrix.run }}
+          path: diag/
+          retention-days: 30
+          if-no-files-found: warn
