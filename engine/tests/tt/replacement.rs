@@ -150,6 +150,57 @@ fn the_flag_changes_nothing_that_is_replaced() {
     );
 }
 
+/// An entry the search has just read is in use, so a full bucket gives up an entry nobody has read
+/// since an earlier search instead.
+#[test]
+fn a_probe_keeps_an_old_entry_from_being_the_first_given_up() {
+    let t = one_bucket();
+    t.new_search();
+    let keys: Vec<u64> = (1..=5).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+    for &key in &keys[..4] {
+        t.store(key, Move::NULL, 10, 6, Bound::Exact, false);
+    }
+    t.new_search();
+    assert!(t.probe(keys[0]).is_some(), "the first was not stored");
+    t.store(keys[4], Move::NULL, 20, 6, Bound::Exact, false);
+    assert!(t.probe(keys[4]).is_some(), "the newcomer was not stored");
+    assert!(
+        t.probe(keys[0]).is_some(),
+        "the entry read in this search was given up"
+    );
+    let gone = keys[1..4]
+        .iter()
+        .filter(|&&k| t.probe(k).is_none())
+        .count();
+    assert_eq!(
+        gone, 1,
+        "one entry unread since the last search goes, {gone} went"
+    );
+}
+
+/// A probe that moves an entry to the current search changes nothing else it holds, so each later
+/// search reads what was stored.
+#[test]
+fn an_entry_read_in_later_searches_reads_as_it_was_stored() {
+    let t = one_bucket();
+    t.new_search();
+    let key = 0x0123_4567_89AB_CDEF;
+    t.store_with_eval(
+        key,
+        Move::from_bits(0x0F3C),
+        -37,
+        9,
+        Bound::Lower,
+        true,
+        Some(55),
+    );
+    let stored = t.probe(key).expect("the entry was stored");
+    for search in 1..=3 {
+        t.new_search();
+        assert_eq!(t.probe(key), Some(stored), "search {search}");
+    }
+}
+
 /// A shallow store displaces a deep one once, then takes back its own slot, so a deep bucket keeps
 /// three. Refusing low-value stores was rejected: leaves are almost all of the tree, so almost
 /// every store would be refused.
