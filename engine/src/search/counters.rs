@@ -110,6 +110,13 @@ pub(super) struct Stats {
     pub(super) table_evals: Counter,
     /// Quiescence nodes the table answered before their stand pat.
     pub(super) quiescence_table_cutoffs: Counter,
+    pub(super) diag_tb_floor_present: Counter,
+    pub(super) diag_tb_floor_raised: Counter,
+    pub(super) diag_tb_floor_withheld: Counter,
+    pub(super) diag_last_ply_visits: Counter,
+    pub(super) diag_last_ply_mates: Counter,
+    pub(super) diag_last_ply_stalemates: Counter,
+    pub(super) diag_last_ply_fifty: Counter,
 }
 
 /// Each a reading of one count, compiled only with the `counters` feature and named as the
@@ -137,6 +144,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         static_evals => static_evals;
         table_evals => table_evals;
         quiescence_table_cutoffs => quiescence_table_cutoffs;
+        diag_tb_floor_present => diag_tb_floor_present;
+        diag_tb_floor_raised => diag_tb_floor_raised;
+        diag_tb_floor_withheld => diag_tb_floor_withheld;
+        diag_last_ply_visits => diag_last_ply_visits;
+        diag_last_ply_mates => diag_last_ply_mates;
+        diag_last_ply_stalemates => diag_last_ply_stalemates;
+        diag_last_ply_fifty => diag_last_ply_fifty;
         null_attempts => null_attempts;
         null_cutoffs => null_cutoffs;
         null_refused_by_material => null_refused_material;

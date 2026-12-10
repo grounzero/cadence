@@ -184,6 +184,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
+        self.stats.diag_tb_floor_present.add_if(found.bounds.0 > -INFINITE);
+        self.stats.diag_tb_floor_raised.add_if(found.bounds.0 > alpha && found.bounds.0 < beta - 1);
+        self.stats.diag_tb_floor_withheld.add_if(found.bounds.0 > alpha && found.bounds.0 >= beta - 1);
         // A table's floor raises alpha only where the window stays open, since the node's kind reads
         // its width; `within` still holds the value to the floor.
         if found.bounds.0 < beta - 1 {

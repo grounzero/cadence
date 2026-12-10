@@ -22,14 +22,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
     /// evaluation: the last ply the stack holds is scored without a move made.
     pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
+        self.stats.diag_last_ply_visits.add_one();
         if !has_legal_move(board) {
             return if board.in_check() {
+                self.stats.diag_last_ply_mates.add_one();
                 mated_in(ply)
             } else {
+                self.stats.diag_last_ply_stalemates.add_one();
                 DRAW
             };
         }
         if board.halfmove_clock() >= 100 {
+            self.stats.diag_last_ply_fifty.add_one();
             return DRAW;
         }
         self.static_eval(board)
