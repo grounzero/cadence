@@ -9,7 +9,7 @@ use super::stored_depth;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
-use crate::search::pruning::{probcut_bound, probcut_depth};
+use crate::search::pruning::{improving, probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
 use crate::see;
 use crate::tt::Bound;
@@ -47,6 +47,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             return None;
         };
+        // An improving node's evaluation is likelier to hold, so its bar is a quarter of the
+        // margin lower.
+        let rising = improving(&self.heuristics.evals, ply);
+        let raised = raised - i32::from(rising) * (raised - beta) / 4;
         if board.halfmove_clock() >= 100 {
             return None;
         }
