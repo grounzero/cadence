@@ -127,15 +127,21 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.heuristics.conthist.update(context, cut_to, bonus);
             self.stats.continuation_credits.add_one();
         }
+        let tried = passed
+            .iter()
+            .enumerate()
+            .filter(|&(i, m)| !m.is_noisy() && searched.contains(i))
+            .count();
+        let debit = history::malus(bonus, tried);
         for (i, &beaten) in passed.iter().enumerate() {
             if beaten.is_noisy() || !searched.contains(i) {
                 continue;
             }
             self.stats.history_debits.add_one();
-            self.heuristics.history.update(us, beaten, -bonus);
+            self.heuristics.history.update(us, beaten, -debit);
             let beaten_to = conthist::piece_to(board, beaten);
             for &context in contexts.iter().flatten() {
-                self.heuristics.conthist.update(context, beaten_to, -bonus);
+                self.heuristics.conthist.update(context, beaten_to, -debit);
                 self.stats.continuation_debits.add_one();
             }
         }
@@ -172,8 +178,10 @@ mod tests {
         search.remember_history(&board, 2, &[tried, given_up, cutter], 2, &searched, 6);
 
         let bonus = history::bonus(&search.tunables, 6);
+        // One quiet move was tried before the cutter, so its debit is the malus for one.
+        let debit = history::malus(bonus, 1);
         let side = board.side_to_move();
-        for (m, expected) in [(tried, -bonus), (given_up, 0), (cutter, bonus)] {
+        for (m, expected) in [(tried, -debit), (given_up, 0), (cutter, bonus)] {
             assert_eq!(
                 search.heuristics.history.get(side, m),
                 expected,

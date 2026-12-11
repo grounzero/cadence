@@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 
 /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", 17),
+    ("e2e3", 22),
     ("d5e6", -25),
     ("b4f4", 53),
     ("c4c5", -332),
-    ("d7c8q", 510),
+    ("d7c8r", 513),
     ("c3d5", 80),
-    ("e2e3", 17),
-    ("c2c4", 23),
-    ("f2f4", 57),
-    ("b2b3", 107),
-    ("h1h7", 519),
+    ("e2e3", 22),
+    ("c2c4", 40),
+    ("f2f4", 54),
+    ("b2b3", 104),
+    ("h1h7", 518),
     ("f1f5", 541),
-    ("g1g4", 541),
-    ("a1a5", 529),
+    ("g1g5", 527),
+    ("a1a4", 542),
 ];
 
 /// With no table, the window is the only thing that can move the count. The ceiling is the

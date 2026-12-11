@@ -27,6 +27,17 @@ pub fn bonus(tunables: &Tunables, depth: u32) -> i32 {
     i32::try_from(scaled.min(u64::from(HISTORY_MAX.unsigned_abs()))).unwrap_or(HISTORY_MAX)
 }
 
+/// The number of quiet moves tried before a cutoff at which each one's debit is half the bonus.
+pub const MALUS_HALF: i32 = 8;
+
+/// The debit each quiet move tried before a cutoff takes, shrinking as more were tried. A node that
+/// tried many spreads the blame thinner, since the cutter was found late among them.
+#[must_use]
+pub fn malus(bonus: i32, tried: usize) -> i32 {
+    let tried = i32::try_from(tried).unwrap_or(i32::MAX);
+    bonus.saturating_mul(MALUS_HALF) / MALUS_HALF.saturating_add(tried)
+}
+
 /// The bonus less the share of the entry its size claims: an ageing update, not an accumulator.
 #[must_use]
 pub fn apply(entry: i32, bonus: i32) -> i32 {
@@ -90,6 +101,25 @@ impl History {
 impl Default for History {
     fn default() -> History {
         History::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half the bonus at the half count, less with more tried, and never more than the bonus.
+    #[test]
+    fn the_malus_shrinks_with_the_quiets_tried() {
+        let bonus = HISTORY_MAX;
+        assert_eq!(malus(bonus, 0), bonus);
+        assert_eq!(malus(bonus, 8), bonus / 2);
+        for tried in 0..64 {
+            let (now, next) = (malus(bonus, tried), malus(bonus, tried + 1));
+            assert!(next <= now, "{tried} tried");
+            assert!((0..=bonus).contains(&now), "{tried} tried");
+        }
+        assert_eq!(malus(0, 5), 0);
     }
 }
 
