@@ -67,7 +67,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.probcut_attempts.add_one();
         let mut noisy = generate_noisy(board);
         picker::sort_noisy(board, &mut noisy);
-        let child = probcut_depth(&self.tunables, depth);
+        // A ply shallower where improving, where the bar is likelier to hold.
+        let verified = probcut_depth(&self.tunables, depth);
+        let child = verified.saturating_sub(u32::from(rising));
         for m in noisy.iter() {
             self.stats.probcut_exchanges.add_one();
             if !see::see_ge(board, m, raised - eval) {
