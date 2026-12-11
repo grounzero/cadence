@@ -10,7 +10,9 @@ use cadence_core::{
 
 #[cfg(debug_assertions)]
 use super::Call;
-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+use super::depth::{
+    behind_capture_reduction, extension, iir_reduction, losing_capture, move_history, reduction,
+};
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
@@ -232,6 +234,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
+            let capture_first = found.tt_move.is_capture();
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =
@@ -273,6 +276,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         depth,
                         i,
                     );
+                    let base = behind_capture_reduction(base, capture_first, m);
                     self.count_lmr_losing_capture(base, m);
                     let history = move_history(m, self.heuristics.history.get(us, m));
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)

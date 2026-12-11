@@ -163,6 +163,17 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
     }
 }
 
+/// A ply more for a quiet move where the table's move is a capture, which says the position's
+/// play lies in its exchanges. It never creates a reduction.
+#[must_use]
+pub fn behind_capture_reduction(r: u32, capture_first: bool, m: Move) -> u32 {
+    if capture_first && !m.is_noisy() && r >= REDUCTION_PLY {
+        r.saturating_add(REDUCTION_PLY)
+    } else {
+        r
+    }
+}
+
 /// The whole plies a summed reduction comes to, its fraction dropped here and nowhere else.
 #[must_use]
 pub const fn reduction_plies(r: u32) -> u32 {
@@ -234,5 +245,24 @@ mod proofs {
         kani::assume(child >= 1);
         let reduced = reduced_depth(child, reduction_plies(r));
         assert!(reduced >= 1 && reduced <= child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::{START_FEN, generate_legal, position::Board};
+
+    /// A quiet move behind a capture is reduced a ply more where it was reduced at all, and one
+    /// behind a table move that captures nothing is not.
+    #[test]
+    fn a_quiet_move_behind_a_capture_is_reduced_a_ply_more() {
+        let board = Board::from_fen(START_FEN).expect("the start position");
+        let quiet = generate_legal(&board).as_slice()[0];
+        assert!(!quiet.is_noisy());
+        let r = 2 * REDUCTION_PLY;
+        assert_eq!(behind_capture_reduction(r, true, quiet), r + REDUCTION_PLY);
+        assert_eq!(behind_capture_reduction(r, false, quiet), r);
+        assert_eq!(behind_capture_reduction(0, true, quiet), 0);
     }
 }
