@@ -129,6 +129,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before any move is made: the correction row and the history rows below are the mover's.
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
+        // What the tables moved the evaluation by, none in check.
+        let corrected = self.heuristics.evals[ply];
+        let doubt = corrected.zip(raw_eval).map_or(0, |(c, r)| c - r);
         // A copy whose margins read the table takes its score where its bound beats the static
         // evaluation, and play's margins take none. The row keeps the static one.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
@@ -275,7 +278,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     );
                     self.count_lmr_losing_capture(base, m);
                     let history = move_history(m, self.heuristics.history.get(us, m));
-                    self.late_move(board, child, base, history, ply, alpha, pv, kind)
+                    self.late_move(board, child, base, history, ply, alpha, pv, kind, doubt)
                 };
                 // None at or above beta, which is the bound already returned, and none at a
                 // null-window node.

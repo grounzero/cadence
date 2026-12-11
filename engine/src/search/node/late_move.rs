@@ -4,7 +4,9 @@
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::depth::{cut_node_reduction, history_reduction, pv_reduction, reduced_depth};
+use crate::search::depth::{
+    cut_node_reduction, history_reduction, pv_reduction, reduced_depth, uncertain_reduction,
+};
 use crate::search::{Expected, Search, Via};
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -23,6 +25,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         pv: bool,
         kind: Expected,
+        doubt: Score,
     ) -> Score {
         // The history term first, then the PV and cut-node terms on what each leaves, each counted
         // where it acted.
@@ -31,8 +34,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.history_reduced_more.add_if(shifted > base);
         let lessened = pv_reduction(shifted, pv);
         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
-        let r = cut_node_reduction(lessened, kind == Expected::Cut);
-        self.stats.lmr_cut_reduced_more.add_if(r > lessened);
+        let deepened = cut_node_reduction(lessened, kind == Expected::Cut);
+        self.stats.lmr_cut_reduced_more.add_if(deepened > lessened);
+        let r = uncertain_reduction(deepened, doubt);
         if r == 0 {
             let full = self.derive(kind, Via::Null);
             return -self.negamax(board, child, ply + 1, -alpha - 1, -alpha, full);

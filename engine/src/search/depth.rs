@@ -6,6 +6,7 @@
 use cadence_core::Move;
 
 use crate::history;
+use crate::score::Score;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
@@ -126,6 +127,16 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
     r + u32::from(cut && r > 0)
 }
 
+/// A correction at least this large marks a node whose static evaluation the tables doubt.
+pub const UNCERTAIN_CORRECTION: Score = 64;
+
+/// One ply less at a node whose correction is large, after every other term, since its evaluation
+/// and the order it set are less sure. It never creates a reduction.
+#[must_use]
+pub fn uncertain_reduction(r: u32, correction: Score) -> u32 {
+    r.saturating_sub(u32::from(correction.abs() >= UNCERTAIN_CORRECTION))
+}
+
 /// At least one ply. A reduction is made only from depth 3, where the child has two, so the floor
 /// never lifts a reduced search above the move's unreduced depth.
 #[must_use]
@@ -191,5 +202,22 @@ mod proofs {
         kani::assume(child >= 1);
         let reduced = reduced_depth(child, r);
         assert!(reduced >= 1 && reduced <= child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ply off at the threshold either way, none below it, and never a reduction from nothing.
+    #[test]
+    fn a_large_correction_takes_a_ply_off_and_creates_none() {
+        for r in 0..4 {
+            assert_eq!(uncertain_reduction(r, 0), r);
+            assert_eq!(uncertain_reduction(r, UNCERTAIN_CORRECTION - 1), r);
+            let less = r.saturating_sub(1);
+            assert_eq!(uncertain_reduction(r, UNCERTAIN_CORRECTION), less);
+            assert_eq!(uncertain_reduction(r, -UNCERTAIN_CORRECTION), less);
+        }
     }
 }

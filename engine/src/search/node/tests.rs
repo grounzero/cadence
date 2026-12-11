@@ -81,7 +81,7 @@ fn late_move_alone(base: u32, alpha: Score, parent: Expected) -> Vec<Call> {
     search.root_depth = 4;
     search.make(&mut board, 0, m);
     let pv = parent == Expected::Pv;
-    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, pv, parent);
+    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, pv, parent, 0);
     at(&search, 1)
 }
 
