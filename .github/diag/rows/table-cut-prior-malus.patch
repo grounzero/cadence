@@ -207,3 +207,75 @@ index ee8c13e..8559adc 100644
              self.make(board, 0, m);
              // The root extends a checking move like any node.
              let ext = extension(board.in_check(), 1, depth);
+diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
+index dc82e0d..146b19f 100644
+--- a/engine/tests/tune.rs
++++ b/engine/tests/tune.rs
+@@ -103,10 +103,15 @@ fn nodes_after(setup: &[&str]) -> u64 {
+ 
+ /// The same with the seeded net scoring, at `NET_DEPTH`.
+ fn net_nodes_after(setup: &[&str]) -> u64 {
++    net_nodes_at(setup, NET_DEPTH)
++}
++
++/// The same at `depth`.
++fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
+     let net = net_options();
+     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
+     lines.extend_from_slice(setup);
+-    nodes_at(&lines, NET_DEPTH)
++    nodes_at(&lines, depth)
+ }
+ 
+ /// Of the last iteration line at `depth`.
+@@ -469,25 +474,38 @@ fn a_nets_search_reads_every_option_in_its_range() {
+         Tunable::ProbcutDepth,
+         Tunable::ProbcutReduction,
+     ];
+-    let untouched = net_nodes_after(&[]);
+-    let mut unread = Vec::new();
+-    for p in PARAMS {
+-        if AT_THE_RULE.contains(&p.tunable) {
+-            continue;
+-        }
+-        let moved: Vec<bool> = [p.min, p.max]
++    let ends_moved = |p: &Param, depth: u32, untouched: u64| -> Vec<bool> {
++        [p.min, p.max]
+             .iter()
+             .map(|&end| {
+                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
+-                net_nodes_after(&[&set]) != untouched
++                net_nodes_at(&[&set], depth) != untouched
+             })
+-            .collect();
+-        let read = if BOTH_ENDS.contains(&p.tunable) {
++            .collect()
++    };
++    let read = |p: &Param, moved: &[bool]| {
++        if BOTH_ENDS.contains(&p.tunable) {
+             moved[0] && moved[1]
+         } else {
+             moved[0] || moved[1]
+-        };
+-        if !read {
++        }
++    };
++    let untouched = net_nodes_after(&[]);
++    // An option a shallow tree leaves unread is asked again two plies deeper, since a term that
++    // rounds apart only at deeper nodes, as the null move's depth factor does, reaches none there.
++    let mut deeper = None;
++    let mut unread = Vec::new();
++    for p in PARAMS {
++        if AT_THE_RULE.contains(&p.tunable) {
++            continue;
++        }
++        let mut moved = ends_moved(p, NET_DEPTH, untouched);
++        if !read(p, moved.as_slice()) {
++            let deep = || net_nodes_at(&[], NET_DEPTH + 2);
++            let base = *deeper.get_or_insert_with(deep);
++            moved = ends_moved(p, NET_DEPTH + 2, base);
++        }
++        if !read(p, moved.as_slice()) {
+             unread.push(format!("{} {moved:?}", p.name));
+         }
+     }

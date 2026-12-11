@@ -155,6 +155,87 @@ index be6cc04..528d5f4 100644
          #[cfg(debug_assertions)]
          {
              self.moved[ply] = Move::NULL;
+diff --git a/engine/tests/node_context.rs b/engine/tests/node_context.rs
+index 1ff3c59..d8b0b55 100644
+--- a/engine/tests/node_context.rs
++++ b/engine/tests/node_context.rs
+@@ -54,14 +54,17 @@ fn the_derivation_table() {
+ fn every_node_of_a_search_is_pv_exactly_where_its_window_is_open() {
+     let stop = AtomicBool::new(false);
+     for fen in positions() {
+-        let tt = table();
+-        let mut b = support::position(&fen);
+-        let mut s = support::search(Limits::depth(8), &stop, &tt);
+-        s.run(&mut b, &mut Vec::new());
+-        assert!(
+-            s.nodes() > 10_000,
+-            "{fen}: too small a tree to say anything"
+-        );
++        // From depth 8, a ply deeper until the tree is large enough to say something.
++        let nodes = (8..=12)
++            .map(|depth| {
++                let tt = table();
++                let mut b = support::position(&fen);
++                let mut s = support::search(Limits::depth(depth), &stop, &tt);
++                s.run(&mut b, &mut Vec::new());
++                s.nodes()
++            })
++            .find(|&nodes| nodes > 10_000);
++        assert!(nodes.is_some(), "{fen}: too small a tree to say anything");
+     }
+ }
+ 
+@@ -72,26 +75,33 @@ fn every_node_of_a_search_is_pv_exactly_where_its_window_is_open() {
+ fn every_child_is_derived_from_the_kind_its_parent_was_given() {
+     let stop = AtomicBool::new(false);
+     for fen in positions() {
+-        let tt = table();
+-        let mut b = support::position(&fen);
+-        let mut s = support::search(Limits::depth(8), &stop, &tt);
+-        s.trace_calls();
+-        s.run(&mut b, &mut Vec::new());
+-        let mut path: Vec<Expected> = Vec::new();
+         let mut derived = 0;
+-        for call in s.calls() {
+-            path.truncate(call.ply);
+-            assert_eq!(path.len(), call.ply, "{fen}: no parent recorded");
+-            match call.asked {
+-                Some((parent, via)) => {
+-                    assert_eq!(path.last(), Some(&parent), "{fen}: ply {}", call.ply);
+-                    assert_eq!(call.kind, parent.child(via), "{fen}: ply {}", call.ply);
+-                    derived += 1;
++        // From depth 8, a ply deeper until the search makes enough calls to say something.
++        for depth in 8..=12 {
++            let tt = table();
++            let mut b = support::position(&fen);
++            let mut s = support::search(Limits::depth(depth), &stop, &tt);
++            s.trace_calls();
++            s.run(&mut b, &mut Vec::new());
++            let mut path: Vec<Expected> = Vec::new();
++            derived = 0;
++            for call in s.calls() {
++                path.truncate(call.ply);
++                assert_eq!(path.len(), call.ply, "{fen}: no parent recorded");
++                match call.asked {
++                    Some((parent, via)) => {
++                        assert_eq!(path.last(), Some(&parent), "{fen}: ply {}", call.ply);
++                        assert_eq!(call.kind, parent.child(via), "{fen}: ply {}", call.ply);
++                        derived += 1;
++                    }
++                    None if call.ply > 0 => assert_eq!(call.kind, Expected::All, "{fen}: {call:?}"),
++                    None => assert_eq!(call.kind, Expected::Pv, "{fen}: the root"),
+                 }
+-                None if call.ply > 0 => assert_eq!(call.kind, Expected::All, "{fen}: {call:?}"),
+-                None => assert_eq!(call.kind, Expected::Pv, "{fen}: the root"),
++                path.push(call.kind);
++            }
++            if derived > 10_000 {
++                break;
+             }
+-            path.push(call.kind);
+         }
+         assert!(derived > 10_000, "{fen}: too few calls to say anything");
+     }
 diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
 index ffc3c2c..6894eba 100644
 --- a/engine/tests/search/window.rs
