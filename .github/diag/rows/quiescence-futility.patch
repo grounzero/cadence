@@ -1,0 +1,170 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..d71de37 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++7773535
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..ed7e983 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -3,7 +3,9 @@
+ //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
+ //! and written as a bound by beta at depth 0.
+ 
+-use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
++use cadence_core::{
++    MAX_PLY, Move, MoveList, Piece, PieceType, generate_legal, generate_noisy, has_legal_move,
++};
+ 
+ use super::Search;
+ use crate::corrhist::CorrectionKeys;
+@@ -13,12 +15,48 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
+ use crate::see;
+ use crate::tune::Tunable;
+ 
++/// Out of check, the noisy moves searched before the rest are given up: the sort put the likeliest
++/// refutations first, and the stand pat bounds the node from below. Every evasion is searched.
++const QUIESCENCE_MOVES: usize = 3;
++
++/// What a capture must be able to add above its victim to lift the stand pat to alpha. Below it
++/// the capture is given up unsearched.
++const QUIESCENCE_FUTILITY: Score = 200;
++
++/// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
++/// promotion is never futile.
++fn futile(board: &Position, m: Move, base: Score, alpha: Score) -> bool {
++    if m.promotion_piece().is_some() {
++        return false;
++    }
++    let victim = if m.is_en_passant() {
++        PieceType::Pawn
++    } else {
++        board.piece_at(m.to_sq()).map_or(PieceType::Pawn, Piece::piece_type)
++    };
++    base.saturating_add(see::value(victim)) <= alpha
++}
++
+ impl<S: crate::search::Settings> Search<'_, S> {
+     /// Whether a capture's exchange falls short of the margin this search reads.
+     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
+         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+     }
+ 
++    /// The evasions in the order quiescence tries them, counting the exchanges the sort reads and
++    /// whether it moved the head, which is what a cutoff here is bought with.
++    fn order_evasions(&mut self, board: &Position, evasions: &mut MoveList) {
++        // No killers and no history for the quiet evasions: whether they help is unmeasured.
++        let generated_first = evasions.as_slice()[0];
++        let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
++        self.stats.evasion_exchanges.add(noisy as u64);
++        picker::sort_evasions(board, evasions);
++        self.stats.evasion_lists.add_one();
++        if evasions.as_slice()[0] != generated_first {
++            self.stats.evasion_lists_reordered.add_one();
++        }
++    }
++
+     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
+     /// evaluation: the last ply the stack holds is scored without a move made.
+     pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
+@@ -74,17 +112,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if board.halfmove_clock() >= 100 {
+                 return DRAW;
+             }
+-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
+-            let generated_first = evasions.as_slice()[0];
+-            // The sort reads each noisy evasion's exchange once.
+-            let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
+-            self.stats.evasion_exchanges.add(noisy as u64);
+-            picker::sort_evasions(board, &mut evasions);
+-            // The head is what a cutoff here is bought with.
+-            self.stats.evasion_lists.add_one();
+-            if evasions.as_slice()[0] != generated_first {
+-                self.stats.evasion_lists_reordered.add_one();
+-            }
++            self.order_evasions(board, &mut evasions);
+             (evasions, -INFINITE, None)
+         } else {
+             if board.halfmove_clock() >= 100 {
+@@ -123,12 +151,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         };
+ 
+         let mut best_move = Move::NULL;
++        let mut searched = 0;
++        let base = best.saturating_add(QUIESCENCE_FUTILITY);
+         for m in moves.iter() {
++            if !in_check && searched == QUIESCENCE_MOVES {
++                break;
++            }
+             self.stats.quiescence_exchanges.add_if(!in_check);
+             // Out of check only: in check every move answers the check.
+-            if !in_check && self.loses_too_much(board, m) {
++            if !in_check && (self.loses_too_much(board, m) || futile(board, m, base, alpha)) {
+                 continue;
+             }
++            searched += 1;
+             // As in the main search's `make`: the child's bucket is read before the accumulator.
+             let tt = self.tt;
+             board.make_move_then(m, |key| tt.touch(key));
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..4d93559 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -197,7 +197,7 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+ /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("e2e3", 17),
+-    ("d5e6", -25),
++    ("e2a6", -40),
+     ("b4f4", 53),
+     ("c4c5", -332),
+     ("d7c8q", 510),
+diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
+index dc82e0d..9bf777e 100644
+--- a/engine/tests/tune.rs
++++ b/engine/tests/tune.rs
+@@ -463,11 +463,13 @@ fn a_nets_search_reads_every_option_in_its_range() {
+         Tunable::FutilityMargin,
+         Tunable::AspirationDelta,
+     ];
+-    // A shallow search barely reaches the probe, so its three are read at the rule instead.
+-    const AT_THE_RULE: [Tunable; 3] = [
++    // A shallow search barely reaches the probe, or a null move deep enough for the depth factor
++    // to move, so those four are read at the rule instead.
++    const AT_THE_RULE: [Tunable; 4] = [
+         Tunable::ProbcutMargin,
+         Tunable::ProbcutDepth,
+         Tunable::ProbcutReduction,
++        Tunable::NullDepthFactor,
+     ];
+     let untouched = net_nodes_after(&[]);
+     let mut unread = Vec::new();
+@@ -522,6 +524,19 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
+     }
+ }
+ 
++/// The null move's depth factor, read where the rule reads it: either end moves the reduction at a
++/// depth the shallow search above may never pass.
++#[test]
++fn the_null_moves_depth_factor_is_read_at_both_ends() {
++    let p = param(Tunable::NullDepthFactor);
++    let at_default = null_reduction(&Tunables::DEFAULT, 12);
++    for end in [p.min, p.max] {
++        let mut tunables = Tunables::DEFAULT;
++        p.set(&mut tunables, end);
++        assert_ne!(null_reduction(&tunables, 12), at_default, "factor {end}");
++    }
++}
++
+ /// The frozen set reads the formulas the constants were written as, at every depth a search
+ /// reaches, so the handcrafted tree cannot have moved.
+ #[test]
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..58233cb 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++34945244

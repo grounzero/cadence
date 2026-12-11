@@ -12,14 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - quiescence-move-count
-          - repetition-corrects
-          - stand-pat-from-table
-          - malus-by-quiets-tried
-          - base-fractional-527
-          - base-singular-port
-          - negative-extensions
-          - double-extensions
+          - quiescence-futility
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
