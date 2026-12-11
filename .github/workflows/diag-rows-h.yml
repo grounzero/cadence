@@ -12,12 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - plain
-          - fail-low-prior-bonus
-          - eval-change-history
-          - table-cut-prior-malus
-          - continuation-by-check
-          - quiet-evasion-history
+          - capture-history-quiescence
+          - capture-history-exchange-bar
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
