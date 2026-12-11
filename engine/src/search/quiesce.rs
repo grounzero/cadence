@@ -6,6 +6,7 @@
 use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
+use crate::capthist;
 use crate::corrhist::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
@@ -13,10 +14,18 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
 use crate::tune::Tunable;
 
+/// Each this much of a capture's history moves quiescence's exchange bar a centipawn, so the cap
+/// moves it 256 either way.
+const CAPTURE_SEE_DIVISOR: i32 = 64;
+
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Whether a capture's exchange falls short of the margin this search reads.
+    /// Whether a capture's exchange falls short of the margin this search reads, lowered for a
+    /// capture its history favours and raised for one it disfavours.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
-        !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+        let entries = self.heuristics.capthist.entries();
+        let history = capthist::index(board, m).map_or(0, |i| i32::from(entries[i]));
+        let margin = self.tunables.get(Tunable::QuiescenceSeeMargin);
+        !see::see_ge(board, m, margin - history / CAPTURE_SEE_DIVISOR)
     }
 
     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
