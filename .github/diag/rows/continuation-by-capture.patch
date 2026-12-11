@@ -1,0 +1,100 @@
+diff --git a/engine/src/conthist.rs b/engine/src/conthist.rs
+index 0415a7c..c3bc3e9 100644
+--- a/engine/src/conthist.rs
++++ b/engine/src/conthist.rs
+@@ -1,20 +1,25 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ //! One signed score per move given a move made earlier on the path, each keyed by its coloured
+-//! piece and destination; every offset reads the one table.
++//! piece and destination, and the earlier one by whether it captured too; every offset reads the
++//! one table.
+ 
+ use cadence_core::position::Board;
+ use cadence_core::{Move, Piece, Square};
+ 
+ use crate::history::{HISTORY_MAX, apply};
+ 
+-/// Twelve coloured pieces by sixty-four destinations: a frame's range and a move's column.
++/// Twelve coloured pieces by sixty-four destinations: a move's column.
+ pub const PIECE_TO: usize = 12 * 64;
+ 
++/// A frame's range: the earlier move's piece and destination, once for a quiet move and once for a
++/// capture, whose replies differ.
++pub const CONTEXTS: usize = 2 * PIECE_TO;
++
+ /// Plies back from the node. The colours alternate, so the two offsets never share an entry.
+ pub const OFFSETS: [usize; 2] = [1, 2];
+ 
+-/// The move made at a ply as its [`piece_to`], or `None` for a null move and a ply nothing wrote.
++/// The move made at a ply as its [`frame`], or `None` for a null move and a ply nothing wrote.
+ pub type Frame = Option<u16>;
+ 
+ /// Read before the move is made: a promotion's piece is the pawn, castling's the king.
+@@ -37,12 +42,15 @@ pub fn piece_to_index(piece: Piece, to: Square) -> usize {
+     piece.index() * 64 + to.index()
+ }
+ 
++/// The move's [`piece_to`], moved past [`PIECE_TO`] where it captures, so the replies to a capture
++/// read a row of their own.
++///
+ /// # Panics
+ ///
+ /// If the move's origin is empty.
+ #[must_use]
+ pub fn frame(board: &Board, m: Move) -> Frame {
+-    Some(piece_to(board, m) as u16)
++    Some((piece_to(board, m) + PIECE_TO * usize::from(m.is_capture())) as u16)
+ }
+ 
+ /// Every frame below `ply` was written on the current path, so only one above the root is absent.
+@@ -55,7 +63,7 @@ pub fn context(frames: &[Frame], ply: usize, offset: usize) -> Frame {
+     }
+ }
+ 
+-/// On the heap, at 1,179,648 bytes: `Search` is returned by value.
++/// On the heap, at 2,359,296 bytes: `Search` is returned by value.
+ pub struct ContinuationHistory {
+     rows: Box<[i16]>,
+ }
+@@ -67,7 +75,7 @@ impl ContinuationHistory {
+     #[must_use]
+     pub fn new() -> ContinuationHistory {
+         ContinuationHistory {
+-            rows: vec![0; PIECE_TO * PIECE_TO].into_boxed_slice(),
++            rows: vec![0; CONTEXTS * PIECE_TO].into_boxed_slice(),
+         }
+     }
+ 
+@@ -118,13 +126,15 @@ mod proofs {
+         assert!(i32::from(table.rows[0]) == apply(i32::from(entry), b));
+     }
+ 
+-    /// Every coloured piece and destination index below `PIECE_TO`, which a frame's `u16` holds.
++    /// Every coloured piece and destination index below `PIECE_TO`, and a capture's frame past it
++    /// below `CONTEXTS`, which a frame's `u16` holds.
+     #[kani::proof]
+     fn every_piece_and_square_index_inside_the_table() {
+         let piece = Piece::ALL[usize::from(kani::any::<u8>() % 12)];
+         let to: u8 = kani::any();
+         kani::assume(to < 64);
+         let index = piece_to_index(piece, Square::new(to));
+-        assert!(index < PIECE_TO && u16::try_from(index).is_ok());
++        assert!(index < PIECE_TO && index + PIECE_TO < CONTEXTS);
++        assert!(u16::try_from(index + PIECE_TO).is_ok());
+     }
+ }
+diff --git a/engine/tests/conthist.rs b/engine/tests/conthist.rs
+index 5235aa0..c16a5bb 100644
+--- a/engine/tests/conthist.rs
++++ b/engine/tests/conthist.rs
+@@ -187,7 +187,8 @@ fn every_frame_indexes_inside_the_table() {
+         for m in generate_legal(&b).iter() {
+             let i = conthist::piece_to(&b, m);
+             assert!(i < PIECE_TO, "{fen}: {m:?} indexes past the table");
+-            assert_eq!(conthist::frame(&b, m), Some(i as u16), "{fen}: {m:?}");
++            let frame = i + PIECE_TO * usize::from(m.is_capture());
++            assert_eq!(conthist::frame(&b, m), Some(frame as u16), "{fen}: {m:?}");
+             seen += 1;
+         }
+     }

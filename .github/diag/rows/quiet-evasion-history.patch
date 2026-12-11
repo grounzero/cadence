@@ -1,0 +1,64 @@
+diff --git a/engine/src/picker.rs b/engine/src/picker.rs
+index 65c44ad..96cfae1 100644
+--- a/engine/src/picker.rs
++++ b/engine/src/picker.rs
+@@ -123,7 +123,13 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
+ 
+ /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
+ pub fn sort_evasions(board: &Board, list: &mut MoveList) {
+-    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, &[]);
++    sort_evasions_by(board, list, &[]);
++}
++
++/// As [`sort_evasions`], with the quiet evasions ranked among themselves by `history`, the side to
++/// move's butterfly row; an empty row leaves them in generation order.
++pub fn sort_evasions_by(board: &Board, list: &mut MoveList, history: &[i32]) {
++    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, history);
+ }
+ 
+ /// The main search's order for the whole list, as the picker yields it. A start at or past the
+@@ -576,4 +582,24 @@ mod tests {
+         }
+         assert!(Slot::default().band() == Band::Untested);
+     }
++
++    /// The quiet evasion the history scores highest is tried first, and with no history the
++    /// evasions keep their generation order.
++    #[test]
++    fn the_history_orders_the_quiet_evasions() {
++        use super::{sort_evasions, sort_evasions_by};
++        let fen = "4k3/8/8/8/8/8/8/4R1K1 b - - 0 1";
++        let board = Board::from_fen(fen).expect("a check");
++        let legal = generate_legal(&board);
++        let pick = parse_uci(&legal, "e8f7").expect("an evasion");
++        assert!(legal.iter().all(|m| !m.is_noisy()));
++        let mut row = vec![0; crate::history::SPAN];
++        row[pick.from_to()] = 1_000;
++        let mut ranked = generate_legal(&board);
++        sort_evasions_by(&board, &mut ranked, &row);
++        assert_eq!(ranked.as_slice()[0], pick);
++        let mut plain = generate_legal(&board);
++        sort_evasions(&board, &mut plain);
++        assert_eq!(plain.as_slice(), legal.as_slice());
++    }
+ }
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..cccdb50 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -74,12 +74,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if board.halfmove_clock() >= 100 {
+                 return DRAW;
+             }
+-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
++            // The quiet evasions take the butterfly's order, with no killers.
+             let generated_first = evasions.as_slice()[0];
+             // The sort reads each noisy evasion's exchange once.
+             let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
+             self.stats.evasion_exchanges.add(noisy as u64);
+-            picker::sort_evasions(board, &mut evasions);
++            let history = self.heuristics.history.side(board.side_to_move());
++            picker::sort_evasions_by(board, &mut evasions, history);
+             // The head is what a cutoff here is bought with.
+             self.stats.evasion_lists.add_one();
+             if evasions.as_slice()[0] != generated_first {
