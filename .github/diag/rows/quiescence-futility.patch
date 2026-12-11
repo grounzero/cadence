@@ -1,12 +1,12 @@
 diff --git a/bench.txt b/bench.txt
-index 4889cdf..7d30953 100644
+index 4889cdf..e683ac2 100644
 --- a/bench.txt
 +++ b/bench.txt
 @@ -1 +1 @@
 -7498944
-+8013874
++7859788
 diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
-index f61aa85..845d3c4 100644
+index f61aa85..45ebc55 100644
 --- a/engine/src/search/quiesce.rs
 +++ b/engine/src/search/quiesce.rs
 @@ -3,7 +3,9 @@
@@ -20,7 +20,7 @@ index f61aa85..845d3c4 100644
  
  use super::Search;
  use crate::corrhist::CorrectionKeys;
-@@ -13,12 +15,55 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
+@@ -13,12 +15,64 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
  use crate::see;
  use crate::tune::Tunable;
  
@@ -32,9 +32,13 @@ index f61aa85..845d3c4 100644
 +/// the capture is given up unsearched.
 +const QUIESCENCE_FUTILITY: Score = 200;
 +
++/// A net's evaluation ran 1.7 to 2.4 times the exchange table's units where measured, so a net's
++/// search values a victim at the upper end, which never undervalues a capture.
++const NET_VICTIM_SCALE: (Score, Score) = (12, 5);
++
 +/// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
-+/// promotion never is. A futile one raises `best` to the most it could have scored, so a node
-+/// that fails low does not understate its bound.
++/// promotion or a check never is. A futile one raises `best` to the most it could have scored,
++/// so a node that fails low does not understate its bound.
 +fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score) -> bool {
 +    if m.promotion_piece().is_some() {
 +        return false;
@@ -45,8 +49,13 @@ index f61aa85..845d3c4 100644
 +    } else {
 +        piece.map_or(PieceType::Pawn, Piece::piece_type)
 +    };
-+    let most = base.saturating_add(see::value(victim));
-+    if most > alpha {
++    let value = if board.scored_by_net() {
++        see::value(victim) * NET_VICTIM_SCALE.0 / NET_VICTIM_SCALE.1
++    } else {
++        see::value(victim)
++    };
++    let most = base.saturating_add(value);
++    if most > alpha || board.gives_check(m) {
 +        return false;
 +    }
 +    *best = (*best).max(most);
@@ -76,7 +85,7 @@ index f61aa85..845d3c4 100644
      /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
      /// evaluation: the last ply the stack holds is scored without a move made.
      pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
-@@ -74,17 +119,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -74,17 +128,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
              if board.halfmove_clock() >= 100 {
                  return DRAW;
              }
@@ -95,7 +104,7 @@ index f61aa85..845d3c4 100644
              (evasions, -INFINITE, None)
          } else {
              if board.halfmove_clock() >= 100 {
-@@ -123,12 +158,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -123,12 +167,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
          };
  
          let mut best_move = Move::NULL;
@@ -177,9 +186,9 @@ index dc82e0d..9bf777e 100644
  /// reaches, so the handcrafted tree cannot have moved.
  #[test]
 diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
-index 26985bb..c4a6ee4 100644
+index 26985bb..9fe33f9 100644
 --- a/handcrafted-bench.txt
 +++ b/handcrafted-bench.txt
 @@ -1 +1 @@
 -37757631
-+33808886
++33847856
