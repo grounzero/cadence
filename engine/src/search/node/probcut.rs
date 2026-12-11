@@ -86,10 +86,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 // stored had it searched the capture itself.
                 let at = stored_depth(board, child + 1);
                 self.store(board.key(), ply, at, score, m, Bound::Lower, raw);
+                // Less the margin, pulled back toward beta: the raise was the rule's own bar, not
+                // what the capture is worth.
                 return Some(if score::is_decisive(score) {
                     raised
                 } else {
-                    score
+                    score - (raised - beta)
                 });
             }
         }
