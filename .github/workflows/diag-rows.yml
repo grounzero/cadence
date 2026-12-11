@@ -12,13 +12,14 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - quiescence-move-count
-          - stand-pat-from-table
-          - late-move-pruning-improving
-          - null-move-surplus
-          - history-pruning-quiets
-          - malus-by-quiets-tried
-          - continuation-ageing-by-sum
+          - base-continuation-correction
+          - base-fractional-reductions
+          - capture-history-wide
+          - correction-size-reductions
+          - correction-size-margins
+          - child-cutoffs-reduce
+          - continuation-in-reduction-history
+          - pv-flag-reductions
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:

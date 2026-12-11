@@ -1,0 +1,549 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..5b93d80 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++7622175
+diff --git a/engine/src/corrhist.rs b/engine/src/corrhist.rs
+index 81ef585..d1ee798 100644
+--- a/engine/src/corrhist.rs
++++ b/engine/src/corrhist.rs
+@@ -1,12 +1,13 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ //! A static evaluation is wrong in ways that repeat, so the difference is held per pawn structure,
+-//! per each side's other pieces and per side to move, and offered back to any rule comparing a
+-//! static score against a bound.
++//! per each side's other pieces, per side to move and per pair of moves that reached the position,
++//! and offered back to any rule comparing a static score against a bound.
+ 
+ use cadence_core::position::Board;
+ use cadence_core::{Colour, PieceType};
+ 
++use crate::conthist::{self, Frame, PIECE_TO};
+ use crate::score::{self, Score};
+ use crate::tune::{Tunable, Tunables};
+ 
+@@ -37,12 +38,23 @@ const TABLES: usize = 3;
+ /// The most one table's slot holds, which an update clamps it to.
+ const LIMIT: i32 = MAX_CORRECTION * GRAIN;
+ 
++/// The continuation table: an entry per move and the move before it, whose pieces' colours name
++/// the side to move.
++const PAIRS: usize = PIECE_TO * PIECE_TO;
++
++/// A continuation entry is 16 bits, so its limit is about half a slot's: 127 centipawns.
++const PAIR_LIMIT: i32 = i16::MAX as i32;
++const _: () = assert!(PAIR_LIMIT < LIMIT);
++
+ /// What a position reads the tables by, taken once per node.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub struct CorrectionKeys {
+     pub pawn: u64,
+     /// Indexed by colour: that side's knights, bishops, rooks, queens and king.
+     pub non_pawn: [u64; 2],
++    /// The move before the last and the last, as one continuation entry. `None` after a null move
++    /// and within two plies of the root.
++    pub continuation: Option<u32>,
+ }
+ 
+ impl CorrectionKeys {
+@@ -55,10 +67,27 @@ impl CorrectionKeys {
+         CorrectionKeys {
+             pawn: board.pawn_key(),
+             non_pawn,
++            continuation: None,
++        }
++    }
++
++    /// The board's keys with the two moves that reached it, read from the path's frames.
++    #[must_use]
++    pub fn on_path(board: &Board, frames: &[Frame], ply: usize) -> CorrectionKeys {
++        CorrectionKeys {
++            continuation: pair(frames, ply),
++            ..CorrectionKeys::of(board)
+         }
+     }
+ }
+ 
++/// Below `PAIRS` for any two frames, each below `PIECE_TO`.
++fn pair(frames: &[Frame], ply: usize) -> Option<u32> {
++    let before = conthist::context(frames, ply, 2)?;
++    let last = conthist::context(frames, ply, 1)?;
++    Some(u32::from(before) * PIECE_TO as u32 + u32::from(last))
++}
++
+ /// Read from the piece sets rather than kept move by move. Each multiply spreads its low bits
+ /// upward and the rotation brings them back down, where the index reads them.
+ fn non_pawn_key(board: &Board, colour: Colour) -> u64 {
+@@ -78,9 +107,11 @@ fn non_pawn_key(board: &Board, colour: Colour) -> u64 {
+     key ^ (key >> 29)
+ }
+ 
+-/// Per `Search`, not shared between threads, which keeps a node count a function of the code.
++/// Per `Search`, not shared between threads, which keeps a node count a function of the code. The
++/// continuation entries take 1,179,648 bytes, as the continuation history does.
+ pub struct CorrectionHistory {
+     slots: Box<[i32]>,
++    pairs: Box<[i16]>,
+ }
+ 
+ impl CorrectionHistory {
+@@ -88,18 +119,20 @@ impl CorrectionHistory {
+     pub fn new() -> CorrectionHistory {
+         CorrectionHistory {
+             slots: vec![0; TABLES * 2 * TABLE_SLOTS].into_boxed_slice(),
++            pairs: vec![0; PAIRS].into_boxed_slice(),
+         }
+     }
+ 
+     pub fn clear(&mut self) {
+         self.slots.fill(0);
++        self.pairs.fill(0);
+     }
+ 
+     /// For the gates: whether every entry reads as a new table's.
+     #[cfg(feature = "counters")]
+     #[must_use]
+     pub fn is_clear(&self) -> bool {
+-        self.slots.iter().all(|&v| v == 0)
++        self.slots.iter().all(|&v| v == 0) && self.pairs.iter().all(|&v| v == 0)
+     }
+ 
+     /// For the gates: the correction a position reads, from its own keys and side to move.
+@@ -124,11 +157,15 @@ impl CorrectionHistory {
+     /// The tables' sum, so a structure seen before still corrects a new set of pieces in part.
+     #[must_use]
+     pub fn correction(&self, keys: &CorrectionKeys, side: Colour) -> Score {
++        let pair = keys
++            .continuation
++            .map_or(0, |p| i32::from(self.pairs[p as usize]));
+         read(
+             Self::indices(keys, side)
+                 .iter()
+                 .map(|&i| self.slots[i])
+-                .sum(),
++                .sum::<i32>()
++                + pair,
+         )
+     }
+ 
+@@ -143,7 +180,13 @@ impl CorrectionHistory {
+         depth: u32,
+     ) {
+         for i in Self::indices(keys, side) {
+-            self.slots[i] = fold(tunables, self.slots[i], delta, depth);
++            self.slots[i] = fold(tunables, self.slots[i], delta, depth, LIMIT);
++        }
++        if let Some(p) = keys.continuation {
++            let entry = &mut self.pairs[p as usize];
++            // The fold's limit holds the entry within 16 bits, so the narrowing loses nothing.
++            *entry = i16::try_from(fold(tunables, i32::from(*entry), delta, depth, PAIR_LIMIT))
++                .unwrap_or(0);
+         }
+     }
+ 
+@@ -168,7 +211,7 @@ impl Default for CorrectionHistory {
+ }
+ 
+ /// A weighted mean of the slot and the delta, whose weight grows with depth up to the ceiling.
+-fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
++fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32, limit: i32) -> i32 {
+     let widest = tunables
+         .get(Tunable::CorrectionMaxDelta)
+         .clamp(0, DELTA_CEILING);
+@@ -181,7 +224,7 @@ fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
+         .saturating_add(1)
+         .min(ceiling);
+     let next = (slot * (WEIGHT_UNIT - weight) + delta * GRAIN * weight) / WEIGHT_UNIT;
+-    next.clamp(-LIMIT, LIMIT)
++    next.clamp(-limit, limit)
+ }
+ 
+ fn read(sum: i32) -> Score {
+@@ -192,8 +235,8 @@ fn read(sum: i32) -> Score {
+ mod proofs {
+     use super::*;
+ 
+-    /// Any sum of three slots reads within `MAX_CORRECTION`, too little to make an evaluation
+-    /// decisive.
++    /// Any sum of three slots and a continuation entry reads within `MAX_CORRECTION`, too little to
++    /// make an evaluation decisive.
+     #[kani::proof]
+     fn a_corrected_evaluation_is_never_decisive() {
+         let slot = || {
+@@ -201,7 +244,8 @@ mod proofs {
+             kani::assume((-LIMIT..=LIMIT).contains(&v));
+             v
+         };
+-        let correction = read(slot() + slot() + slot());
++        let pair = i32::from(kani::any::<i16>());
++        let correction = read(slot() + slot() + slot() + pair);
+         assert!(correction.abs() <= MAX_CORRECTION);
+         let eval: Score = kani::any();
+         kani::assume(eval > -score::MAX_EVAL && eval < score::MAX_EVAL);
+@@ -217,10 +261,32 @@ mod proofs {
+         }
+         let slot: i32 = kani::any();
+         kani::assume((-LIMIT..=LIMIT).contains(&slot));
+-        let next = fold(&tunables, slot, kani::any(), kani::any());
++        let next = fold(&tunables, slot, kani::any(), kani::any(), LIMIT);
+         assert!((-LIMIT..=LIMIT).contains(&next));
+     }
+ 
++    /// A continuation entry's update stays within 16 bits, so its narrowing is lossless.
++    #[kani::proof]
++    fn a_continuation_update_narrows_without_loss() {
++        let mut tunables = Tunables::DEFAULT;
++        for which in [Tunable::CorrectionMaxWeight, Tunable::CorrectionMaxDelta] {
++            crate::tune::PARAMS[which as usize].set(&mut tunables, kani::any());
++        }
++        let entry = i32::from(kani::any::<i16>());
++        let next = fold(&tunables, entry, kani::any(), kani::any(), PAIR_LIMIT);
++        assert!(i16::try_from(next).is_ok());
++    }
++
++    /// Any two frames below `PIECE_TO` index an entry of the continuation table.
++    #[kani::proof]
++    fn every_pair_of_frames_indexes_an_entry() {
++        let (before, last): (u16, u16) = (kani::any(), kani::any());
++        kani::assume(usize::from(before) < PIECE_TO && usize::from(last) < PIECE_TO);
++        let frames = [Some(before), Some(last)];
++        let p = pair(&frames, 2).expect("both frames are present");
++        assert!((p as usize) < PAIRS);
++    }
++
+     /// Every table, key and side index a slot of the tables.
+     #[kani::proof]
+     fn every_key_indexes_a_slot() {
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index 1c0a429..d0e7609 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -6,6 +6,7 @@
+ use cadence_core::Move;
+ 
+ use crate::history;
++use crate::score::Score;
+ use crate::tune::{MILLI, Tunable, Tunables};
+ 
+ /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
+@@ -126,6 +127,16 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
+     r + u32::from(cut && r > 0)
+ }
+ 
++/// A correction at least this large marks a node whose static evaluation the tables doubt.
++pub const UNCERTAIN_CORRECTION: Score = 64;
++
++/// One ply less at a node whose correction is large, after every other term, since its evaluation
++/// and the order it set are less sure. It never creates a reduction.
++#[must_use]
++pub fn uncertain_reduction(r: u32, correction: Score) -> u32 {
++    r.saturating_sub(u32::from(correction.abs() >= UNCERTAIN_CORRECTION))
++}
++
+ /// At least one ply. A reduction is made only from depth 3, where the child has two, so the floor
+ /// never lifts a reduced search above the move's unreduced depth.
+ #[must_use]
+@@ -193,3 +204,20 @@ mod proofs {
+         assert!(reduced >= 1 && reduced <= child);
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A ply off at the threshold either way, none below it, and never a reduction from nothing.
++    #[test]
++    fn a_large_correction_takes_a_ply_off_and_creates_none() {
++        for r in 0..4 {
++            assert_eq!(uncertain_reduction(r, 0), r);
++            assert_eq!(uncertain_reduction(r, UNCERTAIN_CORRECTION - 1), r);
++            let less = r.saturating_sub(1);
++            assert_eq!(uncertain_reduction(r, UNCERTAIN_CORRECTION), less);
++            assert_eq!(uncertain_reduction(r, -UNCERTAIN_CORRECTION), less);
++        }
++    }
++}
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..94be13d 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -125,10 +125,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+         // Written even if unread here: a rule at `p + 2` compares against it.
+         let in_check = board.in_check();
+-        let keys = CorrectionKeys::of(board);
++        let keys = CorrectionKeys::on_path(board, &self.heuristics.frames, ply);
+         // Before any move is made: the correction row and the history rows below are the mover's.
+         let us = board.side_to_move();
+         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
++        // What the tables moved the evaluation by, none in check.
++        let corrected = self.heuristics.evals[ply];
++        let doubt = corrected.zip(raw_eval).map_or(0, |(c, r)| c - r);
+         // A copy whose margins read the table takes its score where its bound beats the static
+         // evaluation, and play's margins take none. The row keeps the static one.
+         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
+@@ -275,7 +278,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                     );
+                     self.count_lmr_losing_capture(base, m);
+                     let history = move_history(m, self.heuristics.history.get(us, m));
+-                    self.late_move(board, child, base, history, ply, alpha, pv, kind)
++                    self.late_move(board, child, base, history, ply, alpha, pv, kind, doubt)
+                 };
+                 // None at or above beta, which is the bound already returned, and none at a
+                 // null-window node.
+diff --git a/engine/src/search/node/late_move.rs b/engine/src/search/node/late_move.rs
+index b64b956..a419cae 100644
+--- a/engine/src/search/node/late_move.rs
++++ b/engine/src/search/node/late_move.rs
+@@ -4,7 +4,9 @@
+ 
+ use crate::position::Position;
+ use crate::score::Score;
+-use crate::search::depth::{cut_node_reduction, history_reduction, pv_reduction, reduced_depth};
++use crate::search::depth::{
++    cut_node_reduction, history_reduction, pv_reduction, reduced_depth, uncertain_reduction,
++};
+ use crate::search::{Expected, Search, Via};
+ 
+ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -23,6 +25,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         alpha: Score,
+         pv: bool,
+         kind: Expected,
++        doubt: Score,
+     ) -> Score {
+         // The history term first, then the PV and cut-node terms on what each leaves, each counted
+         // where it acted.
+@@ -31,8 +34,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.stats.history_reduced_more.add_if(shifted > base);
+         let lessened = pv_reduction(shifted, pv);
+         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
+-        let r = cut_node_reduction(lessened, kind == Expected::Cut);
+-        self.stats.lmr_cut_reduced_more.add_if(r > lessened);
++        let deepened = cut_node_reduction(lessened, kind == Expected::Cut);
++        self.stats.lmr_cut_reduced_more.add_if(deepened > lessened);
++        let r = uncertain_reduction(deepened, doubt);
+         if r == 0 {
+             let full = self.derive(kind, Via::Null);
+             return -self.negamax(board, child, ply + 1, -alpha - 1, -alpha, full);
+diff --git a/engine/src/search/node/tests.rs b/engine/src/search/node/tests.rs
+index 31fc095..f104e96 100644
+--- a/engine/src/search/node/tests.rs
++++ b/engine/src/search/node/tests.rs
+@@ -81,7 +81,7 @@ fn late_move_alone(base: u32, alpha: Score, parent: Expected) -> Vec<Call> {
+     search.root_depth = 4;
+     search.make(&mut board, 0, m);
+     let pv = parent == Expected::Pv;
+-    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, pv, parent);
++    let _ = search.late_move(&mut board, 4, base, 0, 0, alpha, pv, parent, 0);
+     at(&search, 1)
+ }
+ 
+@@ -201,6 +201,23 @@ fn probcuts_child_flips_the_parent() {
+ const DEPTH: u32 = 9;
+ const BETA: Score = 300;
+ 
++/// Quiescence writes the frame of each move it makes, so a node below it reads its own path's
++/// moves and not a stale frame an earlier node left there.
++#[test]
++fn quiescence_writes_the_frame_of_each_move_it_makes() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    // White's one capture, after which Black has none.
++    let root = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1").expect("a fen");
++    let capture = parse_uci(&generate_legal(&root), "e4d5").expect("a legal move");
++    let expected = conthist::frame(&root, capture);
++    let mut board = Position::new(root);
++    search.heuristics.frames[1] = Some(11 * 64);
++    let _ = search.quiesce(&mut board, 1, -INFINITE, INFINITE);
++    assert_eq!(search.heuristics.frames[1], expected);
++}
++
+ /// A null move at ply 1 over the frame an earlier node left there, its static evaluation planted
+ /// above beta: the child reads no move one ply up and the root's move two plies up.
+ #[test]
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..bfe982e 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -6,6 +6,7 @@
+ use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
+ 
+ use super::Search;
++use crate::conthist;
+ use crate::corrhist::CorrectionKeys;
+ use crate::picker;
+ use crate::position::Position;
+@@ -19,6 +20,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+     }
+ 
++    /// Corrected as the main search's evaluation is, by every key, the moves that reached the
++    /// position and the side to move.
++    fn path_correction(&self, board: &Position, ply: usize) -> Score {
++        let keys = CorrectionKeys::on_path(board, &self.heuristics.frames, ply);
++        self.heuristics
++            .corrhist
++            .correction(&keys, board.side_to_move())
++    }
++
+     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
+     /// evaluation: the last ply the stack holds is scored without a move made.
+     pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
+@@ -90,11 +100,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if board.halfmove_clock() >= 100 {
+                 return DRAW;
+             }
+-            // Corrected as the main search's evaluation is, by all three keys and the side to move.
+-            let correction = self
+-                .heuristics
+-                .corrhist
+-                .correction(&CorrectionKeys::of(board), board.side_to_move());
++            let correction = self.path_correction(board, ply);
+             self.stats.corrhist_applied.add_if(correction != 0);
+             let raw = match stored {
+                 Some(eval) => self.table_eval(board, eval),
+@@ -129,6 +135,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if !in_check && self.loses_too_much(board, m) {
+                 continue;
+             }
++            // The frame is what the node below reads its continuation correction by.
++            self.heuristics.frames[ply] = conthist::frame(board, m);
+             // As in the main search's `make`: the child's bucket is read before the accumulator.
+             let tt = self.tt;
+             board.make_move_then(m, |key| tt.touch(key));
+diff --git a/engine/tests/corrhist.rs b/engine/tests/corrhist.rs
+index 819e5b7..412c7ea 100644
+--- a/engine/tests/corrhist.rs
++++ b/engine/tests/corrhist.rs
+@@ -5,6 +5,7 @@
+ //! it makes the engine stronger is the SPRT's question.
+ 
+ use cadence_core::Colour;
++use cadence_engine::conthist::{Frame, PIECE_TO};
+ use cadence_engine::corrhist::{CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION};
+ use cadence_engine::tune::{Tunable, Tunables};
+ 
+@@ -30,10 +31,25 @@ const KEY_B: u64 = 0x0fed_cba9_8765_4321;
+ const A: CorrectionKeys = CorrectionKeys {
+     pawn: KEY_A,
+     non_pawn: [KEY_A.rotate_left(1), KEY_A.rotate_left(2)],
++    continuation: None,
+ };
+ const B: CorrectionKeys = CorrectionKeys {
+     pawn: KEY_B,
+     non_pawn: [KEY_B.rotate_left(1), KEY_B.rotate_left(2)],
++    continuation: None,
++};
++
++/// A knight's move then a bishop's, as one continuation entry: below `PIECE_TO` squared.
++const PAIR: u32 = 70 * PIECE_TO as u32 + 400;
++
++/// A and B, each reached by the same two moves.
++const A_AFTER: CorrectionKeys = CorrectionKeys {
++    continuation: Some(PAIR),
++    ..A
++};
++const B_AFTER: CorrectionKeys = CorrectionKeys {
++    continuation: Some(PAIR),
++    ..B
+ };
+ 
+ /// A grain of one would round a small correction away, and a correction reaching the mate scale
+@@ -226,6 +242,61 @@ fn two_move_orders_to_one_position_read_the_same_keys() {
+     );
+ }
+ 
++/// The same two moves before different positions are the same continuation, so an error learned
++/// after them in one position is read after them in another.
++#[test]
++fn an_error_learned_after_two_moves_is_read_after_them_in_another_position() {
++    let mut t = CorrectionHistory::new();
++    for _ in 0..10_000 {
++        t.update(HCE, &A_AFTER, Colour::White, 100, 64);
++    }
++    let read = t.correction(&B_AFTER, Colour::White);
++    assert!(
++        (90..=100).contains(&read),
++        "B read {read} after the two moves A learned 100 after"
++    );
++    assert_eq!(
++        t.correction(&B, Colour::White),
++        0,
++        "B reached by other moves reads nothing"
++    );
++}
++
++/// A continuation entry is 16 bits, so it saturates at 127 centipawns, inside the sum's bound.
++#[test]
++fn a_continuation_entry_saturates_at_127() {
++    let mut t = CorrectionHistory::new();
++    let weight = u32::try_from(max_weight()).expect("a weight");
++    for _ in 0..100_000 {
++        t.update(HCE, &A_AFTER, Colour::White, max_delta(), weight);
++    }
++    assert_eq!(t.correction(&B_AFTER, Colour::White), 127);
++    assert_eq!(t.correction(&A_AFTER, Colour::White), MAX_CORRECTION);
++}
++
++/// The pair is the frames one and two plies up, and absent where either is.
++#[test]
++fn the_pair_is_read_from_the_two_frames_above_and_is_absent_after_a_null_move() {
++    let b = Board::from_fen(START_FEN).expect("the start");
++    let frames: [Frame; 5] = [Some(10), Some(20), None, Some(30), Some(40)];
++    let at = |ply| CorrectionKeys::on_path(&b, &frames, ply);
++    let row = PIECE_TO as u32;
++    assert_eq!(at(2).continuation, Some(10 * row + 20));
++    assert_eq!(at(5).continuation, Some(30 * row + 40));
++    assert_eq!(at(0).continuation, None, "at the root");
++    assert_eq!(at(1).continuation, None, "one ply from the root");
++    assert_eq!(at(3).continuation, None, "just after a null move");
++    assert_eq!(at(4).continuation, None, "two plies after it");
++    assert_eq!(
++        CorrectionKeys {
++            continuation: None,
++            ..at(2)
++        },
++        CorrectionKeys::of(&b),
++        "the board's own keys are unchanged"
++    );
++}
++
+ // ---------------------------------------------------------------------------
+ // The rule in the search, which is a different question from the table.
+ // ---------------------------------------------------------------------------
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..287dd4a 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -196,14 +196,14 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+ 
+ /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+ const ROOT_ANSWERS: [(&str, Score); 14] = [
+-    ("e2e3", 17),
++    ("e2e3", 20),
+     ("d5e6", -25),
+     ("b4f4", 53),
+     ("c4c5", -332),
+-    ("d7c8q", 510),
++    ("d7c8q", 512),
+     ("c3d5", 80),
+-    ("e2e3", 17),
+-    ("c2c4", 23),
++    ("e2e3", 20),
++    ("c2c4", 48),
+     ("f2f4", 57),
+     ("b2b3", 107),
+     ("h1h7", 519),
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..26310e7 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++20769622
