@@ -1,0 +1,25 @@
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..4631b7b 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -101,6 +101,10 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
+     futile && index > 0 && !m.is_noisy()
+ }
+ 
++/// The deepest node reverse futility cuts: past it a static guess stands in for too much search,
++/// and a mate behind a quiet line is the likeliest thing it hides.
++pub const REVERSE_FUTILITY_DEPTH: u32 = 9;
++
+ #[must_use]
+ pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
+     // Saturating, for [`futility_margin`]'s reason.
+@@ -188,6 +192,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         alpha: Score,
+         beta: Score,
+     ) -> Option<Score> {
++        if depth > REVERSE_FUTILITY_DEPTH {
++            return None;
++        }
+         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
+         if board.halfmove_clock() >= 100 {
+             return None;

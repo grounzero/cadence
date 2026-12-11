@@ -1,0 +1,132 @@
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..f5d86a5 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -146,7 +146,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+         // Last in the preamble: the static readings run first and the null move's pass after
+         // them, and this is the one rule that trusts a reduced search of a real move.
+-        if let Some(score) = self.probcut(board, depth, ply, alpha, beta, kind) {
++        let entry = found.stored;
++        let probed = self.probcut(board, depth, ply, alpha, beta, kind, entry, raw_eval);
++        if let Some(score) = probed {
+             return score;
+         }
+ 
+@@ -155,6 +157,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         // Last above the move loop, so the margins, the count and every child read the shortened
+         // depth.
+         let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
++        // Where the table already bounds the node far above beta, no move need be searched.
++        if let Some(score) = self.small_probcut(board, key, depth, ply, beta, found.stored) {
++            return unless_stalemate(board, score);
++        }
+ 
+         // A legal stored move is searched before the rest are generated, and rules out mate and
+         // stalemate. Without one the list is made here, where the mate check needs it.
+diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
+index e6a9d09..c1b7b96 100644
+--- a/engine/src/search/node/probcut.rs
++++ b/engine/src/search/node/probcut.rs
+@@ -3,17 +3,55 @@
+ //! A capture whose reduced search beats a raised beta cuts the node before its moves are generated.
+ 
+ use cadence_core::generate_noisy;
++use cadence_core::position::Board;
+ 
++use super::lookup::Stored;
++use super::stored_depth;
+ use crate::picker;
+ use crate::position::Position;
+ use crate::score::{self, ABORTED, Score};
+ use crate::search::pruning::{probcut_bound, probcut_depth};
+ use crate::search::{Expected, Search, Via};
+ use crate::see;
++use crate::tt::Bound;
++
++/// How far above beta a stored lower bound must lie for the small ProbCut to trust it.
++const SMALL_PROBCUT_MARGIN: Score = 200;
++
++/// How many plies shallower than the node that bound's entry may be.
++const SMALL_PROBCUT_SLACK: u32 = 4;
+ 
+ impl<S: crate::search::Settings> Search<'_, S> {
++    /// The small ProbCut: a stored lower bound nearly as deep as the node and far above beta is
++    /// trusted without a search. `stored` is `None` where an upcoming repetition voids the entry.
++    pub(super) fn small_probcut(
++        &mut self,
++        board: &Board,
++        key: u64,
++        depth: u32,
++        ply: usize,
++        beta: Score,
++        stored: Option<Stored>,
++    ) -> Option<Score> {
++        let raised = beta.saturating_add(SMALL_PROBCUT_MARGIN);
++        if stored.is_none() || score::is_decisive(beta) || score::is_decisive(raised) {
++            return None;
++        }
++        let shallowest = depth.saturating_sub(SMALL_PROBCUT_SLACK);
++        let (_, cut, _, entry) = self.probe(board, key, shallowest, ply, raised - 1, raised);
++        let above = |(score, bound): Stored| {
++            bound != Bound::Upper && score >= raised && !score::is_decisive(score)
++        };
++        (cut.is_some() && entry.is_some_and(above)).then_some(raised)
++    }
++
+     /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
+-    /// never on the decided scale.
++    /// never on the decided scale. `stored` is the table's score and bound, read at any depth, and
++    /// `raw` the node's static evaluation, which a cutoff's entry keeps.
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the node's own values and its table entry, as the preamble's other rules take them"
++    )]
+     pub(super) fn probcut(
+         &mut self,
+         board: &mut Position,
+@@ -22,6 +60,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         alpha: Score,
+         beta: Score,
+         kind: Expected,
++        stored: Option<Stored>,
++        raw: Option<Score>,
+     ) -> Option<Score> {
+         let eval = self.heuristics.evals[ply];
+         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
+@@ -37,6 +77,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         if board.halfmove_clock() >= 100 {
+             return None;
+         }
++        // The table already scored the node below the raised beta, at whatever depth and bound, so
++        // no capture is likely to beat it.
++        if stored.is_some_and(|(score, _)| score < raised) {
++            return None;
++        }
+         let eval = eval?;
+         self.stats.probcut_attempts.add_one();
+         let mut noisy = generate_noisy(board);
+@@ -60,6 +105,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             }
+             if score >= raised {
+                 self.stats.probcut_cutoffs.add_one();
++                // A lower bound at the verification's depth plus one, as the node would have
++                // stored had it searched the capture itself.
++                let at = stored_depth(board, child + 1);
++                self.store(board.key(), ply, at, score, m, Bound::Lower, raw);
+                 return Some(if score::is_decisive(score) {
+                     raised
+                 } else {
+diff --git a/engine/src/search/node/tests.rs b/engine/src/search/node/tests.rs
+index 31fc095..6fa95a1 100644
+--- a/engine/src/search/node/tests.rs
++++ b/engine/src/search/node/tests.rs
+@@ -184,7 +184,7 @@ fn probcuts_child_flips_the_parent() {
+         search.root_depth = 6;
+         search.heuristics.evals[0] = Some(static_eval);
+         let beta = static_eval;
+-        let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent);
++        let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent, None, None);
+         assert!(cut.is_some(), "the capture did not cut");
+         assert_eq!(search.stats.probcut_searches.get(), 1, "under {parent:?}");
+         let read: Vec<_> = at(&search, 1).iter().map(|c| (c.asked, c.kind)).collect();
