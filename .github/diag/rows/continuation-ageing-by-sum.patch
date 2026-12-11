@@ -112,3 +112,18 @@ index e649042..d7aea18 100644
                  self.stats.continuation_debits.add_one();
              }
          }
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..9517a39 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -208,8 +208,8 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("b2b3", 107),
+     ("h1h7", 519),
+     ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("g1g4", 542),
++    ("a1a4", 539),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the

@@ -12,17 +12,20 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - base-singular-port
-          - negative-extensions
-          - double-extensions
-          - repetition-corrects
-          - multicut-corrects
-          - fail-low-corrects
+          - base-fractional-527
+          - child-cutoffs-reduce
+          - continuation-in-reduction-history
+          - pv-flag-reductions
           - quiets-behind-capture
           - hindsight-shallower
           - hindsight-deeper
-          - singular-beta-former-pv
-          - multicut-verification-score
+          - continuation-ageing-by-sum
+          - quiescence-move-count
+          - stand-pat-from-table
+          - late-move-pruning-improving
+          - malus-by-quiets-tried
+          - correction-size-reductions
+          - correction-size-margins
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -46,7 +49,10 @@ jobs:
           cargo clippy --locked --workspace -q -- -D warnings
           result clippy-lib $?
           cargo build --release --locked -q -p cadence-engine --bin cadence
-          bench=$(./target/release/cadence bench 2>&1 | tail -n 1 | awk '{print $1}')
+          ./target/release/cadence bench > bench.out 2>&1
+          bench=$(tail -n 1 bench.out | awk '{print $1}')
+          # Each position's count, so a total that moved can be traced to the position that moved it.
+          grep -E 'nodes' bench.out | sed 's/^/POS| /'
           echo "BENCH $row: $bench nodes, bench.txt $(cat bench.txt)"
           cargo test --locked -q -p cadence-engine --test bench -- --exact \
             the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
@@ -59,7 +65,7 @@ jobs:
           status=$?
           grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
           # Each failing test's own output, which names the values a pinned gate now reads.
-          awk '/^---- .* stdout ----$/ {on = 1} on {print "FAIL| " $0} /^$/ {on = 0}' tests.log \
-            | head -n 600
+          awk '/^---- .* stdout ----$/ {on = 1} /^failures:$/ {on = 0} on {print "FAIL| " $0}' tests.log \
+            | grep -vE '^FAIL\|  +([0-9]+: |at )|^FAIL\| (note|stack backtrace)' | head -n 600
           result workspace-tests $status
           exit 0

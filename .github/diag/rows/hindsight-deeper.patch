@@ -39,7 +39,7 @@ index 30b3b67..6e5091a 100644
  
  /// Thirty-two kibibytes, on the heap: `Search` is returned by value.
 diff --git a/engine/src/search.rs b/engine/src/search.rs
-index 44207a8..87e837e 100644
+index 44207a8..bc61654 100644
 --- a/engine/src/search.rs
 +++ b/engine/src/search.rs
 @@ -37,9 +37,9 @@ mod stop;
@@ -49,9 +49,9 @@ index 44207a8..87e837e 100644
 -    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
 -    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
 -    reduction,
-+    REDUCTION_INDEX, REDUCTION_PLY, cut_node_reduction, extension, history_reduction,
-+    iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction,
-+    reduced_depth, reduction, reduction_plies,
++    EXTEND_LEAD, REDUCTION_INDEX, REDUCTION_PLY, checks_from_ahead, cut_node_reduction, extension,
++    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
++    pv_reduction, reduced_depth, reduction, reduction_plies,
  };
  #[cfg(debug_assertions)]
  pub use expected::Call;
@@ -95,18 +95,62 @@ index 34f77f9..1a7e77b 100644
  
      pub(super) fn elapsed_ms(&self) -> u64 {
 diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
-index 1c0a429..4324bf3 100644
+index 1c0a429..ee83084 100644
 --- a/engine/src/search/depth.rs
 +++ b/engine/src/search/depth.rs
-@@ -6,6 +6,7 @@
- use cadence_core::Move;
+@@ -3,19 +3,45 @@
+ //! A re-search can undo every move's reduction here; the rules that cannot be undone are in
+ //! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
+ 
+-use cadence_core::Move;
++use cadence_core::position::Board;
++use cadence_core::{Colour, Move, PieceType};
  
  use crate::history;
 +use crate::score::Score;
  use crate::tune::{MILLI, Tunable, Tunables};
  
- /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
-@@ -52,7 +53,11 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
+-/// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
+-/// ends on depth, not ply.
++/// A line of checks ends on this cap and not on depth, and in a won ending it is what bounds the
++/// tree. [`EXTEND_LEAD`] keeps the winning side's checks off it.
+ const EXTEND_WITHIN: usize = 2;
+ 
+-/// `check` is the child's `in_check`, read after the move is made.
++/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended.
++pub const EXTEND_LEAD: u32 = 5;
++
++/// `check` is the child's `in_check`, read on `board` after the move is made. The material is
++/// counted only for a check the cap would extend.
++#[must_use]
++pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32 {
++    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize && !checks_from_ahead(board))
++}
++
++/// Whether the side that has just moved leads the side to move by [`EXTEND_LEAD`] pawns or more.
+ #[must_use]
+-pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
+-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
++pub fn checks_from_ahead(board: &Board) -> bool {
++    let checked = board.side_to_move();
++    material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
++}
++
++fn material(board: &Board, c: Colour) -> u32 {
++    [
++        (PieceType::Pawn, 1),
++        (PieceType::Knight, 3),
++        (PieceType::Bishop, 3),
++        (PieceType::Rook, 5),
++        (PieceType::Queen, 9),
++    ]
++    .iter()
++    .map(|&(pt, value)| value * board.pieces(c, pt).count())
++    .sum()
+ }
+ 
+ /// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
+@@ -52,7 +78,11 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
  /// that can.
  pub const REDUCTION_INDEX: usize = 3;
  
@@ -119,7 +163,7 @@ index 1c0a429..4324bf3 100644
  #[must_use]
  pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
      if depth < 3 || index < REDUCTION_INDEX {
-@@ -61,7 +66,7 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
+@@ -61,7 +91,7 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
      let logs = u64::from(depth.ilog2()) * u64::from(index.ilog2());
      let milli = u64::from(tunables.unsigned(Tunable::LmrBase))
          + logs * u64::from(tunables.unsigned(Tunable::LmrFactor));
@@ -128,7 +172,7 @@ index 1c0a429..4324bf3 100644
  }
  
  /// `losing` is [`losing_capture`]'s answer, read before the move was made.
-@@ -85,7 +90,11 @@ pub fn reduction(
+@@ -85,7 +115,11 @@ pub fn reduction(
      }
      if m.is_noisy() {
          // One ply where a quiet move here would be reduced at all, and only for a losing capture.
@@ -141,7 +185,7 @@ index 1c0a429..4324bf3 100644
      }
      lmr_reduction(tunables, depth, index)
  }
-@@ -106,8 +115,8 @@ pub fn move_history(m: Move, history: i32) -> i32 {
+@@ -106,8 +140,8 @@ pub fn move_history(m: Move, history: i32) -> i32 {
  /// Adjusts a reduction and never creates one, so every exemption in [`reduction`] holds.
  #[must_use]
  pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
@@ -152,7 +196,7 @@ index 1c0a429..4324bf3 100644
      }
      base.saturating_add_signed(-history::shift(tunables, history))
  }
-@@ -116,14 +125,54 @@ pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
+@@ -116,14 +150,54 @@ pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
  /// so every exemption in [`reduction`] holds.
  #[must_use]
  pub fn pv_reduction(r: u32, pv: bool) -> u32 {
@@ -209,7 +253,7 @@ index 1c0a429..4324bf3 100644
  }
  
  /// At least one ply. A reduction is made only from depth 3, where the child has two, so the floor
-@@ -169,12 +218,12 @@ mod proofs {
+@@ -169,12 +243,12 @@ mod proofs {
              assert!(base == 0);
          }
          if m.is_noisy() {
@@ -224,7 +268,7 @@ index 1c0a429..4324bf3 100644
      }
  
      /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
-@@ -189,7 +238,35 @@ mod proofs {
+@@ -189,7 +263,35 @@ mod proofs {
          let r = cut_node_reduction(pv_reduction(shifted, pv), cut);
          let child: u32 = kani::any();
          kani::assume(child >= 1);
@@ -262,7 +306,7 @@ index 1c0a429..4324bf3 100644
 +    }
 +}
 diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
-index a4ddec9..2b37d4e 100644
+index a4ddec9..e07822b 100644
 --- a/engine/src/search/node.rs
 +++ b/engine/src/search/node.rs
 @@ -10,7 +10,10 @@ use cadence_core::{
@@ -298,6 +342,24 @@ index a4ddec9..2b37d4e 100644
  
          // Above the null move: below it the rule would be nothing but its own error case.
          if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
+@@ -195,7 +205,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let cut = !stored.is_null() && {
+             searched.set(0);
+             self.make(board, ply, stored);
+-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
++            let ext = extension(board, board.in_check(), ply + 1, self.root_depth);
+             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
+             board.unmake_move(stored);
+             if self.run.aborted {
+@@ -255,7 +265,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 self.make(board, ply, m);
+                 // Free after `make_move`, and also the reduction's check exemption.
+                 let gives_check = board.in_check();
+-                let ext = extension(gives_check, ply + 1, self.root_depth);
++                let ext = extension(board, gives_check, ply + 1, self.root_depth);
+                 let child = depth - 1 + ext;
+                 // The first move gets the node's own window; every later one is asked the
+                 // null-window question first.
 diff --git a/engine/src/search/node/late_move.rs b/engine/src/search/node/late_move.rs
 index b64b956..6906ec8 100644
 --- a/engine/src/search/node/late_move.rs
@@ -361,6 +423,19 @@ index 31fc095..74813b4 100644
              .iter()
              .map(|c| {
                  let (from, via) = c.asked.expect("a derived kind");
+diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
+index ee8c13e..6601467 100644
+--- a/engine/src/search/root.rs
++++ b/engine/src/search/root.rs
+@@ -283,7 +283,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             self.name_current(m, i + 1, legal, out);
+             self.make(board, 0, m);
+             // The root extends a checking move like any node.
+-            let ext = extension(board.in_check(), 1, depth);
++            let ext = extension(board, board.in_check(), 1, depth);
+             let child = depth - 1 + ext;
+             let mut score = if searched == 0 {
+                 let first = self.derive(Expected::Pv, Via::First);
 diff --git a/engine/tests/history.rs b/engine/tests/history.rs
 index b7ff0b8..06984d6 100644
 --- a/engine/tests/history.rs
@@ -410,6 +485,30 @@ index b7ff0b8..06984d6 100644
                      "depth {depth} index {index} history {h}: {r} against {base}"
                  );
              }
+diff --git a/engine/tests/ordering/stored_move.rs b/engine/tests/ordering/stored_move.rs
+index 0569dc1..e036349 100644
+--- a/engine/tests/ordering/stored_move.rs
++++ b/engine/tests/ordering/stored_move.rs
+@@ -283,8 +283,8 @@ fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
+ }
+ 
+ /// Against no table, so it mixes the score's saving with the move's and the sort's: the one gate
+-/// that fails if `negamax` never reads the move. The bound sits between this tree's 5,084 nodes of
+-/// 5,923 and the 5,330 it reads when `negamax` passes the move by.
++/// that fails if `negamax` never reads the move. The bound sits between this tree's 3,670 nodes of
++/// 3,948 and the 3,802 it reads when `negamax` passes the move by.
+ #[test]
+ fn the_tables_move_saves_nodes() {
+     let fens = deep_fens();
+@@ -309,7 +309,7 @@ fn the_tables_move_saves_nodes() {
+         fens.len()
+     );
+     assert!(
+-        with * 25 < 22 * without,
++        with * 19 < 18 * without,
+         "{with} against {without} is what the table was worth before its move was read"
+     );
+ }
 diff --git a/engine/tests/reductions.rs b/engine/tests/reductions.rs
 index 7e35f60..2b21263 100644
 --- a/engine/tests/reductions.rs
@@ -569,11 +668,92 @@ index 7e35f60..2b21263 100644
 +    assert_eq!(reduction_plies(cut_node_reduction(shifted, true)), 3);
 +    assert_eq!(reduction_plies(pv_reduction(shifted, true)), 1);
 +}
+diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
+index 0bfcc5a..45cdfdd 100644
+--- a/engine/tests/search/check_extension.rs
++++ b/engine/tests/search/check_extension.rs
+@@ -4,10 +4,10 @@
+ 
+ use std::sync::atomic::AtomicBool;
+ 
+-use cadence_core::{MAX_PLY, generate_legal};
++use cadence_core::{MAX_PLY, START_FEN, generate_legal};
+ use cadence_engine::eval;
+ use cadence_engine::score::{self, mate_in};
+-use cadence_engine::search::{Limits, extension};
++use cadence_engine::search::{Limits, checks_from_ahead, extension};
+ 
+ use super::{EXTEND_WITHIN, pv_bound, sample};
+ use crate::support::{self, searched as search, table};
+@@ -17,16 +17,18 @@ use crate::support::{self, searched as search, table};
+ /// question.
+ #[test]
+ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
++    // Level material, so only the cap decides.
++    let board = support::position(START_FEN);
+     for root_depth in [0u32, 1, 2, 7, 20] {
+         let cap = EXTEND_WITHIN * root_depth as usize;
+         for ply in 0..cap + 4 {
+             assert_eq!(
+-                extension(false, ply, root_depth),
++                extension(&board, false, ply, root_depth),
+                 0,
+                 "root depth {root_depth}, ply {ply}: a move that gave no check extended"
+             );
+             assert_eq!(
+-                extension(true, ply, root_depth),
++                extension(&board, true, ply, root_depth),
+                 u32::from(ply < cap),
+                 "root depth {root_depth}, ply {ply}: the cap is {cap}"
+             );
+@@ -34,6 +36,31 @@ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
+     }
+ }
+ 
++/// A check from a side five pawns ahead is not extended, while one from a pawn short of that is,
++/// and so is one from the side behind.
++#[test]
++fn a_check_from_a_side_far_ahead_is_not_extended() {
++    for (fen, extended) in [
++        // A queen against a bare king.
++        ("k7/8/8/8/8/8/8/Q6K b - - 0 1", 0),
++        // A rook against a bare king, exactly the lead.
++        ("k7/8/8/8/8/8/8/R6K b - - 0 1", 0),
++        // A rook against a pawn, a pawn short of it.
++        ("k7/7p/8/8/8/8/8/R6K b - - 0 1", 1),
++        // A rook against a queen, from the side behind.
++        ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", 1),
++    ] {
++        let board = support::position(fen);
++        assert!(board.in_check(), "{fen}: no check to extend");
++        assert_eq!(checks_from_ahead(&board), extended == 0, "{fen}: the lead");
++        assert_eq!(
++            extension(&board, true, 1, 10),
++            extended,
++            "{fen}: the extension"
++        );
++    }
++}
++
+ /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
+ /// which lines were extended, as a node count cannot. No extension fails the first assertion and
+ /// extending by two or every move fails the second; before the extension these mates needed depths
+@@ -48,8 +75,8 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
+             2,
+             2,
+         ),
+-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
+-        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
++        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#, with a pawn on a7 keeping White's lead under the bound.
++        ("5rk1/p4Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
+     ] {
+         let mut b = support::position(fen);
+         let r = search(&mut b, Limits::depth(depth));
 diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
-index ffc3c2c..0b25285 100644
+index ffc3c2c..3775f07 100644
 --- a/engine/tests/search/window.rs
 +++ b/engine/tests/search/window.rs
-@@ -196,15 +196,15 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+@@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
  
  /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
  const ROOT_ANSWERS: [(&str, Score); 14] = [
@@ -592,8 +772,32 @@ index ffc3c2c..0b25285 100644
 +    ("d1e3", 38),
 +    ("e1d3", 63),
      ("b2b3", 107),
-     ("h1h7", 519),
+-    ("h1h7", 519),
++    ("h1h7", 513),
      ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("g1g3", 541),
++    ("a1a7", 543),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the
+diff --git a/engine/tests/tt/search.rs b/engine/tests/tt/search.rs
+index 2542a67..04c753c 100644
+--- a/engine/tests/tt/search.rs
++++ b/engine/tests/tt/search.rs
+@@ -84,8 +84,10 @@ fn the_table_saves_nodes() {
+         fens.len() - cheaper,
+         fens.len()
+     );
++    // A table that never hits counts as many nodes as none, and this one took nine tenths off while
++    // a side far ahead still had its checks extended.
+     assert!(
+-        total_with * 2 < total_without,
++        total_with * 5 < total_without * 4,
+         "{total_with} against {total_without} is not a saving worth a table"
+     );
+ }
 diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
 index dc82e0d..86b81a1 100644
 --- a/engine/tests/tune.rs

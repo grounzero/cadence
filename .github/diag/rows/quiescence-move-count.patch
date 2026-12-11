@@ -31,3 +31,16 @@ index f61aa85..00ee965 100644
              // As in the main search's `make`: the child's bucket is read before the accumulator.
              let tt = self.tt;
              board.make_move_then(m, |key| tt.touch(key));
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..4d93559 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -197,7 +197,7 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+ /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("e2e3", 17),
+-    ("d5e6", -25),
++    ("e2a6", -40),
+     ("b4f4", 53),
+     ("c4c5", -332),
+     ("d7c8q", 510),
