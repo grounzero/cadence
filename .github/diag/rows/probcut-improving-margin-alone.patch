@@ -1,0 +1,51 @@
+diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
+index e6a9d09..e884920 100644
+--- a/engine/src/search/node/probcut.rs
++++ b/engine/src/search/node/probcut.rs
+@@ -7,7 +7,7 @@ use cadence_core::generate_noisy;
+ use crate::picker;
+ use crate::position::Position;
+ use crate::score::{self, ABORTED, Score};
+-use crate::search::pruning::{probcut_bound, probcut_depth};
++use crate::search::pruning::{improving, probcut_bound, probcut_depth};
+ use crate::search::{Expected, Search, Via};
+ use crate::see;
+ 
+@@ -34,6 +34,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             }
+             return None;
+         };
++        // An improving node's evaluation is likelier to hold, so its bar is a quarter of the
++        // margin lower.
++        let rising = improving(&self.heuristics.evals, ply);
++        let raised = raised - i32::from(rising) * (raised - beta) / 4;
+         if board.halfmove_clock() >= 100 {
+             return None;
+         }
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..e8a8e6a 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -27,6 +27,22 @@ pub fn has_non_pawn_material(board: &Board) -> bool {
+     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
+ }
+ 
++/// Whether the node's corrected evaluation beats the one two plies up. `false` where either reading
++/// is missing: an unknown is not known to be improving.
++#[must_use]
++pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
++    let now = evals.get(ply).copied().flatten();
++    let then = ply
++        .checked_sub(2)
++        .and_then(|p| evals.get(p))
++        .copied()
++        .flatten();
++    match (now, then) {
++        (Some(now), Some(then)) => now > then,
++        _ => false,
++    }
++}
++
+ /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
+ /// division by zero.
+ #[must_use]
