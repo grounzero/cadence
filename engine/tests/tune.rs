@@ -103,15 +103,10 @@ fn nodes_after(setup: &[&str]) -> u64 {
 
 /// The same with the seeded net scoring, at `NET_DEPTH`.
 fn net_nodes_after(setup: &[&str]) -> u64 {
-    net_nodes_at(setup, NET_DEPTH)
-}
-
-/// The same at `depth`.
-fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
     let net = net_options();
     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
     lines.extend_from_slice(setup);
-    nodes_at(&lines, depth)
+    nodes_at(&lines, NET_DEPTH)
 }
 
 /// Of the last iteration line at `depth`.
@@ -468,44 +463,33 @@ fn a_nets_search_reads_every_option_in_its_range() {
         Tunable::FutilityMargin,
         Tunable::AspirationDelta,
     ];
-    // A shallow search barely reaches the probe, so its three are read at the rule instead.
-    const AT_THE_RULE: [Tunable; 3] = [
+    // A shallow search barely reaches the probe, or a null move deep enough for the depth factor
+    // to move, so those four are read at the rule instead.
+    const AT_THE_RULE: [Tunable; 4] = [
         Tunable::ProbcutMargin,
         Tunable::ProbcutDepth,
         Tunable::ProbcutReduction,
+        Tunable::NullDepthFactor,
     ];
-    let ends_moved = |p: &Param, depth: u32, untouched: u64| -> Vec<bool> {
-        [p.min, p.max]
-            .iter()
-            .map(|&end| {
-                let set = format!("setoption name {} value {}", p.name, p.spell(end));
-                net_nodes_at(&[&set], depth) != untouched
-            })
-            .collect()
-    };
-    let read = |p: &Param, moved: &[bool]| {
-        if BOTH_ENDS.contains(&p.tunable) {
-            moved[0] && moved[1]
-        } else {
-            moved[0] || moved[1]
-        }
-    };
     let untouched = net_nodes_after(&[]);
-    // An option a shallow tree leaves unread is asked again two plies deeper, since a term that
-    // rounds apart only at deeper nodes, as the null move's depth factor does, reaches none there.
-    let mut deeper = None;
     let mut unread = Vec::new();
     for p in PARAMS {
         if AT_THE_RULE.contains(&p.tunable) {
             continue;
         }
-        let mut moved = ends_moved(p, NET_DEPTH, untouched);
-        if !read(p, moved.as_slice()) {
-            let deep = || net_nodes_at(&[], NET_DEPTH + 2);
-            let base = *deeper.get_or_insert_with(deep);
-            moved = ends_moved(p, NET_DEPTH + 2, base);
-        }
-        if !read(p, moved.as_slice()) {
+        let moved: Vec<bool> = [p.min, p.max]
+            .iter()
+            .map(|&end| {
+                let set = format!("setoption name {} value {}", p.name, p.spell(end));
+                net_nodes_after(&[&set]) != untouched
+            })
+            .collect();
+        let read = if BOTH_ENDS.contains(&p.tunable) {
+            moved[0] && moved[1]
+        } else {
+            moved[0] || moved[1]
+        };
+        if !read {
             unread.push(format!("{} {moved:?}", p.name));
         }
     }
@@ -537,6 +521,19 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
         let by = u32::try_from(end).expect("a reduction");
         assert_eq!(probcut_depth(&tunables, 10), 10 - by, "reduction {end}");
         assert_eq!(probcut_depth(&tunables, 1), 0, "reduction {end}");
+    }
+}
+
+/// The null move's depth factor, read where the rule reads it: either end moves the reduction at a
+/// depth the shallow search above may never pass.
+#[test]
+fn the_null_moves_depth_factor_is_read_at_both_ends() {
+    let p = param(Tunable::NullDepthFactor);
+    let at_default = null_reduction(&Tunables::DEFAULT, 12);
+    for end in [p.min, p.max] {
+        let mut tunables = Tunables::DEFAULT;
+        p.set(&mut tunables, end);
+        assert_ne!(null_reduction(&tunables, 12), at_default, "factor {end}");
     }
 }
 
