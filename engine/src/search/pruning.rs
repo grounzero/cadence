@@ -79,6 +79,25 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
 }
 
+/// The deepest node whose quiet moves a poor history gives up.
+pub const HISTORY_PRUNE_DEPTH: u32 = 3;
+
+/// A quiet move whose ordering key falls below minus this times the depth is given up.
+pub const HISTORY_PRUNE_MARGIN: i32 = 4096;
+
+/// Refused where futility is: at PV nodes, in check, past the depth and with alpha decided.
+#[must_use]
+pub fn history_prune_node(pv: bool, in_check: bool, depth: u32, alpha: Score) -> bool {
+    !pv && !in_check && depth <= HISTORY_PRUNE_DEPTH && !score::is_decisive(alpha)
+}
+
+/// Whether a quiet move's ordering key, read at a node the rule admits, gives the move up.
+#[must_use]
+pub fn history_prunes(depth: u32, key: i32) -> bool {
+    let plies = i32::try_from(depth).unwrap_or(i32::MAX);
+    key < HISTORY_PRUNE_MARGIN.saturating_mul(plies).saturating_neg()
+}
+
 /// The evaluation the margins read: the table's score where its bound says the static one is too
 /// low or too high, unless it is decisive. The correction keeps the static one.
 #[must_use]
@@ -246,5 +265,28 @@ mod proofs {
         if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
             assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bar falls with the depth, the node test refuses as futility does, and a key at the bar
+    /// is kept.
+    #[test]
+    fn a_quiet_move_is_given_up_only_below_the_bar_at_an_admitted_node() {
+        for depth in 1..=HISTORY_PRUNE_DEPTH {
+            let bar = -HISTORY_PRUNE_MARGIN * i32::try_from(depth).expect("a depth");
+            assert!(history_prunes(depth, bar - 1), "depth {depth}");
+            assert!(!history_prunes(depth, bar), "depth {depth}");
+            assert!(history_prune_node(false, false, depth, 0), "depth {depth}");
+            assert!(!history_prune_node(true, false, depth, 0), "depth {depth}");
+            assert!(!history_prune_node(false, true, depth, 0), "depth {depth}");
+            let decided = -score::MATE_IN_MAX_PLY;
+            assert!(!history_prune_node(false, false, depth, decided));
+        }
+        let past = HISTORY_PRUNE_DEPTH + 1;
+        assert!(!history_prune_node(false, false, past, 0));
     }
 }

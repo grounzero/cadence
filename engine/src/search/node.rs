@@ -11,7 +11,9 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{
+    futile_node, history_prune_node, history_prunes, lmp_index, margin_eval, pass_refused,
+};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -233,6 +235,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // is asked first keeps the moves it takes.
             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
             self.stats.lmp_nodes.add_if(give_up.is_some());
+            let poor_node = history_prune_node(pv, in_check, depth, alpha);
 
             while let Some((m, i, quiet_index)) =
                 picker.next(board, &mut legal, &mut self.slots[ply], || {
@@ -249,6 +252,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     || self.given_up(board, give_up, m, killers, quiet_index)
                 {
                     continue;
+                }
+                // A quiet move the histories score far below zero, kept as the count keeps it when
+                // it is a killer or gives check.
+                if poor_node && i > 0 && !m.is_noisy() && !killers.contains(&m) {
+                    let tables = self.heuristics.quiet_tables(us, contexts);
+                    if history_prunes(depth, tables.quiet_key(board, m)) && !board.gives_check(m) {
+                        continue;
+                    }
                 }
                 searched.set(i);
                 let losing = losing_capture(m, i, picker.lost());
