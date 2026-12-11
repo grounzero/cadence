@@ -11,7 +11,7 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused, razors};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -137,6 +137,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
             return unless_stalemate(board, bound);
+        }
+
+        // Far below alpha at a shallow node, the quiescence search answers in place of the moves
+        // where it agrees the node fails low.
+        if razors(eval, depth, alpha, beta) {
+            let v = self.quiesce(board, ply, alpha, beta);
+            if self.run.aborted {
+                return ABORTED;
+            }
+            if v <= alpha {
+                return v;
+            }
         }
 
         let refused = pass_refused(found.stored, beta);

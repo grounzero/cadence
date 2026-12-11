@@ -79,6 +79,26 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
 }
 
+/// The deepest node razoring asks.
+pub const RAZOR_DEPTH: u32 = 5;
+
+/// Centipawns a ply the evaluation must fall below alpha for the quiescence search to be asked.
+pub const RAZOR_MARGIN: Score = 250;
+
+/// Whether a node asks the quiescence search in place of its moves: at a null window, out of check,
+/// shallow, with alpha undecided and the evaluation far below it.
+#[must_use]
+pub fn razors(eval: Option<Score>, depth: u32, alpha: Score, beta: Score) -> bool {
+    let Some(eval) = eval else {
+        return false;
+    };
+    let margin = RAZOR_MARGIN.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX));
+    beta == alpha + 1
+        && depth <= RAZOR_DEPTH
+        && !score::is_decisive(alpha)
+        && eval.saturating_add(margin) <= alpha
+}
+
 /// The evaluation the margins read: the table's score where its bound says the static one is too
 /// low or too high, unless it is decisive. The correction keeps the static one.
 #[must_use]
