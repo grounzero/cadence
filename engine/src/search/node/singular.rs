@@ -6,10 +6,11 @@
 use cadence_core::Move;
 
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
-use crate::search::depth::{singular_admission, verification_depth};
+use crate::score::{self, ABORTED, Score};
+use crate::search::depth::{singular_admission, singular_beta, verification_depth};
 use crate::search::{Expected, Search};
 use crate::tt::Hit;
+use crate::tune::Tunable;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `Ok` says whether the table's move is singular: this node searched again without it falls
@@ -28,6 +29,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
             return Ok(false);
         };
+        // A node once on the PV and not now takes the margin twice, so its move is found singular
+        // less often there.
+        let s_beta = if self.tt_pv[ply] && kind != Expected::Pv {
+            singular_beta(s_beta, depth, self.tunables.get(Tunable::SingularMargin))
+        } else {
+            s_beta
+        };
+        if score::is_decisive(s_beta) {
+            return Ok(false);
+        }
         // An open window's verification is expected to fail low where the move is singular.
         let kind = if kind == Expected::Pv {
             Expected::All
