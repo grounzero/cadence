@@ -31,9 +31,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let shifted = history_reduction(&self.tunables, base, history);
         self.stats.history_reduced_less.add_if(shifted < base);
         self.stats.history_reduced_more.add_if(shifted > base);
-        let lessened = pv_reduction(shifted, pv);
+        // A node the table flags as once on the PV is reduced as a PV node is, and so never as an
+        // expected cut node.
+        let flagged = pv || self.tt_pv[ply];
+        let lessened = pv_reduction(shifted, flagged);
         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
-        let r = cut_node_reduction(lessened, kind == Expected::Cut);
+        let r = cut_node_reduction(lessened, kind == Expected::Cut && !flagged);
         self.stats.lmr_cut_reduced_more.add_if(r > lessened);
         let plies = reduction_plies(r);
         if plies == 0 {
