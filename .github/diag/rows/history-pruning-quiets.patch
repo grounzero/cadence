@@ -1,0 +1,109 @@
+diff --git a/engine/src/picker.rs b/engine/src/picker.rs
+index 65c44ad..38e792a 100644
+--- a/engine/src/picker.rs
++++ b/engine/src/picker.rs
+@@ -171,7 +171,8 @@ impl<'a> Tables<'a> {
+ 
+     /// The butterfly score and each continuation row's, all in the history's range, so the weights
+     /// are one.
+-    fn quiet_key(&self, board: &Board, m: Move) -> i32 {
++    #[must_use]
++    pub fn quiet_key(&self, board: &Board, m: Move) -> i32 {
+         let butterfly = self.butterfly.get(m.from_to()).copied().unwrap_or(0);
+         if self.continuation.iter().all(Option::is_none) {
+             return butterfly;
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..998d64e 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -11,7 +11,9 @@ use cadence_core::{
+ #[cfg(debug_assertions)]
+ use super::Call;
+ use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
++use super::pruning::{
++    futile_node, history_prune_node, history_prunes, lmp_index, margin_eval, pass_refused,
++};
+ use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+ use crate::conthist::{self, Frame, OFFSETS};
+ use crate::corrhist::CorrectionKeys;
+@@ -233,6 +235,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             // is asked first keeps the moves it takes.
+             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
+             self.stats.lmp_nodes.add_if(give_up.is_some());
++            let poor_node = history_prune_node(pv, in_check, depth, alpha);
+ 
+             while let Some((m, i, quiet_index)) =
+                 picker.next(board, &mut legal, &mut self.slots[ply], || {
+@@ -250,6 +253,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 {
+                     continue;
+                 }
++                // A quiet move the histories score far below zero, kept as the count keeps it when
++                // it is a killer or gives check.
++                if poor_node && i > 0 && !m.is_noisy() && !killers.contains(&m) {
++                    let key = self.heuristics.quiet_tables(us, contexts).quiet_key(board, m);
++                    if history_prunes(depth, key) && !board.gives_check(m) {
++                        continue;
++                    }
++                }
+                 searched.set(i);
+                 let losing = losing_capture(m, i, picker.lost());
+                 self.make(board, ply, m);
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..71046ad 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -79,6 +79,25 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha:
+         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
+ }
+ 
++/// The deepest node whose quiet moves a poor history gives up.
++pub const HISTORY_PRUNE_DEPTH: u32 = 3;
++
++/// A quiet move whose ordering key falls below minus this times the depth is given up.
++pub const HISTORY_PRUNE_MARGIN: i32 = 4096;
++
++/// Refused where futility is: at PV nodes, in check, past the depth and with alpha decided.
++#[must_use]
++pub fn history_prune_node(pv: bool, in_check: bool, depth: u32, alpha: Score) -> bool {
++    !pv && !in_check && depth <= HISTORY_PRUNE_DEPTH && !score::is_decisive(alpha)
++}
++
++/// Whether a quiet move's ordering key, read at a node the rule admits, gives the move up.
++#[must_use]
++pub fn history_prunes(depth: u32, key: i32) -> bool {
++    let plies = i32::try_from(depth).unwrap_or(i32::MAX);
++    key < HISTORY_PRUNE_MARGIN.saturating_mul(plies).saturating_neg()
++}
++
+ /// The evaluation the margins read: the table's score where its bound says the static one is too
+ /// low or too high, unless it is decisive. The correction keeps the static one.
+ #[must_use]
+@@ -248,3 +267,26 @@ mod proofs {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The bar falls with the depth, the node test refuses as futility does, and a key at the bar
++    /// is kept.
++    #[test]
++    fn a_quiet_move_is_given_up_only_below_the_bar_at_an_admitted_node() {
++        for depth in 1..=HISTORY_PRUNE_DEPTH {
++            let bar = -HISTORY_PRUNE_MARGIN * i32::try_from(depth).expect("a depth");
++            assert!(history_prunes(depth, bar - 1), "depth {depth}");
++            assert!(!history_prunes(depth, bar), "depth {depth}");
++            assert!(history_prune_node(false, false, depth, 0), "depth {depth}");
++            assert!(!history_prune_node(true, false, depth, 0), "depth {depth}");
++            assert!(!history_prune_node(false, true, depth, 0), "depth {depth}");
++            let decided = -score::MATE_IN_MAX_PLY;
++            assert!(!history_prune_node(false, false, depth, decided));
++        }
++        let past = HISTORY_PRUNE_DEPTH + 1;
++        assert!(!history_prune_node(false, false, past, 0));
++    }
++}

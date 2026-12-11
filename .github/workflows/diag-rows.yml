@@ -1,0 +1,58 @@
+# A scratch reading, never merged: each search row's patch built on its base and asked the gates a
+# pull request asks, with both bench counts read and written in before the suite runs.
+name: diag-rows
+
+on:
+  push:
+    branches: ['diag-rows']
+
+jobs:
+  row:
+    strategy:
+      fail-fast: false
+      matrix:
+        row:
+          - quiescence-move-count
+          - stand-pat-from-table
+          - late-move-pruning-improving
+          - null-move-surplus
+          - history-pruning-quiets
+          - malus-by-quiets-tried
+          - continuation-ageing-by-sum
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply the row
+        run: git apply ".github/diag/rows/${{ matrix.row }}.patch" && git diff --stat
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          row='${{ matrix.row }}'
+          result() { echo "RESULT $row $1: exit $2"; }
+          cargo fmt --all -- --check
+          result fmt $?
+          cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings
+          result clippy-all $?
+          cargo clippy --locked --workspace -q -- -D warnings
+          result clippy-lib $?
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          bench=$(./target/release/cadence bench 2>&1 | tail -n 1 | awk '{print $1}')
+          echo "BENCH $row: $bench nodes, bench.txt $(cat bench.txt)"
+          cargo test --locked -q -p cadence-engine --test bench -- --exact \
+            the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
+          hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | grep -oE '[0-9]+' | head -n 1)
+          [ -n "$hand" ] || hand=$(cat handcrafted-bench.txt)
+          echo "HANDCRAFTED $row: $hand nodes, handcrafted-bench.txt $(cat handcrafted-bench.txt)"
+          echo "$bench" > bench.txt
+          echo "$hand" > handcrafted-bench.txt
+          cargo test --locked -q --workspace --no-fail-fast > tests.log 2>&1
+          status=$?
+          grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
+          result workspace-tests $status
+          exit 0

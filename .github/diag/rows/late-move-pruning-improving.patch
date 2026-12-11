@@ -1,0 +1,205 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..cb69cd7 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -47,8 +47,8 @@ pub use expected::{Expected, Via};
+ pub(crate) use limits::KEYWORDS;
+ pub use limits::Limits;
+ pub use pruning::{
+-    futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
+-    lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
++    futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_count_for,
++    lmp_index, lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
+     reverse_futility_margin,
+ };
+ use pv::PvTable;
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..1851263 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -11,7 +11,7 @@ use cadence_core::{
+ #[cfg(debug_assertions)]
+ use super::Call;
+ use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
++use super::pruning::{futile_node, improving, lmp_index, margin_eval, pass_refused};
+ use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+ use crate::conthist::{self, Frame, OFFSETS};
+ use crate::corrhist::CorrectionKeys;
+@@ -231,7 +231,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
+             // is asked first keeps the moves it takes.
+-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
++            let rising = improving(&self.heuristics.evals, ply);
++            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), rising);
+             self.stats.lmp_nodes.add_if(give_up.is_some());
+ 
+             while let Some((m, i, quiet_index)) =
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..fb8c3ea 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -27,6 +27,22 @@ pub fn has_non_pawn_material(board: &Board) -> bool {
+     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
+ }
+ 
++/// Whether the node's corrected evaluation beats the one two plies up. `false` where either reading
++/// is missing: an unknown is not known to be improving.
++#[must_use]
++pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
++    let now = evals.get(ply).copied().flatten();
++    let then = ply
++        .checked_sub(2)
++        .and_then(|p| evals.get(p))
++        .copied()
++        .flatten();
++    match (now, then) {
++        (Some(now), Some(then)) => now > then,
++        _ => false,
++    }
++}
++
+ /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
+ /// division by zero.
+ #[must_use]
+@@ -39,6 +55,18 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
+     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
+ }
+ 
++/// [`lmp_count`] at an improving node; any other keeps half the depth's share. Never below
++/// [`REDUCTION_INDEX`], since the full count never is.
++#[must_use]
++pub fn lmp_count_for(tunables: &Tunables, depth: u32, improving: bool) -> usize {
++    let count = lmp_count(tunables, depth);
++    if improving {
++        count
++    } else {
++        REDUCTION_INDEX + count.saturating_sub(REDUCTION_INDEX) / 2
++    }
++}
++
+ /// Refused in check, where a wrong skip loses a mate defence, and at PV nodes, whose line is the
+ /// one reported. Unlike a reduction, a skip is never re-searched.
+ #[must_use]
+@@ -48,8 +76,9 @@ pub fn lmp_index(
+     pv: bool,
+     depth: u32,
+     moves: usize,
++    improving: bool,
+ ) -> Option<usize> {
+-    let count = lmp_count(tunables, depth);
++    let count = lmp_count_for(tunables, depth, improving);
+     let deepest = tunables.unsigned(Tunable::LmpDepth);
+     (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
+ }
+@@ -242,8 +271,10 @@ mod proofs {
+         let tunables = tunables();
+         let (in_check, pv) = (kani::any(), kani::any());
+         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
++        let improving = kani::any();
+         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
+-        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
++        assert!(lmp_count_for(&tunables, depth, improving) >= REDUCTION_INDEX);
++        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, improving) {
+             assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
+         }
+     }
+diff --git a/engine/tests/late_move_pruning.rs b/engine/tests/late_move_pruning.rs
+index 69a3fd6..3de45c6 100644
+--- a/engine/tests/late_move_pruning.rs
++++ b/engine/tests/late_move_pruning.rs
+@@ -13,7 +13,7 @@ use cadence_core::{Move, START_FEN, generate_legal};
+ use cadence_engine::picker;
+ use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
+ use cadence_engine::search::{
+-    Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
++    Limits, REDUCTION_INDEX, lmp_count, lmp_count_for, lmp_index, lmp_skips, lmr_reduction,
+ };
+ use cadence_engine::tune::Tunables;
+ use support::{board, table};
+@@ -90,7 +90,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
+             );
+             assert!(
+                 !lmp_skips(
+-                    lmp_index(HCE, false, false, depth, 64),
++                    lmp_index(HCE, false, false, depth, 64, true),
+                     quiet,
+                     [Move::NULL; 2],
+                     index
+@@ -125,12 +125,12 @@ fn the_count_is_the_documented_count() {
+ #[test]
+ fn no_pruning_past_the_depth_limit() {
+     assert!(
+-        lmp_index(HCE, false, false, 8, 256).is_some(),
++        lmp_index(HCE, false, false, 8, 256, true).is_some(),
+         "depth eight"
+     );
+     for depth in 9..64 {
+         assert!(
+-            lmp_index(HCE, false, false, depth, 256).is_none(),
++            lmp_index(HCE, false, false, depth, 256, true).is_none(),
+             "depth {depth}: the node was admitted past the limit"
+         );
+     }
+@@ -142,7 +142,7 @@ fn a_node_in_check_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, true, false, depth, moves).is_none(),
++                lmp_index(HCE, true, false, depth, moves, true).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -155,7 +155,7 @@ fn a_pv_node_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, false, true, depth, moves).is_none(),
++                lmp_index(HCE, false, true, depth, moves, true).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -178,18 +178,39 @@ fn the_same_node_is_admitted_at_a_null_window_and_not_at_an_open_one() {
+ #[test]
+ fn a_node_inside_the_count_is_not_admitted() {
+     for depth in 1..=8 {
+-        let count = lmp_count(HCE, depth);
++        let (count, past) = (lmp_count(HCE, depth), lmp_count(HCE, depth) + 1);
+         assert!(
+-            lmp_index(HCE, false, false, depth, count).is_none(),
++            lmp_index(HCE, false, false, depth, count, true).is_none(),
+             "depth {depth}: a node of exactly the count was admitted"
+         );
+         assert!(
+-            lmp_index(HCE, false, false, depth, count + 1).is_some(),
++            lmp_index(HCE, false, false, depth, past, true).is_some(),
+             "depth {depth}: a node one past the count was refused"
+         );
+     }
+ }
+ 
++/// A node that is not improving keeps half the count's depth share, and never less than the
++/// reduction's exempt prefix.
++#[test]
++fn a_node_not_improving_gives_moves_up_sooner() {
++    for depth in 1..=8 {
++        let full = lmp_count(HCE, depth);
++        let halved = lmp_count_for(HCE, depth, false);
++        assert_eq!(lmp_count_for(HCE, depth, true), full, "depth {depth}");
++        assert_eq!(
++            halved,
++            REDUCTION_INDEX + (full - REDUCTION_INDEX) / 2,
++            "depth {depth}"
++        );
++        let past = halved + 1;
++        assert!(
++            lmp_index(HCE, false, false, depth, past, false).is_some(),
++            "depth {depth}: a node one past the halved count was refused"
++        );
++    }
++}
++
+ /// The same quiet move at the same index is a candidate with no exemption in force and not one
+ /// under each. Real moves, so `is_noisy` is exercised against the generator.
+ #[test]

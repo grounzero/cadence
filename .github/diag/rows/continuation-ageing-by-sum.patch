@@ -1,0 +1,114 @@
+diff --git a/engine/src/conthist.rs b/engine/src/conthist.rs
+index 0415a7c..edc529f 100644
+--- a/engine/src/conthist.rs
++++ b/engine/src/conthist.rs
+@@ -6,7 +6,7 @@
+ use cadence_core::position::Board;
+ use cadence_core::{Move, Piece, Square};
+ 
+-use crate::history::{HISTORY_MAX, apply};
++use crate::history::{HISTORY_MAX, apply, apply_by};
+ 
+ /// Twelve coloured pieces by sixty-four destinations: a frame's range and a move's column.
+ pub const PIECE_TO: usize = 12 * 64;
+@@ -95,6 +95,23 @@ impl ContinuationHistory {
+         let entry = &mut self.rows[usize::from(context) * PIECE_TO + piece_to];
+         *entry = apply(i32::from(*entry), bonus) as i16;
+     }
++
++    /// The move's entries in each row a node names, summed: the size [`update_by`] ages each of
++    /// them by.
++    ///
++    /// [`update_by`]: ContinuationHistory::update_by
++    #[must_use]
++    pub fn sum(&self, contexts: &[Frame], piece_to: usize) -> i32 {
++        let entry = |&context: &u16| i32::from(self.row(context)[piece_to]);
++        contexts.iter().flatten().map(entry).sum()
++    }
++
++    /// [`apply_by`] on one entry, aged by the sum of the move's entries across the node's rows so
++    /// they move together.
++    pub fn update_by(&mut self, context: u16, piece_to: usize, aged_by: i32, bonus: i32) {
++        let entry = &mut self.rows[usize::from(context) * PIECE_TO + piece_to];
++        *entry = apply_by(i32::from(*entry), aged_by, bonus) as i16;
++    }
+ }
+ 
+ impl Default for ContinuationHistory {
+diff --git a/engine/src/history.rs b/engine/src/history.rs
+index 30b3b67..fc2bc9f 100644
+--- a/engine/src/history.rs
++++ b/engine/src/history.rs
+@@ -35,6 +35,16 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
+     (e + b - e * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
+ }
+ 
++/// [`apply`] with the share claimed by `aged_by`, a sum of entries the update moves together, in
++/// place of the entry's own size. Held to twice the cap, the most two entries can sum to.
++#[must_use]
++pub fn apply_by(entry: i32, aged_by: i32, bonus: i32) -> i32 {
++    let e = entry.clamp(-HISTORY_MAX, HISTORY_MAX);
++    let b = bonus.clamp(-HISTORY_MAX, HISTORY_MAX);
++    let a = aged_by.clamp(-2 * HISTORY_MAX, 2 * HISTORY_MAX);
++    (e + b - a * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
++}
++
+ /// Positive shortens the reduction; the caller subtracts. Total, so gateable without a search.
+ #[must_use]
+ pub fn shift(tunables: &Tunables, history: i32) -> i32 {
+@@ -93,6 +103,24 @@ impl Default for History {
+     }
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Aged by its own size it is [`apply`]; aged by a larger sum of the same sign it moves less.
++    #[test]
++    fn an_update_aged_by_a_sum_moves_less_than_one_aged_by_itself() {
++        for (entry, bonus) in [(0, 400), (3_000, 400), (-3_000, -400), (9_000, -1_200)] {
++            assert_eq!(apply_by(entry, entry, bonus), apply(entry, bonus));
++        }
++        let (entry, bonus) = (3_000, 400);
++        assert!(apply_by(entry, 2 * entry, bonus) < apply(entry, bonus));
++        assert!(apply_by(-entry, -2 * entry, -bonus) > apply(-entry, -bonus));
++        let held = apply_by(HISTORY_MAX, i32::MAX, HISTORY_MAX);
++        assert!((-HISTORY_MAX..=HISTORY_MAX).contains(&held));
++    }
++}
++
+ #[cfg(kani)]
+ mod proofs {
+     use super::*;
+diff --git a/engine/src/search/learning.rs b/engine/src/search/learning.rs
+index e649042..d7aea18 100644
+--- a/engine/src/search/learning.rs
++++ b/engine/src/search/learning.rs
+@@ -123,8 +123,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let bonus = history::bonus(&self.tunables, depth);
+         self.heuristics.history.update(us, cut, bonus);
+         let cut_to = conthist::piece_to(board, cut);
++        // Read before any row is written, so every row ages by the same sum.
++        let aged_by = self.heuristics.conthist.sum(&contexts, cut_to);
+         for &context in contexts.iter().flatten() {
+-            self.heuristics.conthist.update(context, cut_to, bonus);
++            self.heuristics
++                .conthist
++                .update_by(context, cut_to, aged_by, bonus);
+             self.stats.continuation_credits.add_one();
+         }
+         for (i, &beaten) in passed.iter().enumerate() {
+@@ -134,8 +138,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             self.stats.history_debits.add_one();
+             self.heuristics.history.update(us, beaten, -bonus);
+             let beaten_to = conthist::piece_to(board, beaten);
++            let aged_by = self.heuristics.conthist.sum(&contexts, beaten_to);
+             for &context in contexts.iter().flatten() {
+-                self.heuristics.conthist.update(context, beaten_to, -bonus);
++                self.heuristics
++                    .conthist
++                    .update_by(context, beaten_to, aged_by, -bonus);
+                 self.stats.continuation_debits.add_one();
+             }
+         }
