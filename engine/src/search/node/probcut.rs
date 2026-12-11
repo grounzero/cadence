@@ -50,6 +50,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if board.halfmove_clock() >= 100 {
             return None;
         }
+        // An expected all node is one where no move is expected to beat beta, raised or not.
+        if kind != Expected::Cut {
+            return None;
+        }
         // An entry nearly as deep as the node already scored it below the raised beta, with any
         // bound, so no capture is likely to beat it.
         if stored.is_some() {

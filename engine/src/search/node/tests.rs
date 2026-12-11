@@ -166,16 +166,14 @@ fn the_null_moves_child_is_an_all_node() {
     assert_eq!(read, [(None, Expected::All)]);
 }
 
-/// A queen left to a pawn: the capture clears any raised beta, so the reduced search runs.
+/// A queen left to a pawn: the capture clears any raised beta, so at an expected cut node the
+/// reduced search runs, and at an expected all node nothing runs.
 #[cfg(debug_assertions)]
 #[test]
 fn probcuts_child_flips_the_parent() {
     const HANGING: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
     let stop = AtomicBool::new(false);
-    for (parent, child) in [
-        (Expected::Cut, Expected::All),
-        (Expected::All, Expected::Cut),
-    ] {
+    for parent in [Expected::Cut, Expected::All] {
         let tt = Table::new(1).expect("a one mebibyte table");
         let mut search = searcher(&stop, &tt);
         let root = Board::from_fen(HANGING).expect("the hanging queen");
@@ -185,12 +183,18 @@ fn probcuts_child_flips_the_parent() {
         search.heuristics.evals[0] = Some(static_eval);
         let beta = static_eval;
         let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent, None, None);
+        let searches = search.stats.probcut_searches.get();
+        if parent == Expected::All {
+            assert!(cut.is_none(), "an expected all node cut");
+            assert_eq!(searches, 0, "an expected all node searched");
+            continue;
+        }
         assert!(cut.is_some(), "the capture did not cut");
-        assert_eq!(search.stats.probcut_searches.get(), 1, "under {parent:?}");
+        assert_eq!(searches, 1, "under {parent:?}");
         let read: Vec<_> = at(&search, 1).iter().map(|c| (c.asked, c.kind)).collect();
         assert_eq!(
             read,
-            [(Some((parent, Via::Null)), child)],
+            [(Some((parent, Via::Null)), Expected::All)],
             "under {parent:?}"
         );
     }
