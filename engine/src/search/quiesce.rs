@@ -24,8 +24,9 @@ const QUIESCENCE_MOVES: usize = 3;
 const QUIESCENCE_FUTILITY: Score = 200;
 
 /// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
-/// promotion is never futile.
-fn futile(board: &Position, m: Move, base: Score, alpha: Score) -> bool {
+/// promotion never is. A futile one raises `best` to the most it could have scored, so a node
+/// that fails low does not understate its bound.
+fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score) -> bool {
     if m.promotion_piece().is_some() {
         return false;
     }
@@ -35,7 +36,12 @@ fn futile(board: &Position, m: Move, base: Score, alpha: Score) -> bool {
     } else {
         piece.map_or(PieceType::Pawn, Piece::piece_type)
     };
-    base.saturating_add(see::value(victim)) <= alpha
+    let most = base.saturating_add(see::value(victim));
+    if most > alpha {
+        return false;
+    }
+    *best = (*best).max(most);
+    true
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -160,7 +166,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             self.stats.quiescence_exchanges.add_if(!in_check);
             // Out of check only: in check every move answers the check.
-            if !in_check && (self.loses_too_much(board, m) || futile(board, m, base, alpha)) {
+            if !in_check
+                && (self.loses_too_much(board, m) || futile(board, m, base, alpha, &mut best))
+            {
                 continue;
             }
             searched += 1;
