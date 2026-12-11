@@ -12,12 +12,12 @@ index f316763..a986c29 100644
              # The floor drops by the tests the slow files would have passed here, counted from their lists.
              slow=0
 diff --git a/bench.txt b/bench.txt
-index 4889cdf..fbe9e80 100644
+index 4889cdf..84dbb03 100644
 --- a/bench.txt
 +++ b/bench.txt
 @@ -1 +1 @@
 -7498944
-+50483794
++11356161
 diff --git a/engine/src/search.rs b/engine/src/search.rs
 index 44207a8..e850414 100644
 --- a/engine/src/search.rs
@@ -430,7 +430,7 @@ index a4ddec9..8af33ce 100644
              }
          }
 diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
-index 9853b09..abd91b3 100644
+index 9853b09..48564e7 100644
 --- a/engine/src/search/node/lookup.rs
 +++ b/engine/src/search/node/lookup.rs
 @@ -8,7 +8,7 @@ use cadence_core::position::Board;
@@ -442,8 +442,14 @@ index 9853b09..abd91b3 100644
  
  /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
  /// has since cut short; only the entry's move is kept.
-@@ -19,8 +19,8 @@ pub(in crate::search) type Stored = (Score, Bound);
+@@ -17,10 +17,14 @@ const CUTOFF_CLOCK: u8 = 90;
+ /// A stored score and its bound, read whatever the entry's depth.
+ pub(in crate::search) type Stored = (Score, Bound);
  
++/// What a probe returns: the move, the cutoff, the flag, the evaluation, the score and the hit.
++pub(in crate::search) type Probed =
++    (Move, Option<Score>, bool, Option<Score>, Option<Stored>, Option<Hit>);
++
  impl<S: crate::search::Settings> Search<'_, S> {
      /// The move comes back whatever the depth says, so the two halves return separately, and the
 -    /// hit's static evaluation and score beside them. The score is held to the clock's guards but
@@ -453,19 +459,19 @@ index 9853b09..abd91b3 100644
      pub(in crate::search) fn probe(
          &self,
          board: &Board,
-@@ -29,9 +29,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -29,9 +33,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
          ply: usize,
          alpha: Score,
          beta: Score,
 -    ) -> (Move, Option<Score>, Option<Score>, Option<Stored>) {
-+    ) -> (Move, Option<Score>, bool, Option<Score>, Option<Stored>, Option<Hit>) {
++    ) -> Probed {
          let Some(hit) = self.tt.probe(key) else {
 -            return (Move::NULL, None, None, None);
 +            return (Move::NULL, None, false, None, None, None);
          };
          let eval = hit.eval.map(Score::from);
          // A result whose depth reaches the draw may rest on a line the clock now cuts short.
-@@ -40,25 +40,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -40,25 +44,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
              || clock >= CUTOFF_CLOCK
              || u32::from(clock) + u32::from(hit.depth) >= 100
          {
@@ -484,7 +490,8 @@ index 9853b09..abd91b3 100644
              Bound::Upper => score <= alpha,
          };
 -        (hit.mv, cutoff.then_some(score), eval, stored)
-+        (hit.mv, cutoff.then_some(score), hit.pv, eval, stored, Some(hit))
++        let cut = cutoff.then_some(score);
++        (hit.mv, cut, hit.pv, eval, stored, Some(hit))
      }
  }
  
@@ -496,7 +503,7 @@ index 9853b09..abd91b3 100644
      #[allow(
          clippy::too_many_arguments,
          reason = "the node's own values, passed as the store before it took them"
-@@ -73,6 +73,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -73,6 +78,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
          bound: Bound,
          eval: Option<Score>,
      ) {
@@ -508,7 +515,7 @@ index 9853b09..abd91b3 100644
          // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
          debug_assert!(!self.run.aborted, "a store after the stop");
          let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
-@@ -82,8 +87,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -82,8 +92,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
          } else {
              (score::to_tt(best, ply), bound)
          };
@@ -520,7 +527,7 @@ index 9853b09..abd91b3 100644
      }
  }
  
-@@ -102,6 +109,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -102,6 +114,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
          best: Score,
          mv: Move,
          beta: Score,
@@ -528,7 +535,7 @@ index 9853b09..abd91b3 100644
          eval: Option<Score>,
      ) {
          debug_assert!(!self.run.aborted, "a store after the stop");
-@@ -115,7 +123,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -115,7 +128,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
          } else {
              score::to_tt(best, ply)
          };
@@ -537,7 +544,7 @@ index 9853b09..abd91b3 100644
      }
  }
  
-@@ -127,13 +135,14 @@ pub(super) enum Lookup {
+@@ -127,13 +140,14 @@ pub(super) enum Lookup {
      Search(Found),
  }
  
@@ -554,7 +561,7 @@ index 9853b09..abd91b3 100644
  }
  
  impl<S: crate::search::Settings> Search<'_, S> {
-@@ -149,6 +158,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -149,6 +163,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
          alpha: &mut Score,
          beta: &mut Score,
      ) -> Lookup {
@@ -572,7 +579,7 @@ index 9853b09..abd91b3 100644
          // The node is worth at least the draw, and takes no cutoff from a score stored under an
          // earlier history.
          let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
-@@ -166,10 +186,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -166,10 +191,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
              Err(score) => return Lookup::Cutoff(score),
          };
          let (alpha, beta) = (*alpha, *beta);
@@ -588,7 +595,7 @@ index 9853b09..abd91b3 100644
          // After the table, so a hit saves the probe, and before the static readings, which an
          // ending the tables decide makes moot.
          match self.tablebase(board, key, depth, ply, alpha, beta, tt_move) {
-@@ -178,6 +202,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -178,6 +207,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  bounds,
                  eval,
                  stored: stored.filter(|_| !repeats),
@@ -786,7 +793,7 @@ index 31fc095..3b552ae 100644
 +mod singular;
 diff --git a/engine/src/search/node/tests/singular.rs b/engine/src/search/node/tests/singular.rs
 new file mode 100644
-index 0000000..5ef00f4
+index 0000000..9697d71
 --- /dev/null
 +++ b/engine/src/search/node/tests/singular.rs
 @@ -0,0 +1,519 @@
@@ -863,7 +870,7 @@ index 0000000..5ef00f4
 +    search.extensions[1] = 3;
 +    search.extensions[2] = 7;
 +    search.heuristics.evals[1] = Some(BETA + 200);
-+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
++    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
 +    assert!(
 +        search.stats.null_attempts.get() > 0,
 +        "the null move was refused"
