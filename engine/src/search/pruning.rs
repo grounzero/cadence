@@ -27,6 +27,22 @@ pub fn has_non_pawn_material(board: &Board) -> bool {
     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
 }
 
+/// Whether the node's corrected evaluation beats the one two plies up. `false` where either reading
+/// is missing: an unknown is not known to be improving.
+#[must_use]
+pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
+    let now = evals.get(ply).copied().flatten();
+    let then = ply
+        .checked_sub(2)
+        .and_then(|p| evals.get(p))
+        .copied()
+        .flatten();
+    match (now, then) {
+        (Some(now), Some(then)) => now > then,
+        _ => false,
+    }
+}
+
 /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
 /// division by zero.
 #[must_use]
@@ -39,6 +55,18 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
 }
 
+/// [`lmp_count`] at an improving node; any other keeps half the depth's share. Never below
+/// [`REDUCTION_INDEX`], since the full count never is.
+#[must_use]
+pub fn lmp_count_for(tunables: &Tunables, depth: u32, improving: bool) -> usize {
+    let count = lmp_count(tunables, depth);
+    if improving {
+        count
+    } else {
+        REDUCTION_INDEX + count.saturating_sub(REDUCTION_INDEX) / 2
+    }
+}
+
 /// Refused in check, where a wrong skip loses a mate defence, and at PV nodes, whose line is the
 /// one reported. Unlike a reduction, a skip is never re-searched.
 #[must_use]
@@ -48,8 +76,9 @@ pub fn lmp_index(
     pv: bool,
     depth: u32,
     moves: usize,
+    improving: bool,
 ) -> Option<usize> {
-    let count = lmp_count(tunables, depth);
+    let count = lmp_count_for(tunables, depth, improving);
     let deepest = tunables.unsigned(Tunable::LmpDepth);
     (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
 }
@@ -242,8 +271,10 @@ mod proofs {
         let tunables = tunables();
         let (in_check, pv) = (kani::any(), kani::any());
         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
+        let improving = kani::any();
         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
-        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
+        assert!(lmp_count_for(&tunables, depth, improving) >= REDUCTION_INDEX);
+        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, improving) {
             assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
         }
     }

@@ -13,7 +13,7 @@ use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::picker;
 use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
 use cadence_engine::search::{
-    Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
+    Limits, REDUCTION_INDEX, lmp_count, lmp_count_for, lmp_index, lmp_skips, lmr_reduction,
 };
 use cadence_engine::tune::Tunables;
 use support::{board, table};
@@ -90,7 +90,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
             );
             assert!(
                 !lmp_skips(
-                    lmp_index(HCE, false, false, depth, 64),
+                    lmp_index(HCE, false, false, depth, 64, true),
                     quiet,
                     [Move::NULL; 2],
                     index
@@ -125,12 +125,12 @@ fn the_count_is_the_documented_count() {
 #[test]
 fn no_pruning_past_the_depth_limit() {
     assert!(
-        lmp_index(HCE, false, false, 8, 256).is_some(),
+        lmp_index(HCE, false, false, 8, 256, true).is_some(),
         "depth eight"
     );
     for depth in 9..64 {
         assert!(
-            lmp_index(HCE, false, false, depth, 256).is_none(),
+            lmp_index(HCE, false, false, depth, 256, true).is_none(),
             "depth {depth}: the node was admitted past the limit"
         );
     }
@@ -142,7 +142,7 @@ fn a_node_in_check_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, true, false, depth, moves).is_none(),
+                lmp_index(HCE, true, false, depth, moves, true).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -155,7 +155,7 @@ fn a_pv_node_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, false, true, depth, moves).is_none(),
+                lmp_index(HCE, false, true, depth, moves, true).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -178,14 +178,35 @@ fn the_same_node_is_admitted_at_a_null_window_and_not_at_an_open_one() {
 #[test]
 fn a_node_inside_the_count_is_not_admitted() {
     for depth in 1..=8 {
-        let count = lmp_count(HCE, depth);
+        let (count, past) = (lmp_count(HCE, depth), lmp_count(HCE, depth) + 1);
         assert!(
-            lmp_index(HCE, false, false, depth, count).is_none(),
+            lmp_index(HCE, false, false, depth, count, true).is_none(),
             "depth {depth}: a node of exactly the count was admitted"
         );
         assert!(
-            lmp_index(HCE, false, false, depth, count + 1).is_some(),
+            lmp_index(HCE, false, false, depth, past, true).is_some(),
             "depth {depth}: a node one past the count was refused"
+        );
+    }
+}
+
+/// A node that is not improving keeps half the count's depth share, and never less than the
+/// reduction's exempt prefix.
+#[test]
+fn a_node_not_improving_gives_moves_up_sooner() {
+    for depth in 1..=8 {
+        let full = lmp_count(HCE, depth);
+        let halved = lmp_count_for(HCE, depth, false);
+        assert_eq!(lmp_count_for(HCE, depth, true), full, "depth {depth}");
+        assert_eq!(
+            halved,
+            REDUCTION_INDEX + (full - REDUCTION_INDEX) / 2,
+            "depth {depth}"
+        );
+        let past = halved + 1;
+        assert!(
+            lmp_index(HCE, false, false, depth, past, false).is_some(),
+            "depth {depth}: a node one past the halved count was refused"
         );
     }
 }
