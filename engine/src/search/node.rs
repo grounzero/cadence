@@ -157,6 +157,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Last above the move loop, so the margins, the count and every child read the shortened
         // depth.
         let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
+        // Where the table already bounds the node far above beta, no move need be searched.
+        if let Some(score) = self.small_probcut(board, key, depth, ply, beta, found.stored) {
+            return unless_stalemate(board, score);
+        }
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.

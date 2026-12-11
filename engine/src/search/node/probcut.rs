@@ -3,6 +3,7 @@
 //! A capture whose reduced search beats a raised beta cuts the node before its moves are generated.
 
 use cadence_core::generate_noisy;
+use cadence_core::position::Board;
 
 use super::lookup::Stored;
 use super::stored_depth;
@@ -17,7 +18,36 @@ use crate::tt::Bound;
 /// How many plies shallower than the node an entry may be and still say the probe will not cut.
 const PROBCUT_TABLE_SLACK: u32 = 3;
 
+/// How far above beta a stored lower bound must lie for the small `ProbCut` to trust it.
+const SMALL_PROBCUT_MARGIN: Score = 200;
+
+/// How many plies shallower than the node that bound's entry may be.
+const SMALL_PROBCUT_SLACK: u32 = 4;
+
 impl<S: crate::search::Settings> Search<'_, S> {
+    /// The small `ProbCut`: a stored lower bound nearly as deep as the node and far above beta is
+    /// trusted without a search. `stored` is `None` where an upcoming repetition voids the entry.
+    pub(super) fn small_probcut(
+        &mut self,
+        board: &Board,
+        key: u64,
+        depth: u32,
+        ply: usize,
+        beta: Score,
+        stored: Option<Stored>,
+    ) -> Option<Score> {
+        let raised = beta.saturating_add(SMALL_PROBCUT_MARGIN);
+        if stored.is_none() || score::is_decisive(beta) || score::is_decisive(raised) {
+            return None;
+        }
+        let shallowest = depth.saturating_sub(SMALL_PROBCUT_SLACK);
+        let (_, cut, _, entry) = self.probe(board, key, shallowest, ply, raised - 1, raised);
+        let above = |(score, bound): Stored| {
+            bound != Bound::Upper && score >= raised && !score::is_decisive(score)
+        };
+        (cut.is_some() && entry.is_some_and(above)).then_some(raised)
+    }
+
     /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
     /// never on the decided scale. `stored` is `None` where the node's entry may not be read, and
     /// `raw` is the node's static evaluation, which a cutoff's entry keeps.
