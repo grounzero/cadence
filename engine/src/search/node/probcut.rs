@@ -4,16 +4,24 @@
 
 use cadence_core::generate_noisy;
 
+use super::lookup::Stored;
 use crate::picker;
 use crate::position::Position;
-use crate::score::{self, ABORTED, Score};
+use crate::score::{self, ABORTED, INFINITE, Score};
 use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
 use crate::see;
 
+/// How many plies shallower than the node an entry may be and still say the probe will not cut.
+const PROBCUT_TABLE_SLACK: u32 = 3;
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
-    /// never on the decided scale.
+    /// never on the decided scale. `stored` is `None` where the node's entry may not be read.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the node's own values and its table entry, as the preamble's other rules take them"
+    )]
     pub(super) fn probcut(
         &mut self,
         board: &mut Position,
@@ -22,6 +30,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
         kind: Expected,
+        stored: Option<Stored>,
     ) -> Option<Score> {
         let eval = self.heuristics.evals[ply];
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
@@ -36,6 +45,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         if board.halfmove_clock() >= 100 {
             return None;
+        }
+        // An entry nearly as deep as the node already scored it below the raised beta, with any
+        // bound, so no capture is likely to beat it.
+        if stored.is_some() {
+            let (key, shallowest) = (board.key(), depth.saturating_sub(PROBCUT_TABLE_SLACK));
+            let (_, read, _, _) = self.probe(board, key, shallowest, ply, INFINITE, -INFINITE);
+            if read.is_some_and(|score| score < raised) {
+                return None;
+            }
         }
         let eval = eval?;
         self.stats.probcut_attempts.add_one();

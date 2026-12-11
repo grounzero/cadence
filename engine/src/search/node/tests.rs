@@ -184,7 +184,7 @@ fn probcuts_child_flips_the_parent() {
         search.root_depth = 6;
         search.heuristics.evals[0] = Some(static_eval);
         let beta = static_eval;
-        let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent);
+        let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent, None);
         assert!(cut.is_some(), "the capture did not cut");
         assert_eq!(search.stats.probcut_searches.get(), 1, "under {parent:?}");
         let read: Vec<_> = at(&search, 1).iter().map(|c| (c.asked, c.kind)).collect();
