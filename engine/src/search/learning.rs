@@ -66,8 +66,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// Disqualified: no static reading, a decided score, a noisy or absent best move, or a bound
-    /// pointing against the difference.
+    /// Disqualified: no static reading, a decided score, a noisy or absent best move where the node
+    /// did not fail low, or a bound pointing against the difference.
     #[allow(
         clippy::too_many_arguments,
         reason = "passing the keys and side follows pull request 231, where passing the pawn key measured +0.23% faster than reading it from the board (2026-11-08)"
@@ -85,7 +85,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(eval) = self.heuristics.evals[ply] else {
             return;
         };
-        if score::is_decisive(best) || best_move == Move::NULL || best_move.is_noisy() {
+        // A node that failed low has no best move, only its best-scoring one, so a capture there
+        // says nothing about the evaluation's error.
+        let quiet = best_move != Move::NULL && !best_move.is_noisy();
+        if score::is_decisive(best) || (!quiet && bound != Bound::Upper) {
             return;
         }
         let usable = match bound {
