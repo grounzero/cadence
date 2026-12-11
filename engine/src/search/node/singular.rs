@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Whether the table's move is singular: the node searched again without it, shallower and on a
-//! null window below the stored score, either falls short and the move is extended, or cuts.
+//! null window below the stored score, either falls short and the move is extended, or cuts, or
+//! reaches it and the move may be searched shallower.
 
 use cadence_core::Move;
 
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
+use crate::score::{self, ABORTED, Score};
 use crate::search::depth::{singular_admission, verification_depth};
 use crate::search::{Expected, Search};
 use crate::tt::Hit;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `Ok` says whether the table's move is singular: this node searched again without it falls
-    /// short of the singular beta. `Err` is the node's value, after a stop or where the search
-    /// without it reaches a singular beta at or above beta, which multicut returns.
+    /// `Ok` is the plies the table's move asks to be extended by: one where this node searched
+    /// again without it falls short of the singular beta, and minus one where it does not and the
+    /// stored score already beats beta or the node is an expected cut node. `Err` is the node's
+    /// value, after a stop or where multicut returns a singular beta at or above beta.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -23,11 +25,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         kind: Expected,
         beta: Score,
-    ) -> Result<bool, Score> {
+    ) -> Result<i32, Score> {
         let admitted = singular_admission(listed, depth, ply, &self.tunables);
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
-            return Ok(false);
+            return Ok(0);
         };
+        let cut = kind == Expected::Cut;
         // An open window's verification is expected to fail low where the move is singular.
         let kind = if kind == Expected::Pv {
             Expected::All
@@ -42,7 +45,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.stats.multicut_cutoffs.add_one();
             return Err(s_beta);
         }
-        Ok(v < s_beta)
+        if v < s_beta {
+            return Ok(1);
+        }
+        // Another move reaches the singular beta too, so where the table already says the node
+        // cuts, its move is searched a ply shallower.
+        let tt_score = score::from_tt(hit.score, ply);
+        Ok(-i32::from(tt_score >= beta || cut))
     }
 
     /// This node again at the verification depth with `excluded` left out, on the null window

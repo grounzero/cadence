@@ -186,8 +186,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // at this ply the verification's own picker takes first.
         let listed = !stored.is_null() || legal.contains(found.tt_move);
         let hit = found.hit.filter(|_| listed);
-        let singular = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
-            Ok(singular) => singular,
+        let table = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
+            Ok(table) => table,
             Err(score) => return score,
         };
 
@@ -210,7 +210,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = self.extend(board.in_check(), singular, ply);
+            let ext = self.extend(board.in_check(), table, ply);
             let child = child_depth(depth, ext);
             let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
@@ -269,7 +269,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
-                let ext = self.extend(gives_check, singular && m == found.tt_move, ply);
+                let asked = if m == found.tt_move { table } else { 0 };
+                let ext = self.extend(gives_check, asked, ply);
                 let child = child_depth(depth, ext);
                 // The first move gets the node's own window; every later one is asked the
                 // null-window question first.
@@ -369,10 +370,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     /// A check or a singular table move takes one ply, never two, held to the line's headroom where
-    /// the set asks. The child's count is written here, after the move is made, for its searches.
-    pub(super) fn extend(&mut self, check: bool, singular: bool, ply: usize) -> i32 {
+    /// the set asks, and a table move the verdict doubts loses one unless it gives check. The
+    /// child's count is written here, after the move is made, for its searches.
+    pub(super) fn extend(&mut self, check: bool, table: i32, ply: usize) -> i32 {
         let taken = self.extensions[ply];
-        let asked = extension(check || singular, ply + 1, self.root_depth).cast_signed();
+        let singular = table > 0;
+        let asked = if check || singular {
+            extension(true, ply + 1, self.root_depth).cast_signed()
+        } else {
+            table
+        };
         let ext = if asks_singular(&self.tunables) {
             granted(asked, taken, self.root_depth)
         } else {

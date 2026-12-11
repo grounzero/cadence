@@ -291,27 +291,36 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     let mut search = Search::new(&stop, &tt);
     search.tunables = asking();
     search.root_depth = 8;
-    for (check, singular, want) in [
-        (false, false, 0),
-        (true, false, 1),
-        (false, true, 1),
-        (true, true, 1),
-    ] {
+    for (check, table, want) in [(false, 0, 0), (true, 0, 1), (false, 1, 1), (true, 1, 1)] {
         search.extensions[3] = 2;
-        assert_eq!(
-            search.extend(check, singular, 3),
-            want,
-            "{check} {singular}"
-        );
+        assert_eq!(search.extend(check, table, 3), want, "{check} {table}");
         assert_eq!(search.extensions[4], 2 + want.unsigned_abs());
         search.extensions[3] = 8;
         assert_eq!(
-            search.extend(check, singular, 3),
+            search.extend(check, table, 3),
             0,
-            "at the cap: {check} {singular}"
+            "at the cap: {check} {table}"
         );
     }
     assert_eq!(search.stats.singular_extensions.get(), 1);
+}
+
+/// A table move the verdict doubts is searched a ply shallower, even at the cap, and gives back no
+/// headroom; a check it gives keeps the check's ply instead.
+#[test]
+fn a_doubted_table_move_loses_a_ply_unless_it_gives_check() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = Search::new(&stop, &tt);
+    search.tunables = asking();
+    search.root_depth = 8;
+    for taken in [2, 8] {
+        search.extensions[3] = taken;
+        assert_eq!(search.extend(false, -1, 3), -1, "{taken} taken");
+        assert_eq!(search.extensions[4], taken, "{taken} taken");
+    }
+    search.extensions[3] = 2;
+    assert_eq!(search.extend(true, -1, 3), 1);
 }
 
 /// Under the handcrafted set an admitted entry is asked nothing and a check at the cap is still
@@ -327,7 +336,7 @@ fn the_handcrafted_set_neither_asks_nor_caps() {
     let mut search = Search::new(&stop, &tt);
     search.root_depth = 8;
     search.extensions[3] = 8;
-    assert_eq!(search.extend(true, false, 3), 1);
+    assert_eq!(search.extend(true, 0, 3), 1);
 }
 
 /// The frozen set asking from `depth`, so a retune of a net's margins moves none of these gates.
@@ -435,13 +444,13 @@ fn a_singular_table_move_that_checks_is_extended_once() {
 }
 
 /// Either pawn takes the queen, so the search without the table's capture still holds its
-/// score: asked, the capture is not singular and is searched a ply down.
+/// score: asked at an expected cut node, the capture is doubted and searched two plies down.
 #[test]
-fn two_moves_that_hold_extend_neither() {
+fn two_moves_that_hold_take_a_ply_from_the_table_move_at_a_cut_node() {
     let lower = (Bound::Lower, 100);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), HIGH_WINDOW);
     assert_eq!((found.tests, found.multicuts), (1, 0));
-    assert_eq!(depths_of(&found.calls, found.table_move), [3]);
+    assert_eq!(depths_of(&found.calls, found.table_move), [2]);
 }
 
 /// The same, under a beta at the singular beta: the other capture beats it, so two moves do and
