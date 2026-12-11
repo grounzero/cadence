@@ -12,10 +12,13 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - capture-history-exchange-bar
-          - split-base
-          - split-row41
-          - split-row42
+          - fail-low-prior-bonus-commit
+          - table-cut-prior-malus-commit
+          - capture-history-exchange-bar-commit
+          - eval-change-history-commit
+          - capture-history-quiescence-commit
+          - quiet-evasion-history-commit
+          - capture-history-wide-commit
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:

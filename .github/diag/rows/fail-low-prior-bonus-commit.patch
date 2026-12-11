@@ -1,0 +1,220 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..43e4e05 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++8982000
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..8ff1642 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -230,6 +230,9 @@ struct Heuristics {
+     conthist: ContinuationHistory,
+     /// The move made at each ply of the current path, which the continuation history reads back.
+     frames: [Frame; MAX_PLY],
++    /// The same moves themselves, `Move::NULL` for a pass, so a node can credit or debit the move
++    /// that reached it.
++    played: [Move; MAX_PLY],
+     corrhist: CorrectionHistory,
+     /// `None` in check: a position under attack has no quiet reading worth comparing.
+     evals: [Option<Score>; MAX_PLY],
+@@ -245,6 +248,7 @@ impl Heuristics {
+             history: History::new(),
+             conthist: ContinuationHistory::new(),
+             frames: [None; MAX_PLY],
++            played: [Move::NULL; MAX_PLY],
+             corrhist: CorrectionHistory::new(),
+             evals: [None; MAX_PLY],
+             kept: false,
+@@ -254,6 +258,7 @@ impl Heuristics {
+     fn clear(&mut self) {
+         self.killers = [[Move::NULL; 2]; MAX_PLY];
+         self.frames = [None; MAX_PLY];
++        self.played = [Move::NULL; MAX_PLY];
+         self.evals = [None; MAX_PLY];
+         if !self.kept {
+             self.history.clear();
+diff --git a/engine/src/search/learning.rs b/engine/src/search/learning.rs
+index e649042..02369e9 100644
+--- a/engine/src/search/learning.rs
++++ b/engine/src/search/learning.rs
+@@ -101,6 +101,27 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         }
+     }
+ 
++    /// The quiet move that reached a node failing low is credited as a cutoff's move is, in the
++    /// butterfly of its side and in each row above it, since nothing here refuted it.
++    pub(super) fn reward_prior(&mut self, board: &Board, ply: usize, depth: u32) {
++        let Some(up) = ply.checked_sub(1) else {
++            return;
++        };
++        let prior = self.heuristics.played[up];
++        let Some(prior_to) = self.heuristics.frames[up].filter(|_| !prior.is_noisy()) else {
++            return;
++        };
++        let bonus = history::bonus(&self.tunables, depth);
++        let them = board.side_to_move().flip();
++        self.heuristics.history.update(them, prior, bonus);
++        for offset in OFFSETS {
++            if let Some(context) = conthist::context(&self.heuristics.frames, up, offset) {
++                let column = usize::from(prior_to);
++                self.heuristics.conthist.update(context, column, bonus);
++            }
++        }
++    }
++
+     /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
+     /// butterfly and in each continuation row the node's frames name. The board is the node's, its
+     /// moves unmade.
+@@ -185,4 +206,33 @@ mod tests {
+             }
+         }
+     }
++
++    /// A node failing low credits the quiet move that reached it, for the side that played it, in
++    /// the butterfly and the row above it; a pass credits nothing.
++    #[test]
++    fn a_fail_low_credits_the_quiet_move_that_reached_it() {
++        let stop = AtomicBool::new(false);
++        let tt = Table::new(1).expect("a one mebibyte table");
++        let mut search = Search::new(&stop, &tt);
++        let before = Board::from_fen(START_FEN).expect("the start position");
++        let legal = generate_legal(&before);
++        let prior = parse_uci(&legal, "g1f3").expect("a legal move");
++        let after = "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1";
++        let after = Board::from_fen(after).expect("the position after it");
++        search.heuristics.frames[0] = Some(100);
++        search.heuristics.frames[1] = conthist::frame(&before, prior);
++        search.heuristics.played[1] = prior;
++        search.reward_prior(&after, 2, 6);
++        let bonus = history::bonus(&search.tunables, 6);
++        let white = before.side_to_move();
++        assert_eq!(search.heuristics.history.get(white, prior), bonus);
++        let column = conthist::piece_to(&before, prior);
++        let entry = search.heuristics.conthist.row(100)[column];
++        assert_eq!(i32::from(entry), bonus);
++
++        search.heuristics.frames[1] = None;
++        search.heuristics.played[1] = cadence_core::Move::NULL;
++        search.reward_prior(&after, 2, 6);
++        assert_eq!(search.heuristics.history.get(white, prior), bonus);
++    }
+ }
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..0e81c89 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -75,6 +75,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         // read from an earlier run.
+         self.root_depth = depth;
+         self.heuristics.frames.fill(None);
++        self.heuristics.played.fill(Move::NULL);
+         self.choose_tunables(board);
+         self.negamax(board, depth, ply, alpha, beta, kind)
+     }
+@@ -320,6 +321,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let depth_stored = stored_depth(board, depth);
+         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
+         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
++        if bound == Bound::Upper {
++            self.reward_prior(board, ply, depth);
++        }
+         best
+     }
+ 
+@@ -345,6 +349,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
+     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
+         self.heuristics.frames[ply] = conthist::frame(board, m);
++        self.heuristics.played[ply] = m;
+         #[cfg(debug_assertions)]
+         {
+             self.moved[ply] = m;
+diff --git a/engine/src/search/node/null_move.rs b/engine/src/search/node/null_move.rs
+index be6cc04..528d5f4 100644
+--- a/engine/src/search/node/null_move.rs
++++ b/engine/src/search/node/null_move.rs
+@@ -2,7 +2,6 @@
+ 
+ //! The null move: the turn is passed and the position searched reduced, at a null window only.
+ 
+-#[cfg(debug_assertions)]
+ use cadence_core::Move;
+ 
+ use crate::position::Position;
+@@ -42,6 +41,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let reduced = depth.saturating_sub(r.saturating_add(1));
+         // No move, so the child reads none one ply up.
+         self.heuristics.frames[ply] = None;
++        self.heuristics.played[ply] = Move::NULL;
+         #[cfg(debug_assertions)]
+         {
+             self.moved[ply] = Move::NULL;
+diff --git a/engine/tests/ordering/stored_move.rs b/engine/tests/ordering/stored_move.rs
+index 0569dc1..ee8d715 100644
+--- a/engine/tests/ordering/stored_move.rs
++++ b/engine/tests/ordering/stored_move.rs
+@@ -283,8 +283,8 @@ fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
+ }
+ 
+ /// Against no table, so it mixes the score's saving with the move's and the sort's: the one gate
+-/// that fails if `negamax` never reads the move. The bound sits between this tree's 5,084 nodes of
+-/// 5,923 and the 5,330 it reads when `negamax` passes the move by.
++/// that fails if `negamax` never reads the move. The bound sits between this tree's 4,755 nodes of
++/// 5,223 and the 5,389 it reads when `negamax` passes the move by.
+ #[test]
+ fn the_tables_move_saves_nodes() {
+     let fens = deep_fens();
+@@ -309,7 +309,7 @@ fn the_tables_move_saves_nodes() {
+         fens.len()
+     );
+     assert!(
+-        with * 25 < 22 * without,
++        with * 25 < 24 * without,
+         "{with} against {without} is what the table was worth before its move was read"
+     );
+ }
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..f4ac2f6 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+ 
+ /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+ const ROOT_ANSWERS: [(&str, Score); 14] = [
+-    ("e2e3", 17),
++    ("d2d4", 44),
+     ("d5e6", -25),
+     ("b4f4", 53),
+     ("c4c5", -332),
+-    ("d7c8q", 510),
+-    ("c3d5", 80),
+-    ("e2e3", 17),
+-    ("c2c4", 23),
+-    ("f2f4", 57),
+-    ("b2b3", 107),
+-    ("h1h7", 519),
+-    ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("d7c8q", 493),
++    ("c3d5", 81),
++    ("d2d4", 44),
++    ("c2c4", 35),
++    ("f2f4", 39),
++    ("b2b3", 87),
++    ("h1h7", 543),
++    ("f1f5", 542),
++    ("g1g5", 526),
++    ("a1a8", 540),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..7773315 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++24758737

@@ -1,0 +1,157 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..45c4efb 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++7259805
+diff --git a/engine/src/picker.rs b/engine/src/picker.rs
+index 65c44ad..5321d35 100644
+--- a/engine/src/picker.rs
++++ b/engine/src/picker.rs
+@@ -123,7 +123,20 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
+ 
+ /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
+ pub fn sort_evasions(board: &Board, list: &mut MoveList) {
+-    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, &[]);
++    sort_evasions_by(board, list, &[]);
++}
++
++/// As [`sort_evasions`], with the quiet evasions ranked among themselves by `history`, the side to
++/// move's butterfly row; an empty row leaves them in generation order.
++pub fn sort_evasions_by(board: &Board, list: &mut MoveList, history: &[i32]) {
++    sort_impl(
++        board,
++        list,
++        0,
++        [Move::NULL; 2],
++        Losing::BehindKillers,
++        history,
++    );
+ }
+ 
+ /// The main search's order for the whole list, as the picker yields it. A start at or past the
+@@ -576,4 +589,24 @@ mod tests {
+         }
+         assert!(Slot::default().band() == Band::Untested);
+     }
++
++    /// The quiet evasion the history scores highest is tried first, and with no history the
++    /// evasions keep their generation order.
++    #[test]
++    fn the_history_orders_the_quiet_evasions() {
++        use super::{sort_evasions, sort_evasions_by};
++        let fen = "4k3/8/8/8/8/8/8/4R1K1 b - - 0 1";
++        let board = Board::from_fen(fen).expect("a check");
++        let legal = generate_legal(&board);
++        let pick = parse_uci(&legal, "e8f7").expect("an evasion");
++        assert!(legal.iter().all(|m| !m.is_noisy()));
++        let mut row = vec![0; crate::history::SPAN];
++        row[pick.from_to()] = 1_000;
++        let mut ranked = generate_legal(&board);
++        sort_evasions_by(&board, &mut ranked, &row);
++        assert_eq!(ranked.as_slice()[0], pick);
++        let mut plain = generate_legal(&board);
++        sort_evasions(&board, &mut plain);
++        assert_eq!(plain.as_slice(), legal.as_slice());
++    }
+ }
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..cccdb50 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -74,12 +74,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if board.halfmove_clock() >= 100 {
+                 return DRAW;
+             }
+-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
++            // The quiet evasions take the butterfly's order, with no killers.
+             let generated_first = evasions.as_slice()[0];
+             // The sort reads each noisy evasion's exchange once.
+             let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
+             self.stats.evasion_exchanges.add(noisy as u64);
+-            picker::sort_evasions(board, &mut evasions);
++            let history = self.heuristics.history.side(board.side_to_move());
++            picker::sort_evasions_by(board, &mut evasions, history);
+             // The head is what a cutoff here is bought with.
+             self.stats.evasion_lists.add_one();
+             if evasions.as_slice()[0] != generated_first {
+diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
+index dc82e0d..146b19f 100644
+--- a/engine/tests/tune.rs
++++ b/engine/tests/tune.rs
+@@ -103,10 +103,15 @@ fn nodes_after(setup: &[&str]) -> u64 {
+ 
+ /// The same with the seeded net scoring, at `NET_DEPTH`.
+ fn net_nodes_after(setup: &[&str]) -> u64 {
++    net_nodes_at(setup, NET_DEPTH)
++}
++
++/// The same at `depth`.
++fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
+     let net = net_options();
+     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
+     lines.extend_from_slice(setup);
+-    nodes_at(&lines, NET_DEPTH)
++    nodes_at(&lines, depth)
+ }
+ 
+ /// Of the last iteration line at `depth`.
+@@ -469,25 +474,38 @@ fn a_nets_search_reads_every_option_in_its_range() {
+         Tunable::ProbcutDepth,
+         Tunable::ProbcutReduction,
+     ];
+-    let untouched = net_nodes_after(&[]);
+-    let mut unread = Vec::new();
+-    for p in PARAMS {
+-        if AT_THE_RULE.contains(&p.tunable) {
+-            continue;
+-        }
+-        let moved: Vec<bool> = [p.min, p.max]
++    let ends_moved = |p: &Param, depth: u32, untouched: u64| -> Vec<bool> {
++        [p.min, p.max]
+             .iter()
+             .map(|&end| {
+                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
+-                net_nodes_after(&[&set]) != untouched
++                net_nodes_at(&[&set], depth) != untouched
+             })
+-            .collect();
+-        let read = if BOTH_ENDS.contains(&p.tunable) {
++            .collect()
++    };
++    let read = |p: &Param, moved: &[bool]| {
++        if BOTH_ENDS.contains(&p.tunable) {
+             moved[0] && moved[1]
+         } else {
+             moved[0] || moved[1]
+-        };
+-        if !read {
++        }
++    };
++    let untouched = net_nodes_after(&[]);
++    // An option a shallow tree leaves unread is asked again two plies deeper, since a term that
++    // rounds apart only at deeper nodes, as the null move's depth factor does, reaches none there.
++    let mut deeper = None;
++    let mut unread = Vec::new();
++    for p in PARAMS {
++        if AT_THE_RULE.contains(&p.tunable) {
++            continue;
++        }
++        let mut moved = ends_moved(p, NET_DEPTH, untouched);
++        if !read(p, moved.as_slice()) {
++            let deep = || net_nodes_at(&[], NET_DEPTH + 2);
++            let base = *deeper.get_or_insert_with(deep);
++            moved = ends_moved(p, NET_DEPTH + 2, base);
++        }
++        if !read(p, moved.as_slice()) {
+             unread.push(format!("{} {moved:?}", p.name));
+         }
+     }
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..0ce588c 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++37493643
