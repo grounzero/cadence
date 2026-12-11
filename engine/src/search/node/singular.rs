@@ -6,7 +6,7 @@
 use cadence_core::Move;
 
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
+use crate::score::{self, ABORTED, Score};
 use crate::search::depth::{singular_admission, verification_depth};
 use crate::search::{Expected, Search};
 use crate::tt::Hit;
@@ -14,7 +14,7 @@ use crate::tt::Hit;
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `Ok` says whether the table's move is singular: this node searched again without it falls
     /// short of the singular beta. `Err` is the node's value, after a stop or where the search
-    /// without it reaches a singular beta at or above beta, which multicut returns.
+    /// without it itself reaches beta with a score not decided, which multicut returns.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -38,9 +38,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.run.aborted {
             return Err(ABORTED);
         }
-        if v >= s_beta && s_beta >= beta {
+        // The verification's own score, fail-soft, where it beats beta without the table's move.
+        if v >= beta && !score::is_decisive(v) {
             self.stats.multicut_cutoffs.add_one();
-            return Err(s_beta);
+            return Err(v);
         }
         Ok(v < s_beta)
     }

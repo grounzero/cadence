@@ -445,16 +445,16 @@ fn two_moves_that_hold_extend_neither() {
 }
 
 /// The same, under a beta at the singular beta: the other capture beats it, so two moves do and
-/// the node returns the singular beta, searching nothing outside the verification and storing
+/// the node returns the verification's own score, searching nothing outside it and storing
 /// nothing. Shallower than the capture probe, which would cut first.
 #[test]
-fn two_moves_beating_beta_return_the_singular_beta_unstored() {
+fn two_moves_beating_beta_return_the_verification_score_unstored() {
     let s_beta = singular_beta(100, 4, Tunables::HCE.get(Tunable::SingularMargin));
     let lower = (Bound::Lower, 100);
     let window = (s_beta - 1, s_beta);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
     assert_eq!((found.tests, found.multicuts), (1, 1));
-    assert_eq!(found.value, s_beta);
+    assert!(found.value >= s_beta && !score::is_decisive(found.value));
     assert!(
         found.calls.iter().all(|c| c.verifying == 1),
         "a move was searched outside the verification: {:?}",
