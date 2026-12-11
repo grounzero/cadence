@@ -12,20 +12,14 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - base-fractional-527
-          - child-cutoffs-reduce
-          - continuation-in-reduction-history
-          - pv-flag-reductions
-          - quiets-behind-capture
-          - hindsight-shallower
-          - hindsight-deeper
-          - continuation-ageing-by-sum
           - quiescence-move-count
+          - repetition-corrects
           - stand-pat-from-table
-          - late-move-pruning-improving
           - malus-by-quiets-tried
-          - correction-size-reductions
-          - correction-size-margins
+          - base-fractional-527
+          - base-singular-port
+          - negative-extensions
+          - double-extensions
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:

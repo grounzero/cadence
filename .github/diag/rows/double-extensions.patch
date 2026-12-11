@@ -12,12 +12,12 @@ index f316763..a986c29 100644
              # The floor drops by the tests the slow files would have passed here, counted from their lists.
              slow=0
 diff --git a/bench.txt b/bench.txt
-index 4889cdf..84dbb03 100644
+index 4889cdf..62d00b5 100644
 --- a/bench.txt
 +++ b/bench.txt
 @@ -1 +1 @@
 -7498944
-+11356161
++11840872
 diff --git a/engine/src/search.rs b/engine/src/search.rs
 index 44207a8..e850414 100644
 --- a/engine/src/search.rs
@@ -440,7 +440,7 @@ index a4ddec9..9074040 100644
              }
          }
 diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
-index 9853b09..48564e7 100644
+index 9853b09..7eacb5d 100644
 --- a/engine/src/search/node/lookup.rs
 +++ b/engine/src/search/node/lookup.rs
 @@ -8,7 +8,7 @@ use cadence_core::position::Board;
@@ -452,13 +452,19 @@ index 9853b09..48564e7 100644
  
  /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
  /// has since cut short; only the entry's move is kept.
-@@ -17,10 +17,14 @@ const CUTOFF_CLOCK: u8 = 90;
+@@ -17,10 +17,20 @@ const CUTOFF_CLOCK: u8 = 90;
  /// A stored score and its bound, read whatever the entry's depth.
  pub(in crate::search) type Stored = (Score, Bound);
  
 +/// What a probe returns: the move, the cutoff, the flag, the evaluation, the score and the hit.
-+pub(in crate::search) type Probed =
-+    (Move, Option<Score>, bool, Option<Score>, Option<Stored>, Option<Hit>);
++pub(in crate::search) type Probed = (
++    Move,
++    Option<Score>,
++    bool,
++    Option<Score>,
++    Option<Stored>,
++    Option<Hit>,
++);
 +
  impl<S: crate::search::Settings> Search<'_, S> {
      /// The move comes back whatever the depth says, so the two halves return separately, and the
@@ -469,7 +475,7 @@ index 9853b09..48564e7 100644
      pub(in crate::search) fn probe(
          &self,
          board: &Board,
-@@ -29,9 +33,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -29,9 +39,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
          ply: usize,
          alpha: Score,
          beta: Score,
@@ -481,7 +487,7 @@ index 9853b09..48564e7 100644
          };
          let eval = hit.eval.map(Score::from);
          // A result whose depth reaches the draw may rest on a line the clock now cuts short.
-@@ -40,25 +44,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -40,25 +50,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
              || clock >= CUTOFF_CLOCK
              || u32::from(clock) + u32::from(hit.depth) >= 100
          {
@@ -513,7 +519,7 @@ index 9853b09..48564e7 100644
      #[allow(
          clippy::too_many_arguments,
          reason = "the node's own values, passed as the store before it took them"
-@@ -73,6 +78,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -73,6 +84,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
          bound: Bound,
          eval: Option<Score>,
      ) {
@@ -525,7 +531,7 @@ index 9853b09..48564e7 100644
          // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
          debug_assert!(!self.run.aborted, "a store after the stop");
          let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
-@@ -82,8 +92,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -82,8 +98,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
          } else {
              (score::to_tt(best, ply), bound)
          };
@@ -537,7 +543,7 @@ index 9853b09..48564e7 100644
      }
  }
  
-@@ -102,6 +114,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -102,6 +120,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
          best: Score,
          mv: Move,
          beta: Score,
@@ -545,7 +551,7 @@ index 9853b09..48564e7 100644
          eval: Option<Score>,
      ) {
          debug_assert!(!self.run.aborted, "a store after the stop");
-@@ -115,7 +128,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -115,7 +134,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
          } else {
              score::to_tt(best, ply)
          };
@@ -554,7 +560,7 @@ index 9853b09..48564e7 100644
      }
  }
  
-@@ -127,13 +140,14 @@ pub(super) enum Lookup {
+@@ -127,13 +146,14 @@ pub(super) enum Lookup {
      Search(Found),
  }
  
@@ -571,7 +577,7 @@ index 9853b09..48564e7 100644
  }
  
  impl<S: crate::search::Settings> Search<'_, S> {
-@@ -149,6 +163,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -149,6 +169,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
          alpha: &mut Score,
          beta: &mut Score,
      ) -> Lookup {
@@ -589,7 +595,7 @@ index 9853b09..48564e7 100644
          // The node is worth at least the draw, and takes no cutoff from a score stored under an
          // earlier history.
          let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
-@@ -166,10 +191,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -166,10 +197,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
              Err(score) => return Lookup::Cutoff(score),
          };
          let (alpha, beta) = (*alpha, *beta);
@@ -605,7 +611,7 @@ index 9853b09..48564e7 100644
          // After the table, so a hit saves the probe, and before the static readings, which an
          // ending the tables decide makes moot.
          match self.tablebase(board, key, depth, ply, alpha, beta, tt_move) {
-@@ -178,6 +207,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -178,6 +213,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  bounds,
                  eval,
                  stored: stored.filter(|_| !repeats),
@@ -814,10 +820,10 @@ index 31fc095..3b552ae 100644
 +mod singular;
 diff --git a/engine/src/search/node/tests/singular.rs b/engine/src/search/node/tests/singular.rs
 new file mode 100644
-index 0000000..c461af9
+index 0000000..9253d39
 --- /dev/null
 +++ b/engine/src/search/node/tests/singular.rs
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,537 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +//! The extension count and the singular question, read from the call record.
@@ -1227,16 +1233,18 @@ index 0000000..c461af9
 +        .collect()
 +}
 +
-+/// Admitted, the capture is the one move that holds, and its child keeps the node's depth
-+/// while no other move is extended; an upper bound admits nothing and the capture is searched a
-+/// ply down. The verification is emptied by futility at depth eight and searches at eleven.
++/// Admitted, the capture is the one move that holds by far, and its child goes a ply past the
++/// node's depth while no other move is extended; an upper bound admits nothing and the capture
++/// is searched a ply down. The verification is emptied by futility at depth eight and searches
++/// at eleven.
 +#[test]
-+fn a_single_holding_move_is_searched_a_ply_deeper() {
++fn a_single_holding_move_far_short_is_searched_two_plies_deeper() {
 +    for depth in [8, 11] {
 +        let lower = (Bound::Lower, 500);
 +        let found = below_a_table_move(QUEEN_HANGS, lower, depth, asking(), HIGH_WINDOW);
 +        assert_eq!(found.tests, 1, "depth {depth}");
-+        assert_eq!(depths_of(&found.calls, found.table_move), [depth]);
++        // Far short of the singular beta at a node off the PV, the move takes two plies.
++        assert_eq!(depths_of(&found.calls, found.table_move), [depth + 1]);
 +        let outer: Vec<&Call> = found
 +            .calls
 +            .iter()
@@ -1261,23 +1269,23 @@ index 0000000..c461af9
 +/// Far above the node's value, so no move cuts and every one is searched.
 +const HIGH_WINDOW: (Score, Score) = (HIGH, HIGH + 1);
 +
-+/// The capture gives check as well as being singular, and takes one ply, not two.
++/// The capture gives check as well as being doubly singular, and takes two plies, not three.
 +#[test]
-+fn a_singular_table_move_that_checks_is_extended_once() {
++fn a_doubly_singular_table_move_that_checks_is_extended_twice() {
 +    let lower = (Bound::Lower, 500);
 +    let found = below_a_table_move(QUEEN_HANGS_CHECKING, lower, 8, asking(), HIGH_WINDOW);
 +    assert_eq!(found.tests, 1);
-+    assert_eq!(depths_of(&found.calls, found.table_move), [8]);
++    assert_eq!(depths_of(&found.calls, found.table_move), [9]);
 +}
 +
 +/// Either pawn takes the queen, so the search without the table's capture still holds its
-+/// score: asked, the capture is not singular and is searched a ply down.
++/// score: asked at an expected cut node, the capture is doubted and searched two plies down.
 +#[test]
-+fn two_moves_that_hold_extend_neither() {
++fn two_moves_that_hold_take_a_ply_from_the_table_move_at_a_cut_node() {
 +    let lower = (Bound::Lower, 100);
 +    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), HIGH_WINDOW);
 +    assert_eq!((found.tests, found.multicuts), (1, 0));
-+    assert_eq!(depths_of(&found.calls, found.table_move), [3]);
++    assert_eq!(depths_of(&found.calls, found.table_move), [2]);
 +}
 +
 +/// The same, under a beta at the singular beta: the other capture beats it, so two moves do and

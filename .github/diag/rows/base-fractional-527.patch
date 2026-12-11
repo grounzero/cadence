@@ -1,10 +1,10 @@
 diff --git a/bench.txt b/bench.txt
-index 4889cdf..474d789 100644
+index 4889cdf..c5a8899 100644
 --- a/bench.txt
 +++ b/bench.txt
 @@ -1 +1 @@
 -7498944
-+7945569
++7004372
 diff --git a/engine/src/history.rs b/engine/src/history.rs
 index 30b3b67..6e5091a 100644
 --- a/engine/src/history.rs
@@ -631,7 +631,7 @@ index 0bfcc5a..45cdfdd 100644
          let mut b = support::position(fen);
          let r = search(&mut b, Limits::depth(depth));
 diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
-index ffc3c2c..3775f07 100644
+index ffc3c2c..a3d5a4b 100644
 --- a/engine/tests/search/window.rs
 +++ b/engine/tests/search/window.rs
 @@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
@@ -644,7 +644,7 @@ index ffc3c2c..3775f07 100644
      ("b4f4", 53),
      ("c4c5", -332),
 -    ("d7c8q", 510),
-+    ("d7c8q", 509),
++    ("d7c8q", 501),
      ("c3d5", 80),
 -    ("e2e3", 17),
 -    ("c2c4", 23),
@@ -658,7 +658,7 @@ index ffc3c2c..3775f07 100644
      ("f1f5", 541),
 -    ("g1g4", 541),
 -    ("a1a5", 529),
-+    ("g1g3", 541),
++    ("g1g3", 542),
 +    ("a1a7", 543),
  ];
  
@@ -680,10 +680,46 @@ index 2542a67..04c753c 100644
      );
  }
 diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
-index dc82e0d..86b81a1 100644
+index dc82e0d..7737cf4 100644
 --- a/engine/tests/tune.rs
 +++ b/engine/tests/tune.rs
-@@ -544,7 +544,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
+@@ -463,11 +463,13 @@ fn a_nets_search_reads_every_option_in_its_range() {
+         Tunable::FutilityMargin,
+         Tunable::AspirationDelta,
+     ];
+-    // A shallow search barely reaches the probe, so its three are read at the rule instead.
+-    const AT_THE_RULE: [Tunable; 3] = [
++    // A shallow search barely reaches the probe, or a null move deep enough for the depth factor
++    // to move, so those four are read at the rule instead.
++    const AT_THE_RULE: [Tunable; 4] = [
+         Tunable::ProbcutMargin,
+         Tunable::ProbcutDepth,
+         Tunable::ProbcutReduction,
++        Tunable::NullDepthFactor,
+     ];
+     let untouched = net_nodes_after(&[]);
+     let mut unread = Vec::new();
+@@ -522,6 +524,19 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
+     }
+ }
+ 
++/// The null move's depth factor, read where the rule reads it: either end moves the reduction at a
++/// depth the shallow search above may never pass.
++#[test]
++fn the_null_moves_depth_factor_is_read_at_both_ends() {
++    let p = param(Tunable::NullDepthFactor);
++    let at_default = null_reduction(&Tunables::DEFAULT, 12);
++    for end in [p.min, p.max] {
++        let mut tunables = Tunables::DEFAULT;
++        p.set(&mut tunables, end);
++        assert_ne!(null_reduction(&tunables, 12), at_default, "factor {end}");
++    }
++}
++
+ /// The frozen set reads the formulas the constants were written as, at every depth a search
+ /// reaches, so the handcrafted tree cannot have moved.
+ #[test]
+@@ -544,7 +559,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
              let want = if depth < 3 || index < REDUCTION_INDEX {
                  0
              } else {
@@ -692,7 +728,7 @@ index dc82e0d..86b81a1 100644
              };
              assert_eq!(
                  lmr_reduction(&Tunables::HCE, depth, index),
-@@ -556,7 +556,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
+@@ -556,7 +571,7 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
      for h in -HISTORY_MAX..=HISTORY_MAX {
          assert_eq!(
              history::shift(&Tunables::HCE, h),
@@ -702,9 +738,9 @@ index dc82e0d..86b81a1 100644
          );
      }
 diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
-index 26985bb..961575c 100644
+index 26985bb..ee9130b 100644
 --- a/handcrafted-bench.txt
 +++ b/handcrafted-bench.txt
 @@ -1 +1 @@
 -37757631
-+19481911
++19543142
