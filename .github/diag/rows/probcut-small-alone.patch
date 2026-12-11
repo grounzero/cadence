@@ -14,10 +14,10 @@ index a4ddec9..147efc6 100644
          // A legal stored move is searched before the rest are generated, and rules out mate and
          // stalemate. Without one the list is made here, where the mate check needs it.
 diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
-index e6a9d09..c44fa74 100644
+index e6a9d09..0ab0ac3 100644
 --- a/engine/src/search/node/probcut.rs
 +++ b/engine/src/search/node/probcut.rs
-@@ -3,15 +3,48 @@
+@@ -3,15 +3,49 @@
  //! A capture whose reduced search beats a raised beta cuts the node before its moves are generated.
  
  use cadence_core::generate_noisy;
@@ -35,8 +35,8 @@ index e6a9d09..c44fa74 100644
 +/// How far above beta a stored lower bound must lie for the small `ProbCut` to trust it.
 +const SMALL_PROBCUT_MARGIN: Score = 200;
 +
-+/// How many plies shallower than the node that bound's entry may be, though never a quiescence
-+/// entry: a bound from depth 0 is no search of the node's moves.
++/// How many plies shallower than the node that bound's entry may be. Only a node deeper than this
++/// asks, so a shallow node never trusts a bound that a ply more would have overturned.
 +const SMALL_PROBCUT_SLACK: u32 = 4;
  
  impl<S: crate::search::Settings> Search<'_, S> {
@@ -52,10 +52,11 @@ index e6a9d09..c44fa74 100644
 +        stored: Option<Stored>,
 +    ) -> Option<Score> {
 +        let raised = beta.saturating_add(SMALL_PROBCUT_MARGIN);
-+        if stored.is_none() || score::is_decisive(beta) || score::is_decisive(raised) {
++        let shallow = depth <= SMALL_PROBCUT_SLACK;
++        if shallow || stored.is_none() || score::is_decisive(beta) || score::is_decisive(raised) {
 +            return None;
 +        }
-+        let shallowest = depth.saturating_sub(SMALL_PROBCUT_SLACK).max(1);
++        let shallowest = depth - SMALL_PROBCUT_SLACK;
 +        let (_, cut, _, entry) = self.probe(board, key, shallowest, ply, raised - 1, raised);
 +        let above = |(score, bound): Stored| {
 +            bound != Bound::Upper && score >= raised && !score::is_decisive(score)
