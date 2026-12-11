@@ -23,9 +23,13 @@ const QUIESCENCE_MOVES: usize = 3;
 /// the capture is given up unsearched.
 const QUIESCENCE_FUTILITY: Score = 200;
 
+/// A net's evaluation ran 1.7 to 2.4 times the exchange table's units where measured, so a net's
+/// search values a victim at the upper end, which never undervalues a capture.
+const NET_VICTIM_SCALE: (Score, Score) = (12, 5);
+
 /// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
-/// promotion never is. A futile one raises `best` to the most it could have scored, so a node
-/// that fails low does not understate its bound.
+/// promotion or a check never is. A futile one raises `best` to the most it could have scored,
+/// so a node that fails low does not understate its bound.
 fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score) -> bool {
     if m.promotion_piece().is_some() {
         return false;
@@ -36,8 +40,13 @@ fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score
     } else {
         piece.map_or(PieceType::Pawn, Piece::piece_type)
     };
-    let most = base.saturating_add(see::value(victim));
-    if most > alpha {
+    let value = if board.scored_by_net() {
+        see::value(victim) * NET_VICTIM_SCALE.0 / NET_VICTIM_SCALE.1
+    } else {
+        see::value(victim)
+    };
+    let most = base.saturating_add(value);
+    if most > alpha || board.gives_check(m) {
         return false;
     }
     *best = (*best).max(most);
