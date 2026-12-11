@@ -7,7 +7,7 @@ use cadence_core::Move;
 
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
-use crate::search::depth::null_reduction;
+use crate::search::depth::{null_margin, null_reduction};
 use crate::search::pruning::has_non_pawn_material;
 use crate::search::{Expected, Search};
 
@@ -21,7 +21,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         refused: bool,
     ) -> Option<Score> {
-        let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
+        let bar = beta.saturating_add(null_margin(depth));
+        let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= bar)
             && beta == alpha + 1
             && !score::is_decisive(beta)
             && board.plies_from_null() != 0

@@ -6,6 +6,7 @@
 use cadence_core::Move;
 
 use crate::history;
+use crate::score::Score;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
@@ -46,6 +47,20 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
     let milli = u64::from(tunables.unsigned(Tunable::NullBase))
         + u64::from(depth) * u64::from(tunables.unsigned(Tunable::NullDepthFactor));
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
+}
+
+/// How far above beta the evaluation must stand for the null move at the shallowest node.
+pub const NULL_MARGIN_BASE: Score = 110;
+
+/// How much that margin shrinks for each ply of depth, so a deep node passes from nearer beta.
+pub const NULL_MARGIN_PER_PLY: Score = 5;
+
+/// The lead over beta the evaluation needs for the null move to be tried at `depth`; below zero
+/// past the depth where the shrinking overtakes the base.
+#[must_use]
+pub fn null_margin(depth: u32) -> Score {
+    let plies = Score::try_from(depth).unwrap_or(Score::MAX);
+    NULL_MARGIN_BASE.saturating_sub(NULL_MARGIN_PER_PLY.saturating_mul(plies))
 }
 
 /// Also the floor for giving a move up: the rule that cannot re-search claims no more than the one
