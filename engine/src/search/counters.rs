@@ -104,6 +104,7 @@ pub(super) struct Stats {
     pub(super) probcut_exchanges: Counter,
     pub(super) quiescence_exchanges: Counter,
     pub(super) evasion_exchanges: Counter,
+    pub(super) see_capture_exchanges: Counter,
     /// Every static reading, the net's or the handcrafted one's, so a timing can price it per node.
     pub(super) static_evals: Counter,
     /// Static evaluations taken from the table in place of a reading.
@@ -187,6 +188,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+        see_capture_exchanges => see_capture_exchanges;
     }
 
     /// Since the `Search` was built, not since the run: the cache is kept across runs.

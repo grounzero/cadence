@@ -8,6 +8,7 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::REDUCTION_INDEX;
 use crate::score::{self, Score};
+use crate::see;
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
@@ -101,6 +102,24 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
     futile && index > 0 && !m.is_noisy()
 }
 
+/// The deepest node at which a capture is given up for the material its exchange loses.
+pub const SEE_CAPTURE_DEPTH: u32 = 5;
+
+/// Centipawns a capture's exchange may lose for each ply of depth, squared, and still be searched.
+pub const SEE_CAPTURE_SCALE: i32 = 25;
+
+/// The exchange a capture must reach to be searched, or `None` where none is asked: at a full
+/// window, in check, with alpha decided, or past [`SEE_CAPTURE_DEPTH`].
+#[must_use]
+pub fn see_capture_threshold(in_check: bool, pv: bool, depth: u32, alpha: Score) -> Option<i32> {
+    if in_check || pv || depth > SEE_CAPTURE_DEPTH || score::is_decisive(alpha) {
+        return None;
+    }
+    let d = i32::try_from(depth).unwrap_or(i32::MAX);
+    let bar = SEE_CAPTURE_SCALE.saturating_mul(d).saturating_mul(d);
+    Some(bar.saturating_neg())
+}
+
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
     // Saturating, for [`futility_margin`]'s reason.
@@ -158,6 +177,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         self.stats.futility_skipped.add_one();
         true
+    }
+
+    /// A capture after the first whose exchange falls short of `threshold`; a promotion is kept,
+    /// since its gain is not an exchange's. `gives_check` last, as in [`Search::futile`].
+    pub(super) fn capture_lost(
+        &mut self,
+        board: &Board,
+        threshold: Option<i32>,
+        m: Move,
+        index: usize,
+    ) -> bool {
+        let Some(t) = threshold else {
+            return false;
+        };
+        if index == 0 || !m.is_capture() || m.promotion_piece().is_some() {
+            return false;
+        }
+        self.stats.see_capture_exchanges.add_one();
+        !see::see_ge(board, m, t) && !board.gives_check(m)
     }
 
     /// `gives_check` last, as in [`Search::futile`].
