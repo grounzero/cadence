@@ -153,6 +153,27 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
     sort_impl(board, list, 0, [Move::NULL; 2], Losing::Kept, &[]);
 }
 
+/// Quiescence's noisy moves by [`capture_keyed`], the main search's key, so the capture history
+/// ranks them as it ranks the main search's; no exchange is evaluated.
+pub fn sort_noisy_by(board: &Board, list: &mut MoveList, capture: &[i16]) {
+    let moves = list.as_mut_slice();
+    let mut keys = [0i32; MAX_MOVES];
+    for (key, &m) in keys.iter_mut().zip(moves.iter()) {
+        *key = capture_keyed(board, m, capture);
+    }
+    for i in 1..moves.len() {
+        let (m, k) = (moves[i], keys[i]);
+        let mut j = i;
+        while j > 0 && keys[j - 1] < k {
+            moves[j] = moves[j - 1];
+            keys[j] = keys[j - 1];
+            j -= 1;
+        }
+        moves[j] = m;
+        keys[j] = k;
+    }
+}
+
 /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
 pub fn sort_evasions(board: &Board, list: &mut MoveList) {
     sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, &[]);
@@ -621,5 +642,22 @@ mod tests {
             assert_eq!(slot.rank(), rank);
         }
         assert!(Slot::default().band() == Band::Untested);
+    }
+
+    /// Of two captures the victim-attacker key ties, the one the capture history favours is tried
+    /// first in quiescence.
+    #[test]
+    fn the_capture_history_breaks_a_tie_in_quiescence() {
+        use super::sort_noisy_by;
+        use crate::capthist;
+        let fen = "4k3/8/8/2p1p3/8/3N4/8/4K3 w - - 0 1";
+        let board = Board::from_fen(fen).expect("two knight captures");
+        let mut list = cadence_core::generate_noisy(&board);
+        assert_eq!(list.len(), 2);
+        let second = list.as_slice()[1];
+        let mut capture = vec![0i16; capthist::ENTRIES];
+        capture[capthist::index(&board, second).expect("a capture")] = 1_000;
+        sort_noisy_by(&board, &mut list, &capture);
+        assert_eq!(list.as_slice()[0], second);
     }
 }

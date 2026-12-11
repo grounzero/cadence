@@ -118,7 +118,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if noisy.is_empty() && !has_legal_move(board) {
                 return DRAW;
             }
-            picker::sort_noisy(board, &mut noisy);
+            let captures = self.heuristics.capthist.entries();
+            picker::sort_noisy_by(board, &mut noisy, captures);
             (noisy, stand_pat, Some(raw))
         };
 
