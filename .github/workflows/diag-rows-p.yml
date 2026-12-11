@@ -12,7 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - reverse-futility-depth-limit
           - see-prune-captures
           - probcut-table-skip
           - probcut-store-bound
@@ -60,7 +59,7 @@ jobs:
           status=$?
           grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
           # Each failing test's own output, which names the values a pinned gate now reads.
-          awk '/^---- .* stdout ----$/ {on = 1} on {print "FAIL| " $0} /^$/ {on = 0}' tests.log \
-            | head -n 600
+          awk '/^---- .* stdout ----$/ {on = 1} /^failures:$/ {on = 0} on {print "FAIL| " $0}' tests.log \
+            | head -n 800
           result workspace-tests $status
           exit 0

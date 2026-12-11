@@ -14,10 +14,10 @@ index a4ddec9..450df68 100644
          }
  
 diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
-index e6a9d09..3d0e263 100644
+index e6a9d09..52b06a6 100644
 --- a/engine/src/search/node/probcut.rs
 +++ b/engine/src/search/node/probcut.rs
-@@ -4,16 +4,24 @@
+@@ -4,16 +4,27 @@
  
  use cadence_core::generate_noisy;
  
@@ -25,18 +25,22 @@ index e6a9d09..3d0e263 100644
 +use super::stored_depth;
  use crate::picker;
  use crate::position::Position;
- use crate::score::{self, ABORTED, Score};
+-use crate::score::{self, ABORTED, Score};
 -use crate::search::pruning::{probcut_bound, probcut_depth};
++use crate::score::{self, ABORTED, INFINITE, Score};
 +use crate::search::pruning::{improving, probcut_bound, probcut_depth};
  use crate::search::{Expected, Search, Via};
  use crate::see;
 +use crate::tt::Bound;
++
++/// How many plies shallower than the node an entry may be and still say the probe will not cut.
++const PROBCUT_TABLE_SLACK: u32 = 3;
  
  impl<S: crate::search::Settings> Search<'_, S> {
      /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
 -    /// never on the decided scale.
-+    /// never on the decided scale. `stored` is the table's score and bound, read at any depth, and
-+    /// `raw` the node's static evaluation, which a cutoff's entry keeps.
++    /// never on the decided scale. `stored` is `None` where the node's entry may not be read, and
++    /// `raw` is the node's static evaluation, which a cutoff's entry keeps.
 +    #[allow(
 +        clippy::too_many_arguments,
 +        reason = "the node's own values and its table entry, as the preamble's other rules take them"
@@ -44,7 +48,7 @@ index e6a9d09..3d0e263 100644
      pub(super) fn probcut(
          &mut self,
          board: &mut Position,
-@@ -22,6 +30,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -22,6 +33,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
          alpha: Score,
          beta: Score,
          kind: Expected,
@@ -53,7 +57,7 @@ index e6a9d09..3d0e263 100644
      ) -> Option<Score> {
          let eval = self.heuristics.evals[ply];
          let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
-@@ -34,9 +44,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -34,9 +47,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
              }
              return None;
          };
@@ -64,15 +68,19 @@ index e6a9d09..3d0e263 100644
          if board.halfmove_clock() >= 100 {
              return None;
          }
-+        // The table already scored the node below the raised beta, at whatever depth and bound, so
-+        // no capture is likely to beat it.
-+        if stored.is_some_and(|(score, _)| score < raised) {
-+            return None;
++        // An entry nearly as deep as the node already scored it below the raised beta, with any
++        // bound, so no capture is likely to beat it.
++        if stored.is_some() {
++            let (key, shallowest) = (board.key(), depth.saturating_sub(PROBCUT_TABLE_SLACK));
++            let (_, read, _, _) = self.probe(board, key, shallowest, ply, INFINITE, -INFINITE);
++            if read.is_some_and(|score| score < raised) {
++                return None;
++            }
 +        }
          let eval = eval?;
          self.stats.probcut_attempts.add_one();
          let mut noisy = generate_noisy(board);
-@@ -60,6 +79,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -60,6 +86,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
              }
              if score >= raised {
                  self.stats.probcut_cutoffs.add_one();

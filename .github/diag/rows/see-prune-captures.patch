@@ -1,3 +1,23 @@
+diff --git a/engine/src/search/counters.rs b/engine/src/search/counters.rs
+index 34f77f9..24c1a4e 100644
+--- a/engine/src/search/counters.rs
++++ b/engine/src/search/counters.rs
+@@ -104,6 +104,7 @@ pub(super) struct Stats {
+     pub(super) probcut_exchanges: Counter,
+     pub(super) quiescence_exchanges: Counter,
+     pub(super) evasion_exchanges: Counter,
++    pub(super) see_capture_exchanges: Counter,
+     /// Every static reading, the net's or the handcrafted one's, so a timing can price it per node.
+     pub(super) static_evals: Counter,
+     /// Static evaluations taken from the table in place of a reading.
+@@ -187,6 +188,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         probcut_exchanges => probcut_exchanges;
+         quiescence_exchanges => quiescence_exchanges;
+         evasion_exchanges => evasion_exchanges;
++        see_capture_exchanges => see_capture_exchanges;
+     }
+ 
+     /// Since the `Search` was built, not since the run: the cache is kept across runs.
 diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
 index a4ddec9..88bcfcf 100644
 --- a/engine/src/search/node.rs
@@ -28,7 +48,7 @@ index a4ddec9..88bcfcf 100644
                      continue;
                  }
 diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
-index 7220291..4694c4e 100644
+index 7220291..c19dd17 100644
 --- a/engine/src/search/pruning.rs
 +++ b/engine/src/search/pruning.rs
 @@ -8,6 +8,7 @@ use cadence_core::{Move, PieceType};
@@ -39,7 +59,7 @@ index 7220291..4694c4e 100644
  use crate::tt::Bound;
  use crate::tune::{MILLI, Tunable, Tunables};
  
-@@ -101,6 +102,23 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
+@@ -101,6 +102,24 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
      futile && index > 0 && !m.is_noisy()
  }
  
@@ -57,13 +77,14 @@ index 7220291..4694c4e 100644
 +        return None;
 +    }
 +    let d = i32::try_from(depth).unwrap_or(i32::MAX);
-+    Some(SEE_CAPTURE_SCALE.saturating_mul(d).saturating_mul(d).saturating_neg())
++    let bar = SEE_CAPTURE_SCALE.saturating_mul(d).saturating_mul(d);
++    Some(bar.saturating_neg())
 +}
 +
  #[must_use]
  pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
      // Saturating, for [`futility_margin`]'s reason.
-@@ -160,6 +178,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -160,6 +179,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
          true
      }
  
@@ -82,9 +103,54 @@ index 7220291..4694c4e 100644
 +        if index == 0 || !m.is_capture() || m.promotion_piece().is_some() {
 +            return false;
 +        }
++        self.stats.see_capture_exchanges.add_one();
 +        !see::see_ge(board, m, t) && !board.gives_check(m)
 +    }
 +
      /// `gives_check` last, as in [`Search::futile`].
      pub(super) fn given_up(
          &mut self,
+diff --git a/engine/tests/picker.rs b/engine/tests/picker.rs
+index 40f7929..6acb432 100644
+--- a/engine/tests/picker.rs
++++ b/engine/tests/picker.rs
+@@ -365,8 +365,8 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
+     assert!(losing > 1_000, "only {losing} losing verdicts asked");
+ }
+ 
+-/// Every exchange a search reads is one the picker, `ProbCut`, the quiescence search or the evasion
+-/// sort counts where it reads it, so the main search's loop reads none of its own.
++/// Every exchange a search reads is one the picker, `ProbCut`, the quiescence search, the evasion
++/// sort or the capture pruning counts where it reads it, so no read goes uncounted.
+ #[test]
+ fn a_search_reads_each_exchange_where_it_is_counted() {
+     use support::MIDDLEGAME;
+@@ -377,7 +377,8 @@ fn a_search_reads_each_exchange_where_it_is_counted() {
+     let (all, picked) = (see::reads(), picker::exchanges_read());
+     let _ = s.node(&mut b, 8, 0);
+     let (all, picked) = (see::reads() - all, picker::exchanges_read() - picked);
+-    let others = s.probcut_exchanges() + s.quiescence_exchanges() + s.evasion_exchanges();
++    let pruned = s.see_capture_exchanges();
++    let others = s.probcut_exchanges() + s.quiescence_exchanges() + s.evasion_exchanges() + pruned;
+     assert!(
+         picked > 0 && s.quiescence_exchanges() > 0,
+         "the search read too few to account for"
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..38dbd04 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -200,11 +200,11 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("d5e6", -25),
+     ("b4f4", 53),
+     ("c4c5", -332),
+-    ("d7c8q", 510),
++    ("d7c8r", 436),
+     ("c3d5", 80),
+     ("e2e3", 17),
+-    ("c2c4", 23),
+-    ("f2f4", 57),
++    ("d1e3", 50),
++    ("f2f4", 27),
+     ("b2b3", 107),
+     ("h1h7", 519),
+     ("f1f5", 541),
