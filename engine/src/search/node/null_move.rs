@@ -12,6 +12,11 @@ use crate::search::pruning::has_non_pawn_material;
 use crate::search::{Expected, Search};
 
 impl<S: crate::search::Settings> Search<'_, S> {
+    /// Tried only at an expected cut node: at an expected all node no pass is expected to cut.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the node's own values, as the preamble's other rules take them"
+    )]
     pub(super) fn null_move(
         &mut self,
         board: &mut Position,
@@ -20,9 +25,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
         refused: bool,
+        kind: Expected,
     ) -> Option<Score> {
         let bar = beta.saturating_add(null_margin(depth));
         let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= bar)
+            && kind == Expected::Cut
             && beta == alpha + 1
             && !score::is_decisive(beta)
             && board.plies_from_null() != 0

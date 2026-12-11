@@ -140,7 +140,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
 
         let refused = pass_refused(found.stored, beta);
-        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
+        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused, kind) {
             return unless_stalemate(board, score);
         }
 
