@@ -8,15 +8,16 @@ use cadence_core::Move;
 
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
-use crate::search::depth::{singular_admission, verification_depth};
+use crate::search::depth::{DOUBLE_MARGIN, singular_admission, verification_depth};
 use crate::search::{Expected, Search};
 use crate::tt::Hit;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `Ok` is the plies the table's move asks to be extended by: one where this node searched
-    /// again without it falls short of the singular beta, and minus one where it does not and the
-    /// stored score already beats beta or the node is an expected cut node. `Err` is the node's
-    /// value, after a stop or where multicut returns a singular beta at or above beta.
+    /// again without it falls short of the singular beta, two off the PV where it falls short by
+    /// the double margin, and minus one where it reaches it and the stored score already beats
+    /// beta or the node is an expected cut node. `Err` is the node's value, after a stop or where
+    /// multicut returns a singular beta at or above beta.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -30,7 +31,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
             return Ok(0);
         };
-        let cut = kind == Expected::Cut;
+        let (cut, pv) = (kind == Expected::Cut, kind == Expected::Pv);
         // An open window's verification is expected to fail low where the move is singular.
         let kind = if kind == Expected::Pv {
             Expected::All
@@ -46,7 +47,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return Err(s_beta);
         }
         if v < s_beta {
-            return Ok(1);
+            let double = !pv && v < s_beta.saturating_sub(DOUBLE_MARGIN);
+            return Ok(1 + i32::from(double));
         }
         // Another move reaches the singular beta too, so where the table already says the node
         // cuts, its move is searched a ply shallower.

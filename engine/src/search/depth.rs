@@ -65,6 +65,9 @@ pub fn singular_beta(tt_score: Score, depth: u32, margin: Score) -> Score {
     tt_score.saturating_sub(margin.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX)))
 }
 
+/// How far below the singular beta a verification must fall for the move to ask two plies.
+pub const DOUBLE_MARGIN: Score = 20;
+
 /// Half the depth below the node, rounded down: the verification establishes a bound, not a value.
 #[must_use]
 pub fn verification_depth(depth: u32) -> u32 {

@@ -282,8 +282,8 @@ fn the_nodes_state_survives_its_verification() {
     );
 }
 
-/// A check or a singular table move takes one ply and the two together take one; at the cap
-/// neither takes any, and only a singular move without a check is counted.
+/// A check or a singular table move takes one ply, a doubly singular one two, and a check with
+/// either the singular move's; at the cap none takes any, and only one without a check is counted.
 #[test]
 fn a_singular_move_takes_one_ply_however_it_is_granted() {
     let stop = AtomicBool::new(false);
@@ -291,7 +291,14 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     let mut search = Search::new(&stop, &tt);
     search.tunables = asking();
     search.root_depth = 8;
-    for (check, table, want) in [(false, 0, 0), (true, 0, 1), (false, 1, 1), (true, 1, 1)] {
+    for (check, table, want) in [
+        (false, 0, 0),
+        (true, 0, 1),
+        (false, 1, 1),
+        (true, 1, 1),
+        (false, 2, 2),
+        (true, 2, 2),
+    ] {
         search.extensions[3] = 2;
         assert_eq!(search.extend(check, table, 3), want, "{check} {table}");
         assert_eq!(search.extensions[4], 2 + want.unsigned_abs());
@@ -302,7 +309,7 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
             "at the cap: {check} {table}"
         );
     }
-    assert_eq!(search.stats.singular_extensions.get(), 1);
+    assert_eq!(search.stats.singular_extensions.get(), 2);
 }
 
 /// A table move the verdict doubts is searched a ply shallower, even at the cap, and gives back no
@@ -400,16 +407,18 @@ fn depths_of(calls: &[Call], m: Move) -> Vec<u32> {
         .collect()
 }
 
-/// Admitted, the capture is the one move that holds, and its child keeps the node's depth
-/// while no other move is extended; an upper bound admits nothing and the capture is searched a
-/// ply down. The verification is emptied by futility at depth eight and searches at eleven.
+/// Admitted, the capture is the one move that holds by far, and its child goes a ply past the
+/// node's depth while no other move is extended; an upper bound admits nothing and the capture
+/// is searched a ply down. The verification is emptied by futility at depth eight and searches
+/// at eleven.
 #[test]
-fn a_single_holding_move_is_searched_a_ply_deeper() {
+fn a_single_holding_move_far_short_is_searched_two_plies_deeper() {
     for depth in [8, 11] {
         let lower = (Bound::Lower, 500);
         let found = below_a_table_move(QUEEN_HANGS, lower, depth, asking(), HIGH_WINDOW);
         assert_eq!(found.tests, 1, "depth {depth}");
-        assert_eq!(depths_of(&found.calls, found.table_move), [depth]);
+        // Far short of the singular beta at a node off the PV, the move takes two plies.
+        assert_eq!(depths_of(&found.calls, found.table_move), [depth + 1]);
         let outer: Vec<&Call> = found
             .calls
             .iter()
@@ -434,13 +443,13 @@ fn a_single_holding_move_is_searched_a_ply_deeper() {
 /// Far above the node's value, so no move cuts and every one is searched.
 const HIGH_WINDOW: (Score, Score) = (HIGH, HIGH + 1);
 
-/// The capture gives check as well as being singular, and takes one ply, not two.
+/// The capture gives check as well as being doubly singular, and takes two plies, not three.
 #[test]
-fn a_singular_table_move_that_checks_is_extended_once() {
+fn a_doubly_singular_table_move_that_checks_is_extended_twice() {
     let lower = (Bound::Lower, 500);
     let found = below_a_table_move(QUEEN_HANGS_CHECKING, lower, 8, asking(), HIGH_WINDOW);
     assert_eq!(found.tests, 1);
-    assert_eq!(depths_of(&found.calls, found.table_move), [8]);
+    assert_eq!(depths_of(&found.calls, found.table_move), [9]);
 }
 
 /// Either pawn takes the queen, so the search without the table's capture still holds its

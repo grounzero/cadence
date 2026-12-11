@@ -369,14 +369,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board.make_move_then(m, |key| tt.touch(key));
     }
 
-    /// A check or a singular table move takes one ply, never two, held to the line's headroom where
-    /// the set asks, and a table move the verdict doubts loses one unless it gives check. The
-    /// child's count is written here, after the move is made, for its searches.
+    /// A check or a singular table move takes one ply and a doubly singular one two, held to the
+    /// line's headroom where the set asks, and a table move the verdict doubts loses one unless it
+    /// gives check. The child's count is written here, after the move is made, for its searches.
     pub(super) fn extend(&mut self, check: bool, table: i32, ply: usize) -> i32 {
         let taken = self.extensions[ply];
         let singular = table > 0;
         let asked = if check || singular {
-            extension(true, ply + 1, self.root_depth).cast_signed()
+            extension(true, ply + 1, self.root_depth).cast_signed() * table.max(1)
         } else {
             table
         };
