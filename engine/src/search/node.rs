@@ -11,7 +11,8 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{
-    extension, hindsight_shallower, iir_reduction, losing_capture, move_history, reduction,
+    extension, hindsight_deeper, hindsight_shallower, iir_reduction, losing_capture, move_history,
+    reduction,
 };
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
@@ -140,7 +141,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let eval = margin_eval(self.heuristics.evals[ply], margins);
         let parent = ply.checked_sub(1).and_then(|up| self.heuristics.evals[up]);
         let shorter = hindsight_shallower(prior, depth, self.heuristics.evals[ply], parent);
-        let depth = depth - u32::from(shorter);
+        let deeper = hindsight_deeper(prior, self.heuristics.evals[ply], parent);
+        let depth = depth - u32::from(shorter) + u32::from(deeper);
 
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {

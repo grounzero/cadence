@@ -183,6 +183,17 @@ pub fn hindsight_shallower(
     prior >= HINDSIGHT_SHALLOWER && depth >= 2 && sum.is_some_and(|s| s > HINDSIGHT_MARGIN)
 }
 
+/// The plies a parent's reduction must have taken off before hindsight deepens the node.
+pub const HINDSIGHT_DEEPER: u32 = 3;
+
+/// Whether a node its parent reduced is searched a ply deeper: where the two evaluations, each
+/// from its own side, sum to no gain for the side that moved in, the reduction looks wrong.
+#[must_use]
+pub fn hindsight_deeper(prior: u32, eval: Option<Score>, parent: Option<Score>) -> bool {
+    let sum = eval.zip(parent).map(|(e, p)| e + p);
+    prior >= HINDSIGHT_DEEPER && sum.is_some_and(|s| s <= 0)
+}
+
 /// The whole plies a summed reduction comes to, its fraction dropped here and nowhere else.
 #[must_use]
 pub const fn reduction_plies(r: u32) -> u32 {
@@ -271,5 +282,16 @@ mod tests {
         assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 1, high, low));
         assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 2, high, Some(0)));
         assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 2, None, low));
+    }
+
+    /// Deeper only after a reduction of the threshold, with both readings present and summing to
+    /// no gain for the side that moved in.
+    #[test]
+    fn hindsight_deepens_only_a_reduced_node_its_mover_did_not_gain() {
+        let (even, ahead) = (Some(0), Some(1));
+        assert!(hindsight_deeper(HINDSIGHT_DEEPER, even, even));
+        assert!(!hindsight_deeper(HINDSIGHT_DEEPER - 1, even, even));
+        assert!(!hindsight_deeper(HINDSIGHT_DEEPER, ahead, even));
+        assert!(!hindsight_deeper(HINDSIGHT_DEEPER, None, even));
     }
 }
