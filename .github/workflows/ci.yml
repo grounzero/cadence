@@ -793,6 +793,35 @@ jobs:
             || { echo "::error::the README's slow-test command is not the one built here"; exit 1; }
           cargo test --locked --workspace --release --no-run
 
+  # Real searches with every five-man WDL table, nightly, since the set is 379 MB: seeded six-man
+  # positions whose captures fall into the tables, each search's node kinds checked in a debug build.
+  syzygy-sweep:
+    name: real searches with every five-man table
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+
+      - name: The five-man WDL tables, held to tests/fixtures/syzygy-five-wdl.sha256
+        shell: bash
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy-five"
+          mkdir -p "$dir"
+          cut -c67- tests/fixtures/syzygy-five-wdl.sha256 | xargs -P 8 -I{} curl -fsS --retry 3 \
+            --retry-all-errors -o "$dir/{}" "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/{}"
+          (cd "$dir" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tests/fixtures/syzygy-five-wdl.sha256")
+          echo "CADENCE_SYZYGY_PATH=$dir" >> "$GITHUB_ENV"
+
+      - name: The sweep
+        run: cargo test --locked -p cadence-engine --test syzygy_sweep -- --ignored
+
   # What a change elsewhere can break in the installers' surroundings, so it runs on every change: the
   # workspace version both installers name, the README's options and the worker setup's tests.
   installer-checks:

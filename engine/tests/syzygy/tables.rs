@@ -5,7 +5,7 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal, parse_uci};
-use cadence_engine::score::is_decisive;
+use cadence_engine::score::{is_decisive, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
@@ -142,7 +142,7 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), mv).unwrap();
         let tt = table();
-        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
+        tt.store(b.key(), m, 0, 0, Bound::Upper);
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);
@@ -150,6 +150,26 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
         let hit = tt.probe(b.key()).expect("the node stored its entry");
         assert_eq!((hit.mv, hit.depth), (m, 5), "{fen}");
     }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// White wins, and beta sits one above the table's floor at ply one, where alpha raised to the
+/// floor would leave the PV node a null window. A debug build checks each child's kind against its
+/// window, and the floor still bounds the value.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
+    let only = fixture_set("floor");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Win));
+    let floor = tb_win_in(1);
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(3), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut support::position(fen), 3, 1, 0, floor + 1);
+    assert!(value >= floor, "{value} under the floor {floor}");
     let _ = std::fs::remove_dir_all(only);
 }
 

@@ -11,7 +11,7 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index, margin_eval};
+use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -71,11 +71,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Score {
-        // So the extension cap reads this depth, not what the last iteration left, and no frame or
-        // flag is read from an earlier run.
+        // So the extension cap reads this depth, not what the last iteration left, and no frame is
+        // read from an earlier run.
         self.root_depth = depth;
         self.heuristics.frames.fill(None);
-        self.tt_pv.fill(false);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }
@@ -114,7 +113,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Above the sort, where the first read past the arrays would be; release has only a bounds
         // check.
         if ply >= MAX_PLY {
-            return self.static_eval(board);
+            return self.last_ply(board, ply);
         }
 
         // Before generation: that saving is most of what the table is for.
@@ -131,15 +130,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
         // A copy whose margins read the table takes its score where its bound beats the static
-        // evaluation, and play's probe hands over none. The row keeps the static one.
-        let eval = margin_eval(self.heuristics.evals[ply], found.stored);
+        // evaluation, and play's margins take none. The row keeps the static one.
+        let margins = found.stored.filter(|_| S::TABLE_MARGINS);
+        let eval = margin_eval(self.heuristics.evals[ply], margins);
 
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
             return unless_stalemate(board, bound);
         }
 
-        if let Some(score) = self.null_move(board, depth, ply, alpha, beta) {
+        let refused = pass_refused(found.stored, beta);
+        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
             return unless_stalemate(board, score);
         }
 
@@ -182,7 +183,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
-        alpha = alpha.max(found.bounds.0);
+        // A table's floor raises alpha only where the window stays open, since the node's kind reads
+        // its width; `within` still holds the value to the floor.
+        if found.bounds.0 < beta - 1 {
+            alpha = alpha.max(found.bounds.0);
+        }
         let mut best = -INFINITE;
         let mut best_move = Move::NULL;
         // Written at one site above `make_move`, so every rule giving a move up is excluded unasked.

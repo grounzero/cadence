@@ -11,27 +11,20 @@ use crate::score::{self, Score};
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
+/// Whether the table refuses a pass: an entry whose score bounds the node from above below beta
+/// says it scored under beta when last searched, at whatever depth, so a pass is unlikely to cut.
+#[must_use]
+pub fn pass_refused(stored: Option<(Score, Bound)>, beta: Score) -> bool {
+    stored
+        .is_some_and(|(score, bound)| matches!(bound, Bound::Upper | Bound::Exact) && score < beta)
+}
+
 /// The zugzwang guard: passing is what a side in zugzwang wants and may not have, so the null
 /// move's evidence is inverted exactly there.
 #[must_use]
 pub fn has_non_pawn_material(board: &Board) -> bool {
     let us = board.side_to_move();
     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
-}
-
-/// `false` where either reading is missing: an unknown is not known to be improving.
-#[must_use]
-pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
-    let now = evals.get(ply).copied().flatten();
-    let then = ply
-        .checked_sub(2)
-        .and_then(|p| evals.get(p))
-        .copied()
-        .flatten();
-    match (now, then) {
-        (Some(now), Some(then)) => now > then,
-        _ => false,
-    }
 }
 
 /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
@@ -87,7 +80,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
 }
 
 /// The evaluation the margins read: the table's score where its bound says the static one is too
-/// low or too high, unless it is decisive. Improving and the correction keep the static one.
+/// low or too high, unless it is decisive. The correction keeps the static one.
 #[must_use]
 pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Option<Score> {
     let eval = eval?;
