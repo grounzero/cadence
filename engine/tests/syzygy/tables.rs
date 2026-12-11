@@ -142,7 +142,7 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), mv).unwrap();
         let tt = table();
-        tt.store(b.key(), m, 0, 0, Bound::Upper);
+        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);

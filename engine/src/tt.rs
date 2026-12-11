@@ -52,13 +52,15 @@ pub struct Hit {
     pub score: i16,
     pub depth: u8,
     pub bound: Bound,
+    /// The node that stored it had a full window, or inherited the flag.
+    pub pv: bool,
     /// The node's static evaluation before any correction, where it read one in reach of the
     /// field. The evaluation reads nothing the key leaves out, the fifty-move clock among it.
     pub eval: Option<i16>,
 }
 
-/// The data word of a slot. Bit 48 is unused, and the fifteen bits above it hold the static
-/// evaluation, zero for none.
+/// The data word of a slot. The fifteen bits above the flag hold the static evaluation, zero for
+/// none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(transparent)]
 pub struct Entry(u64);
@@ -68,6 +70,7 @@ const SCORE_SHIFT: u32 = 16;
 const DEPTH_SHIFT: u32 = 32;
 const BOUND_SHIFT: u32 = 40;
 const AGE_SHIFT: u32 = 42;
+const PV_SHIFT: u32 = 48;
 const EVAL_SHIFT: u32 = 49;
 const EVAL_MASK: u64 = 0x7FFF;
 /// Added to an evaluation as it is stored, so the field's zero is none.
@@ -85,13 +88,14 @@ impl Entry {
 
     /// `age` is masked to six bits.
     #[must_use]
-    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Entry {
+    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8, pv: bool) -> Entry {
         Entry(
             ((mv.to_bits() as u64) << MOVE_SHIFT)
                 | ((score as u16 as u64) << SCORE_SHIFT)
                 | ((depth as u64) << DEPTH_SHIFT)
                 | ((bound as u64) << BOUND_SHIFT)
-                | (((age & AGE_MASK) as u64) << AGE_SHIFT),
+                | (((age & AGE_MASK) as u64) << AGE_SHIFT)
+                | ((pv as u64) << PV_SHIFT),
         )
     }
 
@@ -136,6 +140,7 @@ impl Entry {
             score: ((self.0 >> SCORE_SHIFT) as u16).cast_signed(),
             depth: (self.0 >> DEPTH_SHIFT) as u8,
             bound,
+            pv: (self.0 >> PV_SHIFT) & 1 == 1,
             eval: match ((self.0 >> EVAL_SHIFT) & EVAL_MASK) as i32 {
                 0 => None,
                 field => Some((field - EVAL_OFFSET) as i16),
@@ -317,11 +322,16 @@ impl Table {
         None
     }
 
-    pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound) {
-        self.store_with_eval(key, mv, score, depth, bound, None);
+    /// `pv` is stored and never read here: what a full bucket gives up does not depend on it.
+    pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound, pv: bool) {
+        self.store_with_eval(key, mv, score, depth, bound, pv, None);
     }
 
     /// `store`, with the node's static evaluation where it read one.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the entry's fields, each its own type, as `store` takes them"
+    )]
     pub fn store_with_eval(
         &self,
         key: u64,
@@ -329,13 +339,14 @@ impl Table {
         score: i16,
         depth: u8,
         bound: Bound,
+        pv: bool,
         eval: Option<i32>,
     ) {
         let Some(bucket) = self.bucket(key) else {
             return;
         };
         let generation = self.generation();
-        let mut fresh = Entry::new(mv, score, depth, bound, generation);
+        let mut fresh = Entry::new(mv, score, depth, bound, generation, pv);
         if let Some(eval) = eval {
             fresh = fresh.with_eval(eval);
         }
@@ -426,10 +437,10 @@ mod proofs {
     #[kani::proof]
     fn an_entry_decodes_to_what_built_it() {
         let mv = Move::from_bits(kani::any());
-        let (score, depth, age) = (kani::any(), kani::any(), kani::any());
+        let (score, depth, age, pv) = (kani::any(), kani::any(), kani::any(), kani::any());
         let eval: i32 = kani::any();
         let bound = bound();
-        let plain = Entry::new(mv, score, depth, bound, age);
+        let plain = Entry::new(mv, score, depth, bound, age, pv);
         assert!(plain.to_bits() >> EVAL_SHIFT == 0);
         let entry = plain.with_eval(eval);
         let held = (-MAX_STORED_EVAL..=MAX_STORED_EVAL).contains(&eval);
@@ -438,6 +449,7 @@ mod proofs {
             score,
             depth,
             bound,
+            pv,
             eval: held.then_some(eval as i16),
         };
         assert!(entry.decode() == Some(hit));

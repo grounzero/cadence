@@ -56,7 +56,7 @@ fn an_entry_round_trips_through_the_two_words() {
     for (mv, score, depth, bound) in packable() {
         for age in [0u8, 1, 31, 63] {
             let key = rng.next_u64();
-            let entry = Entry::new(mv, score, depth, bound, age);
+            let entry = Entry::new(mv, score, depth, bound, age, false);
             let word1 = entry.to_bits();
             let word0 = key ^ word1;
             let hit = tt::verify(word0, word1, key)
@@ -72,14 +72,20 @@ fn an_entry_round_trips_through_the_two_words() {
     assert!(checked >= 1000, "only {checked} packings checked");
 }
 
-/// An entry stored without a static evaluation leaves bit 48 and the field above it zero, which
-/// reads as none.
+/// An entry stored without a static evaluation leaves the field above the flag zero, which reads as
+/// none.
 #[test]
 fn the_unused_bits_of_a_slot_are_zero() {
     for (mv, score, depth, bound) in packable() {
         for age in 0..64u8 {
-            let bits = Entry::new(mv, score, depth, bound, age).to_bits();
-            assert_eq!(bits >> 48, 0, "{mv:?} {score} {depth} {bound:?} age {age}");
+            for pv in [false, true] {
+                let bits = Entry::new(mv, score, depth, bound, age, pv).to_bits();
+                assert_eq!(
+                    bits >> 49,
+                    0,
+                    "{mv:?} {score} {depth} {bound:?} age {age} {pv}"
+                );
+            }
         }
     }
 }
@@ -90,7 +96,7 @@ fn the_unused_bits_of_a_slot_are_zero() {
 fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     let max = tt::MAX_STORED_EVAL;
     for (mv, score, depth, bound) in packable() {
-        let entry = Entry::new(mv, score, depth, bound, 5);
+        let entry = Entry::new(mv, score, depth, bound, 5, true);
         for eval in [-max, -1, 0, 1, max] {
             let hit = entry
                 .with_eval(eval)
@@ -105,9 +111,9 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     }
     let t = table(1);
     let key = 0x2545_F491_4F6C_DD1D;
-    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, Some(-123));
+    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, false, Some(-123));
     assert_eq!(t.probe(key).and_then(|h| h.eval), Some(-123));
-    t.store(key, Move::NULL, 10, 5, Bound::Exact);
+    t.store(key, Move::NULL, 10, 5, Bound::Exact, false);
     assert_eq!(t.probe(key).and_then(|h| h.eval), None);
 }
 
@@ -131,6 +137,34 @@ fn a_node_visited_again_takes_its_static_evaluation_from_the_table() {
     }
 }
 
+/// Bit 48 alone, so the fifteen above it stay whole for a field that needs them.
+#[test]
+fn the_pv_flag_is_bit_48_and_round_trips() {
+    for (mv, score, depth, bound) in packable() {
+        for age in [0u8, 1, 31, 63] {
+            let off = Entry::new(mv, score, depth, bound, age, false);
+            let on = Entry::new(mv, score, depth, bound, age, true);
+            assert_eq!(
+                on.to_bits() ^ off.to_bits(),
+                1 << 48,
+                "{mv:?} {score} {depth} {bound:?}"
+            );
+            let off = off.decode().expect("a stored entry decodes");
+            let on = on.decode().expect("a stored entry decodes");
+            assert!(
+                on.pv && !off.pv,
+                "{mv:?} {score} {depth} {bound:?} age {age}"
+            );
+            assert_eq!(
+                (on.mv, on.score, on.depth, on.bound),
+                (off.mv, off.score, off.depth, off.bound)
+            );
+        }
+    }
+    // The bound still decides: the flag alone is an untouched slot.
+    assert!(Entry::from_bits(1 << 48).decode().is_none());
+}
+
 /// Two writes' words combined are what a race produces, so this is testable without one; every
 /// single-bit corruption of an intact pair must miss too.
 #[test]
@@ -143,8 +177,8 @@ fn a_torn_read_is_rejected() {
         let (mv_a, sc_a, d_a, b_a) = samples[rng.below(samples.len())];
         let (mv_b, sc_b, d_b, b_b) = samples[rng.below(samples.len())];
         let (key_a, key_b) = (rng.next_u64(), rng.next_u64());
-        let data_a = Entry::new(mv_a, sc_a, d_a, b_a, 3).to_bits();
-        let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4).to_bits();
+        let data_a = Entry::new(mv_a, sc_a, d_a, b_a, 3, false).to_bits();
+        let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4, true).to_bits();
         let (word0_a, word0_b) = (key_a ^ data_a, key_b ^ data_b);
 
         // Without this the rest passes against a `verify` that always says no.

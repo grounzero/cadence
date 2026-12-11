@@ -280,7 +280,7 @@ fn a_probe_after_a_touch_answers_as_one_without() {
         let bound = [Bound::Lower, Bound::Upper, Bound::Exact][rng.below(3)];
         let score = i16::try_from(rng.below(2001)).expect("a score") - 1000;
         let depth = u8::try_from(rng.below(30)).expect("a depth");
-        tt.store(key, mv, score, depth, bound);
+        tt.store(key, mv, score, depth, bound, rng.below(2) == 0);
         keys.push(key);
     }
     keys.extend((0..20_000).map(|_| rng.next_u64()));
