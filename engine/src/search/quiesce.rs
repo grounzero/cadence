@@ -74,12 +74,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
+            // The quiet evasions take the butterfly's order, with no killers.
             let generated_first = evasions.as_slice()[0];
             // The sort reads each noisy evasion's exchange once.
             let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
             self.stats.evasion_exchanges.add(noisy as u64);
-            picker::sort_evasions(board, &mut evasions);
+            let history = self.heuristics.history.side(board.side_to_move());
+            picker::sort_evasions_by(board, &mut evasions, history);
             // The head is what a cutoff here is bought with.
             self.stats.evasion_lists.add_one();
             if evasions.as_slice()[0] != generated_first {

@@ -123,7 +123,20 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
 
 /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
 pub fn sort_evasions(board: &Board, list: &mut MoveList) {
-    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, &[]);
+    sort_evasions_by(board, list, &[]);
+}
+
+/// As [`sort_evasions`], with the quiet evasions ranked among themselves by `history`, the side to
+/// move's butterfly row; an empty row leaves them in generation order.
+pub fn sort_evasions_by(board: &Board, list: &mut MoveList, history: &[i32]) {
+    sort_impl(
+        board,
+        list,
+        0,
+        [Move::NULL; 2],
+        Losing::BehindKillers,
+        history,
+    );
 }
 
 /// The main search's order for the whole list, as the picker yields it. A start at or past the
@@ -575,5 +588,25 @@ mod tests {
             assert_eq!(slot.rank(), rank);
         }
         assert!(Slot::default().band() == Band::Untested);
+    }
+
+    /// The quiet evasion the history scores highest is tried first, and with no history the
+    /// evasions keep their generation order.
+    #[test]
+    fn the_history_orders_the_quiet_evasions() {
+        use super::{sort_evasions, sort_evasions_by};
+        let fen = "4k3/8/8/8/8/8/8/4R1K1 b - - 0 1";
+        let board = Board::from_fen(fen).expect("a check");
+        let legal = generate_legal(&board);
+        let pick = parse_uci(&legal, "e8f7").expect("an evasion");
+        assert!(legal.iter().all(|m| !m.is_noisy()));
+        let mut row = vec![0; crate::history::SPAN];
+        row[pick.from_to()] = 1_000;
+        let mut ranked = generate_legal(&board);
+        sort_evasions_by(&board, &mut ranked, &row);
+        assert_eq!(ranked.as_slice()[0], pick);
+        let mut plain = generate_legal(&board);
+        sort_evasions(&board, &mut plain);
+        assert_eq!(plain.as_slice(), legal.as_slice());
     }
 }
