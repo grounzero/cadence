@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - fail-low-prior-bonus
-          - eval-change-history
-          - table-cut-prior-malus
-          - quiet-evasion-history
+          - capture-history-exchange-bar
+          - split-base
+          - split-row41
+          - split-row42
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -41,7 +41,12 @@ jobs:
           cargo clippy --locked --workspace -q -- -D warnings
           result clippy-lib $?
           cargo build --release --locked -q -p cadence-engine --bin cadence
-          bench=$(./target/release/cadence bench 2>&1 | tail -n 1 | awk '{print $1}')
+          ./target/release/cadence bench > bench.out 2>&1
+          bench=$(tail -n 1 bench.out | awk '{print $1}')
+          # Each position's count, so a total that moved can be traced to the position that moved it.
+          grep -E 'nodes' bench.out | sed 's/^/POS| /'
+          # A row asked only for its split stops here.
+          if [ -f ".github/diag/rows/${row}.benchonly" ]; then exit 0; fi
           echo "BENCH $row: $bench nodes, bench.txt $(cat bench.txt)"
           cargo test --locked -q -p cadence-engine --test bench -- --exact \
             the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
