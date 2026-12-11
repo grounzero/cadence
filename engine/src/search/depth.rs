@@ -163,6 +163,20 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
     }
 }
 
+/// More of a node's children than this failing high marks its later moves as likely refuted too.
+pub const CHILD_CUTOFFS: u32 = 2;
+
+/// A ply more where more than [`CHILD_CUTOFFS`] of the node's children so far failed high, after
+/// every other term. It never creates a reduction.
+#[must_use]
+pub fn child_cutoff_reduction(r: u32, cutoffs: u32) -> u32 {
+    if cutoffs > CHILD_CUTOFFS && r >= REDUCTION_PLY {
+        r.saturating_add(REDUCTION_PLY)
+    } else {
+        r
+    }
+}
+
 /// The whole plies a summed reduction comes to, its fraction dropped here and nowhere else.
 #[must_use]
 pub const fn reduction_plies(r: u32) -> u32 {
@@ -234,5 +248,20 @@ mod proofs {
         kani::assume(child >= 1);
         let reduced = reduced_depth(child, reduction_plies(r));
         assert!(reduced >= 1 && reduced <= child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ply more past the count, none at it, and none where the move was not reduced at all.
+    #[test]
+    fn many_child_cutoffs_add_a_ply_to_a_reduced_move_only() {
+        let (r, more, part) = (2 * REDUCTION_PLY, 3 * REDUCTION_PLY, REDUCTION_PLY - 1);
+        assert_eq!(child_cutoff_reduction(r, CHILD_CUTOFFS), r);
+        assert_eq!(child_cutoff_reduction(r, CHILD_CUTOFFS + 1), more);
+        assert_eq!(child_cutoff_reduction(part, 10), part);
+        assert_eq!(child_cutoff_reduction(0, 10), 0);
     }
 }

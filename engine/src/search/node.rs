@@ -192,6 +192,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let mut best_move = Move::NULL;
         // Written at one site above `make_move`, so every rule giving a move up is excluded unasked.
         let mut searched = Searched::default();
+        // After the null move and `ProbCut`, whose children are not this node's moves.
+        self.heuristics.cutoffs[ply + 1] = 0;
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
@@ -215,6 +217,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if cut {
             self.stats.stored_first_cutoffs.add_one();
             remember_killer(&mut self.heuristics.killers[ply], stored);
+            self.heuristics.cutoffs[ply] += 1;
             // The stored move is the whole list a cut on it leaves.
             self.remember_history(board, ply, &[stored], 0, &searched, depth);
         } else {
@@ -298,6 +301,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         }
                         if alpha >= beta {
                             remember_killer(&mut self.heuristics.killers[ply], m);
+                            self.heuristics.cutoffs[ply] += 1;
                             // A move the margin or the count gave up was never played, so it is
                             // passed over rather than debited.
                             self.remember_history(

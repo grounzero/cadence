@@ -5,7 +5,8 @@
 use crate::position::Position;
 use crate::score::Score;
 use crate::search::depth::{
-    cut_node_reduction, history_reduction, pv_reduction, reduced_depth, reduction_plies,
+    child_cutoff_reduction, cut_node_reduction, history_reduction, pv_reduction, reduced_depth,
+    reduction_plies,
 };
 use crate::search::{Expected, Search, Via};
 
@@ -33,8 +34,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.history_reduced_more.add_if(shifted > base);
         let lessened = pv_reduction(shifted, pv);
         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
-        let r = cut_node_reduction(lessened, kind == Expected::Cut);
-        self.stats.lmr_cut_reduced_more.add_if(r > lessened);
+        let deepened = cut_node_reduction(lessened, kind == Expected::Cut);
+        self.stats.lmr_cut_reduced_more.add_if(deepened > lessened);
+        let r = child_cutoff_reduction(deepened, self.heuristics.cutoffs[ply + 1]);
         let plies = reduction_plies(r);
         if plies == 0 {
             let full = self.derive(kind, Via::Null);
