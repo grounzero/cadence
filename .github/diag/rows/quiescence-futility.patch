@@ -1,12 +1,12 @@
 diff --git a/bench.txt b/bench.txt
-index 4889cdf..d71de37 100644
+index 4889cdf..7d30953 100644
 --- a/bench.txt
 +++ b/bench.txt
 @@ -1 +1 @@
 -7498944
-+7773535
++8013874
 diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
-index f61aa85..ed7e983 100644
+index f61aa85..845d3c4 100644
 --- a/engine/src/search/quiesce.rs
 +++ b/engine/src/search/quiesce.rs
 @@ -3,7 +3,9 @@
@@ -20,7 +20,7 @@ index f61aa85..ed7e983 100644
  
  use super::Search;
  use crate::corrhist::CorrectionKeys;
-@@ -13,12 +15,48 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
+@@ -13,12 +15,55 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
  use crate::see;
  use crate::tune::Tunable;
  
@@ -33,17 +33,24 @@ index f61aa85..ed7e983 100644
 +const QUIESCENCE_FUTILITY: Score = 200;
 +
 +/// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
-+/// promotion is never futile.
-+fn futile(board: &Position, m: Move, base: Score, alpha: Score) -> bool {
++/// promotion never is. A futile one raises `best` to the most it could have scored, so a node
++/// that fails low does not understate its bound.
++fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score) -> bool {
 +    if m.promotion_piece().is_some() {
 +        return false;
 +    }
++    let piece = board.piece_at(m.to_sq());
 +    let victim = if m.is_en_passant() {
 +        PieceType::Pawn
 +    } else {
-+        board.piece_at(m.to_sq()).map_or(PieceType::Pawn, Piece::piece_type)
++        piece.map_or(PieceType::Pawn, Piece::piece_type)
 +    };
-+    base.saturating_add(see::value(victim)) <= alpha
++    let most = base.saturating_add(see::value(victim));
++    if most > alpha {
++        return false;
++    }
++    *best = (*best).max(most);
++    true
 +}
 +
  impl<S: crate::search::Settings> Search<'_, S> {
@@ -69,7 +76,7 @@ index f61aa85..ed7e983 100644
      /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
      /// evaluation: the last ply the stack holds is scored without a move made.
      pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
-@@ -74,17 +112,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -74,17 +119,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
              if board.halfmove_clock() >= 100 {
                  return DRAW;
              }
@@ -88,7 +95,7 @@ index f61aa85..ed7e983 100644
              (evasions, -INFINITE, None)
          } else {
              if board.halfmove_clock() >= 100 {
-@@ -123,12 +151,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -123,12 +158,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
          };
  
          let mut best_move = Move::NULL;
@@ -101,7 +108,9 @@ index f61aa85..ed7e983 100644
              self.stats.quiescence_exchanges.add_if(!in_check);
              // Out of check only: in check every move answers the check.
 -            if !in_check && self.loses_too_much(board, m) {
-+            if !in_check && (self.loses_too_much(board, m) || futile(board, m, base, alpha)) {
++            if !in_check
++                && (self.loses_too_much(board, m) || futile(board, m, base, alpha, &mut best))
++            {
                  continue;
              }
 +            searched += 1;
@@ -109,10 +118,10 @@ index f61aa85..ed7e983 100644
              let tt = self.tt;
              board.make_move_then(m, |key| tt.touch(key));
 diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
-index ffc3c2c..4d93559 100644
+index ffc3c2c..a0600c9 100644
 --- a/engine/tests/search/window.rs
 +++ b/engine/tests/search/window.rs
-@@ -197,7 +197,7 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+@@ -197,11 +197,11 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
  /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
  const ROOT_ANSWERS: [(&str, Score); 14] = [
      ("e2e3", 17),
@@ -120,7 +129,13 @@ index ffc3c2c..4d93559 100644
 +    ("e2a6", -40),
      ("b4f4", 53),
      ("c4c5", -332),
-     ("d7c8q", 510),
+-    ("d7c8q", 510),
+-    ("c3d5", 80),
++    ("d7c8r", 513),
++    ("c3d5", 88),
+     ("e2e3", 17),
+     ("c2c4", 23),
+     ("f2f4", 57),
 diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
 index dc82e0d..9bf777e 100644
 --- a/engine/tests/tune.rs
@@ -162,9 +177,9 @@ index dc82e0d..9bf777e 100644
  /// reaches, so the handcrafted tree cannot have moved.
  #[test]
 diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
-index 26985bb..58233cb 100644
+index 26985bb..c4a6ee4 100644
 --- a/handcrafted-bench.txt
 +++ b/handcrafted-bench.txt
 @@ -1 +1 @@
 -37757631
-+34945244
++33808886
