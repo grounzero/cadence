@@ -27,21 +27,6 @@ pub fn has_non_pawn_material(board: &Board) -> bool {
     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
 }
 
-/// `false` where either reading is missing: an unknown is not known to be improving.
-#[must_use]
-pub fn improving(evals: &[Option<Score>], ply: usize) -> bool {
-    let now = evals.get(ply).copied().flatten();
-    let then = ply
-        .checked_sub(2)
-        .and_then(|p| evals.get(p))
-        .copied()
-        .flatten();
-    match (now, then) {
-        (Some(now), Some(then)) => now > then,
-        _ => false,
-    }
-}
-
 /// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
 /// division by zero.
 #[must_use]
@@ -95,7 +80,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
 }
 
 /// The evaluation the margins read: the table's score where its bound says the static one is too
-/// low or too high, unless it is decisive. Improving and the correction keep the static one.
+/// low or too high, unless it is decisive. The correction keeps the static one.
 #[must_use]
 pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Option<Score> {
     let eval = eval?;

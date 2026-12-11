@@ -34,7 +34,7 @@ fn key(fen: &str) -> u64 {
 
 fn planted(fen: &str, score: i16, bound: Bound) -> Table {
     let tt = table();
-    tt.store(key(fen), Move::NULL, score, 0, bound, false);
+    tt.store(key(fen), Move::NULL, score, 0, bound);
     tt
 }
 
