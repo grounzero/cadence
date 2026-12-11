@@ -75,6 +75,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // read from an earlier run.
         self.root_depth = depth;
         self.heuristics.frames.fill(None);
+        self.heuristics.played.fill(Move::NULL);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }
@@ -320,6 +321,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let depth_stored = stored_depth(board, depth);
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
+        if bound == Bound::Upper {
+            self.reward_prior(board, ply, depth);
+        }
         best
     }
 
@@ -345,6 +349,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
         self.heuristics.frames[ply] = conthist::frame(board, m);
+        self.heuristics.played[ply] = m;
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;

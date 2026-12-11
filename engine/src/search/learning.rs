@@ -101,6 +101,27 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
+    /// The quiet move that reached a node failing low is credited as a cutoff's move is, in the
+    /// butterfly of its side and in each row above it, since nothing here refuted it.
+    pub(super) fn reward_prior(&mut self, board: &Board, ply: usize, depth: u32) {
+        let Some(up) = ply.checked_sub(1) else {
+            return;
+        };
+        let prior = self.heuristics.played[up];
+        let Some(prior_to) = self.heuristics.frames[up].filter(|_| !prior.is_noisy()) else {
+            return;
+        };
+        let bonus = history::bonus(&self.tunables, depth);
+        let them = board.side_to_move().flip();
+        self.heuristics.history.update(them, prior, bonus);
+        for offset in OFFSETS {
+            if let Some(context) = conthist::context(&self.heuristics.frames, up, offset) {
+                let column = usize::from(prior_to);
+                self.heuristics.conthist.update(context, column, bonus);
+            }
+        }
+    }
+
     /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
     /// butterfly and in each continuation row the node's frames name. The board is the node's, its
     /// moves unmade.
@@ -184,5 +205,34 @@ mod tests {
                 assert_eq!(i32::from(entry), expected, "row {context}, {m:?}");
             }
         }
+    }
+
+    /// A node failing low credits the quiet move that reached it, for the side that played it, in
+    /// the butterfly and the row above it; a pass credits nothing.
+    #[test]
+    fn a_fail_low_credits_the_quiet_move_that_reached_it() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = Search::new(&stop, &tt);
+        let before = Board::from_fen(START_FEN).expect("the start position");
+        let legal = generate_legal(&before);
+        let prior = parse_uci(&legal, "g1f3").expect("a legal move");
+        let after = "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1";
+        let after = Board::from_fen(after).expect("the position after it");
+        search.heuristics.frames[0] = Some(100);
+        search.heuristics.frames[1] = conthist::frame(&before, prior);
+        search.heuristics.played[1] = prior;
+        search.reward_prior(&after, 2, 6);
+        let bonus = history::bonus(&search.tunables, 6);
+        let white = before.side_to_move();
+        assert_eq!(search.heuristics.history.get(white, prior), bonus);
+        let column = conthist::piece_to(&before, prior);
+        let entry = search.heuristics.conthist.row(100)[column];
+        assert_eq!(i32::from(entry), bonus);
+
+        search.heuristics.frames[1] = None;
+        search.heuristics.played[1] = cadence_core::Move::NULL;
+        search.reward_prior(&after, 2, 6);
+        assert_eq!(search.heuristics.history.get(white, prior), bonus);
     }
 }

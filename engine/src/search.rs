@@ -230,6 +230,9 @@ struct Heuristics {
     conthist: ContinuationHistory,
     /// The move made at each ply of the current path, which the continuation history reads back.
     frames: [Frame; MAX_PLY],
+    /// The same moves themselves, `Move::NULL` for a pass, so a node can credit or debit the move
+    /// that reached it.
+    played: [Move; MAX_PLY],
     corrhist: CorrectionHistory,
     /// `None` in check: a position under attack has no quiet reading worth comparing.
     evals: [Option<Score>; MAX_PLY],
@@ -245,6 +248,7 @@ impl Heuristics {
             history: History::new(),
             conthist: ContinuationHistory::new(),
             frames: [None; MAX_PLY],
+            played: [Move::NULL; MAX_PLY],
             corrhist: CorrectionHistory::new(),
             evals: [None; MAX_PLY],
             kept: false,
@@ -254,6 +258,7 @@ impl Heuristics {
     fn clear(&mut self) {
         self.killers = [[Move::NULL; 2]; MAX_PLY];
         self.frames = [None; MAX_PLY];
+        self.played = [Move::NULL; MAX_PLY];
         self.evals = [None; MAX_PLY];
         if !self.kept {
             self.history.clear();
