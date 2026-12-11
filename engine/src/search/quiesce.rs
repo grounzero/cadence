@@ -3,7 +3,7 @@
 //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
 //! and written as a bound by beta at depth 0.
 
-use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
+use cadence_core::{MAX_PLY, Move, MoveList, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
 use crate::corrhist::CorrectionKeys;
@@ -13,10 +13,28 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
 use crate::tune::Tunable;
 
+/// Out of check, the noisy moves searched before the rest are given up: the sort put the likeliest
+/// refutations first, and the stand pat bounds the node from below. Every evasion is searched.
+const QUIESCENCE_MOVES: usize = 3;
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+    }
+
+    /// The evasions in the order quiescence tries them, counting the exchanges the sort reads and
+    /// whether it moved the head, which is what a cutoff here is bought with.
+    fn order_evasions(&mut self, board: &Position, evasions: &mut MoveList) {
+        // No killers and no history for the quiet evasions: whether they help is unmeasured.
+        let generated_first = evasions.as_slice()[0];
+        let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
+        self.stats.evasion_exchanges.add(noisy as u64);
+        picker::sort_evasions(board, evasions);
+        self.stats.evasion_lists.add_one();
+        if evasions.as_slice()[0] != generated_first {
+            self.stats.evasion_lists_reordered.add_one();
+        }
     }
 
     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
@@ -74,17 +92,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
-            let generated_first = evasions.as_slice()[0];
-            // The sort reads each noisy evasion's exchange once.
-            let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
-            self.stats.evasion_exchanges.add(noisy as u64);
-            picker::sort_evasions(board, &mut evasions);
-            // The head is what a cutoff here is bought with.
-            self.stats.evasion_lists.add_one();
-            if evasions.as_slice()[0] != generated_first {
-                self.stats.evasion_lists_reordered.add_one();
-            }
+            self.order_evasions(board, &mut evasions);
             (evasions, -INFINITE, None)
         } else {
             if board.halfmove_clock() >= 100 {
@@ -123,12 +131,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
 
         let mut best_move = Move::NULL;
+        let mut searched = 0;
         for m in moves.iter() {
+            if !in_check && searched == QUIESCENCE_MOVES {
+                break;
+            }
             self.stats.quiescence_exchanges.add_if(!in_check);
             // Out of check only: in check every move answers the check.
             if !in_check && self.loses_too_much(board, m) {
                 continue;
             }
+            searched += 1;
             // As in the main search's `make`: the child's bucket is read before the accumulator.
             let tt = self.tt;
             board.make_move_then(m, |key| tt.touch(key));
