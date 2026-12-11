@@ -121,6 +121,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
             Lookup::Cutoff(score) => return score,
+            Lookup::Drawn => {
+                self.learn_draw(board, depth);
+                return DRAW;
+            }
         };
 
         // Written even if unread here: a rule at `p + 2` compares against it.
@@ -352,6 +356,23 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // The child probes its bucket first, so its read starts before the accumulator's update.
         let tt = self.tt;
         board.make_move_then(m, |key| tt.touch(key));
+    }
+
+    /// The node can repeat, so the draw bounds its value from below; where the corrected evaluation
+    /// says less, the correction learns the difference as a fail-high node's would.
+    fn learn_draw(&mut self, board: &Position, depth: u32) {
+        if board.in_check() {
+            return;
+        }
+        let keys = CorrectionKeys::of(board);
+        let us = board.side_to_move();
+        let correction = self.heuristics.corrhist.correction(&keys, us);
+        let eval = self.static_eval(board) + correction;
+        if DRAW > eval {
+            let corrhist = &mut self.heuristics.corrhist;
+            corrhist.update(&self.tunables, &keys, us, DRAW - eval, depth);
+            self.stats.corrhist_updates.add_one();
+        }
     }
 
     /// A method so the counter is written where the rule runs.

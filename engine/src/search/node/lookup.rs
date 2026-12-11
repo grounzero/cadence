@@ -123,6 +123,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 pub(super) enum Lookup {
     /// The node's value, which the search returns at once.
     Cutoff(Score),
+    /// A move back to a repeated position holds the node to the draw, which already reaches beta.
+    Drawn,
     /// What the node's search starts from.
     Search(Found),
 }
@@ -154,7 +156,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
         if repeats {
             if DRAW >= *beta {
-                return Lookup::Cutoff(DRAW);
+                return Lookup::Drawn;
             }
             // Not where an open window would be left one point wide, since a node's kind reads it.
             if *beta > DRAW + 1 {
