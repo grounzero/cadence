@@ -184,23 +184,24 @@ index 1c0a429..dac0252 100644
      }
  }
 diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
-index a4ddec9..9778358 100644
+index a4ddec9..382478c 100644
 --- a/engine/src/search/node.rs
 +++ b/engine/src/search/node.rs
-@@ -252,6 +252,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -252,6 +252,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  }
                  searched.set(i);
                  let losing = losing_capture(m, i, picker.lost());
 +                // Read before the move is made, while its piece stands where the key looks.
++                let tables = self.heuristics.quiet_tables(us, contexts);
 +                let key = if i > 0 && !m.is_noisy() {
-+                    self.heuristics.quiet_tables(us, contexts).quiet_key(board, m)
++                    tables.quiet_key(board, m)
 +                } else {
 +                    0
 +                };
                  self.make(board, ply, m);
                  // Free after `make_move`, and also the reduction's check exemption.
                  let gives_check = board.in_check();
-@@ -274,7 +280,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -274,7 +281,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                          i,
                      );
                      self.count_lmr_losing_capture(base, m);

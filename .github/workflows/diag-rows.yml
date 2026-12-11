@@ -12,14 +12,15 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - base-continuation-correction
-          - base-fractional-reductions
-          - capture-history-wide
-          - correction-size-reductions
-          - correction-size-margins
-          - child-cutoffs-reduce
+          - quiescence-move-count
+          - stand-pat-from-table
+          - late-move-pruning-improving
+          - history-pruning-quiets
+          - continuation-ageing-by-sum
           - continuation-in-reduction-history
-          - pv-flag-reductions
+          - base-singular-port
+          - negative-extensions
+          - double-extensions
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -55,5 +56,8 @@ jobs:
           cargo test --locked -q --workspace --no-fail-fast > tests.log 2>&1
           status=$?
           grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
+          # Each failing test's own output, which names the values a pinned gate now reads.
+          awk '/^---- .* stdout ----$/ {on = 1} on {print "FAIL| " $0} /^$/ {on = 0}' tests.log \
+            | head -n 600
           result workspace-tests $status
           exit 0

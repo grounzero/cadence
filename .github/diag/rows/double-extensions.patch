@@ -1,0 +1,2684 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index f316763..a986c29 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -415,7 +415,7 @@ jobs:
+           passed=$(grep -h '^test result:' test.log | awk '{n += $4} END {print n + 0}')
+           echo "$passed passed" >> "$GITHUB_STEP_SUMMARY"
+           [ "$status" -eq 0 ] || exit "$status"
+-          floor=1080
++          floor=1128
+           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+             # The floor drops by the tests the slow files would have passed here, counted from their lists.
+             slow=0
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..fbe9e80 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++50483794
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..e850414 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -37,9 +37,10 @@ mod stop;
+ 
+ use counters::Stats;
+ pub use depth::{
+-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
+-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
+-    reduction,
++    REDUCTION_INDEX, SINGULAR_OFF, asks_singular, child_depth, counted, cut_node_reduction,
++    extension, granted, headroom, history_reduction, iir_reduction, lmr_reduction, losing_capture,
++    move_history, null_reduction, pv_reduction, reduced_depth, reduction, singular_admission,
++    singular_beta, verification_depth,
+ };
+ #[cfg(debug_assertions)]
+ pub use expected::Call;
+@@ -195,6 +196,15 @@ pub struct Search<'a, S: Settings = Play> {
+     root_depth: u32,
+     /// Made from a value of `S`, so only code that can make one has this copy.
+     settings: PhantomData<S>,
++    /// Each node's ttPv flag, written once its probe has answered, so a child reads its parent's.
++    tt_pv: [bool; MAX_PLY],
++    /// The extensions of every kind the line has taken above each ply, the root's none. One longer
++    /// than the plies, since a move at the last ply writes its child's.
++    extensions: [u32; MAX_PLY + 1],
++    /// The move each node's verification leaves out, `Move::NULL` where none is.
++    excluded: [Move; MAX_PLY],
++    /// How many verifications enclose the node being searched.
++    verifying: u32,
+     /// The move made at each ply of the current path, which each call's entry takes.
+     #[cfg(debug_assertions)]
+     moved: [Move; MAX_PLY],
+@@ -446,6 +456,10 @@ impl<'a, S: Settings> Search<'a, S> {
+             pawns: PawnCache::new(),
+             root_depth: 0,
+             settings: PhantomData,
++            tt_pv: [false; MAX_PLY],
++            extensions: [0; MAX_PLY + 1],
++            excluded: [Move::NULL; MAX_PLY],
++            verifying: 0,
+             #[cfg(debug_assertions)]
+             moved: [Move::NULL; MAX_PLY],
+             #[cfg(debug_assertions)]
+@@ -570,6 +584,8 @@ impl<'a, S: Settings> Search<'a, S> {
+         self.run.clear();
+         self.heuristics.clear();
+         self.stats = Stats::default();
++        self.excluded = [Move::NULL; MAX_PLY];
++        self.verifying = 0;
+     }
+ 
+     /// The table, the stop flag and the node slots are all a group shares.
+diff --git a/engine/src/search/counters.rs b/engine/src/search/counters.rs
+index 34f77f9..76bd981 100644
+--- a/engine/src/search/counters.rs
++++ b/engine/src/search/counters.rs
+@@ -96,6 +96,13 @@ pub(super) struct Stats {
+     /// Nodes that searched a legal stored move before generating, and those it cut.
+     pub(super) stored_first: Counter,
+     pub(super) stored_first_cutoffs: Counter,
++    /// Verifications run, those run inside another, the table moves extended as singular, the nodes
++    /// below the outermost verifications, and the nodes multicut returned from.
++    pub(super) singular_tests: Counter,
++    pub(super) singular_nested: Counter,
++    pub(super) singular_extensions: Counter,
++    pub(super) singular_nodes: Counter,
++    pub(super) multicut_cutoffs: Counter,
+     /// The first shows the in-check horizon is reached, without which the second proves nothing.
+     pub(super) evasion_lists: Counter,
+     pub(super) evasion_lists_reordered: Counter,
+@@ -181,6 +188,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         probcut_refused_by_window => probcut_refused_window;
+         /// Nodes searched shallower because their table probe named no move.
+         iir_nodes => iir_nodes;
++        /// Verifications run, and those run inside another.
++        singular_tests => singular_tests;
++        singular_nested => singular_nested;
++        /// Table moves a singular verdict extended, and the nodes searched inside the outermost
++        /// verifications.
++        singular_extensions => singular_extensions;
++        singular_nodes => singular_nodes;
++        /// Nodes that returned the singular beta because a move other than the table's beat it.
++        multicut_cutoffs => multicut_cutoffs;
+         /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
+         evasion_lists => evasion_lists;
+         evasion_lists_reordered => evasion_lists_reordered;
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index 1c0a429..1335675 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -6,10 +6,12 @@
+ use cadence_core::Move;
+ 
+ use crate::history;
++use crate::score::{self, Score};
++use crate::tt::{Bound, Hit};
+ use crate::tune::{MILLI, Tunable, Tunables};
+ 
+-/// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
+-/// ends on depth, not ply.
++/// The backstop beside the count's cap at the root depth, which refuses a grant here first. At
++/// bench depths an extended line ends on depth, not ply.
+ const EXTEND_WITHIN: usize = 2;
+ 
+ /// `check` is the child's `in_check`, read after the move is made.
+@@ -18,6 +20,89 @@ pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
+     u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
+ }
+ 
++/// What a line may still be extended by: its extensions of every kind stop at the root depth, so no
++/// interior node lies past twice the root depth from the root.
++#[must_use]
++pub fn headroom(taken: u32, root_depth: u32) -> u32 {
++    root_depth.saturating_sub(taken)
++}
++
++/// A positive extension held to the line's headroom. A negative one is a reduction of one move and
++/// reads none.
++#[must_use]
++pub fn granted(ext: i32, taken: u32, root_depth: u32) -> i32 {
++    ext.min(i32::try_from(headroom(taken, root_depth)).unwrap_or(i32::MAX))
++}
++
++/// The child's count, which never falls: a negative extension gives no headroom back.
++#[must_use]
++pub fn counted(taken: u32, ext: i32) -> u32 {
++    taken.saturating_add(ext.max(0).unsigned_abs())
++}
++
++/// One ply below the parent, moved by the extension, and never below the quiescence search.
++#[must_use]
++pub fn child_depth(depth: u32, ext: i32) -> u32 {
++    depth.saturating_add_signed(ext).saturating_sub(1)
++}
++
++/// A shallowest depth that asks nowhere, which the handcrafted evaluation's search reads so that it
++/// searches as `0.6.0` did. The count's cap at the root depth is off with it.
++pub const SINGULAR_OFF: i32 = 0;
++
++/// Whether a search reading `tunables` asks the singular question and caps each line's extensions.
++#[must_use]
++pub fn asks_singular(tunables: &Tunables) -> bool {
++    tunables.get(Tunable::SingularDepth) != SINGULAR_OFF
++}
++
++/// How far below the node's depth a stored entry may lie and still be evidence.
++const SINGULAR_WITHIN: u32 = 3;
++
++/// Saturating, so the function is total at any depth and margin.
++#[must_use]
++pub fn singular_beta(tt_score: Score, depth: u32, margin: Score) -> Score {
++    tt_score.saturating_sub(margin.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX)))
++}
++
++/// How far below the singular beta a verification must fall for the move to ask two plies.
++pub const DOUBLE_MARGIN: Score = 20;
++
++/// Half the depth below the node, rounded down: the verification establishes a bound, not a value.
++#[must_use]
++pub fn verification_depth(depth: u32) -> u32 {
++    depth.saturating_sub(1) / 2
++}
++
++/// The singular beta where a node asks whether its table's move is singular, and `None` where it
++/// does not. The caller passes only an entry whose move is legal here; a set that asks, asks below
++/// the root at its depth or deeper, of an entry naming a move, not an upper bound, within three
++/// plies, with neither score on the decided scale.
++#[must_use]
++pub fn singular_admission(
++    hit: Option<Hit>,
++    depth: u32,
++    ply: usize,
++    tunables: &Tunables,
++) -> Option<Score> {
++    let hit = hit.filter(|_| asks_singular(tunables))?;
++    let shallowest = tunables.get(Tunable::SingularDepth).unsigned_abs();
++    if ply == 0
++        || depth < shallowest
++        || hit.mv.is_null()
++        || hit.bound == Bound::Upper
++        || u32::from(hit.depth) + SINGULAR_WITHIN < depth
++    {
++        return None;
++    }
++    let tt_score = score::from_tt(hit.score, ply);
++    let s_beta = singular_beta(tt_score, depth, tunables.get(Tunable::SingularMargin));
++    if score::is_decisive(tt_score) || score::is_decisive(s_beta) {
++        return None;
++    }
++    Some(s_beta)
++}
++
+ /// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
+ pub(crate) const IIR_REDUCTION: u32 = 2;
+ 
+@@ -148,7 +233,7 @@ mod proofs {
+ 
+     /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
+     #[kani::proof]
+-    #[kani::unwind(22)]
++    #[kani::unwind(24)]
+     fn the_exemptions_hold_through_every_term() {
+         let tunables = tunables();
+         let (in_check, gives_check, losing) = (kani::any(), kani::any(), kani::any());
+@@ -179,7 +264,7 @@ mod proofs {
+ 
+     /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
+     #[kani::proof]
+-    #[kani::unwind(22)]
++    #[kani::unwind(24)]
+     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {
+         let tunables = tunables();
+         let (depth, index): (u32, usize) = (kani::any(), kani::any());
+diff --git a/engine/src/search/evals.rs b/engine/src/search/evals.rs
+index dff6c97..5e87356 100644
+--- a/engine/src/search/evals.rs
++++ b/engine/src/search/evals.rs
+@@ -23,6 +23,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         side: Colour,
+         stored: Option<Score>,
+     ) -> Option<Score> {
++        // The excluded node is its parent's position, whose row was written moments before, and it
++        // stores nothing, so it needs no reading of its own.
++        if !self.excluded[ply].is_null() {
++            return None;
++        }
+         if in_check {
+             self.heuristics.evals[ply] = None;
+             return None;
+diff --git a/engine/src/search/expected.rs b/engine/src/search/expected.rs
+index c69ce6d..36292f7 100644
+--- a/engine/src/search/expected.rs
++++ b/engine/src/search/expected.rs
+@@ -53,4 +53,9 @@ pub struct Call {
+     pub open: bool,
+     /// The move into it: `Move::NULL` at the first ply recorded and below the null move.
+     pub moved: Move,
++    /// The extensions its line has taken above it.
++    pub extensions: u32,
++    /// How many verifications enclose it; the first call of each is its node searched again, at
++    /// the node's own ply.
++    pub verifying: u32,
+ }
+diff --git a/engine/src/search/learning.rs b/engine/src/search/learning.rs
+index e649042..8e647d6 100644
+--- a/engine/src/search/learning.rs
++++ b/engine/src/search/learning.rs
+@@ -82,6 +82,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         bound: Bound,
+         depth: u32,
+     ) {
++        // The excluded node's value answers another question.
++        if !self.excluded[ply].is_null() {
++            return;
++        }
+         let Some(eval) = self.heuristics.evals[ply] else {
+             return;
+         };
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..9074040 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -10,7 +10,10 @@ use cadence_core::{
+ 
+ #[cfg(debug_assertions)]
+ use super::Call;
+-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
++use super::depth::{
++    asks_singular, child_depth, counted, extension, granted, iir_reduction, losing_capture,
++    move_history, reduction,
++};
+ use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+ use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+ use crate::conthist::{self, Frame, OFFSETS};
+@@ -25,6 +28,7 @@ mod late_move;
+ mod lookup;
+ mod null_move;
+ mod probcut;
++mod singular;
+ 
+ /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
+ /// is stored at depth 0, where no probe cuts with the score, and only its move is used.
+@@ -71,10 +75,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+         kind: Expected,
+     ) -> Score {
+-        // So the extension cap reads this depth, not what the last iteration left, and no frame is
+-        // read from an earlier run.
++        // So the extension caps read this depth, not what the last iteration left, and no frame,
++        // flag, count or exclusion is read from an earlier run.
+         self.root_depth = depth;
++        self.extensions.fill(0);
++        self.excluded.fill(Move::NULL);
+         self.heuristics.frames.fill(None);
++        self.tt_pv.fill(false);
+         self.choose_tunables(board);
+         self.negamax(board, depth, ply, alpha, beta, kind)
+     }
+@@ -154,7 +161,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let pv = beta > alpha + 1;
+         // Last above the move loop, so the margins, the count and every child read the shortened
+         // depth.
+-        let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
++        let depth = self.iir_depth(depth, ply, pv, in_check, found.tt_move);
+ 
+         // A legal stored move is searched before the rest are generated, and rules out mate and
+         // stalemate. Without one the list is made here, where the mate check needs it.
+@@ -175,6 +182,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         if board.halfmove_clock() >= 100 {
+             return DRAW;
+         }
++        // Before the stored move is searched, which it may extend, and before the sort, whose row
++        // at this ply the verification's own picker takes first.
++        let listed = !stored.is_null() || legal.contains(found.tt_move);
++        let hit = found.hit.filter(|_| listed);
++        let table = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
++            Ok(table) => table,
++            Err(score) => return score,
++        };
+ 
+         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
+         // so the placement saves the test at every node the null move cuts. An open window refuses
+@@ -195,8 +210,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let cut = !stored.is_null() && {
+             searched.set(0);
+             self.make(board, ply, stored);
+-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
+-            let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
++            let ext = self.extend(board.in_check(), table, ply);
++            let child = child_depth(depth, ext);
++            let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
+             board.unmake_move(stored);
+             if self.run.aborted {
+                 return ABORTED;
+@@ -245,9 +261,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 }
+                 // Before the move is made, which is the whole saving; above the reduction, which
+                 // never sees a move given up.
+-                if self.futile(board, futile, m, i)
+-                    || self.given_up(board, give_up, m, killers, quiet_index)
+-                {
++                if self.skipped(board, ply, futile, give_up, m, killers, i, quiet_index) {
+                     continue;
+                 }
+                 searched.set(i);
+@@ -255,8 +269,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 self.make(board, ply, m);
+                 // Free after `make_move`, and also the reduction's check exemption.
+                 let gives_check = board.in_check();
+-                let ext = extension(gives_check, ply + 1, self.root_depth);
+-                let child = depth - 1 + ext;
++                let asked = if m == found.tt_move { table } else { 0 };
++                let ext = self.extend(gives_check, asked, ply);
++                let child = child_depth(depth, ext);
+                 // The first move gets the node's own window; every later one is asked the
+                 // null-window question first.
+                 let mut score = if i == 0 {
+@@ -354,8 +369,42 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         board.make_move_then(m, |key| tt.touch(key));
+     }
+ 
+-    /// A method so the counter is written where the rule runs.
+-    fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
++    /// A check or a singular table move takes one ply and a doubly singular one two, held to the
++    /// line's headroom where the set asks, and a table move the verdict doubts loses one unless it
++    /// gives check. The child's count is written here, after the move is made, for its searches.
++    pub(super) fn extend(&mut self, check: bool, table: i32, ply: usize) -> i32 {
++        let taken = self.extensions[ply];
++        let singular = table > 0;
++        let asked = if check || singular {
++            extension(true, ply + 1, self.root_depth).cast_signed() * table.max(1)
++        } else {
++            table
++        };
++        let ext = if asks_singular(&self.tunables) {
++            granted(asked, taken, self.root_depth)
++        } else {
++            asked
++        };
++        self.stats
++            .singular_extensions
++            .add_if(singular && !check && ext > 0);
++        self.extensions[ply + 1] = counted(taken, ext);
++        ext
++    }
++
++    /// A method so the counter is written where the rule runs. The excluded node has no table move,
++    /// and its depth is already halved.
++    fn iir_depth(
++        &mut self,
++        depth: u32,
++        ply: usize,
++        pv: bool,
++        in_check: bool,
++        tt_move: Move,
++    ) -> u32 {
++        if !self.excluded[ply].is_null() {
++            return depth;
++        }
+         let known = tt_move != Move::NULL;
+         let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
+         self.stats.iir_nodes.add_if(r > 0);
+@@ -380,6 +429,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         {
+             let asked = self.asked.take();
+             // Read, not indexed: a gate calls past the ply bound, and the call returns there.
++            let extensions = self.extensions.get(ply).copied().unwrap_or(0);
+             let moved = ply
+                 .checked_sub(1)
+                 .and_then(|up| self.moved.get(up).copied())
+@@ -392,6 +442,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                     kind,
+                     open: beta > alpha + 1,
+                     moved,
++                    extensions,
++                    verifying: self.verifying,
+                 });
+             }
+         }
+diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
+index 9853b09..abd91b3 100644
+--- a/engine/src/search/node/lookup.rs
++++ b/engine/src/search/node/lookup.rs
+@@ -8,7 +8,7 @@ use cadence_core::position::Board;
+ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
+ use crate::search::Search;
+ use crate::syzygy::Wdl;
+-use crate::tt::{Bound, MOVE_ONLY};
++use crate::tt::{Bound, Hit, MOVE_ONLY};
+ 
+ /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
+ /// has since cut short; only the entry's move is kept.
+@@ -19,8 +19,8 @@ pub(in crate::search) type Stored = (Score, Bound);
+ 
+ impl<S: crate::search::Settings> Search<'_, S> {
+     /// The move comes back whatever the depth says, so the two halves return separately, and the
+-    /// hit's static evaluation and score beside them. The score is held to the clock's guards but
+-    /// not the depth's.
++    /// hit's flag, static evaluation and score beside them, and the hit itself. The score is held
++    /// to the clock's guards but not the depth's.
+     pub(in crate::search) fn probe(
+         &self,
+         board: &Board,
+@@ -29,9 +29,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         ply: usize,
+         alpha: Score,
+         beta: Score,
+-    ) -> (Move, Option<Score>, Option<Score>, Option<Stored>) {
++    ) -> (Move, Option<Score>, bool, Option<Score>, Option<Stored>, Option<Hit>) {
+         let Some(hit) = self.tt.probe(key) else {
+-            return (Move::NULL, None, None, None);
++            return (Move::NULL, None, false, None, None, None);
+         };
+         let eval = hit.eval.map(Score::from);
+         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
+@@ -40,25 +40,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             || clock >= CUTOFF_CLOCK
+             || u32::from(clock) + u32::from(hit.depth) >= 100
+         {
+-            return (hit.mv, None, eval, None);
++            return (hit.mv, None, hit.pv, eval, None, Some(hit));
+         }
+         let score = score::from_tt(hit.score, ply);
+         let stored = Some((score, hit.bound));
+         if u32::from(hit.depth) < depth {
+-            return (hit.mv, None, eval, stored);
++            return (hit.mv, None, hit.pv, eval, stored, Some(hit));
+         }
+         let cutoff = match hit.bound {
+             Bound::Exact => true,
+             Bound::Lower => score >= beta,
+             Bound::Upper => score <= alpha,
+         };
+-        (hit.mv, cutoff.then_some(score), eval, stored)
++        (hit.mv, cutoff.then_some(score), hit.pv, eval, stored, Some(hit))
+     }
+ }
+ 
+ impl<S: crate::search::Settings> Search<'_, S> {
+-    /// The one store; `eval` is the node's static evaluation before any correction, where it read
+-    /// one.
++    /// The one store, and where a node failing low takes its parent's flag; `eval` is the node's
++    /// static evaluation before any correction, where it read one.
+     #[allow(
+         clippy::too_many_arguments,
+         reason = "the node's own values, passed as the store before it took them"
+@@ -73,6 +73,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         bound: Bound,
+         eval: Option<Score>,
+     ) {
++        // The excluded node's value answers another question, and once stored nothing would tell
++        // the two apart.
++        if !self.excluded[ply].is_null() {
++            return;
++        }
+         // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
+         debug_assert!(!self.run.aborted, "a store after the stop");
+         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
+@@ -82,8 +87,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         } else {
+             (score::to_tt(best, ply), bound)
+         };
++        // Nothing here beat alpha, so the move into it may have been the good one.
++        let pv = self.tt_pv[ply] || (bound == Bound::Upper && ply > 0 && self.tt_pv[ply - 1]);
+         self.tt
+-            .store_with_eval(key, mv, score, stored_depth, stored_bound, eval);
++            .store_with_eval(key, mv, score, stored_depth, stored_bound, pv, eval);
+     }
+ }
+ 
+@@ -102,6 +109,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         best: Score,
+         mv: Move,
+         beta: Score,
++        pv: bool,
+         eval: Option<Score>,
+     ) {
+         debug_assert!(!self.run.aborted, "a store after the stop");
+@@ -115,7 +123,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         } else {
+             score::to_tt(best, ply)
+         };
+-        self.tt.store_with_eval(key, mv, score, 0, bound, eval);
++        self.tt.store_with_eval(key, mv, score, 0, bound, pv, eval);
+     }
+ }
+ 
+@@ -127,13 +135,14 @@ pub(super) enum Lookup {
+     Search(Found),
+ }
+ 
+-/// The table's move to try first, the floor and ceiling the node keeps, and the static evaluation
+-/// and score the table holds for it.
++/// The table's move to try first, the floor and ceiling the node keeps, the static evaluation and
++/// score the table holds for it, and the entry the move came from.
+ pub(super) struct Found {
+     pub(super) tt_move: Move,
+     pub(super) bounds: (Score, Score),
+     pub(super) eval: Option<Score>,
+     pub(super) stored: Option<Stored>,
++    pub(super) hit: Option<Hit>,
+ }
+ 
+ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -149,6 +158,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         alpha: &mut Score,
+         beta: &mut Score,
+     ) -> Lookup {
++        // The excluded node is its parent's position without one move, which neither the table, the
++        // tablebases nor a repetition through that move can answer for; its flag stays its own.
++        if !self.excluded[ply].is_null() {
++            return Lookup::Search(Found {
++                tt_move: Move::NULL,
++                bounds: (-INFINITE, INFINITE),
++                eval: None,
++                stored: None,
++                hit: None,
++            });
++        }
+         // The node is worth at least the draw, and takes no cutoff from a score stored under an
+         // earlier history.
+         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
+@@ -166,10 +186,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             Err(score) => return Lookup::Cutoff(score),
+         };
+         let (alpha, beta) = (*alpha, *beta);
+-        let (tt_move, cutoff, eval, stored) = self.probe(board, key, depth, ply, alpha, beta);
++        let (tt_move, cutoff, hit_pv, eval, stored, hit) =
++            self.probe(board, key, depth, ply, alpha, beta);
+         if let Some(score) = cutoff.filter(|_| !repeats) {
+             return Lookup::Cutoff(score);
+         }
++        // Before any child is searched, since a child that fails low reads it, and before the
++        // tablebases, whose stored entry reads it.
++        self.tt_pv[ply] = beta > alpha + 1 || hit_pv;
+         // After the table, so a hit saves the probe, and before the static readings, which an
+         // ending the tables decide makes moot.
+         match self.tablebase(board, key, depth, ply, alpha, beta, tt_move) {
+@@ -178,6 +202,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 bounds,
+                 eval,
+                 stored: stored.filter(|_| !repeats),
++                hit,
+             }),
+             Err(score) => Lookup::Cutoff(score),
+         }
+diff --git a/engine/src/search/node/null_move.rs b/engine/src/search/node/null_move.rs
+index be6cc04..66a3d7d 100644
+--- a/engine/src/search/node/null_move.rs
++++ b/engine/src/search/node/null_move.rs
+@@ -21,7 +21,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+         refused: bool,
+     ) -> Option<Score> {
+-        let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
++        // At the excluded node a pass would say no move is needed, where the question is whether
++        // another suffices.
++        let admitted = self.excluded[ply].is_null()
++            && self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
+             && beta == alpha + 1
+             && !score::is_decisive(beta)
+             && board.plies_from_null() != 0
+@@ -40,8 +43,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.stats.null_attempts.add_one();
+         let r = null_reduction(&self.tunables, depth);
+         let reduced = depth.saturating_sub(r.saturating_add(1));
+-        // No move, so the child reads none one ply up.
++        // No move, so the child reads none one ply up, and nothing is extended.
+         self.heuristics.frames[ply] = None;
++        self.extensions[ply + 1] = self.extensions[ply];
+         #[cfg(debug_assertions)]
+         {
+             self.moved[ply] = Move::NULL;
+diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
+index e6a9d09..b563a4f 100644
+--- a/engine/src/search/node/probcut.rs
++++ b/engine/src/search/node/probcut.rs
+@@ -23,6 +23,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+         kind: Expected,
+     ) -> Option<Score> {
++        // The excluded node's capture could be the move it leaves out.
++        if !self.excluded[ply].is_null() {
++            return None;
++        }
+         let eval = self.heuristics.evals[ply];
+         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
+             // Asked as though the window were null, so the counter sees only nodes the window
+@@ -48,6 +52,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 continue;
+             }
+             self.make(board, ply, m);
++            // A capture searched shallower is extended by nothing.
++            self.extensions[ply + 1] = self.extensions[ply];
+             let mut score = -self.quiesce(board, ply + 1, -raised, -raised + 1);
+             if score >= raised {
+                 self.stats.probcut_searches.add_one();
+diff --git a/engine/src/search/node/singular.rs b/engine/src/search/node/singular.rs
+new file mode 100644
+index 0000000..ef69c2a
+--- /dev/null
++++ b/engine/src/search/node/singular.rs
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Whether the table's move is singular: the node searched again without it, shallower and on a
++//! null window below the stored score, either falls short and the move is extended, or cuts, or
++//! reaches it and the move may be searched shallower.
++
++use cadence_core::Move;
++
++use crate::position::Position;
++use crate::score::{self, ABORTED, Score};
++use crate::search::depth::{DOUBLE_MARGIN, singular_admission, verification_depth};
++use crate::search::{Expected, Search};
++use crate::tt::Hit;
++
++impl<S: crate::search::Settings> Search<'_, S> {
++    /// `Ok` is the plies the table's move asks to be extended by: one where this node searched
++    /// again without it falls short of the singular beta, two off the PV where it falls short by
++    /// the double margin, and minus one where it reaches it and the stored score already beats
++    /// beta or the node is an expected cut node. `Err` is the node's value, after a stop or where
++    /// multicut returns a singular beta at or above beta.
++    pub(super) fn singular_verdict(
++        &mut self,
++        board: &mut Position,
++        listed: Option<Hit>,
++        depth: u32,
++        ply: usize,
++        kind: Expected,
++        beta: Score,
++    ) -> Result<i32, Score> {
++        let admitted = singular_admission(listed, depth, ply, &self.tunables);
++        let (Some(hit), Some(s_beta)) = (listed, admitted) else {
++            return Ok(0);
++        };
++        let (cut, pv) = (kind == Expected::Cut, kind == Expected::Pv);
++        // An open window's verification is expected to fail low where the move is singular.
++        let kind = if kind == Expected::Pv {
++            Expected::All
++        } else {
++            kind
++        };
++        let v = self.singular(board, depth, ply, hit.mv, s_beta, kind);
++        if self.run.aborted {
++            return Err(ABORTED);
++        }
++        if v >= s_beta && s_beta >= beta {
++            self.stats.multicut_cutoffs.add_one();
++            return Err(s_beta);
++        }
++        if v < s_beta {
++            let double = !pv && v < s_beta.saturating_sub(DOUBLE_MARGIN);
++            return Ok(1 + i32::from(double));
++        }
++        // Another move reaches the singular beta too, so where the table already says the node
++        // cuts, its move is searched a ply shallower.
++        let tt_score = score::from_tt(hit.score, ply);
++        Ok(-i32::from(tt_score >= beta || cut))
++    }
++
++    /// This node again at the verification depth with `excluded` left out, on the null window
++    /// below the singular beta. The slot is cleared before an abort is read.
++    pub(super) fn singular(
++        &mut self,
++        board: &mut Position,
++        depth: u32,
++        ply: usize,
++        excluded: Move,
++        s_beta: Score,
++        kind: Expected,
++    ) -> Score {
++        self.stats.singular_tests.add_one();
++        self.stats.singular_nested.add_if(self.verifying > 0);
++        let before = self.run.nodes;
++        self.verifying += 1;
++        self.excluded[ply] = excluded;
++        let at = verification_depth(depth);
++        let v = self.negamax(board, at, ply, s_beta - 1, s_beta, kind);
++        self.excluded[ply] = Move::NULL;
++        self.verifying -= 1;
++        if self.verifying == 0 {
++            self.stats.singular_nodes.add(self.run.nodes - before);
++        }
++        if self.run.aborted {
++            return ABORTED;
++        }
++        v
++    }
++}
+diff --git a/engine/src/search/node/tests.rs b/engine/src/search/node/tests.rs
+index 31fc095..3b552ae 100644
+--- a/engine/src/search/node/tests.rs
++++ b/engine/src/search/node/tests.rs
+@@ -196,6 +196,34 @@ fn probcuts_child_flips_the_parent() {
+     }
+ }
+ 
++/// Only a fail low under a flagged parent adds the flag; a node's own flag is stored whatever
++/// its bound, and a node with no parent reads none.
++#[test]
++fn a_node_failing_low_takes_its_parents_flag() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    let cases = [
++        (2, true, false, Bound::Upper, true),
++        (2, true, false, Bound::Lower, false),
++        (2, true, false, Bound::Exact, false),
++        (2, false, false, Bound::Upper, false),
++        (2, false, true, Bound::Lower, true),
++        (0, true, false, Bound::Upper, false),
++    ];
++    for (i, &(ply, parent, own, bound, stored)) in cases.iter().enumerate() {
++        let key = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(i as u64 + 1);
++        search.tt_pv = [parent; MAX_PLY];
++        search.tt_pv[ply] = own;
++        search.store(key, ply, 5, 0, Move::NULL, bound, None);
++        let hit = tt.probe(key).expect("the entry was stored");
++        assert_eq!(
++            hit.pv, stored,
++            "ply {ply}, parent {parent}, own {own}, {bound:?}"
++        );
++    }
++}
++
+ /// Deep enough, and beta far enough above the child's evaluation, that the nodes below the null
+ /// move search quiet moves to a cutoff and so write the rows they read.
+ const DEPTH: u32 = 9;
+@@ -351,7 +379,7 @@ fn planted_node<S: Settings>(
+     let tt = Table::new(1).expect("a one mebibyte table");
+     let board = Board::from_fen(fen).expect("a fen");
+     let key = board.key();
+-    tt.store(key, planted, 0, 0, Bound::Upper);
++    tt.store(key, planted, 0, 0, Bound::Upper, false);
+     let mut position = Position::new(board);
+     let mut search = Search::with_settings(&stop, &tt, settings);
+     let score = search.node_window(&mut position, depth, 0, window.0, window.1);
+@@ -435,3 +463,6 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
+         );
+     }
+ }
++
++#[cfg(debug_assertions)]
++mod singular;
+diff --git a/engine/src/search/node/tests/singular.rs b/engine/src/search/node/tests/singular.rs
+new file mode 100644
+index 0000000..6fe9599
+--- /dev/null
++++ b/engine/src/search/node/tests/singular.rs
+@@ -0,0 +1,535 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! The extension count and the singular question, read from the call record.
++
++use std::sync::atomic::AtomicBool;
++
++use cadence_core::position::Board;
++use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
++
++use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
++use crate::eval;
++use crate::position::Position;
++use crate::score::{self, ABORTED, Score};
++use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
++use crate::tt::{Bound, Table};
++use crate::tune::{PARAMS, Tunable, Tunables};
++
++/// The frozen set asking from a net's shallowest depth.
++fn asking() -> Tunables {
++    asked_from(Tunables::DEFAULT.get(Tunable::SingularDepth))
++}
++
++const CHECKS: &str = "6k1/8/8/8/3q4/8/5PPP/6K1 w - - 0 1";
++
++/// The checking children of a node at ply one under a planted count, at a root depth of four.
++/// Under a high window every move is searched, and a check is neither reduced nor skipped.
++fn checking_children(taken: u32) -> Vec<Call> {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.tunables = asking();
++    let (mut board, m) = position_and_move(CHECKS, "h2h3");
++    search.root_depth = 4;
++    search.make(&mut board, 0, m);
++    let checks: Vec<Move> = generate_legal(&board)
++        .iter()
++        .filter(|&c| board.gives_check(c))
++        .collect();
++    assert!(checks.len() >= 3, "too few checks: {checks:?}");
++    search.extensions[1] = taken;
++    let _ = search.negamax(&mut board, 3, 1, HIGH, HIGH + 1, Expected::Cut);
++    let children: Vec<Call> = at(&search, 2)
++        .into_iter()
++        .filter(|c| checks.contains(&c.moved))
++        .collect();
++    assert_eq!(children.len(), checks.len(), "a check was not searched");
++    children
++}
++
++/// One ply short of the cap a check is extended and its count reaches the root depth; at the
++/// cap it is searched one ply down and the count stays.
++#[test]
++fn a_line_at_its_cap_takes_no_check_extension() {
++    for c in checking_children(3) {
++        assert_eq!((c.depth, c.extensions), (3, 4), "below the cap: {c:?}");
++    }
++    for c in checking_children(4) {
++        assert_eq!((c.depth, c.extensions), (2, 4), "at the cap: {c:?}");
++    }
++}
++
++/// Over a stale count at its ply, the null move's child takes its parent's.
++#[test]
++fn the_null_moves_child_takes_its_parents_count() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, m) = position_and_move(MIDDLEGAME, "h2h3");
++    search.root_depth = DEPTH;
++    search.make(&mut board, 0, m);
++    search.extensions[1] = 3;
++    search.extensions[2] = 7;
++    search.heuristics.evals[1] = Some(BETA + 200);
++    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
++    assert!(
++        search.stats.null_attempts.get() > 0,
++        "the null move was refused"
++    );
++    let read: Vec<_> = at(&search, 2).iter().map(|c| c.extensions).collect();
++    assert_eq!(read, [3]);
++}
++
++/// Over a stale count at its ply, the capture probe's child takes its parent's.
++#[test]
++fn probcuts_child_takes_its_parents_count() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let root = Board::from_fen(QUEEN_HANGS).expect("the hanging queen");
++    let static_eval = eval::evaluate(&root);
++    let mut board = Position::new(root);
++    search.root_depth = 6;
++    search.heuristics.evals[0] = Some(static_eval);
++    search.extensions[0] = 2;
++    search.extensions[1] = 7;
++    let beta = static_eval;
++    let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, Expected::Cut);
++    assert!(cut.is_some(), "the capture did not cut");
++    let read: Vec<_> = at(&search, 1).iter().map(|c| c.extensions).collect();
++    assert_eq!(read, [2]);
++}
++
++/// A count left at every ply by an earlier run: the gates' entry starts the line at none, so no
++/// call holds more than its ply, which is all the handcrafted search's uncapped count allows.
++#[test]
++fn the_gates_entry_starts_every_line_at_no_extension() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let mut board = Position::new(Board::from_fen(CHECKS).expect("the loose queen"));
++    search.extensions = [7; MAX_PLY + 1];
++    let _ = search.node(&mut board, 3, 0);
++    let calls = search.calls();
++    assert!(calls.len() > 1, "nothing searched below the entry");
++    for c in calls {
++        let ply = u32::try_from(c.ply).expect("a small ply");
++        assert!(c.extensions <= ply, "{c:?}");
++    }
++}
++
++/// A back-rank mate in one, a queen hanging to a pawn, the same giving check, and the queen
++/// hanging to two pawns.
++const BACK_RANK: &str = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1";
++const QUEEN_HANGS: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
++const QUEEN_HANGS_CHECKING: &str = "8/8/2k5/3q4/4P3/8/8/4K3 w - - 0 1";
++const QUEEN_HANGS_TWICE: &str = "4k3/8/8/3q4/2P1P3/8/8/4K3 w - - 0 1";
++
++fn position_and_move(fen: &str, uci: &str) -> (Position, Move) {
++    let root = Board::from_fen(fen).expect("a position");
++    let m = parse_uci(&generate_legal(&root), uci).expect("a legal move");
++    (Position::new(root), m)
++}
++
++/// The mate left out: no call below the verification makes it and its value is undecided,
++/// where the same node searched plainly at the verification's depth finds it.
++#[test]
++fn the_verification_never_searches_the_move_it_leaves_out() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
++    search.root_depth = 9;
++    let v = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
++    assert!(!score::is_decisive(v), "{v}");
++    let below = at(&search, 2);
++    assert!(below.len() > 3, "too few moves searched");
++    assert!(
++        below.iter().all(|c| c.moved != mate),
++        "the mate was searched"
++    );
++
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, _) = position_and_move(BACK_RANK, "a1a8");
++    search.root_depth = 9;
++    let at_depth = verification_depth(9);
++    let v = search.negamax(&mut board, at_depth, 1, 999, 1_000, Expected::Cut);
++    assert!(score::is_decisive(v), "the control found no mate: {v}");
++    assert!(at(&search, 2).iter().any(|c| c.moved == mate));
++}
++
++/// An exact entry at the verification's depth, which would answer it at once: the verification
++/// neither reads it nor overwrites it.
++#[test]
++fn the_excluded_node_neither_probes_nor_stores() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
++    let key = board.key();
++    let depth = u8::try_from(verification_depth(9)).expect("a small depth");
++    tt.store(key, mate, 7_777, depth, Bound::Exact, false);
++    let planted = tt.probe(key).expect("the planted entry");
++    search.root_depth = 9;
++    let v = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
++    assert_ne!(v, 7_777, "the planted entry answered the verification");
++    assert_eq!(
++        tt.probe(key),
++        Some(planted),
++        "the verification overwrote the entry"
++    );
++}
++
++type Counted = fn(&Search) -> u64;
++
++fn null_attempts(s: &Search) -> u64 {
++    s.stats.null_attempts.get()
++}
++
++fn iir_nodes(s: &Search) -> u64 {
++    s.stats.iir_nodes.get()
++}
++
++fn probcut_attempts(s: &Search) -> u64 {
++    s.stats.probcut_attempts.get()
++}
++
++/// The middlegame after h2h3, black to move at ply one, searched with its own evaluation offset
++/// to make the window: as a verification at `depth`, or plainly at the verification's depth.
++fn verified_or_plain(depth: u32, offset: Score, verified: bool, read: Counted) -> u64 {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, m) = position_and_move(MIDDLEGAME, "h2h3");
++    search.root_depth = depth;
++    search.make(&mut board, 0, m);
++    let eval = eval::evaluate(&board);
++    let s_beta = eval + offset;
++    if verified {
++        let left_out = generate_legal(&board).as_slice()[0];
++        search.heuristics.evals[1] = Some(eval);
++        let _ = search.singular(&mut board, depth, 1, left_out, s_beta, Expected::Cut);
++    } else {
++        let at = verification_depth(depth);
++        let _ = search.negamax(&mut board, at, 1, s_beta - 1, s_beta, Expected::Cut);
++    }
++    read(&search)
++}
++
++/// At depths where no node below the excluded one can take them, its own null move, capture
++/// probe and iterative reduction are each counted at zero, where the plain node takes each.
++#[test]
++fn the_excluded_node_takes_no_null_move_probcut_or_iterative_reduction() {
++    let cases: [(&str, u32, Score, Counted); 3] = [
++        ("null move", 3, -50, null_attempts),
++        ("iterative reduction", 9, 100, iir_nodes),
++        ("capture probe", 11, 100, probcut_attempts),
++    ];
++    for (rule, depth, offset, read) in cases {
++        assert!(
++            verified_or_plain(depth, offset, false, read) > 0,
++            "{rule}: the control"
++        );
++        assert_eq!(verified_or_plain(depth, offset, true, read), 0, "{rule}");
++    }
++}
++
++/// An entry that would admit a node at the excluded node's depth: no verification runs inside
++/// the one called.
++#[test]
++fn the_excluded_node_asks_no_question_of_its_own() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.tunables = asking();
++    let (mut board, m) = position_and_move(MIDDLEGAME, "h2h3");
++    search.root_depth = 17;
++    search.make(&mut board, 0, m);
++    let eval = eval::evaluate(&board);
++    let legal = generate_legal(&board);
++    let (left_out, named) = (legal.as_slice()[0], legal.as_slice()[1]);
++    let stored = i16::try_from(eval).expect("an evaluation");
++    tt.store(board.key(), named, stored, 17, Bound::Lower, false);
++    search.heuristics.evals[1] = Some(eval);
++    let _ = search.singular(&mut board, 17, 1, left_out, eval + 100, Expected::Cut);
++    assert_eq!(search.stats.singular_tests.get(), 1);
++}
++
++/// The flag and the evaluation the node wrote survive its verification, and its slot is empty
++/// after; the gates' entry clears an exclusion an earlier run left.
++#[test]
++fn the_nodes_state_survives_its_verification() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
++    search.root_depth = 9;
++    search.tt_pv[1] = true;
++    search.heuristics.evals[1] = Some(123);
++    let _ = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
++    assert!(search.tt_pv[1], "the flag was clobbered");
++    assert_eq!(search.heuristics.evals[1], Some(123));
++    assert!(search.excluded.iter().all(|m| m.is_null()));
++
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.excluded = [mate; MAX_PLY];
++    let _ = search.node(&mut board, 2, 0);
++    assert!(
++        at(&search, 1).iter().any(|c| c.moved == mate),
++        "a planted exclusion hid the move"
++    );
++}
++
++/// A check or a singular table move takes one ply, a doubly singular one two, and a check with
++/// either the singular move's; at the cap none takes any, and only one without a check is counted.
++#[test]
++fn a_singular_move_takes_one_ply_however_it_is_granted() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    search.tunables = asking();
++    search.root_depth = 8;
++    for (check, table, want) in [
++        (false, 0, 0),
++        (true, 0, 1),
++        (false, 1, 1),
++        (true, 1, 1),
++        (false, 2, 2),
++        (true, 2, 2),
++    ] {
++        search.extensions[3] = 2;
++        assert_eq!(search.extend(check, table, 3), want, "{check} {table}");
++        assert_eq!(search.extensions[4], 2 + want.unsigned_abs());
++        search.extensions[3] = 8;
++        assert_eq!(
++            search.extend(check, table, 3),
++            0,
++            "at the cap: {check} {table}"
++        );
++    }
++    assert_eq!(search.stats.singular_extensions.get(), 2);
++}
++
++/// A table move the verdict doubts is searched a ply shallower, even at the cap, and gives back no
++/// headroom; a check it gives keeps the check's ply instead.
++#[test]
++fn a_doubted_table_move_loses_a_ply_unless_it_gives_check() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    search.tunables = asking();
++    search.root_depth = 8;
++    for taken in [2, 8] {
++        search.extensions[3] = taken;
++        assert_eq!(search.extend(false, -1, 3), -1, "{taken} taken");
++        assert_eq!(search.extensions[4], taken, "{taken} taken");
++    }
++    search.extensions[3] = 2;
++    assert_eq!(search.extend(true, -1, 3), 1);
++}
++
++/// Under the handcrafted set an admitted entry is asked nothing and a check at the cap is still
++/// extended, as `0.6.0` searched.
++#[test]
++fn the_handcrafted_set_neither_asks_nor_caps() {
++    let lower = (Bound::Lower, 500);
++    let found = below_a_table_move(QUEEN_HANGS, lower, 11, Tunables::HCE, HIGH_WINDOW);
++    assert_eq!(found.tests, 0);
++    assert_eq!(depths_of(&found.calls, found.table_move), [10]);
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    search.root_depth = 8;
++    search.extensions[3] = 8;
++    assert_eq!(search.extend(true, 0, 3), 1);
++}
++
++/// The frozen set asking from `depth`, so a retune of a net's margins moves none of these gates.
++fn asked_from(depth: i32) -> Tunables {
++    let mut tunables = Tunables::HCE;
++    let param = &PARAMS[Tunable::SingularDepth as usize];
++    param.set(&mut tunables, depth);
++    tunables
++}
++
++/// What a node at ply one showed with the capture e4d5 as its table's move: the calls one ply
++/// below it, the move, the verifications and cuts, its value, and whether its entry changed.
++struct Below {
++    calls: Vec<Call>,
++    table_move: Move,
++    tests: u64,
++    value: Score,
++    multicuts: u64,
++    stored: bool,
++}
++
++/// `tunables` decides the depth asked from, and `window` the node's.
++fn below_a_table_move(
++    fen: &str,
++    (bound, stored_score): (Bound, i16),
++    depth: u32,
++    tunables: Tunables,
++    window: (Score, Score),
++) -> Below {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.tunables = tunables;
++    let (mut board, capture) = position_and_move(fen, "e4d5");
++    let key = board.key();
++    let stored = u8::try_from(depth - 1).expect("a small depth");
++    tt.store(key, capture, stored_score, stored, bound, false);
++    let planted = tt.probe(key);
++    search.root_depth = depth;
++    let kind = if window.1 > window.0 + 1 {
++        Expected::Pv
++    } else {
++        Expected::Cut
++    };
++    let value = search.negamax(&mut board, depth, 1, window.0, window.1, kind);
++    Below {
++        calls: at(&search, 2),
++        table_move: capture,
++        tests: search.stats.singular_tests.get(),
++        value,
++        multicuts: search.stats.multicut_cutoffs.get(),
++        stored: tt.probe(key) != planted,
++    }
++}
++
++fn depths_of(calls: &[Call], m: Move) -> Vec<u32> {
++    calls
++        .iter()
++        .filter(|c| c.moved == m && c.verifying == 0)
++        .map(|c| c.depth)
++        .collect()
++}
++
++/// Admitted, the capture is the one move that holds, and its child keeps the node's depth
++/// while no other move is extended; an upper bound admits nothing and the capture is searched a
++/// ply down. The verification is emptied by futility at depth eight and searches at eleven.
++#[test]
++fn a_single_holding_move_is_searched_a_ply_deeper() {
++    for depth in [8, 11] {
++        let lower = (Bound::Lower, 500);
++        let found = below_a_table_move(QUEEN_HANGS, lower, depth, asking(), HIGH_WINDOW);
++        assert_eq!(found.tests, 1, "depth {depth}");
++        assert_eq!(depths_of(&found.calls, found.table_move), [depth]);
++        let outer: Vec<&Call> = found
++            .calls
++            .iter()
++            .filter(|c| c.verifying == 0 && c.moved != found.table_move)
++            .collect();
++        assert!(outer.len() > 3, "depth {depth}: too few other moves");
++        assert!(outer.iter().all(|c| c.depth < depth), "{outer:?}");
++        let verified = found.calls.iter().filter(|c| c.verifying == 1).count();
++        assert_eq!(
++            verified > 0,
++            depth == 11,
++            "depth {depth}: {verified} moves verified"
++        );
++
++        let upper = (Bound::Upper, 500);
++        let found = below_a_table_move(QUEEN_HANGS, upper, depth, asking(), HIGH_WINDOW);
++        assert_eq!(found.tests, 0);
++        assert_eq!(depths_of(&found.calls, found.table_move), [depth - 1]);
++    }
++}
++
++/// Far above the node's value, so no move cuts and every one is searched.
++const HIGH_WINDOW: (Score, Score) = (HIGH, HIGH + 1);
++
++/// The capture gives check as well as being singular, and takes one ply, not two.
++#[test]
++fn a_singular_table_move_that_checks_is_extended_once() {
++    let lower = (Bound::Lower, 500);
++    let found = below_a_table_move(QUEEN_HANGS_CHECKING, lower, 8, asking(), HIGH_WINDOW);
++    assert_eq!(found.tests, 1);
++    assert_eq!(depths_of(&found.calls, found.table_move), [8]);
++}
++
++/// Either pawn takes the queen, so the search without the table's capture still holds its
++/// score: asked, the capture is not singular and is searched a ply down.
++#[test]
++fn two_moves_that_hold_extend_neither() {
++    let lower = (Bound::Lower, 100);
++    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), HIGH_WINDOW);
++    assert_eq!((found.tests, found.multicuts), (1, 0));
++    assert_eq!(depths_of(&found.calls, found.table_move), [3]);
++}
++
++/// The same, under a beta at the singular beta: the other capture beats it, so two moves do and
++/// the node returns the singular beta, searching nothing outside the verification and storing
++/// nothing. Shallower than the capture probe, which would cut first.
++#[test]
++fn two_moves_beating_beta_return_the_singular_beta_unstored() {
++    let s_beta = singular_beta(100, 4, Tunables::HCE.get(Tunable::SingularMargin));
++    let lower = (Bound::Lower, 100);
++    let window = (s_beta - 1, s_beta);
++    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
++    assert_eq!((found.tests, found.multicuts), (1, 1));
++    assert_eq!(found.value, s_beta);
++    assert!(
++        found.calls.iter().all(|c| c.verifying == 1),
++        "a move was searched outside the verification: {:?}",
++        found.calls
++    );
++    assert!(
++        found.calls.iter().all(|c| c.moved != found.table_move),
++        "the table's move was searched"
++    );
++    assert!(!found.stored, "the node stored over the entry");
++}
++
++/// A stop at the verification's first move, deep enough that it searches one: the node returns
++/// the aborted value, stores nothing over the entry that admitted it, and leaves no exclusion.
++#[test]
++fn a_stop_inside_the_verification_aborts_the_node() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.tunables = asking();
++    let (mut board, capture) = position_and_move(QUEEN_HANGS, "e4d5");
++    let key = board.key();
++    tt.store(key, capture, 500, 8, Bound::Lower, false);
++    let planted = tt.probe(key).expect("the planted entry");
++    search.set_limits(Limits {
++        nodes: Some(3),
++        ..Limits::default()
++    });
++    search.root_depth = 9;
++    let v = search.negamax(&mut board, 9, 1, HIGH, HIGH + 1, Expected::Cut);
++    assert_eq!(
++        (v, search.run.aborted, search.stats.singular_tests.get()),
++        (ABORTED, true, 1)
++    );
++    let last = search.calls().last().expect("a call");
++    assert_eq!(
++        (last.ply, last.verifying),
++        (2, 1),
++        "the stop fell outside it"
++    );
++    assert!(search.excluded.iter().all(|m| m.is_null()));
++    assert_eq!(tt.probe(key), Some(planted));
++
++    // Asked alone across the same stop, the verdict is the stop and never singular.
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = searcher(&stop, &tt);
++    search.tunables = asking();
++    tt.store(key, capture, 500, 8, Bound::Lower, false);
++    search.set_limits(Limits {
++        nodes: Some(2),
++        ..Limits::default()
++    });
++    search.root_depth = 9;
++    let hit = tt.probe(key);
++    let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, HIGH);
++    assert!(search.run.aborted, "the stop was not reached");
++    assert_eq!(
++        verdict,
++        Err(ABORTED),
++        "an aborted verification read as a verdict"
++    );
++}
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..0bc6983 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -160,6 +160,28 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         true
+     }
+ 
++    /// The excluded move first, then the margin, then the count, each passing over a move before
++    /// it is made.
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the node's own values, which each helper of the node takes separately"
++    )]
++    pub(super) fn skipped(
++        &mut self,
++        board: &Board,
++        ply: usize,
++        futile: bool,
++        give_up: Option<usize>,
++        m: Move,
++        killers: [Move; 2],
++        index: usize,
++        quiet_index: usize,
++    ) -> bool {
++        m == self.excluded[ply]
++            || self.futile(board, futile, m, index)
++            || self.given_up(board, give_up, m, killers, quiet_index)
++    }
++
+     /// `gives_check` last, as in [`Search::futile`].
+     pub(super) fn given_up(
+         &mut self,
+@@ -216,7 +238,7 @@ mod proofs {
+ 
+     /// No margin rule fires on a decided bound or in check, and none overflows near a mate.
+     #[kani::proof]
+-    #[kani::unwind(22)]
++    #[kani::unwind(24)]
+     fn no_margin_fires_on_a_decided_bound() {
+         let tunables = tunables();
+         let (eval, depth): (Option<Score>, u32) = (kani::any(), kani::any());
+@@ -237,7 +259,7 @@ mod proofs {
+ 
+     /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node.
+     #[kani::proof]
+-    #[kani::unwind(22)]
++    #[kani::unwind(24)]
+     fn late_move_pruning_keeps_its_exemptions() {
+         let tunables = tunables();
+         let (in_check, pv) = (kani::any(), kani::any());
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..6f45eeb 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -58,11 +58,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
+         let key = board.key();
+         let pv = beta > alpha + 1;
+-        let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
++        let (tt_move, cutoff, hit_pv, stored, _, _) = self.probe(board, key, 0, ply, alpha, beta);
+         if let Some(score) = cutoff.filter(|_| !pv) {
+             self.stats.quiescence_table_cutoffs.add_one();
+             return score;
+         }
++        let pv = pv || hit_pv;
+ 
+         let in_check = board.in_check();
+         let (moves, mut best, eval) = if in_check {
+@@ -107,7 +108,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                     return DRAW;
+                 }
+                 let value = if S::SOFT_STAND_PAT { stand_pat } else { beta };
+-                self.store_quiescence(board, key, ply, value, tt_move, beta, Some(raw));
++                self.store_quiescence(board, key, ply, value, tt_move, beta, pv, Some(raw));
+                 return value;
+             }
+             if stand_pat > alpha {
+@@ -154,7 +155,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         } else {
+             best_move
+         };
+-        self.store_quiescence(board, key, ply, best, mv, beta, eval);
++        self.store_quiescence(board, key, ply, best, mv, beta, pv, eval);
+         best
+     }
+ }
+diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
+index ee8c13e..7ea2748 100644
+--- a/engine/src/search/root.rs
++++ b/engine/src/search/root.rs
+@@ -6,7 +6,7 @@ use std::io::Write;
+ 
+ use cadence_core::{Move, MoveList, generate_legal};
+ 
+-use super::depth::extension;
++use super::depth::child_depth;
+ use super::{Expected, MAX_DEPTH, Search, Via};
+ use crate::level;
+ use crate::position::Position;
+@@ -269,6 +269,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.expect(0, depth, Expected::Pv, alpha, beta);
+         self.visit(0);
+         self.table.clear(0);
++        // The root's window is always open, and its children read the flag one ply up.
++        self.tt_pv[0] = true;
+         let mut best = Move::NULL;
+         let mut best_score = -INFINITE;
+         // Not the list index once an earlier line has taken a move.
+@@ -283,8 +285,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             self.name_current(m, i + 1, legal, out);
+             self.make(board, 0, m);
+             // The root extends a checking move like any node.
+-            let ext = extension(board.in_check(), 1, depth);
+-            let child = depth - 1 + ext;
++            let ext = self.extend(board.in_check(), false, 0);
++            let child = child_depth(depth, ext);
+             let mut score = if searched == 0 {
+                 let first = self.derive(Expected::Pv, Via::First);
+                 -self.negamax(board, child, 1, -beta, -alpha, first)
+diff --git a/engine/src/tt.rs b/engine/src/tt.rs
+index f172247..5a2b07f 100644
+--- a/engine/src/tt.rs
++++ b/engine/src/tt.rs
+@@ -52,13 +52,15 @@ pub struct Hit {
+     pub score: i16,
+     pub depth: u8,
+     pub bound: Bound,
++    /// The node that stored it had a full window, or inherited the flag.
++    pub pv: bool,
+     /// The node's static evaluation before any correction, where it read one in reach of the
+     /// field. The evaluation reads nothing the key leaves out, the fifty-move clock among it.
+     pub eval: Option<i16>,
+ }
+ 
+-/// The data word of a slot. Bit 48 is unused, and the fifteen bits above it hold the static
+-/// evaluation, zero for none.
++/// The data word of a slot. The fifteen bits above the flag hold the static evaluation, zero for
++/// none.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ #[repr(transparent)]
+ pub struct Entry(u64);
+@@ -68,6 +70,7 @@ const SCORE_SHIFT: u32 = 16;
+ const DEPTH_SHIFT: u32 = 32;
+ const BOUND_SHIFT: u32 = 40;
+ const AGE_SHIFT: u32 = 42;
++const PV_SHIFT: u32 = 48;
+ const EVAL_SHIFT: u32 = 49;
+ const EVAL_MASK: u64 = 0x7FFF;
+ /// Added to an evaluation as it is stored, so the field's zero is none.
+@@ -85,13 +88,14 @@ impl Entry {
+ 
+     /// `age` is masked to six bits.
+     #[must_use]
+-    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Entry {
++    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8, pv: bool) -> Entry {
+         Entry(
+             ((mv.to_bits() as u64) << MOVE_SHIFT)
+                 | ((score as u16 as u64) << SCORE_SHIFT)
+                 | ((depth as u64) << DEPTH_SHIFT)
+                 | ((bound as u64) << BOUND_SHIFT)
+-                | (((age & AGE_MASK) as u64) << AGE_SHIFT),
++                | (((age & AGE_MASK) as u64) << AGE_SHIFT)
++                | ((pv as u64) << PV_SHIFT),
+         )
+     }
+ 
+@@ -136,6 +140,7 @@ impl Entry {
+             score: ((self.0 >> SCORE_SHIFT) as u16).cast_signed(),
+             depth: (self.0 >> DEPTH_SHIFT) as u8,
+             bound,
++            pv: (self.0 >> PV_SHIFT) & 1 == 1,
+             eval: match ((self.0 >> EVAL_SHIFT) & EVAL_MASK) as i32 {
+                 0 => None,
+                 field => Some((field - EVAL_OFFSET) as i16),
+@@ -317,11 +322,16 @@ impl Table {
+         None
+     }
+ 
+-    pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound) {
+-        self.store_with_eval(key, mv, score, depth, bound, None);
++    /// `pv` is stored and never read here: what a full bucket gives up does not depend on it.
++    pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound, pv: bool) {
++        self.store_with_eval(key, mv, score, depth, bound, pv, None);
+     }
+ 
+     /// `store`, with the node's static evaluation where it read one.
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the entry's fields, each its own type, as `store` takes them"
++    )]
+     pub fn store_with_eval(
+         &self,
+         key: u64,
+@@ -329,13 +339,14 @@ impl Table {
+         score: i16,
+         depth: u8,
+         bound: Bound,
++        pv: bool,
+         eval: Option<i32>,
+     ) {
+         let Some(bucket) = self.bucket(key) else {
+             return;
+         };
+         let generation = self.generation();
+-        let mut fresh = Entry::new(mv, score, depth, bound, generation);
++        let mut fresh = Entry::new(mv, score, depth, bound, generation, pv);
+         if let Some(eval) = eval {
+             fresh = fresh.with_eval(eval);
+         }
+@@ -426,10 +437,10 @@ mod proofs {
+     #[kani::proof]
+     fn an_entry_decodes_to_what_built_it() {
+         let mv = Move::from_bits(kani::any());
+-        let (score, depth, age) = (kani::any(), kani::any(), kani::any());
++        let (score, depth, age, pv) = (kani::any(), kani::any(), kani::any(), kani::any());
+         let eval: i32 = kani::any();
+         let bound = bound();
+-        let plain = Entry::new(mv, score, depth, bound, age);
++        let plain = Entry::new(mv, score, depth, bound, age, pv);
+         assert!(plain.to_bits() >> EVAL_SHIFT == 0);
+         let entry = plain.with_eval(eval);
+         let held = (-MAX_STORED_EVAL..=MAX_STORED_EVAL).contains(&eval);
+@@ -438,6 +449,7 @@ mod proofs {
+             score,
+             depth,
+             bound,
++            pv,
+             eval: held.then_some(eval as i16),
+         };
+         assert!(entry.decode() == Some(hit));
+diff --git a/engine/src/tune.rs b/engine/src/tune.rs
+index 3d2b532..9c5f248 100644
+--- a/engine/src/tune.rs
++++ b/engine/src/tune.rs
+@@ -8,6 +8,8 @@
+ use std::io::Write;
+ use std::process::ExitCode;
+ 
++use crate::search::SINGULAR_OFF;
++
+ /// The search reads integers only, so a float is converted once, here.
+ pub const MILLI: i32 = 1000;
+ 
+@@ -35,6 +37,8 @@ pub enum Tunable {
+     FutilityDepth,
+     ProbcutDepth,
+     ProbcutReduction,
++    SingularDepth,
++    SingularMargin,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -326,6 +330,31 @@ pub const PARAMS: &[Param] = &[
+         c_end: 0.5,
+         r_end: 0.002,
+     },
++    // The shallowest node that asks whether its table's move is singular, where a net's search
++    // starts. `SINGULAR_OFF` asks nowhere, as the handcrafted evaluation's search does.
++    Param {
++        tunable: Tunable::SingularDepth,
++        name: "singular_depth",
++        kind: Kind::Int,
++        default: 8,
++        hce: SINGULAR_OFF,
++        min: SINGULAR_OFF,
++        max: 12,
++        c_end: 1.0,
++        r_end: 0.002,
++    },
++    // Centipawns a ply below the stored score at which another move counts as holding it.
++    Param {
++        tunable: Tunable::SingularMargin,
++        name: "singular_margin",
++        kind: Kind::Int,
++        default: 2,
++        hce: 2,
++        min: 1,
++        max: 8,
++        c_end: 0.5,
++        r_end: 0.002,
++    },
+ ];
+ 
+ const _: () = {
+diff --git a/engine/src/uci/go.rs b/engine/src/uci/go.rs
+index 37d00ab..d836ebe 100644
+--- a/engine/src/uci/go.rs
++++ b/engine/src/uci/go.rs
+@@ -391,7 +391,7 @@ mod tests {
+         let mut after = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+         after.play(take);
+         let reply = parse_uci(&generate_legal(&after), "e8d7").expect("a legal reply");
+-        tt.store(after.key(), reply, -900, 60, Bound::Exact);
++        tt.store(after.key(), reply, -900, 60, Bound::Exact, true);
+ 
+         let mut board = Position::new(root);
+         let mut search = Search::new(&stop, &tt);
+@@ -415,7 +415,7 @@ mod tests {
+         let elsewhere = Board::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").expect("a fen");
+         let illegal = parse_uci(&generate_legal(&elsewhere), "a1a8").expect("a legal move there");
+         let wrong = Table::new(1).expect("a one mebibyte table");
+-        wrong.store(after.key(), illegal, 0, 60, Bound::Exact);
++        wrong.store(after.key(), illegal, 0, 60, Bound::Exact, true);
+         assert_eq!(
+             ponder_move(&mut board, best, &pv, &wrong, false),
+             None,
+diff --git a/engine/tests/extensions.rs b/engine/tests/extensions.rs
+new file mode 100644
+index 0000000..4a8ce1f
+--- /dev/null
++++ b/engine/tests/extensions.rs
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! The count of extensions each line takes, capped at the root depth where a net's search reads it.
++//! The record of each call these read exists only in a debug build, so these gates do too.
++
++#![cfg(debug_assertions)]
++
++mod support;
++
++use std::sync::atomic::AtomicBool;
++
++use cadence_engine::search::Limits;
++use support::table;
++
++/// Checks for one side, for both, and a rook beside a queen; the last two run lines of checks past
++/// twice the root depth when only the ply limits the extension.
++const CHECKING: [&str; 5] = [
++    "7k/8/8/8/8/8/8/Q6K w - - 0 1",
++    "1q5k/8/8/8/8/8/8/1Q5K w - - 0 1",
++    "8/8/4k3/8/8/2Q5/8/4K2R w - - 0 1",
++    "3qk3/8/8/8/8/8/8/3QK3 w - - 0 1",
++    "4k3/8/8/8/8/8/q7/4K2Q w - - 0 1",
++];
++
++/// What a search showed: the rises in the count, the calls at the cap, and the deepest interior
++/// ply against its iteration's root depth.
++struct Counted {
++    rises: usize,
++    capped: usize,
++    past: Vec<(usize, u32)>,
++}
++
++/// Every call against its parent, the last call one ply up: the root has no extension, the count
++/// rises by one at most, and it never passes the root depth.
++fn counted(fen: &str, depth: u32) -> Counted {
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let mut b = support::netted(fen);
++    let mut s = support::search(Limits::depth(depth), &stop, &tt);
++    s.trace_calls();
++    s.run(&mut b, &mut Vec::new());
++    let mut out = Counted {
++        rises: 0,
++        capped: 0,
++        past: Vec::new(),
++    };
++    let mut root = 0;
++    let mut line: Vec<u32> = Vec::new();
++    for call in s.calls() {
++        if call.ply == 0 {
++            assert_eq!(
++                call.extensions, 0,
++                "{fen}: the root at depth {}",
++                call.depth
++            );
++            root = call.depth;
++            line.clear();
++            line.push(0);
++            continue;
++        }
++        line.truncate(call.ply);
++        assert_eq!(line.len(), call.ply, "{fen}: no parent recorded");
++        let rise = call.extensions.checked_sub(line[call.ply - 1]);
++        assert!(
++            matches!(rise, Some(0 | 1)),
++            "{fen}: {call:?} under {line:?}"
++        );
++        assert!(call.extensions <= root, "{fen}: {call:?} past {root}");
++        out.rises += usize::from(rise == Some(1));
++        out.capped += usize::from(call.extensions == root);
++        if call.depth > 0 && call.ply + 1 > 2 * root as usize {
++            out.past.push((call.ply, root));
++        }
++        line.push(call.extensions);
++    }
++    out
++}
++
++/// Through every rule that searches a child, the count rises only by the extension taken, and the
++/// checking positions reach the cap.
++#[test]
++fn the_count_rises_by_the_extension_taken_and_stops_at_the_root_depth() {
++    let mut rises = 0;
++    let mut capped = 0;
++    for fen in CHECKING {
++        for depth in 1..=6 {
++            let c = counted(fen, depth);
++            rises += c.rises;
++            capped += c.capped;
++        }
++    }
++    for fen in support::standard_fens().iter().take(4) {
++        rises += counted(fen, 6).rises;
++    }
++    assert!(rises > 1000, "only {rises} extensions counted");
++    assert!(capped > 100, "only {capped} calls at the cap");
++}
++
++/// With the count capped at the root depth, an interior node needs a ply of depth, so none lies
++/// past twice the root depth less one.
++#[test]
++fn no_interior_node_lies_past_twice_the_root_depth() {
++    for fen in CHECKING {
++        for depth in 1..=6 {
++            let c = counted(fen, depth);
++            assert!(
++                c.past.is_empty(),
++                "{fen}: depth {depth}, interior calls past the bound: {:?}",
++                &c.past[..c.past.len().min(5)]
++            );
++        }
++    }
++}
+diff --git a/engine/tests/internal_iterative_reductions.rs b/engine/tests/internal_iterative_reductions.rs
+index 52571d8..b4daa09 100644
+--- a/engine/tests/internal_iterative_reductions.rs
++++ b/engine/tests/internal_iterative_reductions.rs
+@@ -46,7 +46,7 @@ fn one_node(
+     let tt = table();
+     let mut b = support::position(fen);
+     if let Some(mv) = seed {
+-        tt.store(b.key(), mv, 0, 0, Bound::Upper);
++        tt.store(b.key(), mv, 0, 0, Bound::Upper, false);
+     }
+     let mut s = support::search(Limits::depth(depth), &stop, &tt);
+     let score = s.node_window(&mut b, depth, 0, window.0, window.1);
+diff --git a/engine/tests/node_context.rs b/engine/tests/node_context.rs
+index 1ff3c59..99c9064 100644
+--- a/engine/tests/node_context.rs
++++ b/engine/tests/node_context.rs
+@@ -66,20 +66,44 @@ fn every_node_of_a_search_is_pv_exactly_where_its_window_is_open() {
+ }
+ 
+ /// Every call that derives its kind names the kind its parent was given, which is the last one
+-/// recorded a ply up; below the root, every other is the null move's all node.
++/// recorded a ply up inside the same verification. Below the root every other is the null move's
++/// all node, or a node searched again by its verification, which keeps its kind but a PV node's.
+ #[cfg(debug_assertions)]
+ #[test]
+ fn every_child_is_derived_from_the_kind_its_parent_was_given() {
+     let stop = AtomicBool::new(false);
+-    for fen in positions() {
++    let mut verified = 0;
++    // The handcrafted positions, and the middlegame a net scores, whose search asks the singular
++    // question a ply deeper than the rest reach.
++    let mut searched: Vec<_> = positions()
++        .into_iter()
++        .map(|fen| (support::position(&fen), fen, 8))
++        .collect();
++    searched.push((support::netted(MIDDLEGAME), MIDDLEGAME.to_string(), 9));
++    for (mut b, fen, depth) in searched {
+         let tt = table();
+-        let mut b = support::position(&fen);
+-        let mut s = support::search(Limits::depth(8), &stop, &tt);
++        let mut s = support::search(Limits::depth(depth), &stop, &tt);
+         s.trace_calls();
+         s.run(&mut b, &mut Vec::new());
+-        let mut path: Vec<Expected> = Vec::new();
++        // One path per verification level, the outermost being the search itself.
++        let mut paths: Vec<Vec<Expected>> = vec![Vec::new()];
+         let mut derived = 0;
+         for call in s.calls() {
++            let level = call.verifying as usize;
++            paths.truncate(level + 1);
++            let reentry = paths.len() == level;
++            if reentry {
++                let outer = paths[level - 1][call.ply];
++                let kind = if outer == Expected::Pv {
++                    Expected::All
++                } else {
++                    outer
++                };
++                assert_eq!((call.asked, call.kind), (None, kind), "{fen}: {call:?}");
++                paths.push(paths[level - 1][..call.ply].to_vec());
++                verified += 1;
++            }
++            let path = &mut paths[level];
+             path.truncate(call.ply);
+             assert_eq!(path.len(), call.ply, "{fen}: no parent recorded");
+             match call.asked {
+@@ -88,6 +112,7 @@ fn every_child_is_derived_from_the_kind_its_parent_was_given() {
+                     assert_eq!(call.kind, parent.child(via), "{fen}: ply {}", call.ply);
+                     derived += 1;
+                 }
++                None if reentry => {}
+                 None if call.ply > 0 => assert_eq!(call.kind, Expected::All, "{fen}: {call:?}"),
+                 None => assert_eq!(call.kind, Expected::Pv, "{fen}: the root"),
+             }
+@@ -95,6 +120,7 @@ fn every_child_is_derived_from_the_kind_its_parent_was_given() {
+         }
+         assert!(derived > 10_000, "{fen}: too few calls to say anything");
+     }
++    assert!(verified > 0, "no verification was searched");
+ }
+ 
+ /// Each root search's first child is PV, each later one a cut node under the null window, and one
+@@ -113,7 +139,8 @@ fn the_roots_first_child_is_pv_and_its_later_children_are_cut_nodes() {
+         s.trace_calls();
+         s.run(&mut b, &mut Vec::new());
+         let mut searches: Vec<Vec<Call>> = Vec::new();
+-        for call in s.calls() {
++        // A verification's calls are its node's search and not the root's.
++        for call in s.calls().iter().filter(|c| c.verifying == 0) {
+             match call.ply {
+                 0 => searches.push(Vec::new()),
+                 1 => searches.last_mut().expect("the root first").push(*call),
+diff --git a/engine/tests/ordering/stored_move.rs b/engine/tests/ordering/stored_move.rs
+index 0569dc1..5c6d836 100644
+--- a/engine/tests/ordering/stored_move.rs
++++ b/engine/tests/ordering/stored_move.rs
+@@ -198,7 +198,7 @@ fn poison(b: &mut Position, tt: &Table, pick: impl Fn(&Board) -> Move) {
+     for m in generate_legal(b).iter() {
+         b.make_move(m);
+         let mv = pick(b);
+-        tt.store(b.key(), mv, 0, 0, Bound::Upper);
++        tt.store(b.key(), mv, 0, 0, Bound::Upper, false);
+         b.unmake_move(m);
+     }
+ }
+diff --git a/engine/tests/quiescence_table.rs b/engine/tests/quiescence_table.rs
+index 44248d4..620854e 100644
+--- a/engine/tests/quiescence_table.rs
++++ b/engine/tests/quiescence_table.rs
+@@ -34,7 +34,7 @@ fn key(fen: &str) -> u64 {
+ 
+ fn planted(fen: &str, score: i16, bound: Bound) -> Table {
+     let tt = table();
+-    tt.store(key(fen), Move::NULL, score, 0, bound);
++    tt.store(key(fen), Move::NULL, score, 0, bound, false);
+     tt
+ }
+ 
+diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
+index 0bfcc5a..97f24c7 100644
+--- a/engine/tests/search/check_extension.rs
++++ b/engine/tests/search/check_extension.rs
+@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
+ use cadence_core::{MAX_PLY, generate_legal};
+ use cadence_engine::eval;
+ use cadence_engine::score::{self, mate_in};
+-use cadence_engine::search::{Limits, extension};
++use cadence_engine::search::{Limits, child_depth, counted, extension, granted, headroom};
+ 
+ use super::{EXTEND_WITHIN, pv_bound, sample};
+ use crate::support::{self, searched as search, table};
+@@ -34,6 +34,49 @@ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
+     }
+ }
+ 
++/// The line's headroom is the root depth less its count, and a positive extension is held to it at
++/// every count either side of the cap; a negative one passes whatever the headroom.
++#[test]
++fn an_extension_is_held_to_the_lines_headroom_and_a_reduction_is_not() {
++    for root_depth in [0u32, 1, 2, 7, 20] {
++        for taken in 0..root_depth + 3 {
++            let room = root_depth.saturating_sub(taken);
++            assert_eq!(headroom(taken, root_depth), room, "{root_depth}, {taken}");
++            let room = i32::try_from(room).expect("a small headroom");
++            for ext in [1, 2] {
++                assert_eq!(
++                    granted(ext, taken, root_depth),
++                    ext.min(room),
++                    "root depth {root_depth}, {taken} taken, {ext} asked"
++                );
++            }
++            assert_eq!(granted(0, taken, root_depth), 0);
++            assert_eq!(granted(-1, taken, root_depth), -1, "{root_depth}, {taken}");
++        }
++    }
++}
++
++/// The count rises by what was taken and never falls, and the child's depth is one ply less the
++/// extension, floored at the quiescence search.
++#[test]
++fn the_count_never_falls_and_the_child_is_one_ply_down_moved_by_the_extension() {
++    for taken in [0u32, 1, 5, u32::MAX - 2] {
++        assert_eq!(counted(taken, 0), taken);
++        assert_eq!(counted(taken, 1), taken + 1);
++        assert_eq!(counted(taken, 2), taken + 2);
++        assert_eq!(counted(taken, -1), taken, "a reduction gave headroom back");
++    }
++    for depth in 2u32..=20 {
++        assert_eq!(child_depth(depth, 0), depth - 1);
++        assert_eq!(child_depth(depth, 1), depth);
++        assert_eq!(child_depth(depth, 2), depth + 1);
++        assert_eq!(child_depth(depth, -1), depth - 2);
++    }
++    assert_eq!(child_depth(1, 0), 0);
++    assert_eq!(child_depth(1, -1), 0);
++    assert_eq!(child_depth(0, 0), 0);
++}
++
+ /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
+ /// which lines were extended, as a node count cannot. No extension fails the first assertion and
+ /// extending by two or every move fails the second; before the extension these mates needed depths
+diff --git a/engine/tests/singular.rs b/engine/tests/singular.rs
+new file mode 100644
+index 0000000..3c13667
+--- /dev/null
++++ b/engine/tests/singular.rs
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Singular extensions and multicut: the admission, the singular beta, the verification's depth,
++//! and the rule firing in searches with a table at depths it acts at.
++
++mod support;
++
++use std::sync::atomic::AtomicBool;
++
++use cadence_core::{MAX_PLY, Move, generate_legal};
++use cadence_engine::bench;
++use cadence_engine::score::{self, Score};
++use cadence_engine::search::{
++    Limits, child_depth, singular_admission, singular_beta, verification_depth,
++};
++use cadence_engine::tt::{Bound, Hit};
++use cadence_engine::tune::{Tunable, Tunables};
++use support::table;
++
++/// What a net's search reads where a GUI sets nothing.
++const DEFAULT: Tunables = Tunables::DEFAULT;
++
++fn hit(mv: Move, score: i16, depth: u8, bound: Bound) -> Hit {
++    Hit {
++        mv,
++        score,
++        depth,
++        bound,
++        pv: false,
++        eval: None,
++    }
++}
++
++fn shallowest() -> u32 {
++    DEFAULT.unsigned(Tunable::SingularDepth)
++}
++
++/// The default margin, in centipawns a ply.
++fn margin() -> Score {
++    DEFAULT.get(Tunable::SingularMargin)
++}
++
++/// Every refusal, each alone against an entry that is admitted, including the root; a lower bound
++/// and an exact one are both admitted.
++#[test]
++fn admission_refuses_each_condition_alone() {
++    let b = support::position(&support::standard_fen("kiwipete"));
++    let m = generate_legal(&b).as_slice()[0];
++    let d = shallowest() + 2;
++    let near = u8::try_from(d - 3).expect("a small depth");
++    let s_beta = singular_beta(100, d, margin());
++    for bound in [Bound::Lower, Bound::Exact] {
++        let entry = Some(hit(m, 100, near, bound));
++        assert_eq!(singular_admission(entry, d, 1, &DEFAULT), Some(s_beta));
++    }
++    let lower = |mv, depth| Some(hit(mv, 100, depth, Bound::Lower));
++    let refused = [
++        ("no entry", None, d, 1),
++        ("no move", lower(Move::NULL, near), d, 1),
++        (
++            "an upper bound",
++            Some(hit(m, 100, near, Bound::Upper)),
++            d,
++            1,
++        ),
++        ("four plies short", lower(m, near - 1), d, 1),
++        ("too shallow", lower(m, near), shallowest() - 1, 1),
++        ("the root", lower(m, near), d, 0),
++    ];
++    for (why, entry, depth, ply) in refused {
++        assert_eq!(
++            singular_admission(entry, depth, ply, &DEFAULT),
++            None,
++            "{why}"
++        );
++    }
++    let mate = score::to_tt(score::mate_in(5), 1);
++    let entry = Some(hit(m, mate, near, Bound::Lower));
++    assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "a mate");
++    // A stored score just off the decided scale whose singular beta falls onto it.
++    let edge = -score::TB_WIN_IN_MAX_PLY + 1;
++    let stored = score::to_tt(edge, 1);
++    assert!(!score::is_decisive(edge));
++    assert!(score::is_decisive(singular_beta(edge, d, margin())));
++    let entry = Some(hit(m, stored, near, Bound::Lower));
++    assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "the edge");
++    // The handcrafted evaluation's set asks nothing of an entry the net's admits.
++    let entry = Some(hit(m, 100, near, Bound::Lower));
++    let hce = Tunables::HCE;
++    assert_eq!(singular_admission(entry, d, 1, &hce), None, "handcrafted");
++}
++
++#[test]
++fn the_singular_beta_is_the_stored_score_less_the_margin_a_ply() {
++    for (tt_score, depth, margin) in [(0, 6, 2), (100, 8, 2), (-250, 9, 4), (1_000, 20, 6)] {
++        let want = tt_score - margin * Score::try_from(depth).expect("a depth");
++        assert_eq!(singular_beta(tt_score, depth, margin), want);
++    }
++    assert_eq!(
++        singular_beta(Score::MIN, u32::MAX, 8),
++        Score::MIN,
++        "total at the extremes"
++    );
++}
++
++/// Half the depth below the node at every depth a search reaches, and an admitted node's table
++/// move never searched below the shallowest depth asked by a non-negative extension.
++#[test]
++fn the_verification_runs_at_half_the_depth_below_the_node() {
++    for depth in 0..=u32::try_from(MAX_PLY).expect("a ply") {
++        assert_eq!(
++            verification_depth(depth),
++            depth.saturating_sub(1) / 2,
++            "{depth}"
++        );
++    }
++    for depth in shallowest()..=20 {
++        for ext in [0, 1] {
++            assert!(child_depth(depth, ext) >= shallowest() - 1);
++        }
++    }
++}
++
++/// Over the first bench positions scored by a net at a depth past the rule's, the rule asks its
++/// question, extends, and cuts by multicut.
++#[test]
++fn the_rule_fires_over_the_bench_positions() {
++    let stop = AtomicBool::new(false);
++    let (mut tests, mut extended, mut cut) = (0, 0, 0);
++    for fen in bench::positions().into_iter().take(6) {
++        let tt = table();
++        let mut b = support::netted(fen);
++        let mut s = support::search(Limits::depth(10), &stop, &tt);
++        s.run(&mut b, &mut Vec::new());
++        tests += s.singular_tests();
++        extended += s.singular_extensions();
++        cut += s.multicut_cutoffs();
++    }
++    assert!(tests > 100, "only {tests} verifications");
++    assert!(extended > 10, "only {extended} extensions");
++    assert!(cut > 0, "no multicut");
++}
+diff --git a/engine/tests/support/mod.rs b/engine/tests/support/mod.rs
+index bc3ebc4..072d615 100644
+--- a/engine/tests/support/mod.rs
++++ b/engine/tests/support/mod.rs
+@@ -131,6 +131,25 @@ pub fn position(fen: &str) -> cadence_engine::position::Position {
+     )
+ }
+ 
++/// The same scored by the net the build ships, whose search reads the net's set and so asks what
++/// only a net's search asks.
++///
++/// # Panics
++///
++/// If `fen` does not parse, or the build ships no net or one that does not load.
++#[must_use]
++pub fn netted(fen: &str) -> cadence_engine::position::Position {
++    static NET: std::sync::OnceLock<cadence_nnue::AnyNetwork> = std::sync::OnceLock::new();
++    let net = NET.get_or_init(shipped_net).clone();
++    cadence_engine::position::Position::with_net(position(fen).into_board(), net)
++}
++
++fn shipped_net() -> cadence_nnue::AnyNetwork {
++    cadence_nnue::AnyNetwork::shipped(cadence_nnue::net::EMBEDDED)
++        .expect("a shipped net")
++        .expect("the shipped net loads")
++}
++
+ /// With `limits` already set, which every gate would otherwise write out.
+ #[must_use]
+ pub fn search<'a>(
+diff --git a/engine/tests/syzygy/tables.rs b/engine/tests/syzygy/tables.rs
+index 41aa0f2..9ac9913 100644
+--- a/engine/tests/syzygy/tables.rs
++++ b/engine/tests/syzygy/tables.rs
+@@ -142,7 +142,7 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
+         let b = board(fen);
+         let m = parse_uci(&generate_legal(&b), mv).unwrap();
+         let tt = table();
+-        tt.store(b.key(), m, 0, 0, Bound::Upper);
++        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
+         let stop = AtomicBool::new(false);
+         let mut search = support::search(Limits::depth(5), &stop, &tt);
+         search.set_tables(&tables, false);
+diff --git a/engine/tests/tt/bench_seam.rs b/engine/tests/tt/bench_seam.rs
+index 47e0e90..e5357ac 100644
+--- a/engine/tests/tt/bench_seam.rs
++++ b/engine/tests/tt/bench_seam.rs
+@@ -169,7 +169,7 @@ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
+         if let Some(depth) = depth {
+             for m in generate_legal(&b).iter() {
+                 b.make_move(m);
+-                t.store(b.key(), Move::NULL, 0, depth, Bound::Exact);
++                t.store(b.key(), Move::NULL, 0, depth, Bound::Exact, false);
+                 b.unmake_move(m);
+             }
+         }
+@@ -195,8 +195,8 @@ fn a_depth_zero_store_keeps_a_deeper_result_for_the_same_position() {
+     let t = one_bucket();
+     t.new_search();
+     let key = 0x0BAD_C0DE_0BAD_C0DE;
+-    t.store(key, Move::NULL, 100, 8, Bound::Exact);
+-    t.store(key, Move::NULL, 300, 0, Bound::Exact);
++    t.store(key, Move::NULL, 100, 8, Bound::Exact, false);
++    t.store(key, Move::NULL, 300, 0, Bound::Exact, false);
+     let hit = t.probe(key).expect("still there");
+     assert_eq!(
+         (hit.depth, hit.score),
+@@ -212,9 +212,16 @@ fn a_depth_zero_store_takes_no_slot_from_a_deep_bucket() {
+     t.new_search();
+     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+     for &key in &keys {
+-        t.store(key, Move::NULL, 10, 20, Bound::Exact);
++        t.store(key, Move::NULL, 10, 20, Bound::Exact, false);
+     }
+-    t.store(0xAAAA_BBBB_CCCC_DDDD, Move::NULL, 10, 0, Bound::Exact);
++    t.store(
++        0xAAAA_BBBB_CCCC_DDDD,
++        Move::NULL,
++        10,
++        0,
++        Bound::Exact,
++        false,
++    );
+     let deep = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+     assert_eq!(deep, 4, "a depth-0 store left {deep} of 4 deep results");
+ }
+diff --git a/engine/tests/tt/replacement.rs b/engine/tests/tt/replacement.rs
+index 63606de..fcef9bd 100644
+--- a/engine/tests/tt/replacement.rs
++++ b/engine/tests/tt/replacement.rs
+@@ -22,7 +22,7 @@ fn a_probe_returns_only_what_was_stored_for_that_key() {
+     // wrong key names itself.
+     let depth_of = |key: u64| -> u8 { (key % 200) as u8 + 1 };
+     for &key in &keys {
+-        t.store(key, Move::NULL, 0, depth_of(key), Bound::Exact);
++        t.store(key, Move::NULL, 0, depth_of(key), Bound::Exact, false);
+     }
+     let mut hits = 0;
+     for &key in &keys {
+@@ -58,7 +58,7 @@ fn a_bucket_holds_four_results_at_once() {
+     t.new_search();
+     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+     for (i, &key) in keys.iter().enumerate() {
+-        t.store(key, Move::NULL, 10, 4 + i as u8, Bound::Exact);
++        t.store(key, Move::NULL, 10, 4 + i as u8, Bound::Exact, false);
+     }
+     for (i, &key) in keys.iter().enumerate() {
+         let hit = t
+@@ -76,10 +76,10 @@ fn the_shallowest_slot_is_the_one_replaced() {
+     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+     let depths = [9u8, 3, 7, 5];
+     for (&key, &depth) in keys.iter().zip(&depths) {
+-        t.store(key, Move::NULL, 10, depth, Bound::Exact);
++        t.store(key, Move::NULL, 10, depth, Bound::Exact, false);
+     }
+     let newcomer = 0xFEED_FACE_CAFE_BEEF;
+-    t.store(newcomer, Move::NULL, 20, 6, Bound::Exact);
++    t.store(newcomer, Move::NULL, 20, 6, Bound::Exact, false);
+     assert!(t.probe(newcomer).is_some(), "the new result was not stored");
+     assert!(t.probe(keys[1]).is_none(), "the depth-3 slot survived");
+     for i in [0usize, 2, 3] {
+@@ -96,25 +96,60 @@ fn a_deeper_result_for_the_same_position_is_kept() {
+     let t = one_bucket();
+     t.new_search();
+     let key = 0x0BAD_C0DE_0BAD_C0DE;
+-    t.store(key, Move::NULL, 100, 8, Bound::Exact);
++    t.store(key, Move::NULL, 100, 8, Bound::Exact, false);
+     // A shallower bound tells the next probe less than what is there.
+-    t.store(key, Move::NULL, 200, 3, Bound::Lower);
++    t.store(key, Move::NULL, 200, 3, Bound::Lower, false);
+     assert_eq!(t.probe(key).expect("still there").depth, 8);
+     assert_eq!(t.probe(key).expect("still there").score, 100);
+     // A shallower *exact* score is worth having: it is a value, not a bound.
+-    t.store(key, Move::NULL, 300, 3, Bound::Exact);
++    t.store(key, Move::NULL, 300, 3, Bound::Exact, false);
+     assert_eq!(t.probe(key).expect("still there").depth, 3);
+     assert_eq!(t.probe(key).expect("still there").score, 300);
+     // And a deeper result always replaces.
+-    t.store(key, Move::NULL, 400, 12, Bound::Upper);
++    t.store(key, Move::NULL, 400, 12, Bound::Upper, false);
+     assert_eq!(t.probe(key).expect("still there").depth, 12);
+     // One position occupies one slot however many times it is stored.
+     let other = 0x1111_2222_3333_4444;
+-    t.store(other, Move::NULL, 1, 1, Bound::Exact);
++    t.store(other, Move::NULL, 1, 1, Bound::Exact, false);
+     assert!(t.probe(other).is_some());
+     assert!(t.probe(key).is_some());
+ }
+ 
++/// A flag that bought a store two plies here would move the bench, so that belongs with a reader. A
++/// full bucket gives up its shallowest slot whatever the flags say.
++#[test]
++fn the_flag_changes_nothing_that_is_replaced() {
++    let t = one_bucket();
++    t.new_search();
++    let key = 0x0BAD_C0DE_0BAD_C0DE;
++    t.store(key, Move::NULL, 100, 8, Bound::Lower, false);
++    for depth in [7u8, 6, 5, 4] {
++        t.store(key, Move::NULL, 200, depth, Bound::Lower, true);
++        let hit = t.probe(key).expect("still there");
++        assert_eq!(
++            (hit.depth, hit.score, hit.pv),
++            (8, 100, false),
++            "a flagged depth {depth}"
++        );
++    }
++    let keys: Vec<u64> = (1..=3).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
++    for (&other, depth) in keys.iter().zip([9u8, 3, 7]) {
++        t.store(other, Move::NULL, 10, depth, Bound::Exact, depth == 3);
++    }
++    t.store(
++        0xFEED_FACE_CAFE_BEEF,
++        Move::NULL,
++        20,
++        6,
++        Bound::Exact,
++        false,
++    );
++    assert!(
++        t.probe(keys[1]).is_none(),
++        "the flagged depth-3 slot survived"
++    );
++}
++
+ /// A shallow store displaces a deep one once, then takes back its own slot, so a deep bucket keeps
+ /// three. Refusing low-value stores was rejected: leaves are almost all of the tree, so almost
+ /// every store would be refused.
+@@ -124,12 +159,12 @@ fn a_shallow_result_takes_one_slot_of_a_deep_bucket_and_no_more() {
+     t.new_search();
+     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+     for &key in &keys {
+-        t.store(key, Move::NULL, 10, 20, Bound::Exact);
++        t.store(key, Move::NULL, 10, 20, Bound::Exact, false);
+     }
+     let mut shallow = Vec::new();
+     for i in 0..4u64 {
+         let key = 0xAAAA_BBBB_CCCC_DDDD ^ (i * 0x1_0000_0000);
+-        t.store(key, Move::NULL, 10, 1, Bound::Exact);
++        t.store(key, Move::NULL, 10, 1, Bound::Exact, false);
+         shallow.push(key);
+         let deep = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+         assert_eq!(
+@@ -158,7 +193,7 @@ fn a_new_search_ages_what_is_already_there() {
+         t.new_search();
+         let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
+         for &key in &keys {
+-            t.store(key, Move::NULL, 10, 20, Bound::Exact);
++            t.store(key, Move::NULL, 10, 20, Bound::Exact, false);
+         }
+         for _ in 0..generations {
+             t.new_search();
+@@ -170,6 +205,7 @@ fn a_new_search_ages_what_is_already_there() {
+                 10,
+                 1,
+                 Bound::Exact,
++                false,
+             );
+         }
+         keys.iter().filter(|&&k| t.probe(k).is_some()).count()
+@@ -200,7 +236,7 @@ fn clearing_empties_the_table_and_resets_the_generation() {
+         .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+         .collect();
+     for &key in &keys {
+-        t.store(key, Move::NULL, 7, 3, Bound::Exact);
++        t.store(key, Move::NULL, 7, 3, Bound::Exact, false);
+     }
+     let before = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+     assert!(before > 150, "only {before} of 200 results were stored");
+@@ -223,7 +259,7 @@ fn a_clear_by_several_threads_leaves_what_a_clear_by_one_does() {
+         for threads in [0, 1, 2, 3, 4, 7, 64] {
+             t.new_search();
+             for &key in &keys {
+-                t.store(key, Move::NULL, 7, 3, Bound::Exact);
++                t.store(key, Move::NULL, 7, 3, Bound::Exact, false);
+             }
+             let before = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
+             assert!(before > 3_000, "only {before} of 4,000 results were stored");
+diff --git a/engine/tests/tt/search.rs b/engine/tests/tt/search.rs
+index 2542a67..d6804d2 100644
+--- a/engine/tests/tt/search.rs
++++ b/engine/tests/tt/search.rs
+@@ -280,7 +280,7 @@ fn a_probe_after_a_touch_answers_as_one_without() {
+         let bound = [Bound::Lower, Bound::Upper, Bound::Exact][rng.below(3)];
+         let score = i16::try_from(rng.below(2001)).expect("a score") - 1000;
+         let depth = u8::try_from(rng.below(30)).expect("a depth");
+-        tt.store(key, mv, score, depth, bound);
++        tt.store(key, mv, score, depth, bound, rng.below(2) == 0);
+         keys.push(key);
+     }
+     keys.extend((0..20_000).map(|_| rng.next_u64()));
+diff --git a/engine/tests/tt/slot.rs b/engine/tests/tt/slot.rs
+index f5f3af6..37f8f35 100644
+--- a/engine/tests/tt/slot.rs
++++ b/engine/tests/tt/slot.rs
+@@ -56,7 +56,7 @@ fn an_entry_round_trips_through_the_two_words() {
+     for (mv, score, depth, bound) in packable() {
+         for age in [0u8, 1, 31, 63] {
+             let key = rng.next_u64();
+-            let entry = Entry::new(mv, score, depth, bound, age);
++            let entry = Entry::new(mv, score, depth, bound, age, false);
+             let word1 = entry.to_bits();
+             let word0 = key ^ word1;
+             let hit = tt::verify(word0, word1, key)
+@@ -72,14 +72,20 @@ fn an_entry_round_trips_through_the_two_words() {
+     assert!(checked >= 1000, "only {checked} packings checked");
+ }
+ 
+-/// An entry stored without a static evaluation leaves bit 48 and the field above it zero, which
+-/// reads as none.
++/// An entry stored without a static evaluation leaves the field above the flag zero, which reads as
++/// none.
+ #[test]
+ fn the_unused_bits_of_a_slot_are_zero() {
+     for (mv, score, depth, bound) in packable() {
+         for age in 0..64u8 {
+-            let bits = Entry::new(mv, score, depth, bound, age).to_bits();
+-            assert_eq!(bits >> 48, 0, "{mv:?} {score} {depth} {bound:?} age {age}");
++            for pv in [false, true] {
++                let bits = Entry::new(mv, score, depth, bound, age, pv).to_bits();
++                assert_eq!(
++                    bits >> 49,
++                    0,
++                    "{mv:?} {score} {depth} {bound:?} age {age} {pv}"
++                );
++            }
+         }
+     }
+ }
+@@ -90,7 +96,7 @@ fn the_unused_bits_of_a_slot_are_zero() {
+ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
+     let max = tt::MAX_STORED_EVAL;
+     for (mv, score, depth, bound) in packable() {
+-        let entry = Entry::new(mv, score, depth, bound, 5);
++        let entry = Entry::new(mv, score, depth, bound, 5, true);
+         for eval in [-max, -1, 0, 1, max] {
+             let hit = entry
+                 .with_eval(eval)
+@@ -105,9 +111,9 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
+     }
+     let t = table(1);
+     let key = 0x2545_F491_4F6C_DD1D;
+-    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, Some(-123));
++    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, false, Some(-123));
+     assert_eq!(t.probe(key).and_then(|h| h.eval), Some(-123));
+-    t.store(key, Move::NULL, 10, 5, Bound::Exact);
++    t.store(key, Move::NULL, 10, 5, Bound::Exact, false);
+     assert_eq!(t.probe(key).and_then(|h| h.eval), None);
+ }
+ 
+@@ -131,6 +137,34 @@ fn a_node_visited_again_takes_its_static_evaluation_from_the_table() {
+     }
+ }
+ 
++/// Bit 48 alone, so the fifteen above it stay whole for a field that needs them.
++#[test]
++fn the_pv_flag_is_bit_48_and_round_trips() {
++    for (mv, score, depth, bound) in packable() {
++        for age in [0u8, 1, 31, 63] {
++            let off = Entry::new(mv, score, depth, bound, age, false);
++            let on = Entry::new(mv, score, depth, bound, age, true);
++            assert_eq!(
++                on.to_bits() ^ off.to_bits(),
++                1 << 48,
++                "{mv:?} {score} {depth} {bound:?}"
++            );
++            let off = off.decode().expect("a stored entry decodes");
++            let on = on.decode().expect("a stored entry decodes");
++            assert!(
++                on.pv && !off.pv,
++                "{mv:?} {score} {depth} {bound:?} age {age}"
++            );
++            assert_eq!(
++                (on.mv, on.score, on.depth, on.bound),
++                (off.mv, off.score, off.depth, off.bound)
++            );
++        }
++    }
++    // The bound still decides: the flag alone is an untouched slot.
++    assert!(Entry::from_bits(1 << 48).decode().is_none());
++}
++
+ /// Two writes' words combined are what a race produces, so this is testable without one; every
+ /// single-bit corruption of an intact pair must miss too.
+ #[test]
+@@ -143,8 +177,8 @@ fn a_torn_read_is_rejected() {
+         let (mv_a, sc_a, d_a, b_a) = samples[rng.below(samples.len())];
+         let (mv_b, sc_b, d_b, b_b) = samples[rng.below(samples.len())];
+         let (key_a, key_b) = (rng.next_u64(), rng.next_u64());
+-        let data_a = Entry::new(mv_a, sc_a, d_a, b_a, 3).to_bits();
+-        let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4).to_bits();
++        let data_a = Entry::new(mv_a, sc_a, d_a, b_a, 3, false).to_bits();
++        let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4, true).to_bits();
+         let (word0_a, word0_b) = (key_a ^ data_a, key_b ^ data_b);
+ 
+         // Without this the rest passes against a `verify` that always says no.
+diff --git a/engine/tests/tt_pv.rs b/engine/tests/tt_pv.rs
+new file mode 100644
+index 0000000..17d530b
+--- /dev/null
++++ b/engine/tests/tt_pv.rs
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! The ttPv flag a node stores: set by a full window or a flagged hit, and taken from the parent by
++//! a node that fails low. Nothing reads it yet, so these read the table directly.
++
++mod support;
++
++use std::sync::atomic::AtomicBool;
++
++use cadence_core::{Move, generate_legal};
++use cadence_engine::score::{INFINITE, Score};
++use cadence_engine::search::Limits;
++use cadence_engine::tt::Bound;
++use support::table;
++
++// A quiet middlegame, deep enough at the depths below that the line has several interior nodes.
++use support::MIDDLEGAME;
++
++/// Below the depth at which a node with no table move is searched shallower, so every root here
++/// stores at the depth it was asked.
++const DEPTH: u32 = 3;
++
++/// Far above the position's value, so the root fails low with no preamble rule cutting it.
++const NULL_WINDOW: (Score, Score) = (2_000, 2_001);
++const FULL_WINDOW: (Score, Score) = (-INFINITE, INFINITE);
++
++/// The flag one root stores, searched alone on a fresh table. A seed is stored at depth zero with
++/// the flag given, so it is a hit that names a move and answers nothing.
++fn stored_flag(depth: u32, window: (Score, Score), seed: Option<bool>) -> bool {
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let mut b = support::position(MIDDLEGAME);
++    let key = b.key();
++    if let Some(pv) = seed {
++        let mv = generate_legal(&b).iter().next().expect("a legal move");
++        tt.store(key, mv, 0, 0, Bound::Upper, pv);
++    }
++    let mut s = support::search(Limits::depth(depth), &stop, &tt);
++    let _ = s.node_window(&mut b, depth, 0, window.0, window.1);
++    let hit = tt.probe(key).expect("the root stored its result");
++    assert_eq!(
++        u32::from(hit.depth),
++        depth,
++        "the root's own store, not the seed"
++    );
++    hit.pv
++}
++
++/// Through the real root: every position on the line with a move below it was searched with the
++/// window open and stored that way.
++#[test]
++fn every_interior_node_of_the_reported_line_stores_the_flag() {
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let mut b = support::position(MIDDLEGAME);
++    let mut s = support::search(Limits::depth(9), &stop, &tt);
++    s.run(&mut b, &mut Vec::new());
++    let line: Vec<Move> = s.pv().to_vec();
++    assert!(
++        line.len() >= 5,
++        "a line of {} moves reads too little",
++        line.len()
++    );
++    let mut read = 0;
++    for (i, &m) in line[..line.len() - 1].iter().enumerate() {
++        b.make_move(m);
++        let hit = tt
++            .probe(b.key())
++            .unwrap_or_else(|| panic!("ply {} was not stored", i + 1));
++        assert!(hit.pv, "ply {} of the line stored no flag", i + 1);
++        read += 1;
++    }
++    assert!(read >= 4, "only {read} interior nodes read");
++}
++
++#[test]
++fn a_full_window_node_stores_the_flag_and_a_null_window_node_does_not() {
++    assert!(stored_flag(DEPTH, FULL_WINDOW, None), "the full window");
++    assert!(!stored_flag(DEPTH, NULL_WINDOW, None), "the null window");
++}
++
++/// The seed is too shallow to cut, so the node searches and stores again.
++#[test]
++fn a_null_window_node_keeps_the_flag_its_hit_carried() {
++    assert!(stored_flag(DEPTH, NULL_WINDOW, Some(true)), "a flagged hit");
++    assert!(
++        !stored_flag(DEPTH, NULL_WINDOW, Some(false)),
++        "an unflagged hit"
++    );
++}
+diff --git a/engine/tests/tune.rs b/engine/tests/tune.rs
+index dc82e0d..5baafeb 100644
+--- a/engine/tests/tune.rs
++++ b/engine/tests/tune.rs
+@@ -33,6 +33,18 @@ const DEPTH: u32 = 8;
+ /// A net's search at `DEPTH` costs a subprocess many times the handcrafted one's.
+ const NET_DEPTH: u32 = 6;
+ 
++/// One past the deepest node the singular question is asked at by default, which `NET_DEPTH` is
++/// too shallow to reach.
++const SINGULAR_NET_DEPTH: u32 = 9;
++
++/// Where `p` acts on a net's search.
++fn net_depth(p: &Param) -> u32 {
++    match p.tunable {
++        Tunable::SingularDepth | Tunable::SingularMargin => SINGULAR_NET_DEPTH,
++        _ => NET_DEPTH,
++    }
++}
++
+ /// A tunable spelled like one of these would be answered by the wrong handler.
+ const FIXED_OPTIONS: [&str; 5] = ["UCI_Chess960", "Hash", "Threads", "MultiPV", "Ponder"];
+ 
+@@ -103,10 +115,14 @@ fn nodes_after(setup: &[&str]) -> u64 {
+ 
+ /// The same with the seeded net scoring, at `NET_DEPTH`.
+ fn net_nodes_after(setup: &[&str]) -> u64 {
++    net_nodes_at(setup, NET_DEPTH)
++}
++
++fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
+     let net = net_options();
+     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
+     lines.extend_from_slice(setup);
+-    nodes_at(&lines, NET_DEPTH)
++    nodes_at(&lines, depth)
+ }
+ 
+ /// Of the last iteration line at `depth`.
+@@ -282,6 +298,8 @@ fn the_spsa_block_is_the_declared_parameters() {
+         ["futility_depth", "int", "1", "8", "0.5", "0.002"],
+         ["probcut_depth", "int", "3", "9", "0.5", "0.002"],
+         ["probcut_reduction", "int", "2", "6", "0.5", "0.002"],
++        ["singular_depth", "int", "0", "12", "1", "0.002"],
++        ["singular_margin", "int", "1", "8", "0.5", "0.002"],
+     ];
+     assert_eq!(rows.len(), expected.len(), "{block:?}");
+     for (row, want) in rows.iter().zip(expected) {
+@@ -453,15 +471,18 @@ fn a_malformed_value_is_refused_and_the_search_is_untouched() {
+ // What a value does to the search
+ // ---------------------------------------------------------------------------
+ 
+-/// A declared, accepted option that reaches nothing is the failure a tune cannot report. The four
+-/// first declared move the tree at both ends, and a later one at one end at least.
++/// A declared, accepted option that reaches nothing is the failure a tune cannot report. Those in
++/// `BOTH_ENDS` move the tree at both ends, and any other at one end at least.
+ #[test]
+ fn a_nets_search_reads_every_option_in_its_range() {
+-    const BOTH_ENDS: [Tunable; 4] = [
++    // At the singular gates' depth a margin of 1 searches the tree 2 does, so the margin is read at
++    // one end.
++    const BOTH_ENDS: [Tunable; 5] = [
+         Tunable::ReverseFutilityMargin,
+         Tunable::LmpMultiplier,
+         Tunable::FutilityMargin,
+         Tunable::AspirationDelta,
++        Tunable::SingularDepth,
+     ];
+     // A shallow search barely reaches the probe, so its three are read at the rule instead.
+     const AT_THE_RULE: [Tunable; 3] = [
+@@ -469,17 +490,23 @@ fn a_nets_search_reads_every_option_in_its_range() {
+         Tunable::ProbcutDepth,
+         Tunable::ProbcutReduction,
+     ];
+-    let untouched = net_nodes_after(&[]);
++    let untouched = |depth| net_nodes_at(&[], depth);
++    let (shallow, deep) = (untouched(NET_DEPTH), untouched(SINGULAR_NET_DEPTH));
+     let mut unread = Vec::new();
+     for p in PARAMS {
+         if AT_THE_RULE.contains(&p.tunable) {
+             continue;
+         }
++        let untouched = if net_depth(p) == NET_DEPTH {
++            shallow
++        } else {
++            deep
++        };
+         let moved: Vec<bool> = [p.min, p.max]
+             .iter()
+             .map(|&end| {
+                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
+-                net_nodes_after(&[&set]) != untouched
++                net_nodes_at(&[&set], net_depth(p)) != untouched
+             })
+             .collect();
+         let read = if BOTH_ENDS.contains(&p.tunable) {
+@@ -707,6 +734,8 @@ fn the_handcrafted_set_holds_its_frozen_values() {
+         ("futility_depth", 3),
+         ("probcut_depth", 5),
+         ("probcut_reduction", 4),
++        ("singular_depth", 0),
++        ("singular_margin", 2),
+     ] {
+         let p = tune::find(name).unwrap_or_else(|| panic!("no `{name}`"));
+         assert_eq!(Tunables::HCE.get(p.tunable), frozen, "{name}");
+diff --git a/engine/tests/uci/go.rs b/engine/tests/uci/go.rs
+index 4a804cd..904cce5 100644
+--- a/engine/tests/uci/go.rs
++++ b/engine/tests/uci/go.rs
+@@ -103,12 +103,16 @@ const THREAD_TREE_NODES: u64 = 200_000;
+ const THREAD_POSITION: &str =
+     "position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+ 
+-/// Fixed depth rather than time, because duplicated work scales with the workers however few
+-/// cores they share.
++/// Without the singular question, whose cuts from the helpers' entries can shrink the group's tree
++/// under one thread's. Fixed depth rather than time, because duplicated work scales with the workers.
+ fn nodes_at_fixed_depth(threads: usize, depth: u32) -> u64 {
+     let option = format!("setoption name Threads value {threads}");
+     let (_, lines) = Engine::go_within(
+-        &[&option, THREAD_POSITION],
++        &[
++            &option,
++            "setoption name singular_depth value 0",
++            THREAD_POSITION,
++        ],
+         &format!("go depth {depth}"),
+         std::time::Duration::from_secs(60),
+     );

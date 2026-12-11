@@ -13,7 +13,7 @@ index 65c44ad..38e792a 100644
          if self.continuation.iter().all(Option::is_none) {
              return butterfly;
 diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
-index a4ddec9..998d64e 100644
+index a4ddec9..dac37dd 100644
 --- a/engine/src/search/node.rs
 +++ b/engine/src/search/node.rs
 @@ -11,7 +11,9 @@ use cadence_core::{
@@ -42,8 +42,8 @@ index a4ddec9..998d64e 100644
 +                // A quiet move the histories score far below zero, kept as the count keeps it when
 +                // it is a killer or gives check.
 +                if poor_node && i > 0 && !m.is_noisy() && !killers.contains(&m) {
-+                    let key = self.heuristics.quiet_tables(us, contexts).quiet_key(board, m);
-+                    if history_prunes(depth, key) && !board.gives_check(m) {
++                    let tables = self.heuristics.quiet_tables(us, contexts);
++                    if history_prunes(depth, tables.quiet_key(board, m)) && !board.gives_check(m) {
 +                        continue;
 +                    }
 +                }

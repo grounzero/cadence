@@ -1,26 +1,24 @@
 diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
-index f61aa85..3702ea2 100644
+index f61aa85..00ee965 100644
 --- a/engine/src/search/quiesce.rs
 +++ b/engine/src/search/quiesce.rs
 @@ -13,6 +13,10 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
  use crate::see;
  use crate::tune::Tunable;
  
-+/// Out of check, the noisy moves searched before the rest are given up. In check every evasion is
-+/// still searched, since any one may be the only defence.
++/// Out of check, the noisy moves searched before the rest are given up: the sort put the likeliest
++/// refutations first, and the stand pat bounds the node from below. Every evasion is searched.
 +const QUIESCENCE_MOVES: usize = 3;
 +
  impl<S: crate::search::Settings> Search<'_, S> {
      /// Whether a capture's exchange falls short of the margin this search reads.
      fn loses_too_much(&self, board: &Position, m: Move) -> bool {
-@@ -123,12 +127,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -123,12 +127,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
          };
  
          let mut best_move = Move::NULL;
 +        let mut searched = 0;
          for m in moves.iter() {
-+            // The sort put the likeliest refutations first, and the stand pat already bounds the
-+            // node from below.
 +            if !in_check && searched == QUIESCENCE_MOVES {
 +                break;
 +            }
