@@ -338,7 +338,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         for context in contexts {
             self.stats.continuation_absent.add_if(context.is_none());
         }
-        let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply]);
+        let captures = self.heuristics.capthist.entries();
+        let slots = &mut self.slots[ply];
+        let picker = Picker::with_captures(board, legal, ordered, killers, slots, captures);
         (killers, picker, contexts)
     }
 

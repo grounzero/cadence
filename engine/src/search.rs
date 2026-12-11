@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
 
+use crate::capthist::CaptureHistory;
 use crate::conthist::{ContinuationHistory, Frame};
 use crate::corrhist::CorrectionHistory;
 use crate::eval::PawnCache;
@@ -228,6 +229,7 @@ struct Heuristics {
     /// On the heap: `Search` is returned by value.
     history: History,
     conthist: ContinuationHistory,
+    capthist: CaptureHistory,
     /// The move made at each ply of the current path, which the continuation history reads back.
     frames: [Frame; MAX_PLY],
     corrhist: CorrectionHistory,
@@ -244,6 +246,7 @@ impl Heuristics {
             killers: [[Move::NULL; 2]; MAX_PLY],
             history: History::new(),
             conthist: ContinuationHistory::new(),
+            capthist: CaptureHistory::new(),
             frames: [None; MAX_PLY],
             corrhist: CorrectionHistory::new(),
             evals: [None; MAX_PLY],
@@ -258,6 +261,7 @@ impl Heuristics {
         if !self.kept {
             self.history.clear();
             self.conthist.clear();
+            self.capthist.clear();
             self.corrhist.clear();
         }
     }
@@ -269,6 +273,7 @@ impl Heuristics {
 pub struct Learned {
     history: History,
     conthist: ContinuationHistory,
+    capthist: CaptureHistory,
     corrhist: CorrectionHistory,
 }
 
@@ -278,6 +283,7 @@ impl Learned {
         Learned {
             history: History::new(),
             conthist: ContinuationHistory::new(),
+            capthist: CaptureHistory::new(),
             corrhist: CorrectionHistory::new(),
         }
     }
@@ -285,6 +291,7 @@ impl Learned {
     pub fn clear(&mut self) {
         self.history.clear();
         self.conthist.clear();
+        self.capthist.clear();
         self.corrhist.clear();
     }
 
@@ -557,6 +564,7 @@ impl<'a, S: Settings> Search<'a, S> {
     pub fn swap_learned(&mut self, learned: &mut Learned) {
         std::mem::swap(&mut self.heuristics.history, &mut learned.history);
         std::mem::swap(&mut self.heuristics.conthist, &mut learned.conthist);
+        std::mem::swap(&mut self.heuristics.capthist, &mut learned.capthist);
         std::mem::swap(&mut self.heuristics.corrhist, &mut learned.corrhist);
         self.heuristics.kept = !self.heuristics.kept;
     }

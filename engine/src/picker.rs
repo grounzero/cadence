@@ -7,6 +7,7 @@ use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
 use cadence_core::{MAX_MOVES, Move, MoveList, Piece, PieceType, Square};
 
+use crate::capthist;
 use crate::conthist::{self, OFFSETS};
 use crate::history::HISTORY_MAX;
 use crate::see;
@@ -62,6 +63,37 @@ fn piece_type_at(board: &Board, sq: Square) -> PieceType {
         .piece_at(sq)
         .map_or_else(|| panic!("no piece on {sq}"), Piece::piece_type)
 }
+
+/// Half the history's cap a victim class, so a capture's score moves it up to two classes either
+/// way in the main search's order.
+pub const CAPTURE_SCALE: i32 = HISTORY_MAX / 16;
+
+/// The main search's key for a noisy move: [`noisy_key`] on the capture history's scale, plus that
+/// history for a capture that promotes nothing. A promotion keeps its place above or below every
+/// capture.
+///
+/// # Panics
+///
+/// If a capture's squares do not hold pieces.
+#[must_use]
+pub fn capture_keyed(board: &Board, m: Move, capture: &[i16]) -> i32 {
+    let key = noisy_key(board, m) * CAPTURE_SCALE;
+    if m.promotion_piece().is_some() {
+        return key;
+    }
+    let score = capthist::index(board, m).and_then(|i| capture.get(i));
+    key + score.map_or(0, |&v| i32::from(v))
+}
+
+const CAPTURE_MAX: i32 = capture_key(PieceType::Pawn, PieceType::Queen);
+const CAPTURE_MIN: i32 = capture_key(PieceType::King, PieceType::Pawn);
+
+// A queen promotion outranks a capture at the history's cap, and an underpromotion stays below one
+// at its floor.
+const _: () = assert!(QUEEN_PROMOTION * CAPTURE_SCALE > CAPTURE_MAX * CAPTURE_SCALE + HISTORY_MAX);
+const _: () = assert!(
+    (UNDERPROMOTION + CAPTURE_MAX) * CAPTURE_SCALE < CAPTURE_MIN * CAPTURE_SCALE - HISTORY_MAX
+);
 
 /// Bands are placed against these rather than literals, so retuning a capture key moves them.
 const NOISY_MAX: i32 = QUEEN_PROMOTION + capture_key(PieceType::Pawn, PieceType::Queen);
@@ -314,13 +346,27 @@ impl Picker {
         killers: [Move; 2],
         slots: &mut [Slot],
     ) -> Picker {
+        Picker::with_captures(board, list, start, killers, slots, &[])
+    }
+
+    /// As [`Picker::new`], with each capture's key raised or lowered by its entry in `capture`, the
+    /// capture history's entries. An empty slice keys every capture as `new` does.
+    #[must_use]
+    pub fn with_captures(
+        board: &Board,
+        list: &mut MoveList,
+        start: usize,
+        killers: [Move; 2],
+        slots: &mut [Slot],
+        capture: &[i16],
+    ) -> Picker {
         let moves = list.as_mut_slice();
         let mut noisy = 0;
         for (i, &m) in moves.iter().enumerate().skip(start) {
             let generated = (i - start) as u8;
             slots[i] = if m.is_noisy() {
                 noisy += 1;
-                Slot::new(noisy_key(board, m), generated, Band::Untested)
+                Slot::new(capture_keyed(board, m, capture), generated, Band::Untested)
             } else {
                 Slot::new(0, generated, Band::Quiet)
             };

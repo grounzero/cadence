@@ -7,6 +7,7 @@ use cadence_core::{Colour, Move};
 
 use super::node::Searched;
 use super::{NODE_PUBLISH_INTERVAL, Search};
+use crate::capthist;
 use crate::conthist::{self, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::history;
@@ -101,9 +102,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
-    /// butterfly and in each continuation row the node's frames name. The board is the node's, its
-    /// moves unmade.
+    /// Credits the cutter, `moves[cut]`, and debits the searched moves tried before it: captures
+    /// at every cutoff, and at a quiet one the quiet moves in the butterfly and each continuation
+    /// row the node's frames name. The board is the node's, its moves unmade.
     pub(super) fn remember_history(
         &mut self,
         board: &Board,
@@ -114,13 +115,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
         depth: u32,
     ) {
         let (passed, cut) = (&moves[..cut], moves[cut]);
+        let bonus = history::bonus(&self.tunables, depth);
+        if let Some(entry) = capthist::index(board, cut) {
+            self.heuristics.capthist.update(entry, bonus);
+        }
+        for (i, &beaten) in passed.iter().enumerate() {
+            let Some(entry) = capthist::index(board, beaten) else {
+                continue;
+            };
+            if searched.contains(i) {
+                self.heuristics.capthist.update(entry, -bonus);
+            }
+        }
         if cut.is_noisy() {
             return;
         }
         let us = board.side_to_move();
         let contexts =
             OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
-        let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
         let cut_to = conthist::piece_to(board, cut);
         for &context in contexts.iter().flatten() {
