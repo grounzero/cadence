@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One signed score per move given a move made earlier on the path, each keyed by its coloured
-//! piece and destination, and the earlier one by whether it captured too; every offset reads the
-//! one table.
+//! piece and destination, and the earlier one by whether it captured and whether its mover was in
+//! check too; every offset reads the one table.
 
 use cadence_core::position::Board;
 use cadence_core::{Move, Piece, Square};
@@ -12,9 +12,9 @@ use crate::history::{HISTORY_MAX, apply};
 /// Twelve coloured pieces by sixty-four destinations: a move's column.
 pub const PIECE_TO: usize = 12 * 64;
 
-/// A frame's range: the earlier move's piece and destination, once for a quiet move and once for a
-/// capture, whose replies differ.
-pub const CONTEXTS: usize = 2 * PIECE_TO;
+/// A frame's range: the earlier move's piece and destination, for a quiet move and a capture, each
+/// made in check and out of it, whose replies differ.
+pub const CONTEXTS: usize = 4 * PIECE_TO;
 
 /// Plies back from the node. The colours alternate, so the two offsets never share an entry.
 pub const OFFSETS: [usize; 2] = [1, 2];
@@ -42,15 +42,16 @@ pub fn piece_to_index(piece: Piece, to: Square) -> usize {
     piece.index() * 64 + to.index()
 }
 
-/// The move's [`piece_to`], moved past [`PIECE_TO`] where it captures, so the replies to a capture
-/// read a row of their own.
+/// The move's [`piece_to`], moved a [`PIECE_TO`] on where it captures and two more where its mover
+/// is in check, so the replies to each kind read rows of their own.
 ///
 /// # Panics
 ///
 /// If the move's origin is empty.
 #[must_use]
 pub fn frame(board: &Board, m: Move) -> Frame {
-    Some((piece_to(board, m) + PIECE_TO * usize::from(m.is_capture())) as u16)
+    let kind = usize::from(m.is_capture()) + 2 * usize::from(board.in_check());
+    Some((piece_to(board, m) + PIECE_TO * kind) as u16)
 }
 
 /// Every frame below `ply` was written on the current path, so only one above the root is absent.
@@ -63,7 +64,7 @@ pub fn context(frames: &[Frame], ply: usize, offset: usize) -> Frame {
     }
 }
 
-/// On the heap, at 2,359,296 bytes: `Search` is returned by value.
+/// On the heap, at 4,718,592 bytes: `Search` is returned by value.
 pub struct ContinuationHistory {
     rows: Box<[i16]>,
 }
@@ -126,7 +127,7 @@ mod proofs {
         assert!(i32::from(table.rows[0]) == apply(i32::from(entry), b));
     }
 
-    /// Every coloured piece and destination index below `PIECE_TO`, and a capture's frame past it
+    /// Every coloured piece and destination index below `PIECE_TO`, and every kind's frame past it
     /// below `CONTEXTS`, which a frame's `u16` holds.
     #[kani::proof]
     fn every_piece_and_square_index_inside_the_table() {
@@ -134,7 +135,7 @@ mod proofs {
         let to: u8 = kani::any();
         kani::assume(to < 64);
         let index = piece_to_index(piece, Square::new(to));
-        assert!(index < PIECE_TO && index + PIECE_TO < CONTEXTS);
-        assert!(u16::try_from(index + PIECE_TO).is_ok());
+        assert!(index < PIECE_TO && index + 3 * PIECE_TO < CONTEXTS);
+        assert!(u16::try_from(index + 3 * PIECE_TO).is_ok());
     }
 }

@@ -200,7 +200,7 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
     ("d5e6", -25),
     ("b4f4", 53),
     ("c4c5", -332),
-    ("d7c8q", 510),
+    ("d7c8r", 486),
     ("c3d5", 80),
     ("e2e3", 17),
     ("c2c4", 23),
@@ -208,8 +208,8 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
     ("b2b3", 107),
     ("h1h7", 519),
     ("f1f5", 541),
-    ("g1g4", 541),
-    ("a1a5", 529),
+    ("g1g4", 536),
+    ("a1a4", 538),
 ];
 
 /// With no table, the window is the only thing that can move the count. The ceiling is the

@@ -187,7 +187,8 @@ fn every_frame_indexes_inside_the_table() {
         for m in generate_legal(&b).iter() {
             let i = conthist::piece_to(&b, m);
             assert!(i < PIECE_TO, "{fen}: {m:?} indexes past the table");
-            let frame = i + PIECE_TO * usize::from(m.is_capture());
+            let kind = usize::from(m.is_capture()) + 2 * usize::from(b.in_check());
+            let frame = i + PIECE_TO * kind;
             assert_eq!(conthist::frame(&b, m), Some(frame as u16), "{fen}: {m:?}");
             seen += 1;
         }
