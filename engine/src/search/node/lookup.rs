@@ -14,9 +14,23 @@ use crate::tt::{Bound, Hit, MOVE_ONLY};
 /// has since cut short; only the entry's move is kept.
 const CUTOFF_CLOCK: u8 = 90;
 
+/// A stored score and its bound, read whatever the entry's depth.
+pub(in crate::search) type Stored = (Score, Bound);
+
+/// What a probe returns: the move, the cutoff, the flag, the evaluation, the score and the hit.
+pub(in crate::search) type Probed = (
+    Move,
+    Option<Score>,
+    bool,
+    Option<Score>,
+    Option<Stored>,
+    Option<Hit>,
+);
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// The move comes back whatever the depth says, so the two halves return separately, and the
-    /// hit's flag, its static evaluation and the hit itself beside them.
+    /// hit's flag, static evaluation and score beside them, and the hit itself. The score is held
+    /// to the clock's guards but not the depth's.
     pub(in crate::search) fn probe(
         &self,
         board: &Board,
@@ -25,27 +39,31 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
-    ) -> (Move, Option<Score>, bool, Option<Score>, Option<Hit>) {
+    ) -> Probed {
         let Some(hit) = self.tt.probe(key) else {
-            return (Move::NULL, None, false, None, None);
+            return (Move::NULL, None, false, None, None, None);
         };
         let eval = hit.eval.map(Score::from);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
-        if u32::from(hit.depth) < depth
-            || hit.score == MOVE_ONLY
+        if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + u32::from(hit.depth) >= 100
         {
-            return (hit.mv, None, hit.pv, eval, Some(hit));
+            return (hit.mv, None, hit.pv, eval, None, Some(hit));
         }
         let score = score::from_tt(hit.score, ply);
+        let stored = Some((score, hit.bound));
+        if u32::from(hit.depth) < depth {
+            return (hit.mv, None, hit.pv, eval, stored, Some(hit));
+        }
         let cutoff = match hit.bound {
             Bound::Exact => true,
             Bound::Lower => score >= beta,
             Bound::Upper => score <= alpha,
         };
-        (hit.mv, cutoff.then_some(score), hit.pv, eval, Some(hit))
+        let cut = cutoff.then_some(score);
+        (hit.mv, cut, hit.pv, eval, stored, Some(hit))
     }
 }
 
@@ -128,12 +146,13 @@ pub(super) enum Lookup {
     Search(Found),
 }
 
-/// The table's move to try first, the floor and ceiling the node keeps, the static evaluation the
-/// table holds for it, and the entry the move came from.
+/// The table's move to try first, the floor and ceiling the node keeps, the static evaluation and
+/// score the table holds for it, and the entry the move came from.
 pub(super) struct Found {
     pub(super) tt_move: Move,
     pub(super) bounds: (Score, Score),
     pub(super) eval: Option<Score>,
+    pub(super) stored: Option<Stored>,
     pub(super) hit: Option<Hit>,
 }
 
@@ -157,6 +176,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 tt_move: Move::NULL,
                 bounds: (-INFINITE, INFINITE),
                 eval: None,
+                stored: None,
                 hit: None,
             });
         }
@@ -177,7 +197,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Err(score) => return Lookup::Cutoff(score),
         };
         let (alpha, beta) = (*alpha, *beta);
-        let (tt_move, cutoff, hit_pv, eval, hit) = self.probe(board, key, depth, ply, alpha, beta);
+        let (tt_move, cutoff, hit_pv, eval, stored, hit) =
+            self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
             return Lookup::Cutoff(score);
         }
@@ -191,6 +212,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 tt_move,
                 bounds,
                 eval,
+                stored: stored.filter(|_| !repeats),
                 hit,
             }),
             Err(score) => Lookup::Cutoff(score),

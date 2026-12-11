@@ -19,6 +19,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
     }
 
+    /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
+    /// evaluation: the last ply the stack holds is scored without a move made.
+    pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
+        if !has_legal_move(board) {
+            return if board.in_check() {
+                mated_in(ply)
+            } else {
+                DRAW
+            };
+        }
+        if board.halfmove_clock() >= 100 {
+            return DRAW;
+        }
+        self.static_eval(board)
+    }
+
     /// Stands pat only out of check: a side in check must answer it.
     pub(super) fn quiesce(
         &mut self,
@@ -36,13 +52,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
         if ply >= MAX_PLY {
-            return self.static_eval(board);
+            return self.last_ply(board, ply);
         }
 
         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
         let key = board.key();
         let pv = beta > alpha + 1;
-        let (tt_move, cutoff, hit_pv, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
+        let (tt_move, cutoff, hit_pv, stored, _, _) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
             return score;

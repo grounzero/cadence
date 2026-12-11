@@ -19,6 +19,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
+        refused: bool,
     ) -> Option<Score> {
         // At the excluded node a pass would say no move is needed, where the question is whether
         // another suffices.
@@ -33,6 +34,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         if !has_non_pawn_material(board) {
             self.stats.null_refused_material.add_one();
+            return None;
+        }
+        if refused {
+            self.stats.null_refused_table.add_one();
             return None;
         }
         self.stats.null_attempts.add_one();

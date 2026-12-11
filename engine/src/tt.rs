@@ -55,7 +55,7 @@ pub struct Hit {
     /// The node that stored it had a full window, or inherited the flag.
     pub pv: bool,
     /// The node's static evaluation before any correction, where it read one in reach of the
-    /// field. The key does not carry the fifty-move clock, so a scaling by it goes on after this.
+    /// field. The evaluation reads nothing the key leaves out, the fifty-move clock among it.
     pub eval: Option<i16>,
 }
 

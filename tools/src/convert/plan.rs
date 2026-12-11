@@ -122,7 +122,7 @@ pub(super) fn for_each_game(
     plan: &GamePlan,
     order: Option<u64>,
     mut values: Option<&mut Source>,
-    mut each: impl FnMut(&Game) -> Result<(), String>,
+    mut each: impl FnMut(Game) -> Result<(), String>,
 ) -> Result<(), String> {
     let changed = || "a chunk changed between its two reads".to_string();
     let mut visits = Vec::new();
@@ -165,7 +165,7 @@ pub(super) fn for_each_game(
                 .and_then(Option::take)
                 .ok_or_else(changed)?;
             if *plan.chosen.get(start + i).ok_or_else(changed)? {
-                each(&Game {
+                each(Game {
                     dataset,
                     chunk: name.clone(),
                     number: game_number(&header, record.index),

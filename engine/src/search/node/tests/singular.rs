@@ -71,7 +71,7 @@ fn the_null_moves_child_takes_its_parents_count() {
     search.extensions[1] = 3;
     search.extensions[2] = 7;
     search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"

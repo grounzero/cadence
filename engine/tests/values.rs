@@ -80,6 +80,7 @@ fn header() -> Header {
         modified: 0,
         cfg_sha256: [0; 32],
         stand_pat_fail_soft: 0,
+        table_margins: 0,
     }
 }
 
