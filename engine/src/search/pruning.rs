@@ -79,6 +79,17 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
         && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
 }
 
+/// The share of a node's correction each futility margin widens by.
+pub const DOUBT_DIVISOR: Score = 2;
+
+/// The evaluation each margin reads where the tables corrected it by `correction`: lowered for
+/// reverse futility and raised for futility, so a doubted node is cut and pruned less.
+#[must_use]
+pub fn doubted(eval: Option<Score>, correction: Score) -> (Option<Score>, Option<Score>) {
+    let doubt = correction.abs() / DOUBT_DIVISOR;
+    (eval.map(|e| e - doubt), eval.map(|e| e + doubt))
+}
+
 /// The evaluation the margins read: the table's score where its bound says the static one is too
 /// low or too high, unless it is decisive. The correction keeps the static one.
 #[must_use]
@@ -246,5 +257,19 @@ mod proofs {
         if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
             assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half the correction either way, whatever its sign, and nothing for a node with no reading.
+    #[test]
+    fn a_correction_widens_both_margins_by_half_its_size() {
+        assert_eq!(doubted(Some(100), 0), (Some(100), Some(100)));
+        assert_eq!(doubted(Some(100), 40), (Some(80), Some(120)));
+        assert_eq!(doubted(Some(100), -40), (Some(80), Some(120)));
+        assert_eq!(doubted(None, 40), (None, None));
     }
 }

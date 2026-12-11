@@ -11,7 +11,7 @@ use cadence_core::{
 #[cfg(debug_assertions)]
 use super::Call;
 use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{doubted, futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
@@ -129,13 +129,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before any move is made: the correction row and the history rows below are the mover's.
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
+        // What the tables moved the evaluation by, none in check.
+        let corrected = self.heuristics.evals[ply];
+        let correction = corrected.zip(raw_eval).map_or(0, |(c, r)| c - r);
         // A copy whose margins read the table takes its score where its bound beats the static
         // evaluation, and play's margins take none. The row keeps the static one.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
         let eval = margin_eval(self.heuristics.evals[ply], margins);
+        let (cut_eval, prune_eval) = doubted(eval, correction);
 
         // Above the null move: below it the rule would be nothing but its own error case.
-        if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
+        if let Some(bound) = self.reverse_futility(board, depth, cut_eval, alpha, beta) {
             return unless_stalemate(board, bound);
         }
 
@@ -179,7 +183,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
         // so the placement saves the test at every node the null move cuts. An open window refuses
         // it, as it refuses every other margin rule.
-        let futile = !pv && futile_node(&self.tunables, eval, depth, alpha);
+        let futile = !pv && futile_node(&self.tunables, prune_eval, depth, alpha);
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
