@@ -101,6 +101,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
+    /// The quiet move that reached this node is credited or debited in its side's butterfly by what
+    /// it did to its mover's evaluation, read from this node's reading and its parent's.
+    pub(super) fn reward_eval_change(&mut self, board: &Board, ply: usize) {
+        let Some(up) = ply.checked_sub(1) else {
+            return;
+        };
+        let prior = self.heuristics.played[up];
+        if prior.is_null() || prior.is_noisy() {
+            return;
+        }
+        let evals = &self.heuristics.evals;
+        let (Some(now), Some(then)) = (evals[ply], evals[up]) else {
+            return;
+        };
+        let bonus = history::eval_change_bonus(now, then);
+        let them = board.side_to_move().flip();
+        self.heuristics.history.update(them, prior, bonus);
+    }
+
     /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
     /// butterfly and in each continuation row the node's frames name. The board is the node's, its
     /// moves unmade.

@@ -27,6 +27,21 @@ pub fn bonus(tunables: &Tunables, depth: u32) -> i32 {
     i32::try_from(scaled.min(u64::from(HISTORY_MAX.unsigned_abs()))).unwrap_or(HISTORY_MAX)
 }
 
+/// The step a centipawn of a move's gain in evaluation is worth to its history.
+pub const EVAL_CHANGE_SCALE: i32 = 8;
+
+/// The most one evaluation change moves an entry, an eighth of the cap.
+pub const EVAL_CHANGE_CAP: i32 = HISTORY_MAX / 8;
+
+/// What a quiet move earns from the evaluations either side of it: its mover's reading before it,
+/// `then`, and the opponent's after it, `now`. Positive where the mover gained, held to the cap.
+#[must_use]
+pub fn eval_change_bonus(now: i32, then: i32) -> i32 {
+    let gain = now.saturating_add(then).saturating_neg();
+    let step = gain.saturating_mul(EVAL_CHANGE_SCALE);
+    step.clamp(-EVAL_CHANGE_CAP, EVAL_CHANGE_CAP)
+}
+
 /// The bonus less the share of the entry its size claims: an ageing update, not an accumulator.
 #[must_use]
 pub fn apply(entry: i32, bonus: i32) -> i32 {
@@ -90,6 +105,22 @@ impl History {
 impl Default for History {
     fn default() -> History {
         History::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A move that gained its mover half a pawn earns a step, one that lost it pays it, and a large
+    /// change either way is held to the cap.
+    #[test]
+    fn an_evaluation_change_steps_the_history_within_the_cap() {
+        assert_eq!(eval_change_bonus(-50, 0), 50 * EVAL_CHANGE_SCALE);
+        assert_eq!(eval_change_bonus(50, 0), -50 * EVAL_CHANGE_SCALE);
+        assert_eq!(eval_change_bonus(-20, 20), 0);
+        assert_eq!(eval_change_bonus(-2_000, 0), EVAL_CHANGE_CAP);
+        assert_eq!(eval_change_bonus(i32::MAX, i32::MAX), -EVAL_CHANGE_CAP);
     }
 }
 

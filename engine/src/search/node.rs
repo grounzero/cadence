@@ -75,6 +75,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // read from an earlier run.
         self.root_depth = depth;
         self.heuristics.frames.fill(None);
+        self.heuristics.played.fill(Move::NULL);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }
@@ -129,6 +130,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Before any move is made: the correction row and the history rows below are the mover's.
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
+        self.reward_eval_change(board, ply);
         // A copy whose margins read the table takes its score where its bound beats the static
         // evaluation, and play's margins take none. The row keeps the static one.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
@@ -345,6 +347,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
         self.heuristics.frames[ply] = conthist::frame(board, m);
+        self.heuristics.played[ply] = m;
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;
