@@ -7,12 +7,18 @@ use cadence_core::position::Board;
 
 use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
+use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
 use crate::tt::{Bound, MOVE_ONLY};
 
 /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
 /// has since cut short; only the entry's move is kept.
 const CUTOFF_CLOCK: u8 = 90;
+
+/// A table's win or loss holds at the zero clock it was probed at and may be a draw at a later one,
+/// so it is stored at the depth the clock's guard refuses at every clock above zero.
+pub(super) const TABLE_DEPTH: u32 = 49;
+const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
 
 /// A stored score and its bound, read whatever the entry's depth.
 pub(in crate::search) type Stored = (Score, Bound);
@@ -38,7 +44,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let clock = board.halfmove_clock();
         if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
-            || u32::from(clock) + u32::from(hit.depth) >= 100
+            || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
         {
             return (hit.mv, None, eval, None);
         }
@@ -225,7 +231,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         if cuts {
             // The table's move stays, so a later visit that does not cut still tries it first.
-            self.store(key, ply, depth, score, tt_move, bound, None);
+            // A draw stays one at any later clock.
+            let held = if bound == Bound::Exact {
+                depth
+            } else {
+                TABLE_DEPTH
+            };
+            self.store(key, ply, held, score, tt_move, bound, None);
             return Err(score);
         }
         // A mate inside the table's territory is still searched for, and found, under the bound.

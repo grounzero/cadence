@@ -291,9 +291,13 @@ fn the_fifty_move_rule_is_a_draw_in_the_tree() {
     }
     let r = search(&mut b, Limits::depth(3));
     assert_eq!(r.score, DRAW, "score {}", r.score);
-    // One ply earlier it is not a draw yet: at the leaf the clock reads 99.
+    // One ply earlier it is a draw too: from the leaf at 99 every move reaches 100 without a mate.
     let mut earlier = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 97 70");
     let r = search(&mut earlier, Limits::depth(2));
+    assert_eq!(r.score, DRAW, "score {}", r.score);
+    // Two plies earlier the leaf reads 98, short of the draw, so the evaluation stands.
+    let mut sooner = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 96 70");
+    let r = search(&mut sooner, Limits::depth(2));
     assert!(r.score < -1000, "score {}", r.score);
 }
 

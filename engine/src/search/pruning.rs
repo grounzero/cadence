@@ -6,7 +6,7 @@ use cadence_core::position::Board;
 use cadence_core::{Move, PieceType};
 
 use super::Search;
-use super::depth::REDUCTION_INDEX;
+use super::depth::{REDUCTION_INDEX, line_plies};
 use crate::score::{self, Score};
 use crate::tt::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
@@ -189,7 +189,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
     ) -> Option<Score> {
         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
-        if board.halfmove_clock() >= 100 {
+        // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
+        if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
             return None;
         }
         if beta != alpha + 1 {

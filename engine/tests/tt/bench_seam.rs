@@ -158,8 +158,9 @@ fn a_stored_score_is_not_reused_past_a_threefold_the_game_has_since_reached() {
     );
 }
 
-/// Below a clock of 90 a result can still reach past the fifty-move draw. At a clock of 89 an exact
-/// draw planted at every child of the root is refused at depth 11 and taken at depth 10.
+/// Below a clock of 90 a result can still reach past the fifty-move draw, a line running up to twice
+/// its depth and a ply. At a clock of 89 an exact draw planted at every child of the root is refused
+/// at depth 5 and taken at depth 4.
 #[test]
 fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 88 1";
@@ -177,14 +178,14 @@ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
     };
     let empty = planted(None);
     assert_eq!(
-        planted(Some(11)),
+        planted(Some(5)),
         empty,
-        "a depth-11 result at a clock of 89 reaches the draw and was taken"
+        "a depth-5 result at a clock of 89 reaches the draw and was taken"
     );
     assert_ne!(
-        planted(Some(10)),
+        planted(Some(4)),
         empty,
-        "a depth-10 result at a clock of 89 stops short of the draw and was not taken"
+        "a depth-4 result at a clock of 89 stops short of the draw and was not taken"
     );
 }
 
