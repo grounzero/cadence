@@ -6,7 +6,7 @@
 use cadence_core::position::Board;
 use cadence_core::{Move, Piece, Square};
 
-use crate::history::{HISTORY_MAX, apply};
+use crate::history::{HISTORY_MAX, apply, apply_by};
 
 /// Twelve coloured pieces by sixty-four destinations: a frame's range and a move's column.
 pub const PIECE_TO: usize = 12 * 64;
@@ -94,6 +94,23 @@ impl ContinuationHistory {
     pub fn update(&mut self, context: u16, piece_to: usize, bonus: i32) {
         let entry = &mut self.rows[usize::from(context) * PIECE_TO + piece_to];
         *entry = apply(i32::from(*entry), bonus) as i16;
+    }
+
+    /// The move's entries in each row a node names, summed: the size [`update_by`] ages each of
+    /// them by.
+    ///
+    /// [`update_by`]: ContinuationHistory::update_by
+    #[must_use]
+    pub fn sum(&self, contexts: &[Frame], piece_to: usize) -> i32 {
+        let entry = |&context: &u16| i32::from(self.row(context)[piece_to]);
+        contexts.iter().flatten().map(entry).sum()
+    }
+
+    /// [`apply_by`] on one entry, aged by the sum of the move's entries across the node's rows so
+    /// they move together.
+    pub fn update_by(&mut self, context: u16, piece_to: usize, aged_by: i32, bonus: i32) {
+        let entry = &mut self.rows[usize::from(context) * PIECE_TO + piece_to];
+        *entry = apply_by(i32::from(*entry), aged_by, bonus) as i16;
     }
 }
 

@@ -123,8 +123,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
         let cut_to = conthist::piece_to(board, cut);
+        // Read before any row is written, so every row ages by the same sum.
+        let aged_by = self.heuristics.conthist.sum(&contexts, cut_to);
         for &context in contexts.iter().flatten() {
-            self.heuristics.conthist.update(context, cut_to, bonus);
+            self.heuristics
+                .conthist
+                .update_by(context, cut_to, aged_by, bonus);
             self.stats.continuation_credits.add_one();
         }
         for (i, &beaten) in passed.iter().enumerate() {
@@ -134,8 +138,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.stats.history_debits.add_one();
             self.heuristics.history.update(us, beaten, -bonus);
             let beaten_to = conthist::piece_to(board, beaten);
+            let aged_by = self.heuristics.conthist.sum(&contexts, beaten_to);
             for &context in contexts.iter().flatten() {
-                self.heuristics.conthist.update(context, beaten_to, -bonus);
+                self.heuristics
+                    .conthist
+                    .update_by(context, beaten_to, aged_by, -bonus);
                 self.stats.continuation_debits.add_one();
             }
         }

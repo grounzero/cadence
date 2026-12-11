@@ -35,6 +35,16 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
     (e + b - e * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
 }
 
+/// [`apply`] with the share claimed by `aged_by`, a sum of entries the update moves together, in
+/// place of the entry's own size. Held to twice the cap, the most two entries can sum to.
+#[must_use]
+pub fn apply_by(entry: i32, aged_by: i32, bonus: i32) -> i32 {
+    let e = entry.clamp(-HISTORY_MAX, HISTORY_MAX);
+    let b = bonus.clamp(-HISTORY_MAX, HISTORY_MAX);
+    let a = aged_by.clamp(-2 * HISTORY_MAX, 2 * HISTORY_MAX);
+    (e + b - a * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
+}
+
 /// Positive shortens the reduction; the caller subtracts. Total, so gateable without a search.
 #[must_use]
 pub fn shift(tunables: &Tunables, history: i32) -> i32 {
@@ -90,6 +100,24 @@ impl History {
 impl Default for History {
     fn default() -> History {
         History::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Aged by its own size it is [`apply`]; aged by a larger sum of the same sign it moves less.
+    #[test]
+    fn an_update_aged_by_a_sum_moves_less_than_one_aged_by_itself() {
+        for (entry, bonus) in [(0, 400), (3_000, 400), (-3_000, -400), (9_000, -1_200)] {
+            assert_eq!(apply_by(entry, entry, bonus), apply(entry, bonus));
+        }
+        let (entry, bonus) = (3_000, 400);
+        assert!(apply_by(entry, 2 * entry, bonus) < apply(entry, bonus));
+        assert!(apply_by(-entry, -2 * entry, -bonus) > apply(-entry, -bonus));
+        let held = apply_by(HISTORY_MAX, i32::MAX, HISTORY_MAX);
+        assert!((-HISTORY_MAX..=HISTORY_MAX).contains(&held));
     }
 }
 
