@@ -5,19 +5,22 @@
 use cadence_core::generate_noisy;
 
 use super::lookup::Stored;
+use super::stored_depth;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
 use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
 use crate::see;
+use crate::tt::Bound;
 
 /// How many plies shallower than the node an entry may be and still say the probe will not cut.
 const PROBCUT_TABLE_SLACK: u32 = 3;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
-    /// never on the decided scale. `stored` is `None` where the node's entry may not be read.
+    /// never on the decided scale. `stored` is `None` where the node's entry may not be read, and
+    /// `raw` is the node's static evaluation, which a cutoff's entry keeps.
     #[allow(
         clippy::too_many_arguments,
         reason = "the node's own values and its table entry, as the preamble's other rules take them"
@@ -31,6 +34,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
         stored: Option<Stored>,
+        raw: Option<Score>,
     ) -> Option<Score> {
         let eval = self.heuristics.evals[ply];
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
@@ -78,6 +82,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             if score >= raised {
                 self.stats.probcut_cutoffs.add_one();
+                // A lower bound at the verification's depth plus one, as the node would have
+                // stored had it searched the capture itself.
+                let at = stored_depth(board, child + 1);
+                self.store(board.key(), ply, at, score, m, Bound::Lower, raw);
                 return Some(if score::is_decisive(score) {
                     raised
                 } else {

@@ -146,7 +146,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         // Last in the preamble: the static readings run first and the null move's pass after
         // them, and this is the one rule that trusts a reduced search of a real move.
-        if let Some(score) = self.probcut(board, depth, ply, alpha, beta, kind, found.stored) {
+        let entry = found.stored;
+        let probed = self.probcut(board, depth, ply, alpha, beta, kind, entry, raw_eval);
+        if let Some(score) = probed {
             return score;
         }
 
