@@ -1,5 +1,5 @@
-# A scratch reading, never merged: each search row's patch built on its base and asked the gates a
-# pull request asks, with both bench counts read and written in before the suite runs.
+# A scratch reading, never merged: where four rows' rules act on the lines their failing mate and
+# game gates read, and the bench of two of them split by position against the base.
 name: diag-rows-p
 
 on:
@@ -7,59 +7,44 @@ on:
     branches: ['diag-rows-p']
 
 jobs:
-  row:
+  why:
     strategy:
       fail-fast: false
       matrix:
-        row:
-          - see-prune-captures
-          - probcut-table-skip
-          - probcut-store-bound
-          - probcut-cut-nodes
-          - razoring
-          - probcut-improving-margin
-          - probcut-improving-depth
-          - probcut-small
-          - probcut-return-less-margin
-          - null-margin-by-depth
-          - null-move-cut-nodes
+        include:
+          - {tree: base, sha: fc24e5fd6be8d18d6121dc560958a7b495a521ec, why: ''}
+          - {tree: row33, sha: b6d705ab4c1305422adab0cad594be06d2e8f946, why: ''}
+          - {tree: row37, sha: 65f4a3a2732b1a56a37f00e4276217baeb7efab4, why: razoring}
+          - {tree: row51, sha: 78327f8f4627ba9c8f0e7e89a9eb6f9926bd801e, why: probcut-small}
+          - {tree: row53, sha: 0a4748a6b7b2464d93915cba243b1e68a29d7269, why: null-margin-by-depth}
+          - {tree: row54, sha: 00eff8302c6de2c19ba967f8718585444f6b04a3, why: null-move-cut-nodes}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: never
-      RUST_BACKTRACE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Apply the row
-        run: git apply ".github/diag/rows/${{ matrix.row }}.patch" && git diff --stat
-      - name: Ask
+      - name: Read
         shell: bash
         run: |
           set +e
+          tree='${{ matrix.tree }}'; sha='${{ matrix.sha }}'; why='${{ matrix.why }}'
+          cp -r .github/diag/why "$RUNNER_TEMP/why"
+          git fetch -q --depth 1 origin "$sha" && git checkout -q "$sha"
+          test "$(git rev-parse HEAD)" = "$sha" || { echo "not at $sha"; exit 1; }
+          [ -z "$why" ] || git apply "$RUNNER_TEMP/why/$why.patch" || { echo "patch failed"; exit 1; }
+          cp "$RUNNER_TEMP/why/diag_why.rs.txt" engine/tests/diag_why.rs
           (rustup show active-toolchain > /dev/null || rustup toolchain install)
-          row='${{ matrix.row }}'
-          result() { echo "RESULT $row $1: exit $2"; }
-          cargo fmt --all -- --check
-          result fmt $?
-          cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings
-          result clippy-all $?
-          cargo clippy --locked --workspace -q -- -D warnings
-          result clippy-lib $?
           cargo build --release --locked -q -p cadence-engine --bin cadence
-          bench=$(./target/release/cadence bench 2>&1 | tail -n 1 | awk '{print $1}')
-          echo "BENCH $row: $bench nodes, bench.txt $(cat bench.txt)"
-          cargo test --locked -q -p cadence-engine --test bench -- --exact \
-            the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
-          hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | grep -oE '[0-9]+' | head -n 1)
-          [ -n "$hand" ] || hand=$(cat handcrafted-bench.txt)
-          echo "HANDCRAFTED $row: $hand nodes, handcrafted-bench.txt $(cat handcrafted-bench.txt)"
-          echo "$bench" > bench.txt
-          echo "$hand" > handcrafted-bench.txt
-          cargo test --locked -q --workspace --no-fail-fast > tests.log 2>&1
-          status=$?
-          grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
-          # Each failing test's own output, which names the values a pinned gate now reads.
-          awk '/^---- .* stdout ----$/ {on = 1} /^failures:$/ {on = 0} on {print "FAIL| " $0}' tests.log \
-            | head -n 800
-          result workspace-tests $status
+          ./target/release/cadence bench > bench.out 2>&1
+          grep -E '^ *[0-9]+ +[0-9]+ nodes' bench.out | sed "s/^/SPLIT $tree /"
+          echo "TOTAL $tree $(tail -n 1 bench.out)"
+          t() { cargo test --locked -q -p cadence-engine --test diag_why -- --nocapture --test-threads 1 "$@" 2>&1; }
+          CADENCE_WHY_TRACE=1 t diag_mate_lines diag_quiet_mate_node | grep -E '^WHY' | head -n 400
+          t diag_dfrc_game | grep -E '^WHY' > game.txt
+          cat game.txt
+          if [ "$tree" = row53 ] || [ "$tree" = row54 ]; then
+            moves=$(grep '^WHYGAME ' game.txt | sed 's/^WHYGAME //')
+            CADENCE_WHY_OFF=1 CADENCE_WHY_MOVES="$moves" t diag_dfrc_game | grep -E '^WHYPLY' | sed 's/^/OFF /'
+          fi
           exit 0

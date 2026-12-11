@@ -1,0 +1,32 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..2a10cd6 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -578,3 +578,12 @@ impl<'a, S: Settings> Search<'a, S> {
+         self.shared_nodes = Some((nodes, worker_index));
+     }
+ }
++
++/// Scratch only: whether an environment switch is set, read once.
++pub(crate) fn why(name: &'static str) -> bool {
++    use std::sync::OnceLock;
++    static TRACE: OnceLock<bool> = OnceLock::new();
++    static OFF: OnceLock<bool> = OnceLock::new();
++    let cell = if name == "trace" { &TRACE } else { &OFF };
++    *cell.get_or_init(|| std::env::var_os(if name == "trace" { "CADENCE_WHY_TRACE" } else { "CADENCE_WHY_OFF" }).is_some())
++}
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index f5d86a5..7d2fe07 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -159,6 +159,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
+         // Where the table already bounds the node far above beta, no move need be searched.
+         if let Some(score) = self.small_probcut(board, key, depth, ply, beta, found.stored) {
++            if crate::search::why("trace") {
++                let fen = board.to_fen(cadence_core::FenStyle::XFen);
++                eprintln!("WHYFIRE small ply {ply} depth {depth} beta {beta} score {score} fen {fen}");
++            }
+             return unless_stalemate(board, score);
+         }
+ 

@@ -1,0 +1,31 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..2a10cd6 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -578,3 +578,12 @@ impl<'a, S: Settings> Search<'a, S> {
+         self.shared_nodes = Some((nodes, worker_index));
+     }
+ }
++
++/// Scratch only: whether an environment switch is set, read once.
++pub(crate) fn why(name: &'static str) -> bool {
++    use std::sync::OnceLock;
++    static TRACE: OnceLock<bool> = OnceLock::new();
++    static OFF: OnceLock<bool> = OnceLock::new();
++    let cell = if name == "trace" { &TRACE } else { &OFF };
++    *cell.get_or_init(|| std::env::var_os(if name == "trace" { "CADENCE_WHY_TRACE" } else { "CADENCE_WHY_OFF" }).is_some())
++}
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index 0ee8006..7ddf98d 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -59,6 +59,9 @@ pub const NULL_MARGIN_PER_PLY: Score = 5;
+ /// past the depth where the shrinking overtakes the base.
+ #[must_use]
+ pub fn null_margin(depth: u32) -> Score {
++    if crate::search::why("off") {
++        return 0;
++    }
+     let plies = Score::try_from(depth).unwrap_or(Score::MAX);
+     NULL_MARGIN_BASE.saturating_sub(NULL_MARGIN_PER_PLY.saturating_mul(plies))
+ }

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A scratch reading, never merged: the lines the failing mate and game gates read, printed so a
+//! rule's firings can be laid against them.
+
+mod support;
+
+use std::sync::atomic::AtomicBool;
+
+use cadence_core::{FenStyle, generate_legal, parse_uci, to_uci};
+use cadence_engine::position::Position;
+use cadence_engine::search::Limits;
+use support::{play_game, searched};
+
+fn uci(b: &Position, m: cadence_core::Move) -> String {
+    to_uci(m, &generate_legal(b), true)
+}
+
+fn after(fen: &str, moves: &[String]) -> Position {
+    let mut b = support::position(fen);
+    for s in moves {
+        let m = parse_uci(&generate_legal(&b), s).unwrap_or_else(|| panic!("{s} illegal"));
+        let _ = b.make_move(m);
+    }
+    b
+}
+
+/// The two check-extension mates, with each position on the mating line.
+#[test]
+fn diag_mate_lines() {
+    for (fen, depth, line) in [
+        ("r1b2k1r/ppp1bppp/8/1B1Q4/5q2/2P5/PP1P1PPP/R3R1K1 w - - 0 1", 2, "d5d8 e7d8 e1e8"),
+        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, "f7h6 g8h8 b3g8 f8g8 h6f7"),
+    ] {
+        let moves: Vec<String> = line.split(' ').map(str::to_string).collect();
+        for i in 0..=moves.len() {
+            let b = after(fen, &moves[..i]);
+            println!("WHYLINE {fen} ply {i} fen {}", b.to_fen(FenStyle::XFen));
+        }
+        let r = searched(&mut support::position(fen), Limits::depth(depth));
+        let pv: Vec<String> = {
+            let mut b = support::position(fen);
+            let mut out = Vec::new();
+            for &m in &r.pv {
+                out.push(uci(&b, m));
+                let _ = b.make_move(m);
+            }
+            out
+        };
+        println!("WHYMATE {fen} depth {depth}: score {} pv {}", r.score, pv.join(" "));
+    }
+}
+
+/// The late-move gate's quiet mate, asked as that gate asks it: one node at ply 0, a null window
+/// at zero.
+#[test]
+fn diag_quiet_mate_node() {
+    let fen = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
+    let stop = AtomicBool::new(false);
+    let tt = support::table();
+    let mut b = support::position(fen);
+    let mut s = support::search(Limits::depth(3), &stop, &tt);
+    let score = s.node_window(&mut b, 3, 0, 0, 1);
+    println!("WHYNODE {fen} depth 3 window (0, 1): {score}");
+}
+
+/// The deepening gate's DFRC game at depth 3, or the moves `CADENCE_WHY_MOVES` names, with the
+/// choice and score at each ply from that ply's position.
+#[test]
+fn diag_dfrc_game() {
+    let fen = support::dfrc_arrays()[7].2.clone();
+    let moves: Vec<String> = if let Ok(list) = std::env::var("CADENCE_WHY_MOVES") {
+        list.split_whitespace().map(str::to_string).collect()
+    } else {
+        let mut w = |b: &mut Position| searched(b, Limits::depth(3)).best;
+        let mut k = |b: &mut Position| searched(b, Limits::depth(3)).best;
+        let (outcome, played) = play_game(&fen, &mut w, &mut k, 400);
+        let mut b = support::position(&fen);
+        let mut out = Vec::new();
+        for m in played {
+            out.push(uci(&b, m));
+            let _ = b.make_move(m);
+        }
+        println!("WHYOUTCOME {outcome:?} after {} plies", out.len());
+        out
+    };
+    println!("WHYGAME {}", moves.join(" "));
+    for i in 0..moves.len() {
+        let mut b = after(&fen, &moves[..i]);
+        let r = searched(&mut b, Limits::depth(3));
+        let chose = uci(&after(&fen, &moves[..i]), r.best);
+        println!("WHYPLY {i} played {} chose {chose} score {}", moves[i], r.score);
+    }
+}

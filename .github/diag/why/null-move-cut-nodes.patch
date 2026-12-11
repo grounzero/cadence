@@ -1,0 +1,30 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..2a10cd6 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -578,3 +578,12 @@ impl<'a, S: Settings> Search<'a, S> {
+         self.shared_nodes = Some((nodes, worker_index));
+     }
+ }
++
++/// Scratch only: whether an environment switch is set, read once.
++pub(crate) fn why(name: &'static str) -> bool {
++    use std::sync::OnceLock;
++    static TRACE: OnceLock<bool> = OnceLock::new();
++    static OFF: OnceLock<bool> = OnceLock::new();
++    let cell = if name == "trace" { &TRACE } else { &OFF };
++    *cell.get_or_init(|| std::env::var_os(if name == "trace" { "CADENCE_WHY_TRACE" } else { "CADENCE_WHY_OFF" }).is_some())
++}
+diff --git a/engine/src/search/node/null_move.rs b/engine/src/search/node/null_move.rs
+index 52a6358..747d833 100644
+--- a/engine/src/search/node/null_move.rs
++++ b/engine/src/search/node/null_move.rs
+@@ -29,7 +29,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     ) -> Option<Score> {
+         let bar = beta.saturating_add(null_margin(depth));
+         let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= bar)
+-            && kind == Expected::Cut
++            && (kind == Expected::Cut || crate::search::why("off"))
+             && beta == alpha + 1
+             && !score::is_decisive(beta)
+             && board.plies_from_null() != 0

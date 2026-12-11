@@ -1,0 +1,32 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..2a10cd6 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -578,3 +578,12 @@ impl<'a, S: Settings> Search<'a, S> {
+         self.shared_nodes = Some((nodes, worker_index));
+     }
+ }
++
++/// Scratch only: whether an environment switch is set, read once.
++pub(crate) fn why(name: &'static str) -> bool {
++    use std::sync::OnceLock;
++    static TRACE: OnceLock<bool> = OnceLock::new();
++    static OFF: OnceLock<bool> = OnceLock::new();
++    let cell = if name == "trace" { &TRACE } else { &OFF };
++    *cell.get_or_init(|| std::env::var_os(if name == "trace" { "CADENCE_WHY_TRACE" } else { "CADENCE_WHY_OFF" }).is_some())
++}
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index c398a71..bcfc108 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -146,6 +146,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             if self.run.aborted {
+                 return ABORTED;
+             }
++            if crate::search::why("trace") {
++                let fen = board.to_fen(cadence_core::FenStyle::XFen);
++                eprintln!("WHYFIRE razor ply {ply} depth {depth} alpha {alpha} v {v} cut {} fen {fen}", v <= alpha);
++            }
+             if v <= alpha {
+                 return v;
+             }
