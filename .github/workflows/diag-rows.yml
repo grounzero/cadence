@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - probcut-small-alone
+          - futility-trace
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -55,4 +55,9 @@ jobs:
           awk '/^---- .* stdout ----$/ {on = 1} /^failures:$/ {on = 0} on {print "FAIL| " $0}' tests.log \
             | grep -vE '^FAIL\|  +([0-9]+: |at )|^FAIL\| (note|stack backtrace)' | head -n 600
           result workspace-tests $status
+          # A scratch reading where the tree carries one, run with the suite's other output kept out.
+          if [ -f engine/src/search/diag45.rs ]; then
+            cargo test --release --locked -q -p cadence-engine --lib diag45 -- --nocapture \
+              --test-threads 1 2>&1 | grep -E '^DIAG|panicked'
+          fi
           exit 0
