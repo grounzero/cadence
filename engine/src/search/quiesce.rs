@@ -3,7 +3,9 @@
 //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
 //! and written as a bound by beta at depth 0.
 
-use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
+use cadence_core::{
+    MAX_PLY, Move, MoveList, Piece, PieceType, generate_legal, generate_noisy, has_legal_move,
+};
 
 use super::Search;
 use crate::corrhist::CorrectionKeys;
@@ -13,10 +15,58 @@ use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
 use crate::tune::Tunable;
 
+/// What a capture must be able to add above its victim to lift the stand pat to alpha. Below it
+/// the capture is given up unsearched.
+const QUIESCENCE_FUTILITY: Score = 200;
+
+/// A net's evaluation ran 1.7 to 2.4 times the exchange table's units where measured, so a net's
+/// search values a victim at the upper end, which never undervalues a capture.
+const NET_VICTIM_SCALE: (Score, Score) = (12, 5);
+
+/// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
+/// promotion or a check never is. A futile one raises `best` to the most it could have scored,
+/// so a node that fails low does not understate its bound.
+fn futile(board: &Position, m: Move, base: Score, alpha: Score, best: &mut Score) -> bool {
+    if m.promotion_piece().is_some() {
+        return false;
+    }
+    let piece = board.piece_at(m.to_sq());
+    let victim = if m.is_en_passant() {
+        PieceType::Pawn
+    } else {
+        piece.map_or(PieceType::Pawn, Piece::piece_type)
+    };
+    let value = if board.scored_by_net() {
+        see::value(victim) * NET_VICTIM_SCALE.0 / NET_VICTIM_SCALE.1
+    } else {
+        see::value(victim)
+    };
+    let most = base.saturating_add(value);
+    if most > alpha || board.gives_check(m) {
+        return false;
+    }
+    *best = (*best).max(most);
+    true
+}
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+    }
+
+    /// The evasions in the order quiescence tries them, counting the exchanges the sort reads and
+    /// whether it moved the head, which is what a cutoff here is bought with.
+    fn order_evasions(&mut self, board: &Position, evasions: &mut MoveList) {
+        // No killers and no history for the quiet evasions: whether they help is unmeasured.
+        let generated_first = evasions.as_slice()[0];
+        let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
+        self.stats.evasion_exchanges.add(noisy as u64);
+        picker::sort_evasions(board, evasions);
+        self.stats.evasion_lists.add_one();
+        if evasions.as_slice()[0] != generated_first {
+            self.stats.evasion_lists_reordered.add_one();
+        }
     }
 
     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
@@ -74,17 +124,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
-            let generated_first = evasions.as_slice()[0];
-            // The sort reads each noisy evasion's exchange once.
-            let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
-            self.stats.evasion_exchanges.add(noisy as u64);
-            picker::sort_evasions(board, &mut evasions);
-            // The head is what a cutoff here is bought with.
-            self.stats.evasion_lists.add_one();
-            if evasions.as_slice()[0] != generated_first {
-                self.stats.evasion_lists_reordered.add_one();
-            }
+            self.order_evasions(board, &mut evasions);
             (evasions, -INFINITE, None)
         } else {
             if board.halfmove_clock() >= 100 {
@@ -123,10 +163,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
 
         let mut best_move = Move::NULL;
+        let base = best.saturating_add(QUIESCENCE_FUTILITY);
         for m in moves.iter() {
             self.stats.quiescence_exchanges.add_if(!in_check);
             // Out of check only: in check every move answers the check.
-            if !in_check && self.loses_too_much(board, m) {
+            if !in_check
+                && (self.loses_too_much(board, m) || futile(board, m, base, alpha, &mut best))
+            {
                 continue;
             }
             // As in the main search's `make`: the child's bucket is read before the accumulator.
