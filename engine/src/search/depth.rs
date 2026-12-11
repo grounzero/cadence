@@ -6,6 +6,7 @@
 use cadence_core::Move;
 
 use crate::history;
+use crate::score::Score;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
@@ -46,6 +47,20 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
     let milli = u64::from(tunables.unsigned(Tunable::NullBase))
         + u64::from(depth) * u64::from(tunables.unsigned(Tunable::NullDepthFactor));
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
+}
+
+/// The evaluation's lead over beta that takes one more ply off the null move's search.
+pub const NULL_SURPLUS: Score = 200;
+
+/// The most plies the lead takes off, so a large lead cannot hide a short threat.
+pub const NULL_SURPLUS_PLIES: u32 = 3;
+
+/// Added to [`null_reduction`]: a ply for each [`NULL_SURPLUS`] the evaluation stands above beta,
+/// up to [`NULL_SURPLUS_PLIES`].
+#[must_use]
+pub fn null_surplus(eval: Score, beta: Score) -> u32 {
+    let plies = eval.saturating_sub(beta) / NULL_SURPLUS;
+    u32::try_from(plies).unwrap_or(0).min(NULL_SURPLUS_PLIES)
 }
 
 /// Also the floor for giving a move up: the rule that cannot re-search claims no more than the one
@@ -191,5 +206,24 @@ mod proofs {
         kani::assume(child >= 1);
         let reduced = reduced_depth(child, r);
         assert!(reduced >= 1 && reduced <= child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No ply below a full lead, one for each lead after it, and never more than the cap.
+    #[test]
+    fn the_surplus_takes_a_ply_for_each_lead_up_to_the_cap() {
+        let beta = 50;
+        assert_eq!(null_surplus(beta, beta), 0);
+        assert_eq!(null_surplus(beta + NULL_SURPLUS - 1, beta), 0);
+        assert_eq!(null_surplus(beta + NULL_SURPLUS, beta), 1);
+        assert_eq!(null_surplus(beta + 2 * NULL_SURPLUS, beta), 2);
+        let far = beta + 10 * NULL_SURPLUS;
+        assert_eq!(null_surplus(far, beta), NULL_SURPLUS_PLIES);
+        assert_eq!(null_surplus(Score::MAX, -Score::MAX), NULL_SURPLUS_PLIES);
+        assert_eq!(null_surplus(beta - 1, beta), 0);
     }
 }
