@@ -407,18 +407,16 @@ fn depths_of(calls: &[Call], m: Move) -> Vec<u32> {
         .collect()
 }
 
-/// Admitted, the capture is the one move that holds by far, and its child goes a ply past the
-/// node's depth while no other move is extended; an upper bound admits nothing and the capture
-/// is searched a ply down. The verification is emptied by futility at depth eight and searches
-/// at eleven.
+/// Admitted, the capture is the one move that holds, two plies deeper where the verification,
+/// emptied by futility at depth eight, falls far short, and one at eleven, where it searches.
 #[test]
-fn a_single_holding_move_far_short_is_searched_two_plies_deeper() {
+fn a_single_holding_move_is_searched_deeper_by_how_far_the_rest_fall_short() {
     for depth in [8, 11] {
         let lower = (Bound::Lower, 500);
         let found = below_a_table_move(QUEEN_HANGS, lower, depth, asking(), HIGH_WINDOW);
         assert_eq!(found.tests, 1, "depth {depth}");
-        // Far short of the singular beta at a node off the PV, the move takes two plies.
-        assert_eq!(depths_of(&found.calls, found.table_move), [depth + 1]);
+        let want = if depth == 8 { depth + 1 } else { depth };
+        assert_eq!(depths_of(&found.calls, found.table_move), [want]);
         let outer: Vec<&Call> = found
             .calls
             .iter()
