@@ -3,7 +3,9 @@
 //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
 //! and written as a bound by beta at depth 0.
 
-use cadence_core::{MAX_PLY, Move, MoveList, generate_legal, generate_noisy, has_legal_move};
+use cadence_core::{
+    MAX_PLY, Move, MoveList, Piece, PieceType, generate_legal, generate_noisy, has_legal_move,
+};
 
 use super::Search;
 use crate::corrhist::CorrectionKeys;
@@ -16,6 +18,25 @@ use crate::tune::Tunable;
 /// Out of check, the noisy moves searched before the rest are given up: the sort put the likeliest
 /// refutations first, and the stand pat bounds the node from below. Every evasion is searched.
 const QUIESCENCE_MOVES: usize = 3;
+
+/// What a capture must be able to add above its victim to lift the stand pat to alpha. Below it
+/// the capture is given up unsearched.
+const QUIESCENCE_FUTILITY: Score = 200;
+
+/// A capture whose victim, with the margin, cannot lift `base`, the stand pat, past alpha; a
+/// promotion is never futile.
+fn futile(board: &Position, m: Move, base: Score, alpha: Score) -> bool {
+    if m.promotion_piece().is_some() {
+        return false;
+    }
+    let piece = board.piece_at(m.to_sq());
+    let victim = if m.is_en_passant() {
+        PieceType::Pawn
+    } else {
+        piece.map_or(PieceType::Pawn, Piece::piece_type)
+    };
+    base.saturating_add(see::value(victim)) <= alpha
+}
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
@@ -132,13 +153,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         let mut best_move = Move::NULL;
         let mut searched = 0;
+        let base = best.saturating_add(QUIESCENCE_FUTILITY);
         for m in moves.iter() {
             if !in_check && searched == QUIESCENCE_MOVES {
                 break;
             }
             self.stats.quiescence_exchanges.add_if(!in_check);
             // Out of check only: in check every move answers the check.
-            if !in_check && self.loses_too_much(board, m) {
+            if !in_check && (self.loses_too_much(board, m) || futile(board, m, base, alpha)) {
                 continue;
             }
             searched += 1;
