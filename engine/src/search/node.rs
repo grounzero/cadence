@@ -188,7 +188,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let hit = found.hit.filter(|_| listed);
         let singular = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
             Ok(singular) => singular,
-            Err(score) => return score,
+            // Multicut's singular beta bounds the node from below, which the correction learns
+            // where the evaluation fell short of it, as at any fail high.
+            Err(score) => {
+                if !self.run.aborted {
+                    let mv = found.tt_move;
+                    self.remember_correction(&keys, us, ply, score, mv, Bound::Lower, depth);
+                }
+                return score;
+            }
         };
 
         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
