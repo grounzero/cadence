@@ -463,11 +463,13 @@ fn a_nets_search_reads_every_option_in_its_range() {
         Tunable::FutilityMargin,
         Tunable::AspirationDelta,
     ];
-    // A shallow search barely reaches the probe, so its three are read at the rule instead.
-    const AT_THE_RULE: [Tunable; 3] = [
+    // A shallow search barely reaches the probe, or a null move deep enough for the depth factor
+    // to move, so those four are read at the rule instead.
+    const AT_THE_RULE: [Tunable; 4] = [
         Tunable::ProbcutMargin,
         Tunable::ProbcutDepth,
         Tunable::ProbcutReduction,
+        Tunable::NullDepthFactor,
     ];
     let untouched = net_nodes_after(&[]);
     let mut unread = Vec::new();
@@ -519,6 +521,19 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
         let by = u32::try_from(end).expect("a reduction");
         assert_eq!(probcut_depth(&tunables, 10), 10 - by, "reduction {end}");
         assert_eq!(probcut_depth(&tunables, 1), 0, "reduction {end}");
+    }
+}
+
+/// The null move's depth factor, read where the rule reads it: either end moves the reduction at a
+/// depth the shallow search above may never pass.
+#[test]
+fn the_null_moves_depth_factor_is_read_at_both_ends() {
+    let p = param(Tunable::NullDepthFactor);
+    let at_default = null_reduction(&Tunables::DEFAULT, 12);
+    for end in [p.min, p.max] {
+        let mut tunables = Tunables::DEFAULT;
+        p.set(&mut tunables, end);
+        assert_ne!(null_reduction(&tunables, 12), at_default, "factor {end}");
     }
 }
 
