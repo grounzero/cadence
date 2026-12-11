@@ -1,0 +1,841 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..f0a13b0 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++7479360
+diff --git a/engine/src/picker.rs b/engine/src/picker.rs
+index 65c44ad..d7b07ba 100644
+--- a/engine/src/picker.rs
++++ b/engine/src/picker.rs
+@@ -346,6 +346,9 @@ impl Picker {
+     /// of it, which late move pruning reads; every move yielded counts, searched or given up. The
+     /// tables are asked for once, when the quiet moves are reached, so they hold what the searches
+     /// of the moves before them learned.
++    // Forced, as is `place`: a guard in the search's move loop tipped the compiler into calling
++    // both, which measured about one percent of the bench's speed.
++    #[inline(always)]
+     pub fn next<'t>(
+         &mut self,
+         board: &Board,
+@@ -384,6 +387,8 @@ impl Picker {
+     /// Puts the next move at `next`, or says there is none. SEE is computed only for noisy
+     /// candidates examined while selecting the next move, in rank order, and never for lower-ranked,
+     /// unvisited ones.
++    // Forced with `next`, for the same reason.
++    #[inline(always)]
+     fn place<'t>(
+         &mut self,
+         board: &Board,
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index 1c0a429..d83ae61 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -18,6 +18,13 @@ pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
+     u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
+ }
+ 
++/// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
++/// depth, so a side checking every other move doubles it, and quiescence's evasion adds one.
++#[must_use]
++pub const fn line_plies(depth: u32) -> u32 {
++    depth.saturating_mul(2).saturating_add(1)
++}
++
+ /// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
+ pub(crate) const IIR_REDUCTION: u32 = 2;
+ 
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a4ddec9..bba1cc7 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -10,14 +10,14 @@ use cadence_core::{
+ 
+ #[cfg(debug_assertions)]
+ use super::Call;
+-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
++use super::depth::{extension, iir_reduction, line_plies, losing_capture, move_history, reduction};
+ use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+ use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+ use crate::conthist::{self, Frame, OFFSETS};
+ use crate::corrhist::CorrectionKeys;
+ use crate::picker::{Picker, Tables};
+ use crate::position::Position;
+-use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
++use crate::score::{ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
+ use crate::tt::Bound;
+ use lookup::Lookup;
+ 
+@@ -29,7 +29,7 @@ mod probcut;
+ /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
+ /// is stored at depth 0, where no probe cuts with the score, and only its move is used.
+ fn stored_depth(board: &Board, depth: u32) -> u32 {
+-    if u32::from(board.halfmove_clock()) + depth >= 100 {
++    if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
+         0
+     } else {
+         depth
+@@ -176,10 +176,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             return DRAW;
+         }
+ 
++        // At the ninety-ninth half-move every quiet move but a pawn's draws, so neither the margin
++        // nor the count gives one up there.
++        let clock_open = board.halfmove_clock() < 99;
+         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
+         // so the placement saves the test at every node the null move cuts. An open window refuses
+         // it, as it refuses every other margin rule.
+-        let futile = !pv && futile_node(&self.tunables, eval, depth, alpha);
++        let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
+         self.stats.futility_nodes.add_if(futile);
+ 
+         let original_alpha = alpha;
+@@ -231,7 +234,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
+             // is asked first keeps the moves it takes.
+-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len());
++            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha)
++                .filter(|_| clock_open);
+             self.stats.lmp_nodes.add_if(give_up.is_some());
+ 
+             while let Some((m, i, quiet_index)) =
+@@ -243,10 +247,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 if i == 0 && !stored.is_null() {
+                     continue;
+                 }
++                // While every move searched so far loses to a mate or a table, none is given up,
++                // since fail-soft would return that loss as the node's.
++                let lost = best <= -TB_WIN_IN_MAX_PLY;
+                 // Before the move is made, which is the whole saving; above the reduction, which
+                 // never sees a move given up.
+-                if self.futile(board, futile, m, i)
+-                    || self.given_up(board, give_up, m, killers, quiet_index)
++                if !lost
++                    && (self.futile(board, futile, m, i)
++                        || self.given_up(board, give_up, m, killers, quiet_index))
+                 {
+                     continue;
+                 }
+@@ -314,10 +322,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 }
+             }
+         }
++        // A value the table's floor or ceiling set is stored as the table's own result is.
++        let tabled = best < found.bounds.0 || best > found.bounds.1;
+         // Fail-soft, so the bound follows the value, not the window it was found in. Nothing an
+         // aborted search computed is stored: the loop returns before this.
+         let (best, bound) = within(best, original_alpha, beta, found.bounds);
+-        let depth_stored = stored_depth(board, depth);
++        let depth_stored = if tabled {
++            lookup::TABLE_DEPTH
++        } else {
++            stored_depth(board, depth)
++        };
+         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
+         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
+         best
+diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
+index 9853b09..5b1b552 100644
+--- a/engine/src/search/node/lookup.rs
++++ b/engine/src/search/node/lookup.rs
+@@ -7,6 +7,7 @@ use cadence_core::position::Board;
+ 
+ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
+ use crate::search::Search;
++use crate::search::depth::line_plies;
+ use crate::syzygy::Wdl;
+ use crate::tt::{Bound, MOVE_ONLY};
+ 
+@@ -14,6 +15,11 @@ use crate::tt::{Bound, MOVE_ONLY};
+ /// has since cut short; only the entry's move is kept.
+ const CUTOFF_CLOCK: u8 = 90;
+ 
++/// A table's win or loss holds at the zero clock it was probed at and may be a draw at a later one,
++/// so it is stored at the depth the clock's guard refuses at every clock above zero.
++pub(super) const TABLE_DEPTH: u32 = 49;
++const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
++
+ /// A stored score and its bound, read whatever the entry's depth.
+ pub(in crate::search) type Stored = (Score, Bound);
+ 
+@@ -38,7 +44,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let clock = board.halfmove_clock();
+         if hit.score == MOVE_ONLY
+             || clock >= CUTOFF_CLOCK
+-            || u32::from(clock) + u32::from(hit.depth) >= 100
++            || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
+         {
+             return (hit.mv, None, eval, None);
+         }
+@@ -225,7 +231,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         };
+         if cuts {
+             // The table's move stays, so a later visit that does not cut still tries it first.
+-            self.store(key, ply, depth, score, tt_move, bound, None);
++            // A draw stays one at any later clock.
++            let held = if bound == Bound::Exact {
++                depth
++            } else {
++                TABLE_DEPTH
++            };
++            self.store(key, ply, held, score, tt_move, bound, None);
+             return Err(score);
+         }
+         // A mate inside the table's territory is still searched for, and found, under the bound.
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 7220291..4fa1f7e 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -6,7 +6,7 @@ use cadence_core::position::Board;
+ use cadence_core::{Move, PieceType};
+ 
+ use super::Search;
+-use super::depth::REDUCTION_INDEX;
++use super::depth::{REDUCTION_INDEX, line_plies};
+ use crate::score::{self, Score};
+ use crate::tt::Bound;
+ use crate::tune::{MILLI, Tunable, Tunables};
+@@ -39,8 +39,9 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
+     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
+ }
+ 
+-/// Refused in check, where a wrong skip loses a mate defence, and at PV nodes, whose line is the
+-/// one reported. Unlike a reduction, a skip is never re-searched.
++/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
++/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
++/// re-searched.
+ #[must_use]
+ pub fn lmp_index(
+     tunables: &Tunables,
+@@ -48,10 +49,12 @@ pub fn lmp_index(
+     pv: bool,
+     depth: u32,
+     moves: usize,
++    alpha: Score,
+ ) -> Option<usize> {
+     let count = lmp_count(tunables, depth);
+     let deepest = tunables.unsigned(Tunable::LmpDepth);
+-    (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
++    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
++        .then_some(count)
+ }
+ 
+ /// The check exemption is the caller's.
+@@ -189,7 +192,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+     ) -> Option<Score> {
+         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
+-        if board.halfmove_clock() >= 100 {
++        // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
++        if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
+             return None;
+         }
+         if beta != alpha + 1 {
+@@ -235,16 +239,20 @@ mod proofs {
+         }
+     }
+ 
+-    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node.
++    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
++    /// nor with alpha on the decided scale.
+     #[kani::proof]
+     #[kani::unwind(22)]
+     fn late_move_pruning_keeps_its_exemptions() {
+         let tunables = tunables();
+         let (in_check, pv) = (kani::any(), kani::any());
+         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
++        let alpha: Score = kani::any();
++        kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
+         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
+-        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
+-            assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
++        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
++            assert!(!in_check && !pv && !score::is_decisive(alpha));
++            assert!(count >= REDUCTION_INDEX && moves > count);
+         }
+     }
+ }
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index f61aa85..12ac4cd 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -3,7 +3,8 @@
+ //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
+ //! and written as a bound by beta at depth 0.
+ 
+-use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
++use cadence_core::position::Board;
++use cadence_core::{MAX_PLY, Move, PieceType, generate_legal, generate_noisy, has_legal_move};
+ 
+ use super::Search;
+ use crate::corrhist::CorrectionKeys;
+@@ -100,7 +101,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 Some(eval) => self.table_eval(board, eval),
+                 None => self.static_eval(board),
+             };
+-            let stand_pat = raw + correction;
++            let stand_pat = stand_pat_at(board, raw + correction);
+             if stand_pat >= beta {
+                 // A stand-pat cut on a stalemate would score it as the evaluation.
+                 if !has_legal_move(board) {
+@@ -158,3 +159,27 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         best
+     }
+ }
++
++/// At the ninety-ninth half-move a quiet move draws unless a pawn makes it, which resets the count:
++/// the stand pat is the draw, or the evaluation where a pawn can move and it is higher.
++fn stand_pat_at(board: &Board, stand_pat: Score) -> Score {
++    if board.halfmove_clock() != 99 {
++        return stand_pat;
++    }
++    let (mut pawn, mut piece) = (false, false);
++    for m in generate_legal(board).iter().filter(|m| !m.is_capture()) {
++        if board
++            .piece_at(m.from_sq())
++            .is_some_and(|p| p.piece_type() == PieceType::Pawn)
++        {
++            pawn = true;
++        } else {
++            piece = true;
++        }
++    }
++    match (pawn, piece) {
++        (true, true) => stand_pat.max(DRAW),
++        (false, true) => DRAW,
++        _ => stand_pat,
++    }
++}
+diff --git a/engine/src/uci/go.rs b/engine/src/uci/go.rs
+index 37d00ab..e950351 100644
+--- a/engine/src/uci/go.rs
++++ b/engine/src/uci/go.rs
+@@ -391,7 +391,7 @@ mod tests {
+         let mut after = Board::from_fen(QUEEN_TAKEN).expect("a fen");
+         after.play(take);
+         let reply = parse_uci(&generate_legal(&after), "e8d7").expect("a legal reply");
+-        tt.store(after.key(), reply, -900, 60, Bound::Exact);
++        tt.store(after.key(), reply, -900, 40, Bound::Exact);
+ 
+         let mut board = Position::new(root);
+         let mut search = Search::new(&stop, &tt);
+@@ -415,7 +415,7 @@ mod tests {
+         let elsewhere = Board::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").expect("a fen");
+         let illegal = parse_uci(&generate_legal(&elsewhere), "a1a8").expect("a legal move there");
+         let wrong = Table::new(1).expect("a one mebibyte table");
+-        wrong.store(after.key(), illegal, 0, 60, Bound::Exact);
++        wrong.store(after.key(), illegal, 0, 40, Bound::Exact);
+         assert_eq!(
+             ponder_move(&mut board, best, &pv, &wrong, false),
+             None,
+diff --git a/engine/tests/fifty_move.rs b/engine/tests/fifty_move.rs
+new file mode 100644
+index 0000000..a85b69c
+--- /dev/null
++++ b/engine/tests/fifty_move.rs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! The fifty-move rule at its boundary, and the table's guard against a stored result that rests on
++//! it. The key does not carry the clock, so both are asked of cold and warmed tables.
++
++mod support;
++
++use std::sync::atomic::AtomicBool;
++
++use cadence_engine::score::{DRAW, INFINITE, Score, mate_in, mated_in};
++use cadence_engine::search::Limits;
++use cadence_engine::tt::Table;
++use support::{position, table};
++
++/// One node at ply one with the window given, on the table given.
++fn ask(tt: &Table, fen: &str, depth: u32, alpha: Score, beta: Score) -> Score {
++    let stop = AtomicBool::new(false);
++    let mut search = support::search(Limits::depth(depth.max(1)), &stop, tt);
++    search.node_window(&mut position(fen), depth, 1, alpha, beta)
++}
++
++/// The same placement at a zero clock.
++fn at_zero(fen: &str) -> String {
++    let mut fields: Vec<&str> = fen.split(' ').collect();
++    fields[4] = "0";
++    fields.join(" ")
++}
++
++/// Each position's value is the game's: mate on the hundredth half-move is mate, any other position
++/// there is drawn, and at the ninety-ninth a move that neither mates nor resets the count draws.
++/// Asked at depths 0 to 3, open and null windows about the draw, cold and warmed at clock 0.
++#[test]
++fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
++    // The value at ply one, exact or a lower bound, and the shallowest depth that sees it.
++    let cases: [(&str, &str, Score, bool, u32); 8] = [
++        (
++            "mated at 100",
++            "7k/6Q1/6K1/8/8/8/8/8 b - - 100 60",
++            mated_in(1),
++            true,
++            0,
++        ),
++        (
++            "stalemate at 100",
++            "7k/5Q2/6K1/8/8/8/8/8 b - - 100 60",
++            DRAW,
++            true,
++            0,
++        ),
++        (
++            "a queen up at 100",
++            "7k/8/8/8/8/3Q4/8/K7 w - - 100 60",
++            DRAW,
++            true,
++            0,
++        ),
++        (
++            "mate in one at 99",
++            "7k/8/6K1/8/8/8/Q7/8 w - - 99 60",
++            mate_in(2),
++            true,
++            1,
++        ),
++        (
++            "a queen up at 99",
++            "7k/8/8/8/8/3Q4/8/K7 w - - 99 60",
++            DRAW,
++            true,
++            0,
++        ),
++        (
++            "a queen down at 99",
++            "7k/8/8/8/8/3Q4/8/K7 b - - 99 60",
++            DRAW,
++            true,
++            0,
++        ),
++        (
++            "a queen down at 99 with a good capture first",
++            "4r2k/Q7/8/4N3/8/8/8/K7 b - - 99 60",
++            DRAW,
++            true,
++            0,
++        ),
++        (
++            "a queen and a pawn move up at 99",
++            "7k/8/8/8/8/3Q4/P7/K7 w - - 99 60",
++            DRAW + 1,
++            false,
++            0,
++        ),
++    ];
++    let mut wrong = Vec::new();
++    for (name, fen, value, exact, shallowest) in cases {
++        for warm in [false, true] {
++            for depth in shallowest..=3 {
++                let fresh = || {
++                    let tt = table();
++                    if warm {
++                        let _ = ask(&tt, &at_zero(fen), 4, -INFINITE, INFINITE);
++                    }
++                    tt
++                };
++                if exact {
++                    let open = ask(&fresh(), fen, depth, -INFINITE, INFINITE);
++                    if open != value {
++                        wrong.push(format!("{name}, depth {depth}, warm {warm}: open {open}"));
++                    }
++                }
++                for alpha in [DRAW - 1, DRAW] {
++                    let got = ask(&fresh(), fen, depth, alpha, alpha + 1);
++                    if (value > alpha) != (got > alpha) {
++                        wrong.push(format!(
++                            "{name}, depth {depth}, warm {warm}: ({alpha}, {}) returned {got}",
++                            alpha + 1
++                        ));
++                    }
++                }
++            }
++        }
++    }
++    assert!(wrong.is_empty(), "{wrong:#?}");
++}
++
++/// The highest half-move count any node of a traced search stood at, by replaying each recorded
++/// call's line from the node searched.
++#[cfg(debug_assertions)]
++fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> u8 {
++    let mut b = support::board(fen);
++    let mut line: Vec<cadence_core::Move> = Vec::new();
++    let mut highest = 0;
++    for c in calls {
++        let below = c.ply - root_ply;
++        while line.len() >= below.max(1) {
++            let Some(m) = line.pop() else { break };
++            if m.is_null() {
++                b.unmake_null_move();
++            } else {
++                b.unmake_move(m);
++            }
++        }
++        if below > 0 {
++            if c.moved.is_null() {
++                b.make_null_move();
++            } else {
++                b.make_move(c.moved);
++            }
++            line.push(c.moved);
++        }
++        highest = highest.max(b.halfmove_clock());
++    }
++    highest
++}
++
++/// A node whose table entry keeps its full depth must have searched no line to the hundredth
++/// half-move, or a later visit at a lower clock reads a draw that is not there. Checks extend a
++/// line past its depth, so the queen and the two rooks are asked at clocks up to the guard's edge.
++#[cfg(debug_assertions)]
++#[test]
++fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move() {
++    const DEPTH: u32 = 8;
++    let mut wrong = Vec::new();
++    for placement in [
++        "7k/8/8/8/8/3Q4/8/K7 w",
++        "7k/8/8/8/8/8/R7/1R4K1 w",
++        support::MIDDLEGAME
++            .split(" - ")
++            .next()
++            .expect("a placement"),
++    ] {
++        for clock in [70, 76, 82, 85, 88, 91] {
++            let fen = format!("{placement} - - {clock} 60");
++            let stop = AtomicBool::new(false);
++            let tt = table();
++            let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
++            search.trace_calls();
++            let _ = search.node_window(&mut position(&fen), DEPTH, 1, -INFINITE, INFINITE);
++            let root = support::board(&fen);
++            let stored = tt.probe(root.key()).expect("the node stored its entry");
++            let highest = highest_clock(&fen, search.calls(), 1);
++            if u32::from(stored.depth) == DEPTH && highest >= 100 {
++                wrong.push(format!(
++                    "{fen}: stored at depth {DEPTH}, a line reached half-move {highest}"
++                ));
++            }
++        }
++    }
++    assert!(wrong.is_empty(), "{wrong:#?}");
++}
+diff --git a/engine/tests/late_move_pruning.rs b/engine/tests/late_move_pruning.rs
+index 69a3fd6..a497357 100644
+--- a/engine/tests/late_move_pruning.rs
++++ b/engine/tests/late_move_pruning.rs
+@@ -10,10 +10,13 @@ mod support;
+ use std::sync::atomic::AtomicBool;
+ 
+ use cadence_core::{Move, START_FEN, generate_legal};
++use cadence_engine::eval::evaluate;
+ use cadence_engine::picker;
+-use cadence_engine::score::{MATE_IN_MAX_PLY, Score};
++use cadence_engine::position::{Position, shipped_net};
++use cadence_engine::score::{MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mated_in};
+ use cadence_engine::search::{
+-    Limits, REDUCTION_INDEX, lmp_count, lmp_index, lmp_skips, lmr_reduction,
++    Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
++    lmr_reduction,
+ };
+ use cadence_engine::tune::Tunables;
+ use support::{board, table};
+@@ -90,7 +93,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
+             );
+             assert!(
+                 !lmp_skips(
+-                    lmp_index(HCE, false, false, depth, 64),
++                    lmp_index(HCE, false, false, depth, 64, 0),
+                     quiet,
+                     [Move::NULL; 2],
+                     index
+@@ -125,12 +128,12 @@ fn the_count_is_the_documented_count() {
+ #[test]
+ fn no_pruning_past_the_depth_limit() {
+     assert!(
+-        lmp_index(HCE, false, false, 8, 256).is_some(),
++        lmp_index(HCE, false, false, 8, 256, 0).is_some(),
+         "depth eight"
+     );
+     for depth in 9..64 {
+         assert!(
+-            lmp_index(HCE, false, false, depth, 256).is_none(),
++            lmp_index(HCE, false, false, depth, 256, 0).is_none(),
+             "depth {depth}: the node was admitted past the limit"
+         );
+     }
+@@ -142,7 +145,7 @@ fn a_node_in_check_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, true, false, depth, moves).is_none(),
++                lmp_index(HCE, true, false, depth, moves, 0).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -155,7 +158,7 @@ fn a_pv_node_never_gives_a_move_up() {
+     for depth in 0..12 {
+         for moves in [1, 8, 40, 256] {
+             assert!(
+-                lmp_index(HCE, false, true, depth, moves).is_none(),
++                lmp_index(HCE, false, true, depth, moves, 0).is_none(),
+                 "depth {depth} with {moves} moves"
+             );
+         }
+@@ -180,11 +183,11 @@ fn a_node_inside_the_count_is_not_admitted() {
+     for depth in 1..=8 {
+         let count = lmp_count(HCE, depth);
+         assert!(
+-            lmp_index(HCE, false, false, depth, count).is_none(),
++            lmp_index(HCE, false, false, depth, count, 0).is_none(),
+             "depth {depth}: a node of exactly the count was admitted"
+         );
+         assert!(
+-            lmp_index(HCE, false, false, depth, count + 1).is_some(),
++            lmp_index(HCE, false, false, depth, count + 1, 0).is_some(),
+             "depth {depth}: a node one past the count was refused"
+         );
+     }
+@@ -228,9 +231,9 @@ fn each_exemption_alone_keeps_the_move() {
+     assert!(!lmp_skips(from, noisy, [Move::NULL; 2], 8), "noisy");
+ }
+ 
+-/// At the root of a depth-one search only the root can be admitted, and alpha on the mate scale
+-/// keeps futility and every cut out of its loop, so each quiet past the count is asked. Kiwipete
+-/// sorts more captures ahead of its quiets than the count, which would spend it on captures alone.
++/// At the root of a depth-one search only the root can be admitted, and alpha a point under the
++/// futility margin above the evaluation keeps futility and every cut out of its loop, so each quiet
++/// past the count is asked. Kiwipete sorts more captures ahead of its quiets than the count.
+ #[test]
+ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
+     let fen = support::standard_fen("kiwipete");
+@@ -249,7 +252,8 @@ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
+         .skip(count)
+         .filter(|m| !b.gives_check(*m))
+         .count();
+-    let (_, nodes, skipped, _) = window_node(&fen, 1, MATE_IN_MAX_PLY, MATE_IN_MAX_PLY + 1);
++    let alpha = evaluate(&b) + futility_margin(HCE, 1) - 1;
++    let (_, nodes, skipped, _) = window_node(&fen, 1, alpha, alpha + 1);
+     assert_eq!(nodes, 1, "the root was not the one node admitted");
+     assert_eq!(
+         skipped,
+@@ -332,3 +336,75 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
+         "the node returned {score}, which is not a score a move produced"
+     );
+ }
++
++/// On the decided scale a skipped quiet move may be the one defence against a mate, or a mate, so
++/// no count gives one up there, whichever side the score favours.
++#[test]
++fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
++    for alpha in [
++        MATE_IN_MAX_PLY,
++        -MATE_IN_MAX_PLY,
++        TB_WIN_IN_MAX_PLY,
++        -TB_WIN_IN_MAX_PLY,
++    ] {
++        for depth in 1..=8 {
++            assert!(
++                lmp_index(HCE, false, false, depth, 256, alpha).is_none(),
++                "depth {depth}, alpha {alpha}"
++            );
++        }
++    }
++    assert!(
++        lmp_index(HCE, false, false, 1, 256, TB_WIN_IN_MAX_PLY - 1).is_some(),
++        "just under the decided scale"
++    );
++}
++
++/// Black threatens mate in one, and one quiet White move that gives no check stops every such
++/// mate, sorted past the count. Asked on the mate scale whether White escapes, a depth-one node can
++/// return mated in one only by giving that move up.
++#[test]
++fn the_only_defence_against_mate_is_not_given_up() {
++    for (fen, defence) in [
++        ("8/2k5/8/8/5nq1/8/5PPP/1B1N2K1 w - - 0 1", "d1e3"),
++        ("8/3N4/6r1/8/3N2q1/8/5PPP/3k2K1 w - - 0 1", "g2g3"),
++        ("8/8/8/8/1B4q1/5b2/3B1PPP/3k2K1 w - - 0 1", "g2g3"),
++        ("6k1/2N3q1/8/8/8/5b2/5PPP/5RK1 w - - 0 1", "g2g3"),
++        ("3k4/8/8/7N/6n1/8/1q3PPP/1B4KR w - - 0 1", "b1c2"),
++        ("5N2/8/8/8/5qn1/1B6/5PPP/2k3KB w - - 0 1", "f2f3"),
++        ("8/Bk6/q7/8/7B/8/5PPP/2r2NK1 w - - 0 1", "h2h3"),
++        ("8/2N5/B7/1N6/6q1/5b2/3k1PPP/6K1 w - - 0 1", "g2g3"),
++    ] {
++        let b = board(fen);
++        let mut list = generate_legal(&b);
++        picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
++        let at = list
++            .iter()
++            .position(|m| m.to_uci_chess960() == defence)
++            .expect("the defence is legal");
++        assert!(
++            at >= lmp_count(HCE, 1),
++            "{fen}: {defence} sorts at {at}, inside the count"
++        );
++        let (score, _, _, _) = window_node(fen, 1, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
++        assert!(
++            score > mated_in(2),
++            "{fen}: mated in one, {defence} given up ({score})"
++        );
++    }
++}
++
++/// Black threatens Qxg2 mate and White has quiet defences (Nh4, Ne1 and g3 among them). Searched
++/// with the shipped net at depth two and a null window, the node may give quiet moves up, but not
++/// return a mate for a position that is not lost.
++#[test]
++fn a_node_that_gives_moves_up_returns_no_mate_for_a_position_not_lost() {
++    let fen = "r3kbnr/p1p2ppp/1pp3q1/4p3/4P3/3P1N1b/PPP2PP1/RNBQ1RK1 w ha - 0 8";
++    let net = shipped_net().expect("the shipped net");
++    let mut position = Position::scored_by(board(fen), net);
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let mut search = Search::new(&stop, &tt);
++    let got = search.node_window(&mut position, 2, 1, 47, 48);
++    assert!(!is_decisive(got), "the node returned {got}");
++}
+diff --git a/engine/tests/search/outcomes.rs b/engine/tests/search/outcomes.rs
+index cf9ba08..3880022 100644
+--- a/engine/tests/search/outcomes.rs
++++ b/engine/tests/search/outcomes.rs
+@@ -291,9 +291,13 @@ fn the_fifty_move_rule_is_a_draw_in_the_tree() {
+     }
+     let r = search(&mut b, Limits::depth(3));
+     assert_eq!(r.score, DRAW, "score {}", r.score);
+-    // One ply earlier it is not a draw yet: at the leaf the clock reads 99.
++    // One ply earlier it is a draw too: from the leaf at 99 every move reaches 100 without a mate.
+     let mut earlier = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 97 70");
+     let r = search(&mut earlier, Limits::depth(2));
++    assert_eq!(r.score, DRAW, "score {}", r.score);
++    // Two plies earlier the leaf reads 98, short of the draw, so the evaluation stands.
++    let mut sooner = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 96 70");
++    let r = search(&mut sooner, Limits::depth(2));
+     assert!(r.score < -1000, "score {}", r.score);
+ }
+ 
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..ec7c7ae 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -203,8 +203,8 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("d7c8q", 510),
+     ("c3d5", 80),
+     ("e2e3", 17),
+-    ("c2c4", 23),
+-    ("f2f4", 57),
++    ("c2c4", 47),
++    ("g2g3", 15),
+     ("b2b3", 107),
+     ("h1h7", 519),
+     ("f1f5", 541),
+diff --git a/engine/tests/syzygy/tables.rs b/engine/tests/syzygy/tables.rs
+index 41aa0f2..b5d160e 100644
+--- a/engine/tests/syzygy/tables.rs
++++ b/engine/tests/syzygy/tables.rs
+@@ -129,15 +129,16 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
+ }
+ 
+ /// A table's cutoff keeps the move the transposition table held for the node, so a later visit
+-/// still tries it first: a drawn ending cuts exactly, and a won one cuts above beta.
++/// still tries it first. A drawn ending cuts exactly at the node's depth, and a won one cuts above
++/// beta at 49, the depth the clock's guard reads at a zero clock alone.
+ #[test]
+ #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
+     let only = fixture_set("tt-move");
+     let tables = loaded(&only.display().to_string());
+-    for (fen, mv) in [
+-        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1"),
+-        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4"),
++    for (fen, mv, depth) in [
++        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1", 5),
++        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4", 49),
+     ] {
+         let b = board(fen);
+         let m = parse_uci(&generate_legal(&b), mv).unwrap();
+@@ -148,11 +149,36 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
+         search.set_tables(&tables, false);
+         let _ = search.node_window(&mut support::position(fen), 5, 1, 99, 100);
+         let hit = tt.probe(b.key()).expect("the node stored its entry");
+-        assert_eq!((hit.mv, hit.depth), (m, 5), "{fen}");
++        assert_eq!((hit.mv, hit.depth), (m, depth), "{fen}");
+     }
+     let _ = std::fs::remove_dir_all(only);
+ }
+ 
++/// A won KBNK placement 64 plies from zeroing, its win stored by a search at a zero clock, then the
++/// same placement at clock 41, where the fifty-move rule draws it first. The table may not read the
++/// win back there.
++#[test]
++#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
++fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it() {
++    let only = fixture_set("clock");
++    let tables = loaded(&only.display().to_string());
++    let at = |clock: u32| format!("8/8/8/8/8/8/2k5/KNB5 w - - {clock} 40");
++    let dtz = tables.probe_dtz(&board(&at(0))).expect("a distance");
++    assert!(41 + dtz > 100, "{dtz} plies to zeroing");
++    let stop = AtomicBool::new(false);
++    let tt = table();
++    let ask = |clock: u32| {
++        let mut search = support::search(Limits::depth(5), &stop, &tt);
++        search.set_tables(&tables, false);
++        search.node_window(&mut support::position(&at(clock)), 5, 1, 0, 1)
++    };
++    let won = ask(0);
++    assert!(won > 0 && is_decisive(won), "at clock 0: {won}");
++    let read = ask(41);
++    assert!(!is_decisive(read), "at clock 41 the table answered {read}");
++    let _ = std::fs::remove_dir_all(only);
++}
++
+ /// White wins, and beta sits one above the table's floor at ply one, where alpha raised to the
+ /// floor would leave the PV node a null window. A debug build checks each child's kind against its
+ /// window, and the floor still bounds the value.
+diff --git a/engine/tests/tt/bench_seam.rs b/engine/tests/tt/bench_seam.rs
+index 47e0e90..b8c844e 100644
+--- a/engine/tests/tt/bench_seam.rs
++++ b/engine/tests/tt/bench_seam.rs
+@@ -158,8 +158,9 @@ fn a_stored_score_is_not_reused_past_a_threefold_the_game_has_since_reached() {
+     );
+ }
+ 
+-/// Below a clock of 90 a result can still reach past the fifty-move draw. At a clock of 89 an exact
+-/// draw planted at every child of the root is refused at depth 11 and taken at depth 10.
++/// Below a clock of 90 a result can still reach past the fifty-move draw, a line running up to twice
++/// its depth and a ply. At a clock of 89 an exact draw planted at every child of the root is refused
++/// at depth 5 and taken at depth 4.
+ #[test]
+ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
+     let late = "7k/8/8/8/8/8/8/KQ6 w - - 88 1";
+@@ -177,14 +178,14 @@ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
+     };
+     let empty = planted(None);
+     assert_eq!(
+-        planted(Some(11)),
++        planted(Some(5)),
+         empty,
+-        "a depth-11 result at a clock of 89 reaches the draw and was taken"
++        "a depth-5 result at a clock of 89 reaches the draw and was taken"
+     );
+     assert_ne!(
+-        planted(Some(10)),
++        planted(Some(4)),
+         empty,
+-        "a depth-10 result at a clock of 89 stops short of the draw and was not taken"
++        "a depth-4 result at a clock of 89 stops short of the draw and was not taken"
+     );
+ }
+ 
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..b967cfd 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++38545944
