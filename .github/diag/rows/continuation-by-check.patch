@@ -1,3 +1,10 @@
+diff --git a/bench.txt b/bench.txt
+index 4889cdf..af5e6df 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7498944
++7673418
 diff --git a/engine/src/conthist.rs b/engine/src/conthist.rs
 index 0415a7c..91e6463 100644
 --- a/engine/src/conthist.rs
@@ -100,3 +107,34 @@ index 5235aa0..fe22964 100644
              seen += 1;
          }
      }
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..f097a6c 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -200,7 +200,7 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("d5e6", -25),
+     ("b4f4", 53),
+     ("c4c5", -332),
+-    ("d7c8q", 510),
++    ("d7c8r", 486),
+     ("c3d5", 80),
+     ("e2e3", 17),
+     ("c2c4", 23),
+@@ -208,8 +208,8 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("b2b3", 107),
+     ("h1h7", 519),
+     ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("g1g4", 536),
++    ("a1a4", 538),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index 26985bb..4e93d39 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-37757631
++35713966

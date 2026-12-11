@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         row:
+          - plain
           - fail-low-prior-bonus
           - eval-change-history
           - table-cut-prior-malus
-          - continuation-by-capture
           - continuation-by-check
           - quiet-evasion-history
     runs-on: ubuntu-24.04
@@ -26,7 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Apply the row
-        run: git apply ".github/diag/rows/${{ matrix.row }}.patch" && git diff --stat
+        run: |
+          p=".github/diag/rows/${{ matrix.row }}.patch"
+          if [ -s "$p" ]; then git apply "$p" && git diff --stat; else echo "the base itself"; fi
       - name: Ask
         shell: bash
         run: |
@@ -56,5 +58,15 @@ jobs:
           # Each failing test's own output, which names the values a pinned gate now reads.
           awk '/^---- .* stdout ----$/ {on = 1} on {print "FAIL| " $0} /^$/ {on = 0}' tests.log \
             | head -n 600
+          # And each panic with the lines after it, which carry an assertion's message.
+          grep -A8 'panicked at' tests.log | sed 's/^/PANIC| /' | head -n 300
           result workspace-tests $status
+          # Where a row asks, the table's move gate again with the search passing the move by, the
+          # count its bound must sit above.
+          if [ -f ".github/diag/rows/${row}.blind" ]; then
+            sed -i 's/            Lookup::Search(found) => found,/            Lookup::Search(found) => lookup::Found { tt_move: cadence_core::Move::NULL, ..found },/' engine/src/search/node.rs
+            echo "BLIND edits: $(grep -c 'tt_move: cadence_core::Move::NULL, ..found' engine/src/search/node.rs)"
+            cargo test --locked -q -p cadence-engine --test ordering -- --nocapture the_tables_move_saves_nodes 2>&1 \
+              | grep -E 'depth [0-9]+, [0-9]+ positions' | sed 's/^/BLIND /'
+          fi
           exit 0

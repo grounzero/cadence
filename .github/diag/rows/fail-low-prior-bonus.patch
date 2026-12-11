@@ -144,3 +144,39 @@ index be6cc04..528d5f4 100644
          #[cfg(debug_assertions)]
          {
              self.moved[ply] = Move::NULL;
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ffc3c2c..f4ac2f6 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
+ 
+ /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+ const ROOT_ANSWERS: [(&str, Score); 14] = [
+-    ("e2e3", 17),
++    ("d2d4", 44),
+     ("d5e6", -25),
+     ("b4f4", 53),
+     ("c4c5", -332),
+-    ("d7c8q", 510),
+-    ("c3d5", 80),
+-    ("e2e3", 17),
+-    ("c2c4", 23),
+-    ("f2f4", 57),
+-    ("b2b3", 107),
+-    ("h1h7", 519),
+-    ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("d7c8q", 493),
++    ("c3d5", 81),
++    ("d2d4", 44),
++    ("c2c4", 35),
++    ("f2f4", 39),
++    ("b2b3", 87),
++    ("h1h7", 543),
++    ("f1f5", 542),
++    ("g1g5", 526),
++    ("a1a8", 540),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the

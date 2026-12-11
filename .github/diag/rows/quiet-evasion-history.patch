@@ -1,8 +1,8 @@
 diff --git a/engine/src/picker.rs b/engine/src/picker.rs
-index 65c44ad..96cfae1 100644
+index 65c44ad..5321d35 100644
 --- a/engine/src/picker.rs
 +++ b/engine/src/picker.rs
-@@ -123,7 +123,13 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
+@@ -123,7 +123,20 @@ pub fn sort_noisy(board: &Board, list: &mut MoveList) {
  
  /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
  pub fn sort_evasions(board: &Board, list: &mut MoveList) {
@@ -13,11 +13,18 @@ index 65c44ad..96cfae1 100644
 +/// As [`sort_evasions`], with the quiet evasions ranked among themselves by `history`, the side to
 +/// move's butterfly row; an empty row leaves them in generation order.
 +pub fn sort_evasions_by(board: &Board, list: &mut MoveList, history: &[i32]) {
-+    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, history);
++    sort_impl(
++        board,
++        list,
++        0,
++        [Move::NULL; 2],
++        Losing::BehindKillers,
++        history,
++    );
  }
  
  /// The main search's order for the whole list, as the picker yields it. A start at or past the
-@@ -576,4 +582,24 @@ mod tests {
+@@ -576,4 +589,24 @@ mod tests {
          }
          assert!(Slot::default().band() == Band::Untested);
      }
