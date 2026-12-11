@@ -171,7 +171,8 @@ impl<'a> Tables<'a> {
 
     /// The butterfly score and each continuation row's, all in the history's range, so the weights
     /// are one.
-    fn quiet_key(&self, board: &Board, m: Move) -> i32 {
+    #[must_use]
+    pub fn quiet_key(&self, board: &Board, m: Move) -> i32 {
         let butterfly = self.butterfly.get(m.from_to()).copied().unwrap_or(0);
         if self.continuation.iter().all(Option::is_none) {
             return butterfly;

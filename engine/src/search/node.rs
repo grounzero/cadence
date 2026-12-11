@@ -252,6 +252,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 searched.set(i);
                 let losing = losing_capture(m, i, picker.lost());
+                // Read before the move is made, while its piece stands where the key looks.
+                let tables = self.heuristics.quiet_tables(us, contexts);
+                let key = if i > 0 && !m.is_noisy() {
+                    tables.quiet_key(board, m)
+                } else {
+                    0
+                };
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
@@ -274,7 +281,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         i,
                     );
                     self.count_lmr_losing_capture(base, m);
-                    let history = move_history(m, self.heuristics.history.get(us, m));
+                    let history = move_history(m, key);
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)
                 };
                 // None at or above beta, which is the bound already returned, and none at a
