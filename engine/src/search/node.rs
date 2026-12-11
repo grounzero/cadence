@@ -10,7 +10,9 @@ use cadence_core::{
 
 #[cfg(debug_assertions)]
 use super::Call;
-use super::depth::{extension, iir_reduction, losing_capture, move_history, reduction};
+use super::depth::{
+    extension, hindsight_shallower, iir_reduction, losing_capture, move_history, reduction,
+};
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
 use crate::conthist::{self, Frame, OFFSETS};
@@ -95,6 +97,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) -> Score {
         // First, so a call that returns early is checked too.
         self.expect(ply, depth, kind, alpha, beta);
+        // Cleared as it is read, so a later child that was not reduced reads none.
+        let slot = self.heuristics.reduced.get_mut(ply);
+        let prior = slot.map_or(0, std::mem::take);
         // The quiescence search counts this node.
         if depth == 0 {
             return self.quiesce(board, ply, alpha, beta);
@@ -133,6 +138,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // evaluation, and play's margins take none. The row keeps the static one.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
         let eval = margin_eval(self.heuristics.evals[ply], margins);
+        let parent = ply.checked_sub(1).and_then(|up| self.heuristics.evals[up]);
+        let shorter = hindsight_shallower(prior, depth, self.heuristics.evals[ply], parent);
+        let depth = depth - u32::from(shorter);
 
         // Above the null move: below it the rule would be nothing but its own error case.
         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {

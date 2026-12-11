@@ -42,6 +42,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         self.stats.lmr_reductions.add_one();
         let reduced = reduced_depth(child, plies);
+        self.heuristics.reduced[ply + 1] = plies;
         let cut = self.derive(kind, Via::Reduced);
         let score = -self.negamax(board, reduced, ply + 1, -alpha - 1, -alpha, cut);
         if score > alpha && !self.run.aborted {

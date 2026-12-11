@@ -233,6 +233,9 @@ struct Heuristics {
     corrhist: CorrectionHistory,
     /// `None` in check: a position under attack has no quiet reading worth comparing.
     evals: [Option<Score>; MAX_PLY],
+    /// The whole plies a parent's reduction took off each node's search, read and cleared as the
+    /// node begins. One longer than the plies, since the last ply's children are reduced too.
+    reduced: [u32; MAX_PLY + 1],
     /// True while [`Search::swap_learned`] has a caller's tables lent in, false once they are
     /// handed back; never set where `bench` runs.
     kept: bool,
@@ -247,6 +250,7 @@ impl Heuristics {
             frames: [None; MAX_PLY],
             corrhist: CorrectionHistory::new(),
             evals: [None; MAX_PLY],
+            reduced: [0; MAX_PLY + 1],
             kept: false,
         }
     }
@@ -255,6 +259,7 @@ impl Heuristics {
         self.killers = [[Move::NULL; 2]; MAX_PLY];
         self.frames = [None; MAX_PLY];
         self.evals = [None; MAX_PLY];
+        self.reduced = [0; MAX_PLY + 1];
         if !self.kept {
             self.history.clear();
             self.conthist.clear();

@@ -7,6 +7,7 @@ use cadence_core::position::Board;
 use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
+use crate::score::Score;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// A line of checks ends on this cap and not on depth, and in a won ending it is what bounds the
@@ -163,6 +164,25 @@ pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
     }
 }
 
+/// The plies a parent's reduction must have taken off before hindsight shortens the node.
+pub const HINDSIGHT_SHALLOWER: u32 = 2;
+
+/// Both sides' evaluations summing above this mark a node whose parent's move changed little.
+pub const HINDSIGHT_MARGIN: Score = 80;
+
+/// Whether a node its parent reduced is searched a ply shallower: where the two evaluations, each
+/// from its own side, sum high, the reduction looks to have been right.
+#[must_use]
+pub fn hindsight_shallower(
+    prior: u32,
+    depth: u32,
+    eval: Option<Score>,
+    parent: Option<Score>,
+) -> bool {
+    let sum = eval.zip(parent).map(|(e, p)| e + p);
+    prior >= HINDSIGHT_SHALLOWER && depth >= 2 && sum.is_some_and(|s| s > HINDSIGHT_MARGIN)
+}
+
 /// The whole plies a summed reduction comes to, its fraction dropped here and nowhere else.
 #[must_use]
 pub const fn reduction_plies(r: u32) -> u32 {
@@ -234,5 +254,22 @@ mod proofs {
         kani::assume(child >= 1);
         let reduced = reduced_depth(child, reduction_plies(r));
         assert!(reduced >= 1 && reduced <= child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shorter only after a reduction of the threshold, at depth two or more, with both readings
+    /// present and summing past the margin.
+    #[test]
+    fn hindsight_shortens_only_a_reduced_quiet_node() {
+        let (high, low) = (Some(HINDSIGHT_MARGIN), Some(1));
+        assert!(hindsight_shallower(HINDSIGHT_SHALLOWER, 2, high, low));
+        assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER - 1, 2, high, low));
+        assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 1, high, low));
+        assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 2, high, Some(0)));
+        assert!(!hindsight_shallower(HINDSIGHT_SHALLOWER, 2, None, low));
     }
 }
