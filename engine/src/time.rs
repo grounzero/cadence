@@ -220,8 +220,27 @@ pub fn another_iteration_fits(completed: &[u64], budget: Budget) -> bool {
     predicted <= budget.hard
 }
 
+/// Thousandths of the stretched soft budget the next iteration may be predicted to end by; the
+/// hard budget still bounds it.
+pub const PREDICTED_END_SCALE: u64 = 1500;
+
+/// The budget the next iteration is predicted against: hard brought down to `PREDICTED_END_SCALE`
+/// thousandths of `soft`, the stretched soft budget, but kept past the soft one so the prediction
+/// stays in force. With soft equal to hard, a `movetime` or a capped clock, nothing is predicted.
+#[must_use]
+pub fn prediction_budget(budget: Budget, soft: u64) -> Budget {
+    if budget.hard <= budget.soft {
+        return budget;
+    }
+    let end = soft.saturating_mul(PREDICTED_END_SCALE) / 1000;
+    Budget {
+        soft: budget.soft,
+        hard: end.clamp(budget.soft + 1, budget.hard),
+    }
+}
+
 /// Whether a search whose last completed iteration ends `completed` starts another, the soft budget
-/// stretched by `scale` thousandths and both deadlines moved by `offset`. A hit passes the time
+/// stretched by `scale` thousandths and every deadline moved by `offset`. A hit passes the time
 /// pondered and every other search zero, so a hit decides as a fresh search with the same times.
 #[must_use]
 pub fn starts_another(
@@ -236,8 +255,8 @@ pub fn starts_another(
         return true;
     };
     let soft = soft_for_drop(limits, budget, soft_for_run(limits, budget, run), scale);
-    let soft = soft.saturating_add(offset);
-    elapsed < soft && another_iteration_fits(completed, budget.moved(offset))
+    let predicted_against = prediction_budget(budget, soft).moved(offset);
+    elapsed < soft.saturating_add(offset) && another_iteration_fits(completed, predicted_against)
 }
 
 #[cfg(kani)]
@@ -320,5 +339,17 @@ mod proofs {
         };
         kani::assume(b.soft <= b.hard);
         assert!(soft_for_run(&limits(), b, kani::any()) <= b.hard);
+    }
+
+    /// The prediction's budget never passes the hard one, and stays past soft wherever hard is.
+    #[kani::proof]
+    fn the_prediction_budget_stays_inside_the_hard_one() {
+        let b = Budget {
+            soft: kani::any(),
+            hard: kani::any(),
+        };
+        let p = prediction_budget(b, kani::any());
+        assert!(p.soft == b.soft && p.hard <= b.hard);
+        assert!(b.hard <= b.soft || p.hard > p.soft);
     }
 }

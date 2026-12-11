@@ -469,7 +469,7 @@ mod tests {
         let mut search = Search::new(&stop, &tt);
         search.set_limits(clock());
         search.clock.hit_at = 1_500;
-        let refused = [10, 20, 1_000, 1_010];
+        let refused = [10, 400, 1_000, 1_010];
         record(&mut search, &[0; 4], &refused, b);
         assert!(
             time::starts_another(&clock(), b, &refused, 4, 1000, 1_500),
@@ -493,14 +493,14 @@ mod tests {
         roots: &[(Move, Score)],
         offset: u64,
     ) -> bool {
-        let moved = b.moved(offset);
         (1..=ladder.len()).all(|k| {
             let last = roots[k - 1].0;
             let run = roots[..k].iter().rev().take_while(|r| r.0 == last).count();
             let scores: Vec<Score> = roots[..k].iter().map(|r| r.1).collect();
             let soft = time::soft_for_run(limits, b, run);
-            let soft = time::soft_for_drop(limits, b, soft, time::drop_scale(&scores)) + offset;
-            ladder[k - 1] < soft && time::another_iteration_fits(&ladder[..k], moved)
+            let soft = time::soft_for_drop(limits, b, soft, time::drop_scale(&scores));
+            let moved = time::prediction_budget(b, soft).moved(offset);
+            ladder[k - 1] < soft + offset && time::another_iteration_fits(&ladder[..k], moved)
         })
     }
 

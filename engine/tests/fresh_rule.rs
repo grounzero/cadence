@@ -11,7 +11,9 @@ use cadence_core::position::Board;
 use cadence_engine::bench::{DEPTH, HASH_MB, positions};
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, Search};
-use cadence_engine::time::{Budget, another_iteration_fits, budget, soft_for_run, starts_another};
+use cadence_engine::time::{
+    Budget, another_iteration_fits, budget, prediction_budget, soft_for_run, starts_another,
+};
 use cadence_engine::tt::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
@@ -29,10 +31,12 @@ const CLOCKS: [&str; 6] = [
 /// Nodes a millisecond, so a ladder at bench depth meets each budget at several of its iterations.
 const RATES: [u64; 5] = [2, 10, 50, 200, 1000];
 
-/// The rule as it stood before a hit could move the deadlines.
+/// The rule with no hit to move the deadlines, the next iteration predicted against
+/// `prediction_budget`.
 fn before(limits: &Limits, b: Budget, completed: &[u64], run: usize) -> bool {
     let elapsed = *completed.last().expect("a completed iteration");
-    let stops = elapsed >= soft_for_run(limits, b, run) || !another_iteration_fits(completed, b);
+    let soft = soft_for_run(limits, b, run);
+    let stops = elapsed >= soft || !another_iteration_fits(completed, prediction_budget(b, soft));
     !stops
 }
 
