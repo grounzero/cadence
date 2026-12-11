@@ -123,6 +123,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 pub(super) enum Lookup {
     /// The node's value, which the search returns at once.
     Cutoff(Score),
+    /// The table's score, a cutoff the search returns at once.
+    TableCut(Score),
     /// What the node's search starts from.
     Search(Found),
 }
@@ -168,7 +170,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let (alpha, beta) = (*alpha, *beta);
         let (tt_move, cutoff, eval, stored) = self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
-            return Lookup::Cutoff(score);
+            return Lookup::TableCut(score);
         }
         // After the table, so a hit saves the probe, and before the static readings, which an
         // ending the tables decide makes moot.

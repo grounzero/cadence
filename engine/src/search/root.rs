@@ -281,6 +281,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 best = m;
             }
             self.name_current(m, i + 1, legal, out);
+            self.heuristics.tried[0] = searched;
             self.make(board, 0, m);
             // The root extends a checking move like any node.
             let ext = extension(board.in_check(), 1, depth);

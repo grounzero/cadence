@@ -75,6 +75,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // read from an earlier run.
         self.root_depth = depth;
         self.heuristics.frames.fill(None);
+        self.heuristics.played.fill(Move::NULL);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }
@@ -121,6 +122,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
             Lookup::Cutoff(score) => return score,
+            Lookup::TableCut(score) => {
+                if score >= beta {
+                    self.debit_prior(ply, depth);
+                }
+                return score;
+            }
         };
 
         // Written even if unread here: a rule at `p + 2` compares against it.
@@ -194,6 +201,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let mut searched = Searched::default();
         let cut = !stored.is_null() && {
             searched.set(0);
+            self.heuristics.tried[ply] = 0;
             self.make(board, ply, stored);
             let ext = extension(board.in_check(), ply + 1, self.root_depth);
             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
@@ -252,6 +260,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 searched.set(i);
                 let losing = losing_capture(m, i, picker.lost());
+                self.heuristics.tried[ply] = i;
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
@@ -345,6 +354,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
         self.heuristics.frames[ply] = conthist::frame(board, m);
+        self.heuristics.played[ply] = m;
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;

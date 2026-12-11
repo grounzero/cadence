@@ -13,6 +13,9 @@ use crate::history;
 use crate::score::{self, Score};
 use crate::tt::Bound;
 
+/// A move its node tried before this many others is one a table cutoff below it debits.
+const PRIOR_EARLY: usize = 2;
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether the quiet, continuation and correction tables the search holds now, its own or a
     /// lent set, have any entry written, in that order.
@@ -101,6 +104,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
+    /// A table cutoff at or above beta refutes the move that reached the node, so a quiet one its
+    /// node tried among the first two is debited in each row above it.
+    pub(super) fn debit_prior(&mut self, ply: usize, depth: u32) {
+        let Some(up) = ply.checked_sub(1) else {
+            return;
+        };
+        let prior = self.heuristics.played[up];
+        let early = self.heuristics.tried[up] < PRIOR_EARLY && !prior.is_noisy();
+        let Some(prior_to) = self.heuristics.frames[up].filter(|_| early) else {
+            return;
+        };
+        let malus = history::bonus(&self.tunables, depth + 1);
+        for offset in OFFSETS {
+            if let Some(context) = conthist::context(&self.heuristics.frames, up, offset) {
+                let column = usize::from(prior_to);
+                self.heuristics.conthist.update(context, column, -malus);
+            }
+        }
+    }
+
     /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
     /// butterfly and in each continuation row the node's frames name. The board is the node's, its
     /// moves unmade.
@@ -184,5 +207,31 @@ mod tests {
                 assert_eq!(i32::from(entry), expected, "row {context}, {m:?}");
             }
         }
+    }
+
+    /// A table cutoff debits the quiet move that reached it in the row above it when its node tried
+    /// it among the first two, and not when it was tried later.
+    #[test]
+    fn a_table_cutoff_debits_an_early_quiet_move_that_reached_it() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = Search::new(&stop, &tt);
+        let before = Board::from_fen(START_FEN).expect("the start position");
+        let legal = generate_legal(&before);
+        let prior = parse_uci(&legal, "g1f3").expect("a legal move");
+        search.heuristics.frames[0] = Some(100);
+        search.heuristics.frames[1] = conthist::frame(&before, prior);
+        search.heuristics.played[1] = prior;
+        search.heuristics.tried[1] = 1;
+        search.debit_prior(2, 5);
+        let malus = history::bonus(&search.tunables, 6);
+        let column = conthist::piece_to(&before, prior);
+        let entry = search.heuristics.conthist.row(100)[column];
+        assert_eq!(i32::from(entry), -malus);
+
+        search.heuristics.tried[1] = 2;
+        search.debit_prior(2, 5);
+        let entry = search.heuristics.conthist.row(100)[column];
+        assert_eq!(i32::from(entry), -malus);
     }
 }

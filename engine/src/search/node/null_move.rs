@@ -2,7 +2,6 @@
 
 //! The null move: the turn is passed and the position searched reduced, at a null window only.
 
-#[cfg(debug_assertions)]
 use cadence_core::Move;
 
 use crate::position::Position;
@@ -42,6 +41,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let reduced = depth.saturating_sub(r.saturating_add(1));
         // No move, so the child reads none one ply up.
         self.heuristics.frames[ply] = None;
+        self.heuristics.played[ply] = Move::NULL;
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = Move::NULL;
