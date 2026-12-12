@@ -39,8 +39,9 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
 }
 
-/// Refused in check, where a wrong skip loses a mate defence, and at PV nodes, whose line is the
-/// one reported. Unlike a reduction, a skip is never re-searched.
+/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
+/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
+/// re-searched.
 #[must_use]
 pub fn lmp_index(
     tunables: &Tunables,
@@ -48,10 +49,12 @@ pub fn lmp_index(
     pv: bool,
     depth: u32,
     moves: usize,
+    alpha: Score,
 ) -> Option<usize> {
     let count = lmp_count(tunables, depth);
     let deepest = tunables.unsigned(Tunable::LmpDepth);
-    (!in_check && !pv && depth <= deepest && moves > count).then_some(count)
+    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
+        .then_some(count)
 }
 
 /// The check exemption is the caller's.
@@ -236,16 +239,20 @@ mod proofs {
         }
     }
 
-    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node.
+    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
+    /// nor with alpha on the decided scale.
     #[kani::proof]
     #[kani::unwind(22)]
     fn late_move_pruning_keeps_its_exemptions() {
         let tunables = tunables();
         let (in_check, pv) = (kani::any(), kani::any());
         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
+        let alpha: Score = kani::any();
+        kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
-        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves) {
-            assert!(!in_check && !pv && count >= REDUCTION_INDEX && moves > count);
+        if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
+            assert!(!in_check && !pv && !score::is_decisive(alpha));
+            assert!(count >= REDUCTION_INDEX && moves > count);
         }
     }
 }

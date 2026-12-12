@@ -17,7 +17,7 @@ use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
-use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
+use crate::score::{ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
 use crate::tt::Bound;
 use lookup::Lookup;
 
@@ -234,8 +234,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
             // is asked first keeps the moves it takes.
-            let give_up =
-                lmp_index(&self.tunables, in_check, pv, depth, legal.len()).filter(|_| clock_open);
+            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha)
+                .filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
             while let Some((m, i, quiet_index)) =
@@ -247,10 +247,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 if i == 0 && !stored.is_null() {
                     continue;
                 }
+                // While every move searched so far loses to a mate or a table, none is given up,
+                // since fail-soft would return that loss as the node's.
+                let lost = best <= -TB_WIN_IN_MAX_PLY;
                 // Before the move is made, which is the whole saving; above the reduction, which
                 // never sees a move given up.
-                if self.futile(board, futile, m, i)
-                    || self.given_up(board, give_up, m, killers, quiet_index)
+                if !lost
+                    && (self.futile(board, futile, m, i)
+                        || self.given_up(board, give_up, m, killers, quiet_index))
                 {
                     continue;
                 }
