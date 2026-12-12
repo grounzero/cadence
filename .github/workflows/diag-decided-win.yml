@@ -1,0 +1,56 @@
+# A scratch reading, never merged: positions whose side to move reported a decided win, searched as
+# the engine stands (A) and with late move pruning admitted at a decided-win alpha (B).
+name: diag-decided-win
+
+on:
+  push:
+    branches: ['diag-decided-win']
+
+jobs:
+  positions:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build both
+        run: |
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence engine-a
+          f=engine/src/search/pruning.rs
+          sed -i 's/!score::is_decisive(alpha) && depth <= deepest/alpha > -score::TB_WIN_IN_MAX_PLY \&\& depth <= deepest/' "$f"
+          grep -n 'TB_WIN_IN_MAX_PLY && depth <= deepest' "$f"
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          cp target/release/cadence engine-b
+          echo "BENCH A $(./engine-a bench 2>&1 | tail -n 1)"
+          echo "BENCH B $(./engine-b bench 2>&1 | tail -n 1)"
+      - name: The five-man WDL tables, held to tests/fixtures/syzygy-five-wdl.sha256
+        shell: bash
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy-five"
+          mkdir -p "$dir"
+          cut -c67- tests/fixtures/syzygy-five-wdl.sha256 | xargs -P 8 -I{} curl -fsS --retry 3 \
+            --retry-all-errors -o "$dir/{}" "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/{}"
+          (cd "$dir" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tests/fixtures/syzygy-five-wdl.sha256")
+          echo "TABLES=$dir" >> "$GITHUB_ENV"
+      - name: Search
+        run: |
+          python3 -m pip install --quiet --user chess
+          for go in 'go depth 16' 'go nodes 2000000'; do
+            echo "GO $go" | tee -a "out-${{ matrix.shard }}.txt"
+            python3 .github/diag/decided-win.py ./engine-a ./engine-b \
+              .github/diag/decided-win-positions.txt "$go" "$TABLES" ${{ matrix.shard }} 4 \
+              | tee -a "out-${{ matrix.shard }}.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: decided-win-${{ matrix.shard }}
+          path: out-${{ matrix.shard }}.txt
