@@ -39,9 +39,8 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
 }
 
-/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
-/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
-/// re-searched.
+/// Refused in check and with alpha a decided loss, where a wrong skip loses a mate defence, and at
+/// PV nodes, whose line is the one reported. Unlike a reduction, a skip is never re-searched.
 #[must_use]
 pub fn lmp_index(
     tunables: &Tunables,
@@ -53,8 +52,8 @@ pub fn lmp_index(
 ) -> Option<usize> {
     let count = lmp_count(tunables, depth);
     let deepest = tunables.unsigned(Tunable::LmpDepth);
-    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
-        .then_some(count)
+    let lost = alpha <= -score::TB_WIN_IN_MAX_PLY;
+    (!in_check && !pv && !lost && depth <= deepest && moves > count).then_some(count)
 }
 
 /// The check exemption is the caller's.
@@ -240,7 +239,7 @@ mod proofs {
     }
 
     /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
-    /// nor with alpha on the decided scale.
+    /// nor with alpha a decided loss.
     #[kani::proof]
     #[kani::unwind(22)]
     fn late_move_pruning_keeps_its_exemptions() {
@@ -251,7 +250,7 @@ mod proofs {
         kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
         if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
-            assert!(!in_check && !pv && !score::is_decisive(alpha));
+            assert!(!in_check && !pv && alpha > -score::TB_WIN_IN_MAX_PLY);
             assert!(count >= REDUCTION_INDEX && moves > count);
         }
     }
