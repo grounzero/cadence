@@ -28,6 +28,8 @@ jobs:
           hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | grep -oE '[0-9]+' | head -n 1)
           [ -n "$hand" ] || hand="$(cat handcrafted-bench.txt) (unchanged)"
           echo "HANDCRAFTED $hand"
+          cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 \
+            | grep -E '^test result|panicked|left|right|^---- '
   row:
     strategy:
       fail-fast: false

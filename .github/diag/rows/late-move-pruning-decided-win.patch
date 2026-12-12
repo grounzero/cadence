@@ -44,7 +44,7 @@ index 4fa1f7e..bc8c0de 100644
          }
      }
 diff --git a/engine/tests/late_move_pruning.rs b/engine/tests/late_move_pruning.rs
-index a497357..3e724af 100644
+index a497357..dd4eded 100644
 --- a/engine/tests/late_move_pruning.rs
 +++ b/engine/tests/late_move_pruning.rs
 @@ -13,7 +13,9 @@ use cadence_core::{Move, START_FEN, generate_legal};
@@ -104,11 +104,11 @@ index a497357..3e724af 100644
 +    }
 +}
 +
-+/// Only the root can be admitted, its children holding alpha a decided loss, and it gives late
-+/// quiet moves up and still returns a score a move produced.
++/// At depth one the root is the only node the rule can admit, a checking move's child being in
++/// check; with alpha a decided win it gives late quiet moves up and returns a move's score.
 +#[test]
 +fn a_root_with_alpha_a_decided_win_gives_late_quiet_moves_up() {
-+    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 2, TB_WIN_IN_MAX_PLY);
++    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 1, TB_WIN_IN_MAX_PLY);
 +    assert_eq!(nodes, 1, "the root was not the one node admitted");
 +    assert!(skipped > 0, "nothing was given up");
 +    assert!(!is_decisive(score), "the node returned {score}");
