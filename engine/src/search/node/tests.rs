@@ -196,34 +196,6 @@ fn probcuts_child_flips_the_parent() {
     }
 }
 
-/// Only a fail low under a flagged parent adds the flag; a node's own flag is stored whatever
-/// its bound, and a node with no parent reads none.
-#[test]
-fn a_node_failing_low_takes_its_parents_flag() {
-    let stop = AtomicBool::new(false);
-    let tt = Table::new(1).expect("a one mebibyte table");
-    let mut search = Search::new(&stop, &tt);
-    let cases = [
-        (2, true, false, Bound::Upper, true),
-        (2, true, false, Bound::Lower, false),
-        (2, true, false, Bound::Exact, false),
-        (2, false, false, Bound::Upper, false),
-        (2, false, true, Bound::Lower, true),
-        (0, true, false, Bound::Upper, false),
-    ];
-    for (i, &(ply, parent, own, bound, stored)) in cases.iter().enumerate() {
-        let key = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(i as u64 + 1);
-        search.tt_pv = [parent; MAX_PLY];
-        search.tt_pv[ply] = own;
-        search.store(key, ply, 5, 0, Move::NULL, bound, None);
-        let hit = tt.probe(key).expect("the entry was stored");
-        assert_eq!(
-            hit.pv, stored,
-            "ply {ply}, parent {parent}, own {own}, {bound:?}"
-        );
-    }
-}
-
 /// Deep enough, and beta far enough above the child's evaluation, that the nodes below the null
 /// move search quiet moves to a cutoff and so write the rows they read.
 const DEPTH: u32 = 9;
@@ -379,7 +351,7 @@ fn planted_node<S: Settings>(
     let tt = Table::new(1).expect("a one mebibyte table");
     let board = Board::from_fen(fen).expect("a fen");
     let key = board.key();
-    tt.store(key, planted, 0, 0, Bound::Upper, false);
+    tt.store(key, planted, 0, 0, Bound::Upper);
     let mut position = Position::new(board);
     let mut search = Search::with_settings(&stop, &tt, settings);
     let score = search.node_window(&mut position, depth, 0, window.0, window.1);

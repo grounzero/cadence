@@ -9,6 +9,7 @@ use std::path::Path;
 //
 //   * a `docs/...` path must exist;
 //   * the only capitals `NAME.md` are [`ROOT_DOCUMENTS`], and any other `.md` path must exist;
+//   * a `.md` file is one of [`PUBLIC_MARKDOWN`];
 //   * no home directory's absolute path, [`HOME_PATHS`];
 //   * ASCII outside [`ALLOWED_NON_ASCII`] and [`ALLOWED_IN_PLACE`];
 //   * no planning noun with a number;
@@ -92,6 +93,24 @@ const CITATION_RULE_FILES: &[&str] = &[".githooks/check-message-metadata"];
 
 /// Adding one publishes a document, so it lands with the file.
 const ROOT_DOCUMENTS: &[&str] = &["README.md", "CHANGELOG.md"];
+
+/// Every Markdown file the tree may hold, by its path from the root. Adding a path publishes a
+/// document, so the list is changed only for that document.
+pub(crate) const PUBLIC_MARKDOWN: &[&str] = &[
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs/testing/perft.md",
+    "docs/calibration/strength.md",
+];
+
+/// A file ending `.md` in any case whose path is not on [`PUBLIC_MARKDOWN`].
+pub(crate) fn unlisted_markdown(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        && !PUBLIC_MARKDOWN.contains(&rel)
+}
 
 /// Where a machine's home directories live, compared without case, so none is published.
 const HOME_PATHS: &[&str] = &["/Users/", "/home/", "C:\\Users\\"];
@@ -508,10 +527,45 @@ mod tests {
     use super::NOT_ALLOWED;
     use crate::repo_root;
     use crate::rules::{
-        ALLOWED_IN_PLACE, ALLOWED_NON_ASCII, PLANNING_WORDS, ROOT_DOCUMENTS, describe, docs_tokens,
-        finding_citation, home_path, in_place_allowances, invisible, is_label_gap, md_paths,
-        planning_label, record_citation, replacement_for, scan, stray_non_ascii, within_tree,
+        ALLOWED_IN_PLACE, ALLOWED_NON_ASCII, PLANNING_WORDS, PUBLIC_MARKDOWN, ROOT_DOCUMENTS,
+        describe, docs_tokens, finding_citation, home_path, in_place_allowances, invisible,
+        is_label_gap, md_paths, planning_label, record_citation, replacement_for, scan,
+        stray_non_ascii, unlisted_markdown, within_tree,
     };
+
+    /// A root document named in prose must be one the tree may hold.
+    #[test]
+    fn every_root_document_is_on_the_public_markdown_list() {
+        for name in ROOT_DOCUMENTS {
+            assert!(PUBLIC_MARKDOWN.contains(name), "{name}");
+        }
+    }
+
+    /// The list is exact paths, so a listed name elsewhere or in another case is refused.
+    #[test]
+    fn only_the_listed_markdown_paths_pass() {
+        for path in PUBLIC_MARKDOWN {
+            assert!(!unlisted_markdown(path), "{path}");
+        }
+        for path in [
+            "notes.md",
+            "readme.md",
+            "Readme.MD",
+            "engine/README.md",
+            "docs/testing/PERFT.md",
+            "docs/plan.md",
+        ] {
+            assert!(unlisted_markdown(path), "{path}");
+        }
+        for path in [
+            "core/src/lib.rs",
+            "docs/testing/perft.txt",
+            "md",
+            "notes.mdx",
+        ] {
+            assert!(!unlisted_markdown(path), "{path}");
+        }
+    }
 
     #[test]
     fn the_exempt_list_is_a_list_of_non_ascii_characters_once_each() {

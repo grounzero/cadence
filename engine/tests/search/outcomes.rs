@@ -291,9 +291,13 @@ fn the_fifty_move_rule_is_a_draw_in_the_tree() {
     }
     let r = search(&mut b, Limits::depth(3));
     assert_eq!(r.score, DRAW, "score {}", r.score);
-    // One ply earlier it is not a draw yet: at the leaf the clock reads 99.
+    // One ply earlier it is a draw too: from the leaf at 99 every move reaches 100 without a mate.
     let mut earlier = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 97 70");
     let r = search(&mut earlier, Limits::depth(2));
+    assert_eq!(r.score, DRAW, "score {}", r.score);
+    // Two plies earlier the leaf reads 98, short of the draw, so the evaluation stands.
+    let mut sooner = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 96 70");
+    let r = search(&mut sooner, Limits::depth(2));
     assert!(r.score < -1000, "score {}", r.score);
 }
 
@@ -395,6 +399,40 @@ fn a_position_neither_side_can_win_is_a_draw() {
         for depth in 1..=4 {
             let r = search(&mut b, Limits::depth(depth));
             assert_eq!(r.score, DRAW, "{fen}: depth {depth}, score {}", r.score);
+        }
+    }
+}
+
+/// The last ply the stack holds scores a position without a move made: mate and stalemate as they
+/// are, the fifty-move draw after them, and a quiet position by its evaluation. Quiescence is asked
+/// at depth 0 and the main search at depth 1.
+#[test]
+fn the_last_ply_scores_mate_stalemate_and_the_fifty_move_draw() {
+    use cadence_core::MAX_PLY;
+    let stop = AtomicBool::new(false);
+    for (fen, value) in [
+        ("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", Some(mated_in(MAX_PLY))),
+        ("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", Some(DRAW)),
+        ("7k/8/8/8/8/3Q4/8/K7 w - - 100 60", Some(DRAW)),
+        ("7k/8/8/8/8/3Q4/8/K7 w - - 0 60", None),
+    ] {
+        for depth in [0, 1] {
+            let tt = table();
+            let mut s = support::search(Limits::depth(1), &stop, &tt);
+            let got = s.node_window(
+                &mut support::position(fen),
+                depth,
+                MAX_PLY,
+                -score::INFINITE,
+                score::INFINITE,
+            );
+            match value {
+                Some(v) => assert_eq!(got, v, "{fen} at depth {depth}"),
+                None => assert!(
+                    got > 0 && !score::is_decisive(got),
+                    "{fen} at depth {depth}: {got}"
+                ),
+            }
         }
     }
 }
