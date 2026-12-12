@@ -44,7 +44,7 @@ index 4fa1f7e..bc8c0de 100644
          }
      }
 diff --git a/engine/tests/late_move_pruning.rs b/engine/tests/late_move_pruning.rs
-index a497357..dd4eded 100644
+index a497357..498304e 100644
 --- a/engine/tests/late_move_pruning.rs
 +++ b/engine/tests/late_move_pruning.rs
 @@ -13,7 +13,9 @@ use cadence_core::{Move, START_FEN, generate_legal};
@@ -79,7 +79,7 @@ index a497357..dd4eded 100644
          for depth in 1..=8 {
              assert!(
                  lmp_index(HCE, false, false, depth, 256, alpha).is_none(),
-@@ -355,8 +352,45 @@ fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
+@@ -355,8 +352,49 @@ fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
          }
      }
      assert!(
@@ -105,13 +105,17 @@ index a497357..dd4eded 100644
 +}
 +
 +/// At depth one the root is the only node the rule can admit, a checking move's child being in
-+/// check; with alpha a decided win it gives late quiet moves up and returns a move's score.
++/// check; with alpha a decided win it gives late quiet moves up and fails low, claiming no win.
 +#[test]
 +fn a_root_with_alpha_a_decided_win_gives_late_quiet_moves_up() {
-+    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 1, TB_WIN_IN_MAX_PLY);
++    let alpha = TB_WIN_IN_MAX_PLY;
++    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 1, alpha);
 +    assert_eq!(nodes, 1, "the root was not the one node admitted");
 +    assert!(skipped > 0, "nothing was given up");
-+    assert!(!is_decisive(score), "the node returned {score}");
++    assert!(
++        score <= alpha,
++        "the node claimed {score}, a win no move showed"
++    );
 +}
 +
 +/// The quiet check that starts the mate is kept with alpha a decided win too, so the node asked

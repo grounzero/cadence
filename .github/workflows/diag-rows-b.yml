@@ -29,7 +29,7 @@ jobs:
           [ -n "$hand" ] || hand="$(cat handcrafted-bench.txt) (unchanged)"
           echo "HANDCRAFTED $hand"
           cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 \
-            | grep -E '^test result|panicked|left|right|^---- '
+            | grep -E '^test result|panicked|left|right|claimed|returned|not |^---- '
   row:
     strategy:
       fail-fast: false
