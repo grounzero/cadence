@@ -18,6 +18,7 @@ jobs:
       - name: Counts
         shell: bash
         run: |
+          set +e
           git apply .github/diag/rows/check-extension-lead-merged.patch
           (rustup show active-toolchain > /dev/null || rustup toolchain install)
           cargo build --release --locked -q -p cadence-engine --bin cadence
