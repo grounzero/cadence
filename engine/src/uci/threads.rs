@@ -154,6 +154,7 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         answer,
     } = go;
     tt.new_search();
+    let began = Instant::now();
     let given = Given {
         limits,
         received,
@@ -194,8 +195,9 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
                 #[cfg(feature = "counters")]
                 report_given(worker_index, &search);
                 search.run_in_current_generation(&mut helper_board, &mut sink);
+                let done = began.elapsed();
                 search.swap_learned(&mut helper_learned);
-                helper_learned
+                (helper_learned, done)
             });
         match result {
             Ok(helper) => helpers.push(helper),
@@ -224,15 +226,24 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     let pv = search.pv().to_vec();
     search.swap_learned(&mut learned[0]);
 
+    let main_done = began.elapsed();
     // Helpers check the flag at every node, so this is the whole shutdown.
     stop.store(true, Ordering::Relaxed);
+    let mut helper_done = Vec::new();
     // A helper that failed to start or panicked took its set with it: the sets after it move down a
     // thread, and the next `go` pads the last with an empty one.
     for helper in helpers {
-        if let Ok(returned) = helper.join() {
+        if let Ok((returned, done)) = helper.join() {
             learned.push(returned);
+            helper_done.push(done.as_micros().to_string());
         }
     }
+    // Scratch reading: when the primary and each helper returned, in microseconds from the start.
+    say(format_args!(
+        "info string helperidle main {} helpers {}",
+        main_done.as_micros(),
+        helper_done.join(" ")
+    ));
     (best, pv)
 }
 

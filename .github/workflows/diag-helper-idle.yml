@@ -1,0 +1,36 @@
+# A scratch reading, never merged: how long helper threads sit returned while the primary searches,
+# in games at 3+2 with four threads, Hash 1024 and a 300 ms move overhead.
+name: diag-helper-idle
+
+on:
+  push:
+    branches: ['diag-helper-idle']
+
+jobs:
+  games:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build
+        run: |
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          nproc
+          lscpu | grep -E 'Model name|Thread|Core|Socket'
+      - name: Play
+        run: |
+          python3 -m pip install --quiet --user chess
+          python3 .github/diag/helper-idle.py ./target/release/cadence 12 ${{ matrix.seed }} idle-${{ matrix.seed }}.txt
+          python3 .github/diag/helper-idle-sum.py idle-${{ matrix.seed }}.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: idle-${{ matrix.seed }}
+          path: idle-${{ matrix.seed }}.txt
