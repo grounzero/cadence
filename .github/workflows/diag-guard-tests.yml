@@ -1,0 +1,75 @@
+# A scratch reading, never merged: the two losing-line gates asked of the guard as it stands, of its
+# mate half alone, and of no guard, with the fixture tables fetched as CI fetches them.
+name: diag-guard-tests
+
+on:
+  push:
+    branches: ['diag-guard-tests']
+
+jobs:
+  gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        guard: [as-is, mates-only, none]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Tables
+        shell: bash
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy"
+          mkdir -p "$dir"
+          while read -r _ file; do
+            case "$file" in
+              *.rtbw) group=3-4-5-wdl ;;
+              *.rtbz) group=3-4-5-dtz ;;
+              *) echo "not a table: $file"; exit 1 ;;
+            esac
+            curl -fsS --retry 3 --retry-all-errors -o "$dir/$file" \
+              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
+          done < tests/fixtures/syzygy.sha256
+          (cd "$dir" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tests/fixtures/syzygy.sha256")
+          echo "CADENCE_SYZYGY_PATH=$dir" >> "$GITHUB_ENV"
+      - name: Guard
+        shell: bash
+        run: |
+          f=engine/src/search/node.rs
+          old='let lost = best <= -TB_WIN_IN_MAX_PLY;'
+          case '${{ matrix.guard }}' in
+            mates-only) sed -i "s/$old/let lost = best <= -crate::score::MATE_IN_MAX_PLY;/" "$f" ;;
+            none) sed -i "s/$old/let lost = false \&\& best <= -TB_WIN_IN_MAX_PLY;/" "$f" ;;
+          esac
+          grep -n 'let lost' "$f"
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          g='${{ matrix.guard }}'
+          keep='^test result|panicked|returned|FAILED|^---- '
+          if [ "$g" = as-is ]; then
+            cargo fmt --all -- --check
+            echo "RESULT $g fmt: exit $?"
+            cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings
+            echo "RESULT $g clippy: exit $?"
+            cargo test --locked -q -p cadence-engine --test futility 2>&1 | grep -E "$keep"
+            echo "RESULT $g futility-all: exit ${PIPESTATUS[0]}"
+            cargo test --locked -q -p cadence-engine --test late_move_pruning 2>&1 | grep -E "$keep"
+            echo "RESULT $g lmp-all: exit ${PIPESTATUS[0]}"
+            cargo test --locked -q -p cadence-engine --test syzygy -- --ignored 2>&1 | grep -E "$keep"
+            echo "RESULT $g syzygy-ignored-all: exit ${PIPESTATUS[0]}"
+          fi
+          cargo test --locked -q -p cadence-engine --test futility -- --exact \
+            no_quiet_move_is_skipped_while_every_move_searched_is_mated 2>&1 | grep -E "$keep"
+          echo "RESULT $g mated-gate: exit ${PIPESTATUS[0]}"
+          cargo test --locked -q -p cadence-engine --test syzygy -- --ignored --exact \
+            band::no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table 2>&1 \
+            | grep -E "$keep"
+          echo "RESULT $g table-gate: exit ${PIPESTATUS[0]}"
+          exit 0
