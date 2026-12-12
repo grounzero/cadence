@@ -1,0 +1,83 @@
+# A scratch reading, never merged: each search row's patch built on its base and asked the gates a
+# pull request asks, with both bench counts read and written in before the suite runs.
+name: diag-rows-b
+
+on:
+  push:
+    branches: ['diag-rows-b']
+
+jobs:
+  # Both counts alone, read before the suite finishes.
+  counts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Counts
+        shell: bash
+        run: |
+          git apply .github/diag/rows/check-extension-lead-merged.patch
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          echo "BENCH $(./target/release/cadence bench 2>&1 | tail -n 1)"
+          cargo test --locked -q -p cadence-engine --test bench -- --exact \
+            the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
+          hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | grep -oE '[0-9]+' | head -n 1)
+          [ -n "$hand" ] || hand="$(cat handcrafted-bench.txt) (unchanged)"
+          echo "HANDCRAFTED $hand"
+  row:
+    strategy:
+      fail-fast: false
+      matrix:
+        row:
+          - check-extension-lead-merged
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply the row
+        run: git apply ".github/diag/rows/${{ matrix.row }}.patch" && git diff --stat
+      - name: Ask
+        shell: bash
+        run: |
+          set +e
+          (rustup show active-toolchain > /dev/null || rustup toolchain install)
+          row='${{ matrix.row }}'
+          result() { echo "RESULT $row $1: exit $2"; }
+          cargo fmt --all -- --check
+          result fmt $?
+          cargo clippy --locked --workspace --all-targets --all-features -q -- -D warnings
+          result clippy-all $?
+          cargo clippy --locked --workspace -q -- -D warnings
+          result clippy-lib $?
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench > bench.out 2>&1
+          bench=$(tail -n 1 bench.out | awk '{print $1}')
+          # Each position's count, so a total that moved can be traced to the position that moved it.
+          grep -E 'nodes' bench.out | sed 's/^/POS| /'
+          echo "BENCH $row: $bench nodes, bench.txt $(cat bench.txt)"
+          cargo test --locked -q -p cadence-engine --test bench -- --exact \
+            the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
+          hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | grep -oE '[0-9]+' | head -n 1)
+          [ -n "$hand" ] || hand=$(cat handcrafted-bench.txt)
+          echo "HANDCRAFTED $row: $hand nodes, handcrafted-bench.txt $(cat handcrafted-bench.txt)"
+          echo "$bench" > bench.txt
+          echo "$hand" > handcrafted-bench.txt
+          cargo test --locked -q --workspace --no-fail-fast > tests.log 2>&1
+          status=$?
+          grep -E '^test result|FAILED|panicked|^failures|^---- ' tests.log | sort | uniq -c
+          # Each failing test's own output, which names the values a pinned gate now reads.
+          awk '/^---- .* stdout ----$/ {on = 1} /^failures:$/ {on = 0} on {print "FAIL| " $0}' tests.log \
+            | grep -vE '^FAIL\|  +([0-9]+: |at )|^FAIL\| (note|stack backtrace)' | head -n 600
+          result workspace-tests $status
+          # A scratch reading where the tree carries one, run with the suite's other output kept out.
+          if [ -f engine/src/search/diag45.rs ]; then
+            cargo test --release --locked -q -p cadence-engine --lib diag45 -- --nocapture \
+              --test-threads 1 2>&1 | grep -E '^DIAG|panicked'
+          fi
+          exit 0
