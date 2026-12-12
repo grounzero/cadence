@@ -2,7 +2,8 @@
 """Narrows the material bound on the check extension in an engine tree, for a scratch reading.
 
 Run on a tree that already holds the bound. `lead` keeps it as it is; `bare` refuses only where the
-side in check has no piece besides king and pawns; `cap:N` lets a side ahead extend its first N
+side in check has no piece besides king and pawns; `few:T` where its pieces count T pawns or
+fewer; `cap:N` lets a side ahead extend its first N
 checks in a row and refuses the rest; `capall:N` drops the material test and refuses any side's
 checks past N in a row. Each refusal is counted by whether the side in check still has a piece."""
 
@@ -45,6 +46,8 @@ if variant == "lead":
     cond = "super::depth::checks_from_ahead(board)"
 elif variant == "bare":
     cond = "bare && super::depth::checks_from_ahead(board)"
+elif variant.startswith("few:"):
+    cond = f"pieces <= {int(variant[4:])} && super::depth::checks_from_ahead(board)"
 elif variant.startswith("cap:"):
     cond = f"self.check_run[ply] > {int(variant[4:])} && super::depth::checks_from_ahead(board)"
 elif variant.startswith("capall:"):
@@ -69,9 +72,16 @@ edit("engine/src/search/node.rs", "    /// A method so the counter is written wh
             return 0;
         }}
         let checked = board.side_to_move();
-        let bare = [PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen]
-            .iter()
-            .all(|&pt| board.pieces(checked, pt).count() == 0);
+        let pieces: u32 = [
+            (PieceType::Knight, 3),
+            (PieceType::Bishop, 3),
+            (PieceType::Rook, 5),
+            (PieceType::Queen, 9),
+        ]
+        .iter()
+        .map(|&(pt, v)| v * board.pieces(checked, pt).count())
+        .sum();
+        let bare = pieces == 0;
         if {cond} {{
             crate::DIAG_EXT[if bare {{ 1 }} else {{ 2 }}].fetch_add(1, Relaxed);
             0
