@@ -92,8 +92,8 @@ def main():
             for line in lines:
                 if line.startswith("info string helperidle"):
                     words = line.split()
-                    main_us = words[3]
-                    helpers = words[5:]
+                    main_us = words[4]
+                    helpers = words[6:]
                     out.write(f"IDLE {SEED} {game} {len(moves)} {main_us} {' '.join(helpers)}"
                               f" clock {int(clock[side])}\n")
             clock[side] -= spent

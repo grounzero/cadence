@@ -27,7 +27,7 @@ jobs:
       - name: Play
         run: |
           python3 -m pip install --quiet --user chess
-          python3 .github/diag/helper-idle.py ./target/release/cadence 12 ${{ matrix.seed }} idle-${{ matrix.seed }}.txt
+          python3 .github/diag/helper-idle.py ./target/release/cadence 16 ${{ matrix.seed }} idle-${{ matrix.seed }}.txt
           python3 .github/diag/helper-idle-sum.py idle-${{ matrix.seed }}.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
