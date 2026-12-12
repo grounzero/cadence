@@ -2,16 +2,21 @@
 
 //! The two options, an unreadable path, and the score band no search rule may read as a mate.
 
+use std::sync::atomic::AtomicBool;
+
 use cadence_core::MAX_PLY;
 use cadence_engine::corrhist::MAX_CORRECTION;
+use cadence_engine::eval::evaluate;
 use cadence_engine::score::{
     MAX_EVAL, TB_WIN, TB_WIN_IN_MAX_PLY, from_tt, is_decisive, is_mate, mate_in, mated_in,
     tb_loss_in, tb_win_in, to_tt,
 };
-use cadence_engine::search::{futile_node, probcut_bound};
+use cadence_engine::search::{Limits, futile_node, futility_margin, probcut_bound};
+use cadence_engine::syzygy::Wdl;
 use cadence_engine::tune::Tunables;
 
-use crate::support::Engine;
+use super::{fixture_set, loaded};
+use crate::support::{self, Engine, board, table};
 
 #[test]
 fn uci_declares_the_two_options() {
@@ -84,6 +89,38 @@ fn a_tablebase_bound_refuses_the_margins() {
             }
         }
     }
+}
+
+/// Kxd5, searched first, leaves a rook ending the table scores lost, and each quiet king move keeps
+/// the knight on the board, where no table answers. None is skipped while every move searched loses
+/// to a table, so the node returns an evaluation and not the table's loss.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table() {
+    let only = fixture_set("lost");
+    let tables = loaded(&only.display().to_string());
+    assert_eq!(
+        tables.probe_wdl(&board("7r/8/8/3K4/8/8/8/k7 b - - 0 1")),
+        Some(Wdl::Win)
+    );
+    // At clock one the node itself is not probed; the capture's child, at clock zero, is.
+    let fen = "7r/8/8/3n4/4K3/8/8/k7 w - - 1 1";
+    let alpha = evaluate(&board(fen)) + futility_margin(&Tunables::HCE, 2);
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(2), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut support::position(fen), 2, 1, alpha, alpha + 1);
+    assert!(search.futility_nodes() > 0, "the margin admitted no node");
+    assert!(
+        search.futility_skipped() > 0,
+        "the rule was not live: nothing was skipped"
+    );
+    assert!(
+        !is_decisive(value),
+        "the node returned {value}, the table's loss"
+    );
+    let _ = std::fs::remove_dir_all(only);
 }
 
 /// The rules that keep a margin or a learner off the decided scale read `is_decisive`; `is_mate`
