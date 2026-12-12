@@ -13,7 +13,9 @@ use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval::evaluate;
 use cadence_engine::picker;
 use cadence_engine::position::{Position, shipped_net};
-use cadence_engine::score::{MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mated_in};
+use cadence_engine::score::{
+    MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mate_in, mated_in,
+};
 use cadence_engine::search::{
     Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
     lmr_reduction,
@@ -337,16 +339,11 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
     );
 }
 
-/// On the decided scale a skipped quiet move may be the one defence against a mate, or a mate, so
-/// no count gives one up there, whichever side the score favours.
+/// With alpha a decided loss a skipped quiet move may be the one defence against a mate, so no
+/// count gives one up there.
 #[test]
-fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
-    for alpha in [
-        MATE_IN_MAX_PLY,
-        -MATE_IN_MAX_PLY,
-        TB_WIN_IN_MAX_PLY,
-        -TB_WIN_IN_MAX_PLY,
-    ] {
+fn a_node_with_alpha_a_decided_loss_gives_no_move_up() {
+    for alpha in [-MATE_IN_MAX_PLY, -TB_WIN_IN_MAX_PLY] {
         for depth in 1..=8 {
             assert!(
                 lmp_index(HCE, false, false, depth, 256, alpha).is_none(),
@@ -355,8 +352,49 @@ fn a_node_with_alpha_on_the_decided_scale_gives_no_move_up() {
         }
     }
     assert!(
-        lmp_index(HCE, false, false, 1, 256, TB_WIN_IN_MAX_PLY - 1).is_some(),
-        "just under the decided scale"
+        lmp_index(HCE, false, false, 1, 256, -TB_WIN_IN_MAX_PLY + 1).is_some(),
+        "just above the decided loss"
+    );
+}
+
+/// With alpha a decided win a skip can only fail the winning side's node low, never claim a win it
+/// lacks, so the count applies there as anywhere.
+#[test]
+fn a_node_with_alpha_a_decided_win_gives_moves_up() {
+    for alpha in [TB_WIN_IN_MAX_PLY, MATE_IN_MAX_PLY, mate_in(1)] {
+        for depth in 1..=8 {
+            assert!(
+                lmp_index(HCE, false, false, depth, 256, alpha).is_some(),
+                "depth {depth}, alpha {alpha}"
+            );
+        }
+    }
+}
+
+/// At depth one the root is the only node the rule can admit, a checking move's child being in
+/// check; with alpha a decided win it gives late quiet moves up and fails low, claiming no win.
+#[test]
+fn a_root_with_alpha_a_decided_win_gives_late_quiet_moves_up() {
+    let alpha = TB_WIN_IN_MAX_PLY;
+    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 1, alpha);
+    assert_eq!(nodes, 1, "the root was not the one node admitted");
+    assert!(skipped > 0, "nothing was given up");
+    assert!(
+        score <= alpha,
+        "the node claimed {score}, a win no move showed"
+    );
+}
+
+/// The quiet check that starts the mate is kept with alpha a decided win too, so the node asked
+/// whether it has a mate still finds one.
+#[test]
+fn a_quiet_check_survives_the_count_at_a_decided_win_alpha() {
+    let (score, nodes, _, kept) = one_node(QUIET_MATE, 3, MATE_IN_MAX_PLY);
+    assert!(score > MATE_IN_MAX_PLY, "the mate was not found: {score}");
+    assert!(nodes > 0, "the rule admitted no node");
+    assert!(
+        kept > 0,
+        "no move was kept for giving check, so the exemption decided nothing here"
     );
 }
 
