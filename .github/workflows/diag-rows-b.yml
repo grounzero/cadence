@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          git apply .github/diag/rows/check-extension-lead-merged.patch
+          git apply .github/diag/rows/late-move-pruning-decided-win.patch
           (rustup show active-toolchain > /dev/null || rustup toolchain install)
           cargo build --release --locked -q -p cadence-engine --bin cadence
           echo "BENCH $(./target/release/cadence bench 2>&1 | tail -n 1)"
@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         row:
-          - check-extension-lead-merged
+          - late-move-pruning-decided-win
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
