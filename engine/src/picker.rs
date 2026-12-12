@@ -346,6 +346,9 @@ impl Picker {
     /// of it, which late move pruning reads; every move yielded counts, searched or given up. The
     /// tables are asked for once, when the quiet moves are reached, so they hold what the searches
     /// of the moves before them learned.
+    // Forced, as is `place`: a guard in the search's move loop tipped the compiler into calling
+    // both, which measured about one percent of the bench's speed.
+    #[inline(always)]
     pub fn next<'t>(
         &mut self,
         board: &Board,
@@ -384,6 +387,8 @@ impl Picker {
     /// Puts the next move at `next`, or says there is none. SEE is computed only for noisy
     /// candidates examined while selecting the next move, in rank order, and never for lower-ranked,
     /// unvisited ones.
+    // Forced with `next`, for the same reason.
+    #[inline(always)]
     fn place<'t>(
         &mut self,
         board: &Board,

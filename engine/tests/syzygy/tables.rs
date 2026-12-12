@@ -5,7 +5,7 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal, parse_uci};
-use cadence_engine::score::is_decisive;
+use cadence_engine::score::{is_decisive, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
@@ -129,27 +129,73 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
 }
 
 /// A table's cutoff keeps the move the transposition table held for the node, so a later visit
-/// still tries it first: a drawn ending cuts exactly, and a won one cuts above beta.
+/// still tries it first. A drawn ending cuts exactly at the node's depth, and a won one cuts above
+/// beta at 49, the depth the clock's guard reads at a zero clock alone.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
     let only = fixture_set("tt-move");
     let tables = loaded(&only.display().to_string());
-    for (fen, mv) in [
-        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1"),
-        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4"),
+    for (fen, mv, depth) in [
+        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1", 5),
+        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4", 49),
     ] {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), mv).unwrap();
         let tt = table();
-        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
+        tt.store(b.key(), m, 0, 0, Bound::Upper);
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);
         let _ = search.node_window(&mut support::position(fen), 5, 1, 99, 100);
         let hit = tt.probe(b.key()).expect("the node stored its entry");
-        assert_eq!((hit.mv, hit.depth), (m, 5), "{fen}");
+        assert_eq!((hit.mv, hit.depth), (m, depth), "{fen}");
     }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// A won KBNK placement 64 plies from zeroing, its win stored by a search at a zero clock, then the
+/// same placement at clock 41, where the fifty-move rule draws it first. The table may not read the
+/// win back there.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it() {
+    let only = fixture_set("clock");
+    let tables = loaded(&only.display().to_string());
+    let at = |clock: u32| format!("8/8/8/8/8/8/2k5/KNB5 w - - {clock} 40");
+    let dtz = tables.probe_dtz(&board(&at(0))).expect("a distance");
+    assert!(41 + dtz > 100, "{dtz} plies to zeroing");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let ask = |clock: u32| {
+        let mut search = support::search(Limits::depth(5), &stop, &tt);
+        search.set_tables(&tables, false);
+        search.node_window(&mut support::position(&at(clock)), 5, 1, 0, 1)
+    };
+    let won = ask(0);
+    assert!(won > 0 && is_decisive(won), "at clock 0: {won}");
+    let read = ask(41);
+    assert!(!is_decisive(read), "at clock 41 the table answered {read}");
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// White wins, and beta sits one above the table's floor at ply one, where alpha raised to the
+/// floor would leave the PV node a null window. A debug build checks each child's kind against its
+/// window, and the floor still bounds the value.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
+    let only = fixture_set("floor");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Win));
+    let floor = tb_win_in(1);
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(3), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut support::position(fen), 3, 1, 0, floor + 1);
+    assert!(value >= floor, "{value} under the floor {floor}");
     let _ = std::fs::remove_dir_all(only);
 }
 

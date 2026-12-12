@@ -47,8 +47,8 @@ pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
 pub use limits::Limits;
 pub use pruning::{
-    futile_node, futility_margin, futility_skips, has_non_pawn_material, improving, lmp_count,
-    lmp_index, lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
+    futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
+    lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
     reverse_futility_margin,
 };
 use pv::PvTable;
@@ -195,8 +195,6 @@ pub struct Search<'a, S: Settings = Play> {
     root_depth: u32,
     /// Made from a value of `S`, so only code that can make one has this copy.
     settings: PhantomData<S>,
-    /// Each node's ttPv flag, written once its probe has answered, so a child reads its parent's.
-    tt_pv: [bool; MAX_PLY],
     /// The move made at each ply of the current path, which each call's entry takes.
     #[cfg(debug_assertions)]
     moved: [Move; MAX_PLY],
@@ -448,7 +446,6 @@ impl<'a, S: Settings> Search<'a, S> {
             pawns: PawnCache::new(),
             root_depth: 0,
             settings: PhantomData,
-            tt_pv: [false; MAX_PLY],
             #[cfg(debug_assertions)]
             moved: [Move::NULL; MAX_PLY],
             #[cfg(debug_assertions)]

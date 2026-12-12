@@ -43,6 +43,13 @@ fn material(board: &Board, c: Colour) -> u32 {
     .sum()
 }
 
+/// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
+/// depth, so a side checking every other move doubles it, and quiescence's evasion adds one.
+#[must_use]
+pub const fn line_plies(depth: u32) -> u32 {
+    depth.saturating_mul(2).saturating_add(1)
+}
+
 /// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
 pub(crate) const IIR_REDUCTION: u32 = 2;
 
