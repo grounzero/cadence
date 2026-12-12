@@ -198,7 +198,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
+            let ext = extension(board, board.in_check(), ply + 1, self.root_depth);
             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
             if self.run.aborted {
@@ -263,7 +263,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
-                let ext = extension(gives_check, ply + 1, self.root_depth);
+                let ext = extension(board, gives_check, ply + 1, self.root_depth);
                 let child = depth - 1 + ext;
                 // The first move gets the node's own window; every later one is asked the
                 // null-window question first.
