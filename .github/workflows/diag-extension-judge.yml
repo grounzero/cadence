@@ -1,0 +1,41 @@
+# A scratch reading, never merged: where two forms of the search chose different moves, each move
+# scored by a deeper search after it, by each judge.
+name: diag-extension-judge
+
+on:
+  push:
+    branches: ['diag-extension-judge']
+
+jobs:
+  judge:
+    strategy:
+      fail-fast: false
+      matrix:
+        judge: ['none', 'lead']
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: The tree and the shard
+        run: |
+          set -eu
+          awk -v k='${{ matrix.shard }}' '(NR - 1) % 8 == k' .github/diag/judged.txt > /tmp/judged.txt
+          wc -l /tmp/judged.txt
+          judge='${{ matrix.judge }}'
+          mkdir -p /tmp/src
+          git archive HEAD | tar -x -C /tmp/src
+          rm -rf /tmp/src/.github/diag
+          if [ "$judge" != none ]; then
+            git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/bound.patch"
+          fi
+          cp .github/diag/judge.rs /tmp/src/engine/tests/diag_judge.rs
+      - run: cd /tmp/src && (rustup show active-toolchain > /dev/null || rustup toolchain install)
+      - name: Each candidate at four times its node count
+        run: |
+          cd /tmp/src
+          JUDGE_FENS=/tmp/judged.txt JUDGE_SCALE=4 cargo test --release --locked -q \
+            -p cadence-engine --test diag_judge -- --nocapture 2>&1 \
+            | grep -E '^JUDGE|panicked|error' | sed 's|^|${{ matrix.judge }}/${{ matrix.shard }} |'
