@@ -1,5 +1,6 @@
-# A scratch reading, never merged: the material bound on the check extension narrowed to a defender
-# with only king and pawns: its tests and pinned figures, and the table gate on three trees.
+# A scratch reading, never merged: the material bound on the check extension kept to a side in check
+# holding a minor piece at most, its tests and pinned figures on its own base and on main, its bench
+# and its endings.
 name: diag-extension-narrowed
 
 on:
@@ -11,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [main, pr, narrowed]
+        tree: [few, few-main]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -25,26 +26,16 @@ jobs:
           set -eu
           tree='${{ matrix.tree }}'
           case "$tree" in
-            main) commit=47917f5ee6de7056919700d8ad8e4454885b1985 ;;
-            *) commit=d0b062eacc3468c6baffb7f0ac9a4e46ab019bce ;;
+            few) commit=47917f5ee6de7056919700d8ad8e4454885b1985 ;;
+            few-main) commit=bf3d8b526a685f8ab6c060eaaefc2d50b7a75c01 ;;
           esac
           mkdir -p /tmp/src
           git archive "$commit" | tar -x -C /tmp/src
-          if [ "$tree" = narrowed ]; then
-            git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/narrowed.patch"
-          fi
+          git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/few.patch"
           echo "TREE $tree from $commit"
       - run: cd /tmp/src && (rustup show active-toolchain > /dev/null || rustup toolchain install)
-      - name: The table gate's figures
-        shell: bash
-        run: |
-          set +e
-          cd /tmp/src
-          cargo test --locked -p cadence-engine --test tt -- --nocapture --exact search::the_table_saves_nodes \
-            2>&1 | grep -E '^depth |panicked|^test result|not a saving|saved nothing' | sed 's/^/GATE| /'
-          exit 0
       - name: Format and lint
-        if: matrix.tree == 'narrowed'
+        if: matrix.tree == 'few'
         shell: bash
         run: |
           set +e
@@ -56,8 +47,17 @@ jobs:
           cargo clippy --locked --workspace -- -D warnings 2>&1 | tail -n 20
           echo "CLIPPY-ENGINE ${PIPESTATUS[0]}"
           exit 0
+      - name: The table gate's figures
+        if: matrix.tree == 'few'
+        shell: bash
+        run: |
+          set +e
+          cd /tmp/src
+          cargo test --locked -p cadence-engine --test tt -- --nocapture --exact search::the_table_saves_nodes \
+            2>&1 | grep -E '^depth |panicked|^test result|not a saving|saved nothing' | sed 's/^/GATE| /'
+          exit 0
       - name: The pinned figures
-        if: matrix.tree == 'narrowed'
+        if: matrix.tree == 'few'
         shell: bash
         run: |
           set +e
@@ -66,7 +66,6 @@ jobs:
             | grep -E '^depth |^test .* (ok|FAILED)$|panicked|^test result' | sed 's/^/PIN| /'
           exit 0
       - name: The whole suite
-        if: matrix.tree == 'narrowed'
         shell: bash
         run: |
           set +e
@@ -76,3 +75,60 @@ jobs:
           grep -E 'FAILED|^test result|^error' test.log | head -n 300
           grep -A3 -E 'panicked at' test.log | grep -v bogus | head -n 60
           exit 0
+      - name: Syzygy gates on the fixture tables
+        shell: bash
+        run: |
+          set +e
+          cd /tmp/src
+          dir="$RUNNER_TEMP/syzygy"
+          mkdir -p "$dir"
+          while read -r _ file; do
+            case "$file" in
+              *.rtbw) group=3-4-5-wdl ;;
+              *.rtbz) group=3-4-5-dtz ;;
+            esac
+            curl -fsS --retry 3 --retry-all-errors -o "$dir/$file" \
+              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
+          done < tests/fixtures/syzygy.sha256
+          (cd "$dir" && sha256sum -c /tmp/src/tests/fixtures/syzygy.sha256 | tail -n 3)
+          CADENCE_SYZYGY_PATH="$dir" cargo test --locked -p cadence-engine --test syzygy -- --ignored 2>&1 \
+            | grep -E '^test .* (ok|FAILED)$|panicked|^test result' | sed 's/^/SYZYGY| /'
+          exit 0
+
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The tree and the positions
+        run: |
+          set -eu
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          { /tmp/venv/bin/python -I .github/diag/endings.py; /tmp/venv/bin/python -I .github/diag/minor.py; } \
+            > /tmp/endings.txt
+          wc -l /tmp/endings.txt
+          mkdir -p /tmp/src
+          git archive 47917f5ee6de7056919700d8ad8e4454885b1985 | tar -x -C /tmp/src
+          git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/few.patch"
+          cp .github/diag/sweep.rs /tmp/src/engine/tests/diag_sweep.rs
+      - run: cd /tmp/src && (rustup show active-toolchain > /dev/null || rustup toolchain install)
+      - name: The bench, position by position
+        shell: bash
+        run: |
+          set +e
+          cd /tmp/src
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench > bench.out 2>&1
+          grep -E 'nodes' bench.out | sed 's/^/POS| /'
+          echo "BENCH few: $(tail -n 1 bench.out)"
+          exit 0
+      - name: The endings at the bench's depth
+        run: |
+          cd /tmp/src
+          SWEEP_FENS=/tmp/endings.txt cargo test --release --locked -q -p cadence-engine \
+            --test diag_sweep -- --nocapture 2>&1 | grep -E '^SWEEP|panicked|error'
