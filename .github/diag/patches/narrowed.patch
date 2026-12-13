@@ -1,0 +1,155 @@
+diff --git a/bench.txt b/bench.txt
+index 32b5756..d055482 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-6513723
++6841235
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index fd4adb7..e6afd6a 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -7,13 +7,15 @@ use cadence_core::position::Board;
+ use cadence_core::{Colour, Move, PieceType};
+ 
+ use crate::history;
++use crate::search::pruning::has_non_pawn_material;
+ use crate::tune::{MILLI, Tunable, Tunables};
+ 
+-/// A line of checks ends on this cap and not on depth, and in a won ending it is what bounds the
+-/// tree. [`EXTEND_LEAD`] keeps the winning side's checks off it.
++/// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
++/// ends on depth, not ply.
+ const EXTEND_WITHIN: usize = 2;
+ 
+-/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended.
++/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks against a king with
++/// only pawns beside it are not extended.
+ pub const EXTEND_LEAD: u32 = 5;
+ 
+ /// `check` is the child's `in_check`, read on `board` after the move is made. The material is
+@@ -23,11 +25,13 @@ pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32
+     u32::from(check && ply < EXTEND_WITHIN * root_depth as usize && !checks_from_ahead(board))
+ }
+ 
+-/// Whether the side that has just moved leads the side to move by [`EXTEND_LEAD`] pawns or more.
++/// Whether the side that has just moved leads the side to move, which has nothing but king and
++/// pawns, by [`EXTEND_LEAD`] pawns or more. A defender with a piece can still interpose or capture.
+ #[must_use]
+ pub fn checks_from_ahead(board: &Board) -> bool {
+     let checked = board.side_to_move();
+-    material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
++    !has_non_pawn_material(board)
++        && material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
+ }
+ 
+ fn material(board: &Board, c: Colour) -> u32 {
+diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
+index 45cdfdd..a6d93ef 100644
+--- a/engine/tests/search/check_extension.rs
++++ b/engine/tests/search/check_extension.rs
+@@ -4,10 +4,14 @@
+ 
+ use std::sync::atomic::AtomicBool;
+ 
++use cadence_core::position::Board;
+ use cadence_core::{MAX_PLY, START_FEN, generate_legal};
++use cadence_engine::bench;
+ use cadence_engine::eval;
++use cadence_engine::position::{Position, shipped_net};
+ use cadence_engine::score::{self, mate_in};
+ use cadence_engine::search::{Limits, checks_from_ahead, extension};
++use cadence_engine::tt::Table;
+ 
+ use super::{EXTEND_WITHIN, pv_bound, sample};
+ use crate::support::{self, searched as search, table};
+@@ -36,19 +40,27 @@ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
+     }
+ }
+ 
+-/// A check from a side five pawns ahead is not extended, while one from a pawn short of that is,
+-/// and so is one from the side behind.
++/// A check from a side five pawns ahead of a king with only pawns beside it is not extended. One
++/// from a pawn short of that is, and so is one from the side behind or against a side with a piece.
+ #[test]
+ fn a_check_from_a_side_far_ahead_is_not_extended() {
+     for (fen, extended) in [
+         // A queen against a bare king.
+         ("k7/8/8/8/8/8/8/Q6K b - - 0 1", 0),
++        // A queen against a pawn.
++        ("k7/7p/8/8/8/8/8/Q6K b - - 0 1", 0),
+         // A rook against a bare king, exactly the lead.
+         ("k7/8/8/8/8/8/8/R6K b - - 0 1", 0),
+         // A rook against a pawn, a pawn short of it.
+         ("k7/7p/8/8/8/8/8/R6K b - - 0 1", 1),
+         // A rook against a queen, from the side behind.
+         ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", 1),
++        // A queen against a knight, which keeps the defender's extension.
++        ("k7/8/8/8/8/8/1n6/Q6K b - - 0 1", 1),
++        // A queen against a bishop.
++        ("k7/8/8/8/8/8/1b6/Q6K b - - 0 1", 1),
++        // A queen and a rook against a rook, nine ahead.
++        ("k7/8/8/8/8/8/1r6/Q5RK b - - 0 1", 1),
+     ] {
+         let board = support::position(fen);
+         assert!(board.in_check(), "{fen}: no check to extend");
+@@ -61,6 +73,25 @@ fn a_check_from_a_side_far_ahead_is_not_extended() {
+     }
+ }
+ 
++/// Bench position 23, a queen against a bare king, searched as the bench searches it. The bound
++/// takes it to 378,693 nodes from 637,665, and other queen endings without it pass 100,000,000.
++#[test]
++fn the_benchs_queen_ending_stays_small() {
++    const FEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
++    assert!(bench::positions().contains(&FEN), "{FEN} has left the bench");
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(bench::HASH_MB).expect("a bench-sized table");
++    let net = shipped_net().expect("the net this build ships");
++    let board = Board::from_fen(FEN).expect("the bench's queen ending");
++    let mut s = support::search(Limits::depth(bench::DEPTH), &stop, &tt);
++    let _ = s.run(&mut Position::scored_by(board, net), &mut std::io::sink());
++    assert!(
++        s.nodes() < 500_000,
++        "{} nodes, where the bound took 378,693 and no bound 637,665",
++        s.nodes()
++    );
++}
++
+ /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
+ /// which lines were extended, as a node count cannot. No extension fails the first assertion and
+ /// extending by two or every move fails the second; before the extension these mates needed depths
+@@ -75,8 +106,8 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
+             2,
+             2,
+         ),
+-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#, with a pawn on a7 keeping White's lead under the bound.
+-        ("5rk1/p4Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
++        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
++        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
+     ] {
+         let mut b = support::position(fen);
+         let r = search(&mut b, Limits::depth(depth));
+diff --git a/engine/tests/tt/search.rs b/engine/tests/tt/search.rs
+index 04c753c..2542a67 100644
+--- a/engine/tests/tt/search.rs
++++ b/engine/tests/tt/search.rs
+@@ -84,10 +84,8 @@ fn the_table_saves_nodes() {
+         fens.len() - cheaper,
+         fens.len()
+     );
+-    // A table that never hits counts as many nodes as none, and this one took nine tenths off while
+-    // a side far ahead still had its checks extended.
+     assert!(
+-        total_with * 5 < total_without * 4,
++        total_with * 2 < total_without,
+         "{total_with} against {total_without} is not a saving worth a table"
+     );
+ }
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index dfb3431..198bf6d 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-19625069
++19780839
