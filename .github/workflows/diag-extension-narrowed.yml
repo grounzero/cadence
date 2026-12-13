@@ -1,5 +1,5 @@
 # A scratch reading, never merged: the material bound on the check extension narrowed to a defender
-# with only king and pawns, its tests and pinned figures, and the bench and endings on three trees.
+# with only king and pawns, its tests and pinned figures.
 name: diag-extension-narrowed
 
 on:
@@ -14,6 +14,8 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
       - name: The narrowed tree
         run: |
           set -eu
@@ -51,53 +53,3 @@ jobs:
           echo "SUITE $?"
           grep -E 'FAILED|panicked|^test result|^error' test.log | head -n 300
           exit 0
-
-  sweep:
-    strategy:
-      fail-fast: false
-      matrix:
-        tree: [main, pr, narrowed]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-      - name: The tree and the positions
-        run: |
-          set -eu
-          python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install --quiet chess==1.11.2
-          { /tmp/venv/bin/python -I .github/diag/endings.py; /tmp/venv/bin/python -I .github/diag/minor.py; } \
-            > /tmp/endings.txt
-          wc -l /tmp/endings.txt
-          tree='${{ matrix.tree }}'
-          case "$tree" in
-            main) commit=47917f5ee6de7056919700d8ad8e4454885b1985 ;;
-            *) commit=d0b062eacc3468c6baffb7f0ac9a4e46ab019bce ;;
-          esac
-          mkdir -p /tmp/src
-          git archive "$commit" | tar -x -C /tmp/src
-          if [ "$tree" = narrowed ]; then
-            git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/narrowed.patch"
-          fi
-          echo "TREE $tree from $commit"
-          cp .github/diag/sweep.rs /tmp/src/engine/tests/diag_sweep.rs
-      - run: cd /tmp/src && (rustup show active-toolchain > /dev/null || rustup toolchain install)
-      - name: The bench, position by position
-        shell: bash
-        run: |
-          set +e
-          cd /tmp/src
-          cargo build --release --locked -q -p cadence-engine --bin cadence
-          ./target/release/cadence bench > bench.out 2>&1
-          grep -E 'nodes' bench.out | sed 's/^/POS| /'
-          echo "BENCH ${{ matrix.tree }}: $(tail -n 1 bench.out)"
-          exit 0
-      - name: The endings at the bench's depth
-        run: |
-          cd /tmp/src
-          SWEEP_FENS=/tmp/endings.txt cargo test --release --locked -q -p cadence-engine \
-            --test diag_sweep -- --nocapture 2>&1 | grep -E '^SWEEP|panicked|error'
