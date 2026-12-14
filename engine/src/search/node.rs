@@ -27,9 +27,12 @@ mod null_move;
 mod probcut;
 
 /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
-/// is stored at depth 0, where no probe cuts with the score, and only its move is used.
-fn stored_depth(board: &Board, depth: u32) -> u32 {
-    if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
+/// is stored at depth 0, where no probe cuts with the score, and only its move is used. So is one
+/// whose lines grew the clock by more than its depth allows, as checks by both sides can.
+fn stored_depth(board: &Board, depth: u32, reach: u8) -> u32 {
+    let clock = board.halfmove_clock();
+    let grown = u32::from(reach.saturating_sub(clock));
+    if u32::from(clock) + line_plies(depth) >= 100 || grown > line_plies(depth) {
         0
     } else {
         depth
@@ -100,6 +103,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return self.quiesce(board, ply, alpha, beta);
         }
         self.visit(ply);
+        self.raise_reach(ply, board.halfmove_clock());
         self.table.clear(ply);
         // At every node, so that `nodes N` stops at N and not at N plus a subtree.
         if self.out_of_time() {
@@ -327,10 +331,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Fail-soft, so the bound follows the value, not the window it was found in. Nothing an
         // aborted search computed is stored: the loop returns before this.
         let (best, bound) = within(best, original_alpha, beta, found.bounds);
+        let reach = self.reach.get(ply).copied().unwrap_or(u8::MAX);
         let depth_stored = if tabled {
             lookup::TABLE_DEPTH
         } else {
-            stored_depth(board, depth)
+            stored_depth(board, depth, reach)
         };
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);

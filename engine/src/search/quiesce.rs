@@ -45,6 +45,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
     ) -> Score {
         self.visit(ply);
+        // One past its clock, for the stand pat or evasion its value may rest on.
+        self.raise_reach(ply, board.halfmove_clock().saturating_add(1));
         self.table.clear(ply);
         if self.out_of_time() {
             return ABORTED;
