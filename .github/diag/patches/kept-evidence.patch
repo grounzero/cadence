@@ -1,0 +1,489 @@
+diff --git a/engine/src/datagen/game.rs b/engine/src/datagen/game.rs
+index 23ce148..ef8b0e7 100644
+--- a/engine/src/datagen/game.rs
++++ b/engine/src/datagen/game.rs
+@@ -212,6 +212,7 @@ impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
+     const SOFT_STAND_PAT: bool = SOFT;
+     const TABLE_MARGINS: bool = TABLE;
+     const KEEPS_LATER: bool = true;
++    type Kept = sealed::Evidence;
+ }
+ 
+ /// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 019a769..c5d42d3 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -123,6 +123,9 @@ pub trait Settings: sealed::Sealed + Copy {
+     /// A stop that cuts an iteration short plays a later root move that beat the completed
+     /// iteration's there. On in datagen's copies and never in play's.
+     const KEEPS_LATER: bool = false;
++    /// Where a copy keeps the iteration's evidence for `KEEPS_LATER`. Play's is `()`, which takes
++    /// no space, so play's search is laid out as it was.
++    type Kept: sealed::Keeps;
+ }
+ 
+ /// Play's and `bench`'s copy, the default.
+@@ -134,6 +137,7 @@ impl sealed::Sealed for Play {}
+ impl Settings for Play {
+     const SOFT_STAND_PAT: bool = false;
+     const TABLE_MARGINS: bool = false;
++    type Kept = ();
+ }
+ 
+ /// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+@@ -149,11 +153,44 @@ impl Settings for StoredInLoop {
+     const SOFT_STAND_PAT: bool = false;
+     const TABLE_MARGINS: bool = false;
+     const STORED_FIRST: bool = false;
++    type Kept = ();
+ }
+ 
+ /// Keeps [`Settings`] to this crate's own copies.
+ pub(crate) mod sealed {
++    use cadence_core::Move;
++
++    use crate::score::Score;
++
+     pub trait Sealed {}
++
++    /// What `KEEPS_LATER` reads besides the PV row: `None` for a copy that keeps nothing.
++    pub trait Keeps: Default {
++        fn evidence(&mut self) -> Option<&mut Evidence>;
++    }
++
++    impl Keeps for () {
++        fn evidence(&mut self) -> Option<&mut Evidence> {
++            None
++        }
++    }
++
++    /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
++    /// iteration's head, and a fail low clears the fail high before it.
++    #[derive(Default)]
++    pub struct Evidence {
++        /// A move that failed high in an earlier window of the iteration, its bound and its line.
++        pub(in crate::search) failed_high: Option<(Move, Score, Vec<Move>)>,
++        /// The alpha the stop cut the window at, and the move it cut in the open re-search that
++        /// followed its null window's win.
++        pub(in crate::search) cut: Option<(Score, Option<Move>)>,
++    }
++
++    impl Keeps for Evidence {
++        fn evidence(&mut self) -> Option<&mut Evidence> {
++            Some(self)
++        }
++    }
+ }
+ 
+ /// Per thread; nothing is global.
+@@ -198,6 +235,8 @@ pub struct Search<'a, S: Settings = Play> {
+     root_depth: u32,
+     /// Made from a value of `S`, so only code that can make one has this copy.
+     settings: PhantomData<S>,
++    /// The iteration's evidence for `KEEPS_LATER`, which play's copy has no room for.
++    kept: S::Kept,
+     /// The move made at each ply of the current path, which each call's entry takes.
+     #[cfg(debug_assertions)]
+     moved: [Move; MAX_PLY],
+@@ -456,6 +495,7 @@ impl<'a, S: Settings> Search<'a, S> {
+             pawns: PawnCache::new(),
+             root_depth: 0,
+             settings: PhantomData,
++            kept: S::Kept::default(),
+             #[cfg(debug_assertions)]
+             moved: [Move::NULL; MAX_PLY],
+             #[cfg(debug_assertions)]
+diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
+index 586584f..7a1eeda 100644
+--- a/engine/src/search/root.rs
++++ b/engine/src/search/root.rs
+@@ -7,6 +7,7 @@ use std::io::Write;
+ use cadence_core::{Move, MoveList, generate_legal};
+ 
+ use super::depth::extension;
++use super::sealed::{Evidence, Keeps};
+ use super::{Expected, MAX_DEPTH, Search, Via};
+ use crate::level;
+ use crate::position::Position;
+@@ -19,15 +20,24 @@ use crate::tune::{MILLI, Tunable};
+ #[derive(Clone, Copy, Debug)]
+ pub(super) enum RootStep {
+     /// A window's search began.
+-    Window { depth: u32, beta: Score },
++    Window {
++        depth: u32,
++        alpha: Score,
++        beta: Score,
++    },
+     /// A root move's search finished, scoring `score` against the alpha it faced.
+     Searched {
+         mv: Move,
+         faced: Score,
+         score: Score,
+     },
+-    /// The stop cut a root move's search short, after it beat its null window where `won_null`.
+-    Cut { mv: Move, won_null: bool },
++    /// The stop cut a root move's search short at alpha `faced`, after it beat its null window
++    /// where `won_null`.
++    Cut {
++        mv: Move,
++        faced: Score,
++        won_null: bool,
++    },
+ }
+ 
+ /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
+@@ -79,6 +89,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let mut previous: Option<Score> = None;
+         for depth in 1..=max_depth {
+             self.root_depth = depth;
++            if S::KEEPS_LATER
++                && let Some(evidence) = self.kept.evidence()
++            {
++                *evidence = Evidence::default();
++            }
+             // Per iteration, so it belongs to the depth printed beside it.
+             self.run.seldepth = 0;
+             // Each line skips the moves the lines before it took.
+@@ -176,23 +191,45 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.run.best
+     }
+ 
+-    /// The root's row names the last move to beat alpha in the window the stop cut, where the
+-    /// completed iteration's move was searched first. Where it names another, datagen plays it with
+-    /// its line, and the score stays the completed iteration's, which scores the whole position.
++    /// Each candidate a stop leaves is a lower bound on a root move one ply deeper than the
++    /// completed iteration: the row's last move to beat alpha in the window cut, a move cut in its
++    /// open re-search after it beat its null window, and a move that failed high in an earlier
++    /// window. The highest bound is played, a tie going to the window cut, and the score stays the
++    /// completed iteration's, which scores the whole position.
+     fn play_later(&mut self) {
+         // Above one line the row is whichever line the stop cut.
+         if self.multipv != 1 {
+             return;
+         }
+-        let row = self.table.line(0);
++        let completed = self.run.best;
++        let (cut, failed_high) = match self.kept.evidence() {
++            Some(evidence) => (evidence.cut.take(), evidence.failed_high.take()),
++            None => (None, None),
++        };
++        let alpha = cut.map_or(-INFINITE, |(alpha, _)| alpha);
++        // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
++        let mut candidates: Vec<(Score, u8, Move, Vec<Move>)> = Vec::new();
++        if let Some((_, Some(winner))) = cut {
++            candidates.push((alpha.saturating_add(1), 0, winner, vec![winner]));
++        }
++        if let Some(&first) = self.table.line(0).first() {
++            candidates.push((alpha, 1, first, self.table.line(0).to_vec()));
++        }
++        if let Some((mv, bound, line)) = failed_high {
++            candidates.push((bound, 2, mv, line));
++        }
++        candidates.sort_by_key(|&(bound, rank, ..)| (std::cmp::Reverse(bound), rank));
+         // Datagen's filter reads the played move's noisiness beside the completed move's score.
+-        if let Some(&later) = row.first()
+-            && later != self.run.best
+-            && later.is_noisy() == self.run.best.is_noisy()
+-        {
+-            self.run.best = later;
++        let Some((_, _, mv, line)) = candidates
++            .into_iter()
++            .find(|&(_, _, mv, _)| mv == completed || mv.is_noisy() == completed.is_noisy())
++        else {
++            return;
++        };
++        if mv != completed {
++            self.run.best = mv;
+             self.run.pv.clear();
+-            self.run.pv.extend_from_slice(row);
++            self.run.pv.extend_from_slice(&line);
+         }
+     }
+ 
+@@ -268,6 +305,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 .unwrap_or(Score::MAX)
+                 .max(delta.saturating_add(1));
+             if score <= alpha && alpha > -INFINITE {
++                if S::KEEPS_LATER
++                    && let Some(evidence) = self.kept.evidence()
++                {
++                    evidence.failed_high = None;
++                }
+                 // The far bound moves halfway toward the failed one, which narrows the re-search
+                 // without assuming the fail low will hold.
+                 beta = alpha + (beta - alpha) / 2;
+@@ -278,6 +320,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                     far
+                 };
+             } else if score >= beta && beta < INFINITE {
++                if S::KEEPS_LATER
++                    && let Some(evidence) = self.kept.evidence()
++                {
++                    evidence.failed_high = Some((best, score, self.table.line(0).to_vec()));
++                }
+                 let far = score.saturating_add(wider);
+                 beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
+                     INFINITE
+@@ -308,7 +355,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         self.visit(0);
+         self.table.clear(0);
+         #[cfg(test)]
+-        self.run.trace.push(RootStep::Window { depth, beta });
++        self.run.trace.push(RootStep::Window { depth, alpha, beta });
+         let mut best = Move::NULL;
+         let mut best_score = -INFINITE;
+         // Not the list index once an earlier line has taken a move.
+@@ -332,9 +379,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 let later = self.derive(Expected::Pv, Via::Null);
+                 -self.negamax(board, child, 1, -alpha - 1, -alpha, later)
+             };
+-            #[cfg(test)]
+             let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;
+-            if searched > 0 && !self.run.aborted && score > alpha && score < beta {
++            if won_null {
+                 let open = self.derive(Expected::Pv, Via::Open);
+                 score = -self.negamax(board, child, 1, -beta, -alpha, open);
+             }
+@@ -342,7 +388,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             searched += 1;
+             #[cfg(test)]
+             self.run.trace.push(if self.run.aborted {
+-                RootStep::Cut { mv: m, won_null }
++                RootStep::Cut {
++                    mv: m,
++                    faced: alpha,
++                    won_null,
++                }
+             } else {
+                 RootStep::Searched {
+                     mv: m,
+@@ -351,6 +401,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 }
+             });
+             if self.run.aborted {
++                if S::KEEPS_LATER
++                    && let Some(evidence) = self.kept.evidence()
++                {
++                    evidence.cut = Some((alpha, won_null.then_some(m)));
++                }
+                 break;
+             }
+             if score > best_score {
+diff --git a/engine/src/search/root/tests.rs b/engine/src/search/root/tests.rs
+index a9bc6ef..43b6027 100644
+--- a/engine/src/search/root/tests.rs
++++ b/engine/src/search/root/tests.rs
+@@ -13,6 +13,7 @@ use crate::bench::positions;
+ use crate::datagen::NODES;
+ use crate::datagen::game::ending;
+ use crate::position::Position;
++use crate::score::{INFINITE, Score};
+ use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
+ use crate::tt::Table;
+ 
+@@ -26,6 +27,7 @@ impl Settings for Keeps {
+     const SOFT_STAND_PAT: bool = false;
+     const TABLE_MARGINS: bool = false;
+     const KEEPS_LATER: bool = true;
++    type Kept = sealed::Evidence;
+ }
+ 
+ /// How far each bench position's game runs.
+@@ -34,18 +36,19 @@ const PLIES: usize = 30;
+ /// The cases a stop that cuts an iteration short meets, each counted where it decided the move.
+ #[derive(Debug, Default)]
+ struct Cases {
+-    /// A later move played from the iteration's first window, after the first move beat alpha.
++    /// The row's later move played from the iteration's first window, after the first move beat
++    /// alpha.
+     first_window: usize,
+-    /// A later move played from an aspiration re-search.
++    /// The row's later move played from an aspiration re-search.
+     research: usize,
+-    /// A later move played after the first move failed low.
++    /// The row's later move played after the first move failed low.
+     first_failed_low: usize,
+-    /// A later move unlike the completed one in noisiness, so not played.
++    /// A move cut in its open re-search after it beat its null window, played.
++    winner: usize,
++    /// A move that failed high in an earlier window of the iteration, played.
++    failed_high: usize,
++    /// A candidate passed over for being unlike the completed move in noisiness.
+     unlike: usize,
+-    /// A re-search after a later move failed high, cut before a later move beat alpha.
+-    failed_high_then_cut: usize,
+-    /// A later move cut in its open re-search after it beat its null window, so not played.
+-    null_winner_cut: usize,
+ }
+ 
+ fn node_limit(nodes: u64) -> Limits {
+@@ -55,24 +58,51 @@ fn node_limit(nodes: u64) -> Limits {
+     }
+ }
+ 
+-/// The move the trace says a stop that cut an iteration short plays, read from each root move's
+-/// score and the alpha it faced rather than from the PV row, with the case counted.
+-fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
+-    let windows: Vec<usize> = (0..trace.len())
++/// A window's steps up to the next window, and its alpha and beta.
++fn windows(trace: &[RootStep]) -> Vec<(u32, Score, Score, &[RootStep])> {
++    let starts: Vec<usize> = (0..trace.len())
+         .filter(|&i| matches!(trace[i], RootStep::Window { .. }))
+         .collect();
+-    let last = *windows.last().expect("a window");
+-    let RootStep::Window { depth, .. } = trace[last] else {
+-        unreachable!("a window")
+-    };
+-    // The window before, where it searched the same depth, which makes the last a re-search.
+-    let before = windows
+-        .len()
+-        .checked_sub(2)
+-        .map(|i| windows[i])
+-        .filter(|&i| matches!(trace[i], RootStep::Window { depth: d, .. } if d == depth));
+-    let steps = &trace[last + 1..];
+-    let mut later = None;
++    let mut out = Vec::new();
++    for (k, &i) in starts.iter().enumerate() {
++        let RootStep::Window { depth, alpha, beta } = trace[i] else {
++            unreachable!("a window")
++        };
++        let end = starts.get(k + 1).copied().unwrap_or(trace.len());
++        out.push((depth, alpha, beta, &trace[i + 1..end]));
++    }
++    out
++}
++
++/// The move the trace says a stop that cut an iteration short plays, read from each root move's
++/// score and the alpha it faced rather than from the PV row or the kept evidence, with the case
++/// counted.
++fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
++    let all = windows(trace);
++    let &(depth, _, _, steps) = all.last().expect("a window");
++    let iteration: Vec<_> = all.iter().rev().take_while(|w| w.0 == depth).collect();
++    // The iteration's earlier windows, oldest first: a fail high leaves its best move and bound,
++    // and a fail low clears it.
++    let mut failed_high = None;
++    for &&(_, alpha, beta, earlier) in iteration.iter().skip(1).rev() {
++        let mut best: Option<(Move, Score)> = None;
++        for &step in earlier {
++            if let RootStep::Searched { mv, score, .. } = step
++                && best.is_none_or(|(_, b)| score > b)
++            {
++                best = Some((mv, score));
++            }
++        }
++        let (mv, score) = best.expect("a finished window searched a move");
++        if score >= beta {
++            failed_high = Some((mv, score));
++        } else {
++            assert!(score <= alpha, "an earlier window of the iteration failed");
++            failed_high = None;
++        }
++    }
++    let mut row = None;
++    let mut cut = (-INFINITE, None);
+     let mut first_failed_low = false;
+     for (i, &step) in steps.iter().enumerate() {
+         match step {
+@@ -80,46 +110,53 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
+                 if i == 0 {
+                     assert_eq!(mv, completed, "the completed move is searched first");
+                     first_failed_low = score <= faced;
+-                } else if score > faced {
+-                    later = Some(mv);
++                }
++                if score > faced {
++                    row = Some(mv);
+                 }
+             }
+-            RootStep::Cut { mv, won_null } => {
++            RootStep::Cut { mv, faced, won_null } => {
+                 if i == 0 {
+                     assert_eq!(mv, completed, "the completed move is searched first");
+                 }
+-                if won_null {
+-                    cases.null_winner_cut += 1;
+-                }
++                cut = (faced, won_null.then_some(mv));
+             }
+             RootStep::Window { .. } => unreachable!("one window"),
+         }
+     }
+-    match later {
+-        Some(mv) if mv.is_noisy() != completed.is_noisy() => {
+-            cases.unlike += 1;
+-            completed
++    // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
++    let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
++    if let Some(winner) = cut.1 {
++        candidates.push((cut.0.saturating_add(1), 0, winner));
++    }
++    if let Some(mv) = row {
++        candidates.push((cut.0, 1, mv));
++    }
++    if let Some((mv, bound)) = failed_high {
++        candidates.push((bound, 2, mv));
++    }
++    candidates.sort_by_key(|&(bound, rank, _)| (std::cmp::Reverse(bound), rank));
++    for (_, rank, mv) in candidates {
++        if mv == completed {
++            return completed;
+         }
+-        Some(mv) => {
+-            cases.research += usize::from(before.is_some());
+-            cases.first_failed_low += usize::from(first_failed_low);
+-            cases.first_window += usize::from(before.is_none() && !first_failed_low);
+-            mv
++        if mv.is_noisy() != completed.is_noisy() {
++            cases.unlike += 1;
++            continue;
+         }
+-        None => {
+-            let failed_high = before.is_some_and(|b| {
+-                let RootStep::Window { beta, .. } = trace[b] else {
+-                    return false;
+-                };
+-                trace[b + 1..last].iter().any(|&step| {
+-                    matches!(step, RootStep::Searched { mv, score, .. }
+-                        if mv != completed && score >= beta)
+-                })
+-            });
+-            cases.failed_high_then_cut += usize::from(failed_high);
+-            completed
++        match rank {
++            0 => cases.winner += 1,
++            1 => {
++                let research = iteration.len() > 1;
++                cases.research += usize::from(research);
++                cases.first_failed_low += usize::from(first_failed_low);
++                cases.first_window += usize::from(!research && !first_failed_low);
++            }
++            _ => cases.failed_high += 1,
+         }
++        return mv;
+     }
++    completed
+ }
+ 
+ /// Along each bench position's game at datagen's node count, a stop that cuts an iteration short
+@@ -172,12 +209,12 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
+     }
+     assert!(differed > 0, "no stop played a later root move");
+     for (case, n) in [
+-        ("from a first window", cases.first_window),
+-        ("from a re-search", cases.research),
+-        ("after the first move failed low", cases.first_failed_low),
+-        ("unlike in noisiness", cases.unlike),
+-        ("a re-search after a fail high", cases.failed_high_then_cut),
+-        ("a null-window winner cut", cases.null_winner_cut),
++        ("the row's move from a first window", cases.first_window),
++        ("the row's move from a re-search", cases.research),
++        ("the row's move after the first move failed low", cases.first_failed_low),
++        ("a null-window winner cut in its re-search", cases.winner),
++        ("a move that failed high in an earlier window", cases.failed_high),
++        ("a candidate unlike in noisiness", cases.unlike),
+     ] {
+         assert!(n > 0, "no stop met the case {case}: {cases:?}");
+     }
