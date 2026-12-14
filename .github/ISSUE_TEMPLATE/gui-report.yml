@@ -1,0 +1,44 @@
+name: GUI report
+description: How Cadence works in a chess GUI, whether everything worked or not.
+labels: ["report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A report that everything worked is as useful as one that something did not.
+  - type: input
+    id: gui
+    attributes:
+      label: GUI and its version
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cadence version and release file
+      description: For example `Cadence 0.7.1`, from the Windows AVX2 release file.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and processor
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      description: Tick what you tried and saw work. Leave the rest blank and say below what went wrong.
+      options:
+        - label: The engine loads and shows its name and options.
+        - label: Infinite analysis shows depth, score and lines.
+        - label: A whole game plays to the end at a time control.
+        - label: Changing Hash and Threads takes effect.
+        - label: MultiPV shows several lines.
+        - label: Pondering works.
+        - label: A Chess960 game plays to the end, castling included.
+  - type: textarea
+    id: notes
+    attributes:
+      label: What did not work, and anything else

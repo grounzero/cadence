@@ -1,0 +1,37 @@
+name: Hardware report
+description: Cadence's benchmark on your machine, so its speed is known on processors the project does not have.
+labels: ["report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `cadence bench` with nothing else busy on the machine and paste its last lines. The node count should equal `bench.txt` for that version. If it does not, that is a bug, and worth saying so.
+  - type: input
+    id: version
+    attributes:
+      label: Cadence version and release file
+      description: For example `Cadence 0.7.1`, from the Linux AVX2 release file, or a commit you built.
+    validations:
+      required: true
+  - type: input
+    id: processor
+    attributes:
+      label: Processor
+      description: The exact model, for example Intel Core i5-12400 or Apple M2.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and version, and whether it is a laptop on battery.
+    validations:
+      required: true
+  - type: textarea
+    id: bench
+    attributes:
+      label: Output of cadence bench
+      description: At least the last two lines.
+      render: text
+    validations:
+      required: true
