@@ -64,6 +64,18 @@ struct Given {
 }
 
 impl Given {
+    fn of(go: &ParallelGo<'_>) -> Given {
+        Given {
+            limits: go.limits,
+            received: go.received,
+            chess960: go.chess960,
+            multipv: go.multipv,
+            level: go.level,
+            tunables: go.tunables,
+            decided: go.decided,
+        }
+    }
+
     fn apply<'a>(
         self,
         search: &mut Search<'a>,
@@ -85,84 +97,17 @@ impl Given {
 }
 
 /// One thread, which reports and samples a level's move itself.
-pub(super) fn single_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
-    let ParallelGo {
-        board,
-        limits,
-        received,
-        stop,
-        ponder_hit,
-        tt,
-        chess960,
-        multipv,
-        level,
-        tunables,
-        root_filter,
-        tables,
-        decided,
-        rank,
-        learned,
-        answer,
-        ..
-    } = go;
-    let mut out = Gated {
-        answer,
-        out: std::io::stdout(),
-    };
-    let given = Given {
-        limits,
-        received,
-        chess960,
-        multipv,
-        level,
-        tunables,
-        decided,
-    };
-    let mut search = Search::new(stop, tt);
-    search.set_standing(&answer.standing);
-    search.swap_learned(&mut learned[0]);
-    given.apply(&mut search, ponder_hit, root_filter, tables.map(|t| &**t));
-    search.set_root_rank(rank);
-    let mut best = search.run(board, &mut out);
-    if let Some(policy) = level {
-        best = search.sample(policy, board, &mut out);
-    }
-    search.swap_learned(&mut learned[0]);
-    (best, search.pv().to_vec())
+pub(super) fn single_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
+    go.tt.new_search();
+    primary_search(&mut go, None)
 }
 
 /// The generation advances once here, not per worker; the shared node slots keep `nodes` and `nps`
 /// about the group.
-pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
-    let ParallelGo {
-        board,
-        limits,
-        received,
-        stop,
-        ponder_hit,
-        tt,
-        chess960,
-        threads,
-        multipv,
-        level,
-        tunables,
-        root_filter,
-        tables,
-        decided,
-        rank,
-        learned,
-        answer,
-    } = go;
-    tt.new_search();
-    let given = Given {
-        limits,
-        received,
-        chess960,
-        multipv,
-        level,
-        tunables,
-        decided,
-    };
+pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
+    go.tt.new_search();
+    let given = Given::of(&go);
+    let threads = go.threads;
     let nodes: Arc<[AtomicU64]> = (0..threads)
         .map(|_| AtomicU64::new(0))
         .collect::<Vec<_>>()
@@ -170,14 +115,14 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     let mut helpers = Vec::with_capacity(threads.saturating_sub(1));
     // Moved out by value, the vector keeping its buffer, so the sets are pushed back without a
     // reallocation.
-    for (worker_index, mut helper_learned) in (1..threads).zip(learned.drain(1..)) {
-        let mut helper_board = board.fork();
-        let helper_stop = Arc::clone(stop);
-        let helper_ponder_hit = Arc::clone(ponder_hit);
-        let helper_tt = Arc::clone(tt);
+    for (worker_index, mut helper_learned) in (1..threads).zip(go.learned.drain(1..)) {
+        let mut helper_board = go.board.fork();
+        let helper_stop = Arc::clone(go.stop);
+        let helper_ponder_hit = Arc::clone(go.ponder_hit);
+        let helper_tt = Arc::clone(go.tt);
         let helper_nodes = Arc::clone(&nodes);
-        let helper_filter = root_filter.to_vec();
-        let helper_tables = tables.cloned();
+        let helper_filter = go.root_filter.to_vec();
+        let helper_tables = go.tables.cloned();
         let result = search_thread()
             .name(format!("search-helper-{worker_index}"))
             .spawn(move || {
@@ -205,34 +150,44 @@ pub(super) fn parallel_search(go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         }
     }
 
-    let mut out = Gated {
-        answer,
-        out: std::io::stdout(),
-    };
-    let mut search = Search::new(stop, tt);
-    search.set_standing(&answer.standing);
-    search.swap_learned(&mut learned[0]);
-    given.apply(&mut search, ponder_hit, root_filter, tables.map(|t| &**t));
-    search.set_parallel(0, &nodes);
-    search.set_root_rank(rank);
-    #[cfg(feature = "counters")]
-    report_given(0, &search);
-    let mut best = search.run_in_current_generation(board, &mut out);
-    if let Some(policy) = level {
-        best = search.sample(policy, board, &mut out);
-    }
-    let pv = search.pv().to_vec();
-    search.swap_learned(&mut learned[0]);
+    let answer = primary_search(&mut go, Some(&nodes));
 
     // Helpers check the flag at every node, so this is the whole shutdown.
-    stop.store(true, Ordering::Relaxed);
+    go.stop.store(true, Ordering::Relaxed);
     // A helper that failed to start or panicked took its set with it: the sets after it move down a
     // thread, and the next `go` pads the last with an empty one.
     for helper in helpers {
         if let Ok(returned) = helper.join() {
-            learned.push(returned);
+            go.learned.push(returned);
         }
     }
+    answer
+}
+
+/// The primary's search from its set-up to its answer, alone or with a group's node slots, so the
+/// two paths cannot be given different settings. The caller has advanced the table's generation.
+fn primary_search(go: &mut ParallelGo<'_>, nodes: Option<&[AtomicU64]>) -> (Move, Vec<Move>) {
+    let mut out = Gated {
+        answer: go.answer,
+        out: std::io::stdout(),
+    };
+    let mut search = Search::new(go.stop, go.tt);
+    search.set_standing(&go.answer.standing);
+    search.swap_learned(&mut go.learned[0]);
+    let tables = go.tables.map(|t| &**t);
+    Given::of(go).apply(&mut search, go.ponder_hit, go.root_filter, tables);
+    if let Some(nodes) = nodes {
+        search.set_parallel(0, nodes);
+    }
+    search.set_root_rank(go.rank.take());
+    #[cfg(feature = "counters")]
+    report_given(0, &search);
+    let mut best = search.run_in_current_generation(go.board, &mut out);
+    if let Some(policy) = go.level {
+        best = search.sample(policy, go.board, &mut out);
+    }
+    let pv = search.pv().to_vec();
+    search.swap_learned(&mut go.learned[0]);
     (best, pv)
 }
 
