@@ -7,12 +7,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_core::generate_legal;
+use cadence_core::{PieceType, generate_legal};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::AnyNetwork;
 
-use super::extract::{BALANCE_CAP, balance};
 use super::game::{Ending, Outcome, Switches, ending};
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::packed::{self, chunk_seed};
@@ -20,6 +19,9 @@ use super::{HASH_MB, NODES, game_seed};
 use crate::eval::{self, PHASE_MAX};
 use crate::position::Position;
 use crate::tt::Table;
+
+/// In pawns; the ends hold everything past them.
+pub const BALANCE_CAP: i32 = 9;
 
 /// What one chunk holds, once every check has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +238,26 @@ fn stored_ending(code: u8) -> Result<Ending, String> {
 
 fn stored_outcome(code: u8) -> Result<Outcome, String> {
     Outcome::from_code(code).ok_or_else(|| format!("outcome {code}"))
+}
+
+fn balance(board: &cadence_core::position::Board) -> i32 {
+    let values = [
+        (PieceType::Pawn, 1),
+        (PieceType::Knight, 3),
+        (PieceType::Bishop, 3),
+        (PieceType::Rook, 5),
+        (PieceType::Queen, 9),
+    ];
+    let white = board.by_colour(cadence_core::Colour::White);
+    values
+        .iter()
+        .map(|&(pt, v)| {
+            let all = board.by_type(pt);
+            let ours = (all & white).count();
+            let theirs = all.count() - ours;
+            v * (i32::try_from(ours).unwrap_or(0) - i32::try_from(theirs).unwrap_or(0))
+        })
+        .sum()
 }
 
 /// The `.cdg` files a path names: itself, or every one in it in name order.

@@ -233,7 +233,7 @@ Engine commands, from `cadence`:
 | `cadence bench` | The fixed benchmark whose node count must match `bench.txt`. |
 | `cadence perft` | Counting the legal move tree, to check move generation. |
 | `cadence spsa` | Printing the input an SPSA tuner needs, for a build made with `make TUNE=1`. |
-| `cadence datagen` | Playing self-play games and cutting them into training positions. |
+| `cadence datagen` | Playing self-play games into packed datasets and checking them, in a build with the `packed-datagen` feature. |
 
 Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the workspace):
 
