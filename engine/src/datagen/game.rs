@@ -187,18 +187,62 @@ pub struct Switches {
     pub table_margins: bool,
 }
 
+impl Switches {
+    /// Sets the switch `flag` names from the value it was given, for `run` and `walk` alike.
+    ///
+    /// # Errors
+    ///
+    /// A value the flag does not take, or a flag that names no switch.
+    pub(super) fn set(&mut self, flag: &str, value: Option<&str>) -> Result<(), String> {
+        let (switch, off, on) = match flag {
+            "--stand-pat" => (&mut self.stand_pat_fail_soft, "fail-hard", "fail-soft"),
+            "--margins" => (&mut self.table_margins, "static", "table"),
+            _ => return Err(format!("{flag} names no switch")),
+        };
+        *switch = match value {
+            Some(v) if v == off => false,
+            Some(v) if v == on => true,
+            _ => {
+                let given = value.unwrap_or_default();
+                return Err(format!("bad {flag} `{given}`: {off} or {on}"));
+            }
+        };
+        Ok(())
+    }
+}
+
+/// The one place a setting of the switches becomes a copy of the search: `$run` is evaluated with
+/// `$settings` naming that copy, so a game and a walk cannot choose differently.
+macro_rules! with_copy {
+    ($switches:expr, |$settings:ident| $run:expr) => {
+        match ($switches.stand_pat_fail_soft, $switches.table_margins) {
+            (false, false) => {
+                let $settings = Datagen::<false, false>(());
+                $run
+            }
+            (true, false) => {
+                let $settings = Datagen::<true, false>(());
+                $run
+            }
+            (false, true) => {
+                let $settings = Datagen::<false, true>(());
+                $run
+            }
+            (true, true) => {
+                let $settings = Datagen::<true, true>(());
+                $run
+            }
+        }
+    };
+}
+
 /// As [`play`], with every search's copy compiled for `switches`.
 ///
 /// # Panics
 ///
 /// If the search returns an illegal move.
 pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches) -> Played {
-    match (switches.stand_pat_fail_soft, switches.table_margins) {
-        (false, false) => play_with(board, nodes, tt, Datagen::<false, false>(())),
-        (true, false) => play_with(board, nodes, tt, Datagen::<true, false>(())),
-        (false, true) => play_with(board, nodes, tt, Datagen::<false, true>(())),
-        (true, true) => play_with(board, nodes, tt, Datagen::<true, true>(())),
-    }
+    with_copy!(switches, |settings| play_with(board, nodes, tt, settings))
 }
 
 /// Datagen's copies of the search, one for each setting of [`Switches`], each keeping a later root
@@ -225,13 +269,28 @@ pub fn walk(
     tt: &Table,
     switches: Switches,
 ) -> Vec<(Move, Option<Score>)> {
-    // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
-    match (switches.stand_pat_fail_soft, switches.table_margins) {
-        (false, false) => walk_with(board, moves, nodes, tt, Datagen::<false, false>(())),
-        (true, false) => walk_with(board, moves, nodes, tt, Datagen::<true, false>(())),
-        (false, true) => walk_with(board, moves, nodes, tt, Datagen::<false, true>(())),
-        (true, true) => walk_with(board, moves, nodes, tt, Datagen::<true, true>(())),
-    }
+    with_copy!(switches, |settings| walk_with(
+        board, moves, nodes, tt, settings
+    ))
+}
+
+/// A game's searches, made for `body`: the table cleared, `nodes` a search, and one set of
+/// histories lent to them all and taken back when `body` returns.
+fn with_search<S: Settings, T>(
+    tt: &Table,
+    nodes: u64,
+    settings: S,
+    body: impl FnOnce(&mut Search<'_, S>) -> T,
+) -> T {
+    tt.clear();
+    let stop = AtomicBool::new(false);
+    let mut search = Search::with_settings(&stop, tt, settings);
+    search.set_limits(node_limit(nodes));
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
+    let out = body(&mut search);
+    search.swap_learned(&mut learned);
+    out
 }
 
 fn walk_with<S: Settings>(
@@ -241,54 +300,44 @@ fn walk_with<S: Settings>(
     tt: &Table,
     settings: S,
 ) -> Vec<(Move, Option<Score>)> {
-    tt.clear();
-    let stop = AtomicBool::new(false);
-    let mut search = Search::with_settings(&stop, tt, settings);
-    search.set_limits(node_limit(nodes));
-    let mut learned = Learned::new();
-    search.swap_learned(&mut learned);
-    let mut found = Vec::new();
-    for ply in 0..=moves.len() {
-        if ply == moves.len() && ending(board).is_some() {
-            break;
+    with_search(tt, nodes, settings, |search| {
+        let mut found = Vec::new();
+        for ply in 0..=moves.len() {
+            if ply == moves.len() && ending(board).is_some() {
+                break;
+            }
+            let best = search.run(board, &mut io::sink());
+            found.push((best, label(search)));
+            if let Some(&m) = moves.get(ply) {
+                board.play(m);
+            }
         }
-        let best = search.run(board, &mut io::sink());
-        found.push((best, label(&search)));
-        if let Some(&m) = moves.get(ply) {
-            board.play(m);
-        }
-    }
-    search.swap_learned(&mut learned);
-    found
+        found
+    })
 }
 
 /// The setting is chosen once per game, so neither copy of the search checks it.
 fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings: S) -> Played {
-    tt.clear();
-    let stop = AtomicBool::new(false);
-    let mut search = Search::with_settings(&stop, tt, settings);
-    search.set_limits(node_limit(nodes));
-    let mut learned = Learned::new();
-    search.swap_learned(&mut learned);
-    let mut moves = Vec::new();
-    let (ending, outcome) = loop {
-        if let Some(end) = ending(board) {
-            break end;
+    with_search(tt, nodes, settings, |search| {
+        let mut moves = Vec::new();
+        let (ending, outcome) = loop {
+            if let Some(end) = ending(board) {
+                break end;
+            }
+            let best = search.run(board, &mut io::sink());
+            assert!(
+                generate_legal(board).contains(best),
+                "the search returned {best:?}, which is not legal"
+            );
+            moves.push((best, label(search)));
+            board.play(best);
+        };
+        Played {
+            moves,
+            ending,
+            outcome,
         }
-        let best = search.run(board, &mut io::sink());
-        assert!(
-            generate_legal(board).contains(best),
-            "the search returned {best:?}, which is not legal"
-        );
-        moves.push((best, label(&search)));
-        board.play(best);
-    };
-    search.swap_learned(&mut learned);
-    Played {
-        moves,
-        ending,
-        outcome,
-    }
+    })
 }
 
 fn label<S: Settings>(search: &Search<'_, S>) -> Option<Score> {
@@ -425,6 +474,31 @@ mod tests {
             "the table's margins"
         );
         assert_eq!(nodes_at(Datagen::<false, false>(()), 6), play, "both off");
+    }
+
+    /// Each flag sets its own switch from either of its two values, and anything else is refused by
+    /// name.
+    #[test]
+    fn a_flag_sets_its_switch_and_refuses_another_value() {
+        let mut switches = Switches::default();
+        assert_eq!(switches.set("--stand-pat", Some("fail-soft")), Ok(()));
+        assert_eq!(switches.set("--margins", Some("table")), Ok(()));
+        assert!(switches.stand_pat_fail_soft && switches.table_margins);
+        assert_eq!(switches.set("--stand-pat", Some("fail-hard")), Ok(()));
+        assert_eq!(switches.set("--margins", Some("static")), Ok(()));
+        assert_eq!(switches, Switches::default());
+        let soft = switches.set("--stand-pat", Some("table"));
+        assert_eq!(
+            soft,
+            Err("bad --stand-pat `table`: fail-hard or fail-soft".to_string())
+        );
+        let margins = switches.set("--margins", None);
+        assert_eq!(
+            margins,
+            Err("bad --margins ``: static or table".to_string())
+        );
+        assert!(switches.set("--nodes", Some("1")).is_err());
+        assert_eq!(switches, Switches::default());
     }
 
     /// Enough for the four copies to play four games, and few enough to play each to its end twice.

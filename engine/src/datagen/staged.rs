@@ -39,10 +39,7 @@ fn resolve(path: &Path) -> Result<PathBuf, String> {
     let name = path
         .file_name()
         .ok_or_else(|| format!("{}: not a file name", path.display()))?;
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
+    let dir = durable::parent(path);
     Ok(std::fs::canonicalize(dir).map_err(failed)?.join(name))
 }
 
