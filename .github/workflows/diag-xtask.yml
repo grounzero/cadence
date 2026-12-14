@@ -33,7 +33,7 @@ jobs:
           rustc --version
           cargo build --locked --manifest-path xtask/Cargo.toml
           cargo test --locked --manifest-path xtask/Cargo.toml 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E '^test result|FAILED|panicked'
-          grep -q '^test result: ok\.' test.log
+          grep -q '^test result: ok\.' "$RUNNER_TEMP/test.log"
           file xtask/target/debug/xtask
           shasum -a 256 xtask/target/debug/xtask
           mkdir -p "$GITHUB_WORKSPACE/out"
