@@ -44,6 +44,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
         mut alpha: Score,
         beta: Score,
     ) -> Score {
+        // A scratch reading's trace of every quiescence node, never merged.
+        #[cfg(debug_assertions)]
+        {
+            let moved = ply
+                .checked_sub(1)
+                .and_then(|up| self.moved.get(up).copied())
+                .unwrap_or(Move::NULL);
+            if let Some(calls) = &mut self.calls {
+                calls.push(crate::search::Call {
+                    ply,
+                    depth: 0,
+                    asked: None,
+                    kind: crate::search::Expected::Cut,
+                    open: beta > alpha + 1,
+                    moved,
+                });
+            }
+        }
         self.visit(ply);
         self.table.clear(ply);
         if self.out_of_time() {
@@ -132,6 +150,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             // As in the main search's `make`: the child's bucket is read before the accumulator.
             let tt = self.tt;
+            #[cfg(debug_assertions)]
+            if let Some(slot) = self.moved.get_mut(ply) {
+                *slot = m;
+            }
             board.make_move_then(m, |key| tt.touch(key));
             let score = -self.quiesce(board, ply + 1, -beta, -alpha);
             board.unmake_move(m);

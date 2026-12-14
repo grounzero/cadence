@@ -92,3 +92,97 @@ fn mutual_checks_against_the_guard() {
         }
     }
 }
+
+/// A pawnless placement with both kings and each side's pieces on random empty squares, or `None`
+/// where the side not to move would stand in check or the kings would touch.
+fn random_placement(rng: &mut cadence_core::rng::Rng) -> Option<String> {
+    const SETS: [&str; 6] = ["Q", "QR", "QB", "QN", "RB", "QQ"];
+    let mut squares = [' '; 64];
+    let mut put = |c: char, rng: &mut cadence_core::rng::Rng| loop {
+        let s = rng.below(64);
+        if squares[s] == ' ' {
+            squares[s] = c;
+            break s;
+        }
+    };
+    let wk = put('K', rng);
+    let bk = put('k', rng);
+    let (wf, wr, bf, br) = (wk % 8, wk / 8, bk % 8, bk / 8);
+    if wf.abs_diff(bf) <= 1 && wr.abs_diff(br) <= 1 {
+        return None;
+    }
+    for c in SETS[rng.below(SETS.len())].chars() {
+        put(c, rng);
+    }
+    for c in SETS[rng.below(SETS.len())].chars() {
+        put(c.to_ascii_lowercase(), rng);
+    }
+    let mut rows = Vec::new();
+    for rank in (0..8).rev() {
+        let mut row = String::new();
+        let mut empty = 0;
+        for file in 0..8 {
+            let c = squares[rank * 8 + file];
+            if c == ' ' {
+                empty += 1;
+            } else {
+                if empty > 0 {
+                    row.push_str(&empty.to_string());
+                    empty = 0;
+                }
+                row.push(c);
+            }
+        }
+        if empty > 0 {
+            row.push_str(&empty.to_string());
+        }
+        rows.push(row);
+    }
+    let placement = rows.join("/");
+    let side = if rng.below(2) == 0 { "w" } else { "b" };
+    let other = if side == "w" { "b" } else { "w" };
+    let flipped = cadence_core::position::Board::from_fen(&format!("{placement} {other} - - 0 1")).ok()?;
+    if flipped.in_check() {
+        return None;
+    }
+    cadence_core::position::Board::from_fen(&format!("{placement} {side} - - 0 1")).ok()?;
+    Some(format!("{placement} {side}"))
+}
+
+/// Random pawnless endings with queens, each at the clock where the guard still stores the node at
+/// its full depth, so any line past the bound reaches the hundredth half-move.
+#[cfg(debug_assertions)]
+#[test]
+fn a_sweep_of_random_endings_against_the_guard() {
+    const DEPTH: u32 = 6;
+    let bound = 2 * DEPTH + 1;
+    let clock = 99 - bound;
+    let mut rng = cadence_core::rng::Rng::new(20_261_214);
+    let (mut read, mut over, mut worst) = (0, 0, Vec::new());
+    while read < 2_000 {
+        let Some(placement) = random_placement(&mut rng) else {
+            continue;
+        };
+        read += 1;
+        let fen = format!("{placement} - - {clock} 60");
+        let stop = AtomicBool::new(false);
+        let tt = table();
+        let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
+        search.trace_calls();
+        let _ = search.node_window(&mut position(&fen), DEPTH, 1, -INFINITE, INFINITE);
+        let stored = tt
+            .probe(support::board(&fen).key())
+            .map_or(-1, |e| i64::from(e.depth));
+        let (high, line) = highest(&fen, search.calls(), 1);
+        let plies = u32::from(high) - clock;
+        if plies > bound {
+            over += 1;
+            worst.push((plies, stored, fen.clone(), line));
+        }
+    }
+    worst.sort_by(|a, b| b.0.cmp(&a.0));
+    eprintln!("sweep depth {DEPTH} bound {bound} clock {clock}: {read} positions, {over} over");
+    for (plies, stored, fen, line) in worst.iter().take(12) {
+        eprintln!("sweep over | {plies} plies | stored {stored} | {fen} | {line}");
+    }
+}

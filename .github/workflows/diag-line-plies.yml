@@ -22,7 +22,7 @@ jobs:
           set -eu
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
           cargo test --locked -p cadence-engine --test mutual_checks -- --nocapture 2>&1 \
-            | grep -E '^depth |test result|panicked|error' | tee reading.txt
+            | grep -E '^depth |^sweep|test result|panicked|error' | tee reading.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
