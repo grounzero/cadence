@@ -122,13 +122,13 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The highest half-move count any node of a traced search stood at, by replaying each recorded
-/// call's line from the node searched.
+/// The half-move count each recorded call of a traced search stood at, replaying its line from the
+/// node searched. A call into quiescence counts one more, for the stand pat or evasion it makes.
 #[cfg(debug_assertions)]
-fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> u8 {
+fn clocks(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> Vec<u32> {
     let mut b = support::board(fen);
     let mut line: Vec<cadence_core::Move> = Vec::new();
-    let mut highest = 0;
+    let mut out = Vec::with_capacity(calls.len());
     for c in calls {
         let below = c.ply - root_ply;
         while line.len() >= below.max(1) {
@@ -147,14 +147,42 @@ fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: us
             }
             line.push(c.moved);
         }
-        highest = highest.max(b.halfmove_clock());
+        out.push(u32::from(b.halfmove_clock()) + u32::from(c.depth == 0));
     }
-    highest
+    out
 }
 
-/// A node whose table entry keeps its full depth must have searched no line to the hundredth
-/// half-move, or a later visit at a lower clock reads a draw that is not there. Checks extend a
-/// line past its depth, so the queen and the two rooks are asked at clocks up to the guard's edge.
+/// Each recorded call that stored a score whose subtree grew the clock by more than the guard's
+/// bound for the depth stored, or to the hundredth half-move, named by its ply, depth and clock.
+#[cfg(debug_assertions)]
+fn overgrown(calls: &[cadence_engine::search::Call], clocks: &[u32]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, c) in calls.iter().enumerate() {
+        let Some(stored) = c.stored.filter(|&d| d > 0) else {
+            continue;
+        };
+        let top = calls[i + 1..]
+            .iter()
+            .zip(&clocks[i + 1..])
+            .take_while(|(d, _)| d.ply > c.ply)
+            .map(|(_, &k)| k)
+            .max()
+            .unwrap_or(clocks[i]);
+        let grown = top.saturating_sub(clocks[i]);
+        if grown > cadence_engine::search::line_plies(u32::from(stored)) || top >= 100 {
+            out.push(format!(
+                "ply {} depth {} clock {}: stored at {stored}, the clock grew {grown} to {top}",
+                c.ply, c.depth, clocks[i]
+            ));
+        }
+    }
+    out
+}
+
+/// A node that stores a score must have grown the clock below it by no more than the guard allows
+/// the depth stored, or a probe at another clock reads a value the fifty-move draw changes. Every
+/// stored node is held to it, at clocks from 0 to the guard's edge, and checks by both sides
+/// extend a line further than checks by one.
 #[cfg(debug_assertions)]
 #[test]
 fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move() {
@@ -163,25 +191,22 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
     for placement in [
         "7k/8/8/8/8/3Q4/8/K7 w",
         "7k/8/8/8/8/8/R7/1R4K1 w",
+        "q2k4/8/8/4Q3/8/8/8/K7 w",
         support::MIDDLEGAME
             .split(" - ")
             .next()
             .expect("a placement"),
     ] {
-        for clock in [70, 76, 82, 85, 88, 91] {
+        for clock in [0, 70, 76, 82, 85, 88, 91] {
             let fen = format!("{placement} - - {clock} 60");
             let stop = AtomicBool::new(false);
             let tt = table();
             let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
             search.trace_calls();
             let _ = search.node_window(&mut position(&fen), DEPTH, 1, -INFINITE, INFINITE);
-            let root = support::board(&fen);
-            let stored = tt.probe(root.key()).expect("the node stored its entry");
-            let highest = highest_clock(&fen, search.calls(), 1);
-            if u32::from(stored.depth) == DEPTH && highest >= 100 {
-                wrong.push(format!(
-                    "{fen}: stored at depth {DEPTH}, a line reached half-move {highest}"
-                ));
+            let clocks = clocks(&fen, search.calls(), 1);
+            for found in overgrown(search.calls(), &clocks).into_iter().take(3) {
+                wrong.push(format!("{fen}: {found}"));
             }
         }
     }

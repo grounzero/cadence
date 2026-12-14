@@ -53,4 +53,6 @@ pub struct Call {
     pub open: bool,
     /// The move into it: `Move::NULL` at the first ply recorded and below the null move.
     pub moved: Move,
+    /// The depth its result was stored at, where it stored one; 0 keeps only the move.
+    pub stored: Option<u8>,
 }

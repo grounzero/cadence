@@ -399,6 +399,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 .and_then(|up| self.moved.get(up).copied())
                 .unwrap_or(Move::NULL);
             if let Some(calls) = &mut self.calls {
+                if let Some(slot) = self.traced.get_mut(ply) {
+                    *slot = calls.len();
+                }
                 calls.push(Call {
                     ply,
                     depth,
@@ -406,6 +409,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     kind,
                     open: beta > alpha + 1,
                     moved,
+                    stored: None,
                 });
             }
         }
