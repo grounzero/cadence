@@ -126,6 +126,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // A probe below `CUTOFF_CLOCK` trusts a line to grow the clock no further than the draw.
         let reach = self.reach.get(ply).copied().unwrap_or(u8::MAX);
         let short = reach.saturating_sub(board.halfmove_clock()) <= 100 - CUTOFF_CLOCK;
+        if !short && board.halfmove_clock() < CUTOFF_CLOCK {
+            crate::search::fires::QUIESCENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let score = if board.halfmove_clock() >= CUTOFF_CLOCK || !short {
             MOVE_ONLY
         } else {

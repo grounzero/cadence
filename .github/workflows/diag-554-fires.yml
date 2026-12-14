@@ -1,0 +1,48 @@
+# A scratch reading, never merged: how often the reach rule refuses a store the clock guard keeps,
+# per million nodes, on the bench and on the 2026-11-26 gauntlet's sample as #530 to #532 read.
+name: diag-554-fires
+
+on:
+  push:
+    branches: ['diag-554-fires']
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+      - name: A seeded sample of the positions searched in the last gauntlet's games
+        run: |
+          set -eu
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q chess==1.11.1
+          /tmp/venv/bin/python -I - docs/calibration/gauntlet-2026-11-26.pgn /tmp/fens.txt <<'PY'
+          import random, sys
+          import chess.pgn
+          searched, games = [], 0
+          with open(sys.argv[1]) as f:
+              while (game := chess.pgn.read_game(f)) is not None:
+                  games += 1
+                  board = game.board()
+                  for node in game.mainline():
+                      if node.comment.strip() != "book":
+                          searched.append(board.fen())
+                      board.push(node.move)
+          sample = random.Random(20261210).sample(searched, 3000)
+          open(sys.argv[2], "w").write("\n".join(sample) + "\n")
+          print(f"{games} games, {len(searched)} searched positions, 3000 sampled")
+          PY
+          echo "CADENCE_DIAG_FENS=/tmp/fens.txt" >> "$GITHUB_ENV"
+      - name: The counts, on the bench and on the sample
+        env:
+          CADENCE_DIAG_NODES: '200000'
+        run: |
+          cargo test --release --locked -q -p cadence-engine --lib diag_fix -- --nocapture --test-threads 1 2>&1 \
+            | grep -E 'DIAG|test result|panicked|error'

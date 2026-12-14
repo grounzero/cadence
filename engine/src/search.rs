@@ -23,6 +23,7 @@ use crate::tune::{Tunable, Tunables};
 
 mod counters;
 mod depth;
+pub(crate) mod fires;
 mod evals;
 mod expected;
 mod learning;

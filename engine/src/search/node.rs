@@ -32,11 +32,12 @@ mod probcut;
 fn stored_depth(board: &Board, depth: u32, reach: u8) -> u32 {
     let clock = board.halfmove_clock();
     let grown = u32::from(reach.saturating_sub(clock));
-    if u32::from(clock) + line_plies(depth) >= 100 || grown > line_plies(depth) {
-        0
-    } else {
-        depth
+    let edge = u32::from(clock) + line_plies(depth) >= 100;
+    let over = grown > line_plies(depth);
+    if over && !edge {
+        crate::search::fires::MAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    if edge || over { 0 } else { depth }
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
