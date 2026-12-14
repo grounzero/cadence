@@ -25,3 +25,4 @@ jobs:
           cargo test --locked -p cadence-engine --test fifty_move > "$RUNNER_TEMP/test.log" 2>&1
           echo "exit $?"
           grep -E 'test result|^test |panicked|ply [0-9]+ depth' "$RUNNER_TEMP/test.log" | cut -c1-300 | head -60
+          cargo clippy --locked -p cadence-engine --all-targets --all-features -- -D warnings 2>&1 | tail -n 5
