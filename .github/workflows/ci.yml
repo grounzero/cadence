@@ -570,8 +570,8 @@ jobs:
           bash .github/check-uci-options.sh ./target/release/cadence
 
       # The engine's tests again, every one that drives a subprocess now driving the binary that
-      # ships rather than the test build, which turns the counters on. The one test that reads a
-      # line only the counters print is skipped by name, and the counts are read against the list.
+      # ships rather than the test build, which turns the counters on. The tests that read a line
+      # only the counters print are skipped by name, and the counts are read against the list.
       - name: Engine tests against the release binary
         if: env.CI_FULL == 'true'
         shell: bash
@@ -579,9 +579,10 @@ jobs:
         run: |
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
-          # Both read lines only a test build prints.
+          # All three read lines only a test build prints.
           skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
           skip2=every_thread_s_histories_come_back_for_the_next_go
+          skip3=go::one_thread_s_search_is_given_what_a_group_s_primary_is
           # A pull request runs here only the files that start the engine, and the slow files, so no
           # in-process test runs twice; main and the nightly run every file, which catches a missed one.
           targets=(--lib --bins)
@@ -601,14 +602,14 @@ jobs:
           listed=$(cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG -- --list 2>/dev/null \
             | grep -c ': test$')
           CADENCE_BIN="$bin" cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG \
-            -- --exact --skip "$skip" --skip "$skip2" 2>&1 | tee release-uci.log
+            -- --exact --skip "$skip" --skip "$skip2" --skip "$skip3" 2>&1 | tee release-uci.log
           status=${PIPESTATUS[0]}
           read -r passed ignored skipped < <(grep -h '^test result:' release-uci.log \
             | awk '{p += $4; i += $8; s += $12} END {print p + 0, i + 0, s + 0}')
           echo "### Engine tests on the release binary" >> "$GITHUB_STEP_SUMMARY"
           echo "$passed passed, $ignored ignored, $skipped skipped, of $listed" >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          [ "$skipped" -eq 2 ] || { echo "::error::the skips matched $skipped tests and not two"; exit 1; }
+          [ "$skipped" -eq 3 ] || { echo "::error::the skips matched $skipped tests and not three"; exit 1; }
           [ $((passed + ignored + skipped)) -eq "$listed" ] \
             || { echo "::error::$passed passed, $ignored ignored and $skipped skipped of $listed"; exit 1; }
 
