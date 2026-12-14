@@ -1,0 +1,139 @@
+# A scratch reading, never merged: the engine at a fixed commit on a public set of 10,000 puzzles
+# drawn from the Lichess puzzle database, at three node budgets, by whole line and by first move.
+name: diag-puzzles
+
+on:
+  push:
+    branches: ['diag-puzzles']
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
+  PUZZLES_URL: https://storage.googleapis.com/searchless_chess/data/puzzles.csv
+  PUZZLES_MD5: 25c0ed4842bd5ff5e507f00ca29b4d53
+  SHARDS: 4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The engine, and its bench against the count it declares
+        run: |
+          set -eu
+          mkdir -p /tmp/src out
+          git archive "$COMMIT" | tar -x -C /tmp/src
+          cd /tmp/src
+          rustup show active-toolchain > /dev/null || rustup toolchain install
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench 2>&1 | tail -n 1
+          echo "declared $(cat bench.txt)"
+          cp target/release/cadence "$GITHUB_WORKSPACE/out/"
+      - name: The puzzles
+        run: |
+          set -eu
+          curl -fsS --retry 3 --retry-all-errors -o out/puzzles.csv "$PUZZLES_URL"
+          echo "$PUZZLES_MD5  out/puzzles.csv" | md5sum -c
+          python3 -I -c 'import csv, sys; print(len(list(csv.DictReader(open(sys.argv[1])))))' \
+            out/puzzles.csv
+      - name: Twenty puzzles through the driver and the report, before the shards start
+        run: |
+          set -eu
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          mkdir -p /tmp/smoke
+          /tmp/venv/bin/python -I .github/diag/puzzles.py out/cadence out/puzzles.csv 0 500 \
+            /tmp/smoke/results-0.jsonl
+          printf 'PuzzleId,Themes,RatingNow\n' > /tmp/smoke/themes.csv
+          /tmp/venv/bin/python -I .github/diag/puzzle_report.py report out/puzzles.csv \
+            /tmp/smoke/themes.csv /tmp/smoke /tmp/smoke/results-0.jsonl
+          head -c 1500 /tmp/smoke/results-0.jsonl; echo
+          cat /tmp/smoke/stderr-*.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inputs
+          path: out/
+          retention-days: 7
+
+  solve:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: inputs
+          path: in
+      - name: The shard's puzzles at every budget
+        run: |
+          set -eu
+          chmod +x in/cadence
+          nproc
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          mkdir -p out
+          /tmp/venv/bin/python -I .github/diag/puzzles.py in/cadence in/puzzles.csv \
+            ${{ matrix.shard }} "$SHARDS" out/results-${{ matrix.shard }}.jsonl
+          for f in out/stderr-*.txt; do
+            if [ -s "$f" ]; then echo "== $f"; head -n 40 "$f"; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-${{ matrix.shard }}
+          path: out/
+          retention-days: 7
+
+  report:
+    needs: solve
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: inputs
+          path: in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: res
+      - name: Themes from the Lichess puzzle database
+        run: |
+          set -euo pipefail
+          command -v zstd > /dev/null || sudo apt-get install -y -q zstd
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet chess==1.11.2
+          mkdir -p out
+          curl -fsS --retry 3 --retry-all-errors \
+            https://database.lichess.org/lichess_db_puzzle.csv.zst \
+            | zstd -dc \
+            | /tmp/venv/bin/python -I .github/diag/puzzle_report.py themes in/puzzles.csv \
+            > out/themes.csv
+      - name: The report
+        run: |
+          set -eu
+          ls -la res
+          /tmp/venv/bin/python -I .github/diag/puzzle_report.py report in/puzzles.csv \
+            out/themes.csv out res/results-*.jsonl
+          cp res/results-*.jsonl out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report
+          path: out/
+          retention-days: 7
