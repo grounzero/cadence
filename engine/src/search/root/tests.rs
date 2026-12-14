@@ -13,6 +13,7 @@ use crate::bench::positions;
 use crate::datagen::NODES;
 use crate::datagen::game::ending;
 use crate::position::Position;
+use crate::score::{INFINITE, Score};
 use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 use crate::tt::Table;
 
@@ -26,6 +27,7 @@ impl Settings for Keeps {
     const SOFT_STAND_PAT: bool = false;
     const TABLE_MARGINS: bool = false;
     const KEEPS_LATER: bool = true;
+    type Kept = sealed::Evidence;
 }
 
 /// How far each bench position's game runs.
@@ -34,18 +36,19 @@ const PLIES: usize = 30;
 /// The cases a stop that cuts an iteration short meets, each counted where it decided the move.
 #[derive(Debug, Default)]
 struct Cases {
-    /// A later move played from the iteration's first window, after the first move beat alpha.
+    /// The row's later move played from the iteration's first window, after the first move beat
+    /// alpha.
     first_window: usize,
-    /// A later move played from an aspiration re-search.
+    /// The row's later move played from an aspiration re-search.
     research: usize,
-    /// A later move played after the first move failed low.
+    /// The row's later move played after the first move failed low.
     first_failed_low: usize,
-    /// A later move unlike the completed one in noisiness, so not played.
+    /// A move cut in its open re-search after it beat its null window, played.
+    winner: usize,
+    /// A move that failed high in an earlier window of the iteration, played.
+    failed_high: usize,
+    /// A candidate passed over for being unlike the completed move in noisiness.
     unlike: usize,
-    /// A re-search after a later move failed high, cut before a later move beat alpha.
-    failed_high_then_cut: usize,
-    /// A later move cut in its open re-search after it beat its null window, so not played.
-    null_winner_cut: usize,
 }
 
 fn node_limit(nodes: u64) -> Limits {
@@ -55,24 +58,51 @@ fn node_limit(nodes: u64) -> Limits {
     }
 }
 
-/// The move the trace says a stop that cut an iteration short plays, read from each root move's
-/// score and the alpha it faced rather than from the PV row, with the case counted.
-fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
-    let windows: Vec<usize> = (0..trace.len())
+/// A window's steps up to the next window, and its alpha and beta.
+fn windows(trace: &[RootStep]) -> Vec<(u32, Score, Score, &[RootStep])> {
+    let starts: Vec<usize> = (0..trace.len())
         .filter(|&i| matches!(trace[i], RootStep::Window { .. }))
         .collect();
-    let last = *windows.last().expect("a window");
-    let RootStep::Window { depth, .. } = trace[last] else {
-        unreachable!("a window")
-    };
-    // The window before, where it searched the same depth, which makes the last a re-search.
-    let before = windows
-        .len()
-        .checked_sub(2)
-        .map(|i| windows[i])
-        .filter(|&i| matches!(trace[i], RootStep::Window { depth: d, .. } if d == depth));
-    let steps = &trace[last + 1..];
-    let mut later = None;
+    let mut out = Vec::new();
+    for (k, &i) in starts.iter().enumerate() {
+        let RootStep::Window { depth, alpha, beta } = trace[i] else {
+            unreachable!("a window")
+        };
+        let end = starts.get(k + 1).copied().unwrap_or(trace.len());
+        out.push((depth, alpha, beta, &trace[i + 1..end]));
+    }
+    out
+}
+
+/// The move the trace says a stop that cut an iteration short plays, read from each root move's
+/// score and the alpha it faced rather than from the PV row or the kept evidence, with the case
+/// counted.
+fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
+    let all = windows(trace);
+    let &(depth, _, _, steps) = all.last().expect("a window");
+    let iteration: Vec<_> = all.iter().rev().take_while(|w| w.0 == depth).collect();
+    // The iteration's earlier windows, oldest first: a fail high leaves its best move and bound,
+    // and a fail low clears it.
+    let mut failed_high = None;
+    for &&(_, alpha, beta, earlier) in iteration.iter().skip(1).rev() {
+        let mut best: Option<(Move, Score)> = None;
+        for &step in earlier {
+            if let RootStep::Searched { mv, score, .. } = step
+                && best.is_none_or(|(_, b)| score > b)
+            {
+                best = Some((mv, score));
+            }
+        }
+        let (mv, score) = best.expect("a finished window searched a move");
+        if score >= beta {
+            failed_high = Some((mv, score));
+        } else {
+            assert!(score <= alpha, "an earlier window of the iteration failed");
+            failed_high = None;
+        }
+    }
+    let mut row = None;
+    let mut cut = (-INFINITE, None);
     let mut first_failed_low = false;
     for (i, &step) in steps.iter().enumerate() {
         match step {
@@ -80,46 +110,57 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
                 if i == 0 {
                     assert_eq!(mv, completed, "the completed move is searched first");
                     first_failed_low = score <= faced;
-                } else if score > faced {
-                    later = Some(mv);
+                }
+                if score > faced {
+                    row = Some(mv);
                 }
             }
-            RootStep::Cut { mv, won_null } => {
+            RootStep::Cut {
+                mv,
+                faced,
+                won_null,
+            } => {
                 if i == 0 {
                     assert_eq!(mv, completed, "the completed move is searched first");
                 }
-                if won_null {
-                    cases.null_winner_cut += 1;
-                }
+                cut = (faced, won_null.then_some(mv));
             }
             RootStep::Window { .. } => unreachable!("one window"),
         }
     }
-    match later {
-        Some(mv) if mv.is_noisy() != completed.is_noisy() => {
-            cases.unlike += 1;
-            completed
-        }
-        Some(mv) => {
-            cases.research += usize::from(before.is_some());
-            cases.first_failed_low += usize::from(first_failed_low);
-            cases.first_window += usize::from(before.is_none() && !first_failed_low);
-            mv
-        }
-        None => {
-            let failed_high = before.is_some_and(|b| {
-                let RootStep::Window { beta, .. } = trace[b] else {
-                    return false;
-                };
-                trace[b + 1..last].iter().any(|&step| {
-                    matches!(step, RootStep::Searched { mv, score, .. }
-                        if mv != completed && score >= beta)
-                })
-            });
-            cases.failed_high_then_cut += usize::from(failed_high);
-            completed
-        }
+    // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
+    let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
+    if let Some(winner) = cut.1 {
+        candidates.push((cut.0.saturating_add(1), 0, winner));
     }
+    if let Some(mv) = row {
+        candidates.push((cut.0, 1, mv));
+    }
+    if let Some((mv, bound)) = failed_high {
+        candidates.push((bound, 2, mv));
+    }
+    candidates.sort_by_key(|&(bound, rank, _)| (std::cmp::Reverse(bound), rank));
+    for (_, rank, mv) in candidates {
+        if mv == completed {
+            return completed;
+        }
+        if mv.is_noisy() != completed.is_noisy() {
+            cases.unlike += 1;
+            continue;
+        }
+        match rank {
+            0 => cases.winner += 1,
+            1 => {
+                let research = iteration.len() > 1;
+                cases.research += usize::from(research);
+                cases.first_failed_low += usize::from(first_failed_low);
+                cases.first_window += usize::from(!research && !first_failed_low);
+            }
+            _ => cases.failed_high += 1,
+        }
+        return mv;
+    }
+    completed
 }
 
 /// Along each bench position's game at datagen's node count, a stop that cuts an iteration short
@@ -172,12 +213,12 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
     }
     assert!(differed > 0, "no stop played a later root move");
     for (case, n) in [
-        ("from a first window", cases.first_window),
-        ("from a re-search", cases.research),
-        ("after the first move failed low", cases.first_failed_low),
-        ("unlike in noisiness", cases.unlike),
-        ("a re-search after a fail high", cases.failed_high_then_cut),
-        ("a null-window winner cut", cases.null_winner_cut),
+        ("the row's move from a first window", cases.first_window),
+        ("the row's move from a re-search", cases.research),
+        ("the row's move after a fail low", cases.first_failed_low),
+        ("a null-window winner cut in its re-search", cases.winner),
+        ("an earlier window's fail high", cases.failed_high),
+        ("a candidate unlike in noisiness", cases.unlike),
     ] {
         assert!(n > 0, "no stop met the case {case}: {cases:?}");
     }

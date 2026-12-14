@@ -123,6 +123,9 @@ pub trait Settings: sealed::Sealed + Copy {
     /// A stop that cuts an iteration short plays a later root move that beat the completed
     /// iteration's there. On in datagen's copies and never in play's.
     const KEEPS_LATER: bool = false;
+    /// Where a copy keeps the iteration's evidence for `KEEPS_LATER`. Play's is `()`, which takes
+    /// no space, so play's search is laid out as it was.
+    type Kept: sealed::Keeps;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -134,6 +137,7 @@ impl sealed::Sealed for Play {}
 impl Settings for Play {
     const SOFT_STAND_PAT: bool = false;
     const TABLE_MARGINS: bool = false;
+    type Kept = ();
 }
 
 /// A test's copy whose stored move is searched first by the move loop, as one ordered first.
@@ -149,11 +153,44 @@ impl Settings for StoredInLoop {
     const SOFT_STAND_PAT: bool = false;
     const TABLE_MARGINS: bool = false;
     const STORED_FIRST: bool = false;
+    type Kept = ();
 }
 
 /// Keeps [`Settings`] to this crate's own copies.
 pub(crate) mod sealed {
+    use cadence_core::Move;
+
+    use crate::score::Score;
+
     pub trait Sealed {}
+
+    /// What `KEEPS_LATER` reads besides the PV row: `None` for a copy that keeps nothing.
+    pub trait Keeps: Default {
+        fn evidence(&mut self) -> Option<&mut Evidence>;
+    }
+
+    impl Keeps for () {
+        fn evidence(&mut self) -> Option<&mut Evidence> {
+            None
+        }
+    }
+
+    /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
+    /// iteration's head, and a fail low clears the fail high before it.
+    #[derive(Default)]
+    pub struct Evidence {
+        /// A move that failed high in an earlier window of the iteration, its bound and its line.
+        pub(in crate::search) failed_high: Option<(Move, Score, Vec<Move>)>,
+        /// The alpha the stop cut the window at, and the move it cut in the open re-search that
+        /// followed its null window's win.
+        pub(in crate::search) cut: Option<(Score, Option<Move>)>,
+    }
+
+    impl Keeps for Evidence {
+        fn evidence(&mut self) -> Option<&mut Evidence> {
+            Some(self)
+        }
+    }
 }
 
 /// Per thread; nothing is global.
@@ -198,6 +235,8 @@ pub struct Search<'a, S: Settings = Play> {
     root_depth: u32,
     /// Made from a value of `S`, so only code that can make one has this copy.
     settings: PhantomData<S>,
+    /// The iteration's evidence for `KEEPS_LATER`, which play's copy has no room for.
+    kept: S::Kept,
     /// The move made at each ply of the current path, which each call's entry takes.
     #[cfg(debug_assertions)]
     moved: [Move; MAX_PLY],
@@ -456,6 +495,7 @@ impl<'a, S: Settings> Search<'a, S> {
             pawns: PawnCache::new(),
             root_depth: 0,
             settings: PhantomData,
+            kept: S::Kept::default(),
             #[cfg(debug_assertions)]
             moved: [Move::NULL; MAX_PLY],
             #[cfg(debug_assertions)]
