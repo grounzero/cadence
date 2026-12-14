@@ -3,6 +3,8 @@
 //! Compiled in so a tune cannot change what the engine is. Integers only: `exp` on `f64` is not
 //! reproducible across hosts.
 
+use cadence_core::rng::splitmix64;
+
 /// Also the lowest number the option accepts.
 pub const MIN_ELO: u32 = 1000;
 
@@ -111,14 +113,6 @@ pub fn weight(deficit: i32, halving: i32) -> u64 {
     DECAY[fraction] >> shift
 }
 
-/// Turns one position into one number, never carrying state.
-const fn mix(seed: u64) -> u64 {
-    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// The seed is the position, not the process, so a complaint about a move can be reproduced.
 ///
 /// # Panics
@@ -133,7 +127,8 @@ pub fn choose(deficits: &[i32], halving: i32, seed: u64) -> usize {
     if total == 0 {
         return 0;
     }
-    let mut ticket = mix(seed) % total;
+    // One draw from the seed, which turns a position into a number and carries no state.
+    let mut ticket = splitmix64(seed).0 % total;
     for (i, w) in weights.iter().enumerate() {
         if ticket < *w {
             return i;

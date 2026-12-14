@@ -3,7 +3,7 @@
 //! No reference to a position.
 
 use crate::bitboard::Bitboard;
-use crate::magic;
+use crate::magic::{self, BISHOP_DIRS, ROOK_DIRS};
 use crate::types::{Colour, Square};
 
 // ---------------------------------------------------------------------------
@@ -111,9 +111,6 @@ pub fn queen_attacks(sq: Square, occ: Bitboard) -> Bitboard {
 // BETWEEN and RAY
 // ---------------------------------------------------------------------------
 // Derived from empty-board rays: aligned if one attacks the other on an empty board.
-
-const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 
 #[expect(
     clippy::large_stack_arrays,
