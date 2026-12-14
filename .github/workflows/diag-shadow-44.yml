@@ -1,0 +1,41 @@
+# A scratch check, never merged: a shadow patch for reverse futility builds, holds the bench without
+# its feature, and prints readings with it. The readings themselves are not shown.
+name: diag-shadow-44
+
+on:
+  push:
+    branches: ['diag-shadow-44']
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Build without and with the feature, the bench held, the readings counted only
+        run: |
+          set -eu
+          mkdir -p /tmp/src
+          git archive "$COMMIT" | tar -x -C /tmp/src
+          git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/shadow-reverse-futility.patch"
+          cd /tmp/src
+          rustup show active-toolchain > /dev/null || rustup toolchain install
+          cargo build --locked --release -q -p cadence-engine
+          got=$(./target/release/cadence bench 2>&1 | awk '/ nps$/ {n=$1} END {print n}')
+          echo "bench $got without the feature, declared $(cat bench.txt)"
+          test "$got" = "$(tr -d ' \n' < bench.txt)"
+          cargo build --locked --release -p cadence-engine --features shadow 2>&1 | tail -n 30
+          ./target/release/cadence shadow-bench 2 > /tmp/smoke.txt
+          echo "shadow lines: $(grep -c '^shadow ' /tmp/smoke.txt)"
+          awk '/^shadow / {print $1, $2, NF}' /tmp/smoke.txt | sort -u | head
+          cargo clippy --locked --release -p cadence-engine --features shadow -- -D warnings 2>&1 | tail -n 30

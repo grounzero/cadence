@@ -1,0 +1,325 @@
+diff --git a/engine/Cargo.toml b/engine/Cargo.toml
+index f3ad4ad..cc7aab3 100644
+--- a/engine/Cargo.toml
++++ b/engine/Cargo.toml
+@@ -19,6 +19,8 @@ counters = []
+ packed-datagen = []
+ # The search's constants as UCI options, for a tune's build (`make TUNE=1`); a release lists none.
+ tune = []
++# Shadow readings of candidate rules, printed by the walk and `shadow-bench`; a release keeps none.
++shadow = []
+ 
+ [dependencies]
+ cadence-core = { path = "../core" }
+diff --git a/engine/src/bench.rs b/engine/src/bench.rs
+index d96d5c2..d1d6a8f 100644
+--- a/engine/src/bench.rs
++++ b/engine/src/bench.rs
+@@ -56,7 +56,7 @@ pub fn positions() -> Vec<&'static str> {
+ /// allocated, or the bench's search thread cannot be started.
+ #[must_use]
+ pub fn bench() -> Report {
+-    on_search_stack(|| search_positions(shipped_net().as_ref()))
++    on_search_stack(|| search_positions(shipped_net().as_ref(), DEPTH))
+ }
+ 
+ /// The same positions with no net, so the handcrafted evaluation scores them and its frozen set
+@@ -67,7 +67,7 @@ pub fn bench() -> Report {
+ /// As [`bench`].
+ #[must_use]
+ pub fn handcrafted() -> Report {
+-    on_search_stack(|| search_positions(None))
++    on_search_stack(|| search_positions(None, DEPTH))
+ }
+ 
+ /// The search recurses a frame a ply, so it gets the search threads' stack and not the caller's.
+@@ -90,7 +90,7 @@ fn shipped_net() -> Option<AnyNetwork> {
+     crate::position::shipped_net().unwrap_or_else(|e| panic!("the net this build ships: {e}"))
+ }
+ 
+-fn search_positions(net: Option<&AnyNetwork>) -> Report {
++fn search_positions(net: Option<&AnyNetwork>, depth: u32) -> Report {
+     let start = Instant::now();
+     let stop = AtomicBool::new(false);
+     #[expect(clippy::expect_used, reason = "sixteen mebibytes")]
+@@ -103,7 +103,7 @@ fn search_positions(net: Option<&AnyNetwork>) -> Report {
+         let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("bench position {fen}: {e:?}"));
+         let mut pos = Position::scored_by(board, net.cloned());
+         let mut search = Search::new(&stop, &tt);
+-        search.set_limits(Limits::depth(DEPTH));
++        search.set_limits(Limits::depth(depth));
+         let best = search.run(&mut pos, &mut std::io::sink());
+         nodes += search.nodes();
+         lines.push(Line {
+@@ -120,6 +120,39 @@ fn search_positions(net: Option<&AnyNetwork>) -> Report {
+     }
+ }
+ 
++/// A shadow build's bench positions at one depth, given as the only argument, then its readings.
++/// The count is not the bench's, since a reading's searches share the table.
++#[cfg(feature = "shadow")]
++pub fn shadow_run(args: &[String]) -> ExitCode {
++    let Some(depth) = args
++        .first()
++        .and_then(|d| d.parse::<u32>().ok())
++        .filter(|&d| d > 0)
++    else {
++        eprintln!("cadence shadow-bench takes one depth above zero");
++        return ExitCode::from(2);
++    };
++    let report = std::thread::scope(|scope| {
++        match search_thread()
++            .spawn_scoped(scope, move || {
++                search_positions(shipped_net().as_ref(), depth)
++            })
++            .map(std::thread::ScopedJoinHandle::join)
++        {
++            Ok(Ok(report)) => Some(report),
++            Ok(Err(panic)) => std::panic::resume_unwind(panic),
++            Err(_) => None,
++        }
++    });
++    let Some(report) = report else {
++        eprintln!("cadence shadow-bench: no search thread");
++        return ExitCode::FAILURE;
++    };
++    println!("shadow-bench depth {depth} nodes {}", report.nodes);
++    print!("{}", crate::shadow::report());
++    ExitCode::SUCCESS
++}
++
+ /// The summary's last line is `<nodes> nodes <nps> nps`. Takes no arguments, by design.
+ pub fn run(args: &[String]) -> ExitCode {
+     if !args.is_empty() {
+diff --git a/engine/src/datagen/walk.rs b/engine/src/datagen/walk.rs
+index e16302c..9c685eb 100644
+--- a/engine/src/datagen/walk.rs
++++ b/engine/src/datagen/walk.rs
+@@ -113,6 +113,9 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
+                 .map_err(|e| Failure::Work(format!("stdout: {e}")))?;
+         }
+     }
++    // The shadow readings go to stderr, so the walk's own lines are unchanged.
++    #[cfg(feature = "shadow")]
++    eprint!("{}", crate::shadow::report());
+     out.flush()
+         .map_err(|e| Failure::Work(format!("stdout: {e}")))
+ }
+diff --git a/engine/src/lib.rs b/engine/src/lib.rs
+index 9c41796..8d13fbe 100644
+--- a/engine/src/lib.rs
++++ b/engine/src/lib.rs
+@@ -18,6 +18,8 @@ pub mod position;
+ pub mod score;
+ pub mod search;
+ pub mod see;
++#[cfg(feature = "shadow")]
++pub mod shadow;
+ mod sync;
+ pub mod syzygy;
+ pub mod time;
+diff --git a/engine/src/main.rs b/engine/src/main.rs
+index 8a4eaed..24e787c 100644
+--- a/engine/src/main.rs
++++ b/engine/src/main.rs
+@@ -46,6 +46,8 @@ fn main() -> ExitCode {
+         Some("bench") => bench::run(&args[2..]),
+         Some("spsa") => tune::run(&args[2..]),
+         Some("datagen") => datagen::run(&args[2..]),
++        #[cfg(feature = "shadow")]
++        Some("shadow-bench") => bench::shadow_run(&args[2..]),
+         Some(name) => {
+             eprintln!("cadence: unknown subcommand `{name}`");
+             eprint!("{}", usage());
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index bba1cc7..a6ee709 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -25,6 +25,8 @@ mod late_move;
+ mod lookup;
+ mod null_move;
+ mod probcut;
++#[cfg(feature = "shadow")]
++mod shadow;
+ 
+ /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
+ /// is stored at depth 0, where no probe cuts with the score, and only its move is used.
+@@ -135,9 +137,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let eval = margin_eval(self.heuristics.evals[ply], margins);
+ 
+         // Above the null move: below it the rule would be nothing but its own error case.
++        #[cfg(not(feature = "shadow"))]
+         if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
+             return unless_stalemate(board, bound);
+         }
++        // A verification of this node's own cutoff runs with the rule off at this ply.
++        #[cfg(feature = "shadow")]
++        if !crate::shadow::rfp_barred(ply)
++            && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
++        {
++            if !self.run.aborted {
++                self.shadow_verify_rfp(board, depth, ply, alpha, beta, kind);
++            }
++            return unless_stalemate(board, bound);
++        }
+ 
+         let refused = pass_refused(found.stored, beta);
+         if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
+diff --git a/engine/src/search/node/shadow.rs b/engine/src/search/node/shadow.rs
+new file mode 100644
+index 0000000..688010d
+--- /dev/null
++++ b/engine/src/search/node/shadow.rs
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! The shadow reading's search, run beside a decision and changing none of the node's own values.
++
++use crate::position::Position;
++use crate::score::Score;
++use crate::search::{Expected, Search};
++use crate::shadow::{self, Rule};
++
++impl<S: crate::search::Settings> Search<'_, S> {
++    /// Every reverse futility cutoff is counted, and one in [`shadow::SAMPLE`] is searched again at
++    /// the node's own depth and window with the rule off there; a cut then failing low was wrong.
++    pub(super) fn shadow_verify_rfp(
++        &mut self,
++        board: &mut Position,
++        depth: u32,
++        ply: usize,
++        alpha: Score,
++        beta: Score,
++        kind: Expected,
++    ) {
++        if shadow::verifying() {
++            return;
++        }
++        shadow::record(Rule::RfpCut, depth, false, 0);
++        if !shadow::sampled(Rule::RfpCutVerified) {
++            return;
++        }
++        let start = self.run.nodes;
++        // Lifted while the reading searches, so its nodes cannot stop the search it sits beside.
++        let limit = self.limits.nodes.take();
++        shadow::bar_rfp(Some(ply));
++        let value = shadow::verify(|| self.negamax(board, depth, ply, alpha, beta, kind));
++        shadow::bar_rfp(None);
++        self.limits.nodes = limit;
++        if !self.run.aborted {
++            shadow::record(Rule::RfpCutVerified, depth, value < beta, self.run.nodes - start);
++        }
++        // Given back, so a node budget buys the tree it buys without the readings.
++        self.run.nodes = start;
++    }
++}
+diff --git a/engine/src/shadow.rs b/engine/src/shadow.rs
+new file mode 100644
+index 0000000..3841942
+--- /dev/null
++++ b/engine/src/shadow.rs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Shadow readings: what a rule decided, checked beside the search and read by no decision, so that
++//! where the rule may act can be fitted from the counts.
++
++use std::cell::Cell;
++use std::fmt::Write as _;
++use std::sync::atomic::{AtomicU64, Ordering};
++
++/// The readings, one row each.
++#[derive(Clone, Copy)]
++pub enum Rule {
++    /// Every reverse futility cutoff, by the node's depth.
++    RfpCut = 0,
++    /// A reverse futility cutoff searched again without the rule, one time in [`SAMPLE`].
++    RfpCutVerified = 1,
++}
++
++const RULES: usize = 2;
++const NAMES: [&str; RULES] = ["rfp_cut", "rfp_cut_verified"];
++
++/// Node depths past the last row are counted in it.
++pub const DEPTHS: usize = 32;
++/// One reading in this many of a sampled rule is searched.
++pub const SAMPLE: u64 = 8;
++
++/// Asked, wrong, nodes and the wrong readings' nodes, for each rule and depth.
++const FIELDS: usize = 4;
++const SIZE: usize = RULES * DEPTHS * FIELDS;
++
++static COUNTS: [AtomicU64; SIZE] = [const { AtomicU64::new(0) }; SIZE];
++static TICKS: [AtomicU64; RULES] = [const { AtomicU64::new(0) }; RULES];
++
++thread_local! {
++    static VERIFYING: Cell<bool> = const { Cell::new(false) };
++    static RFP_BARRED: Cell<Option<usize>> = const { Cell::new(None) };
++}
++
++/// Counts one reading: asked once, `wrong` where the searched result went against the rule, and the
++/// nodes the reading's search cost, kept apart again for the wrong ones.
++pub fn record(rule: Rule, depth: u32, wrong: bool, nodes: u64) {
++    let depth = usize::try_from(depth).map_or(DEPTHS - 1, |d| d.min(DEPTHS - 1));
++    let at = ((rule as usize) * DEPTHS + depth) * FIELDS;
++    COUNTS[at].fetch_add(1, Ordering::Relaxed);
++    COUNTS[at + 1].fetch_add(u64::from(wrong), Ordering::Relaxed);
++    COUNTS[at + 2].fetch_add(nodes, Ordering::Relaxed);
++    if wrong {
++        COUNTS[at + 3].fetch_add(nodes, Ordering::Relaxed);
++    }
++}
++
++/// Whether this reading of a sampled rule is the one in [`SAMPLE`] that is searched.
++#[must_use]
++pub fn sampled(rule: Rule) -> bool {
++    TICKS[rule as usize].fetch_add(1, Ordering::Relaxed) % SAMPLE == 0
++}
++
++/// Whether a reading's own search is running, inside which nothing is counted.
++#[must_use]
++pub fn verifying() -> bool {
++    VERIFYING.with(Cell::get)
++}
++
++/// Runs `work` as a reading's own search, so nothing inside it is counted or sampled.
++pub fn verify<T>(work: impl FnOnce() -> T) -> T {
++    VERIFYING.with(|v| v.set(true));
++    let out = work();
++    VERIFYING.with(|v| v.set(false));
++    out
++}
++
++/// Whether a verification has switched reverse futility off at `ply`.
++#[must_use]
++pub fn rfp_barred(ply: usize) -> bool {
++    RFP_BARRED.with(|b| b.get() == Some(ply))
++}
++
++/// Switches reverse futility off at one ply, or back on with `None`.
++pub fn bar_rfp(ply: Option<usize>) {
++    RFP_BARRED.with(|b| b.set(ply));
++}
++
++/// Every row read so far, as `shadow <rule> <depth> 0 <asked> <wrong> <nodes> <wrong nodes>` lines,
++/// the bucket column kept at zero for the readers of earlier patches.
++#[must_use]
++pub fn report() -> String {
++    let mut out = String::new();
++    for (rule, name) in NAMES.iter().enumerate() {
++        for depth in 0..DEPTHS {
++            let at = (rule * DEPTHS + depth) * FIELDS;
++            let asked = COUNTS[at].load(Ordering::Relaxed);
++            if asked > 0 {
++                let wrong = COUNTS[at + 1].load(Ordering::Relaxed);
++                let nodes = COUNTS[at + 2].load(Ordering::Relaxed);
++                let wrong_nodes = COUNTS[at + 3].load(Ordering::Relaxed);
++                let _ = writeln!(
++                    out,
++                    "shadow {name} {depth} 0 {asked} {wrong} {nodes} {wrong_nodes}"
++                );
++            }
++        }
++    }
++    out
++}
