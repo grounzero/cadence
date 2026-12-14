@@ -11,7 +11,7 @@ use cadence_core::{Colour, Move, generate_legal};
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
+use crate::search::{Learned, Limits, Search, Settings, sealed};
 use crate::tt::Table;
 
 /// Every variant is a rule of chess.
@@ -194,15 +194,15 @@ pub struct Switches {
 /// If the search returns an illegal move.
 pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches) -> Played {
     match (switches.stand_pat_fail_soft, switches.table_margins) {
-        (false, false) => play_with(board, nodes, tt, Play),
+        (false, false) => play_with(board, nodes, tt, Datagen::<false, false>(())),
         (true, false) => play_with(board, nodes, tt, Datagen::<true, false>(())),
         (false, true) => play_with(board, nodes, tt, Datagen::<false, true>(())),
         (true, true) => play_with(board, nodes, tt, Datagen::<true, true>(())),
     }
 }
 
-/// Datagen's copies of the search, one for each setting of [`Switches`] but both off, which is
-/// play's. Private to this module and made from a private field, so play cannot name or make one.
+/// Datagen's copies of the search, one for each setting of [`Switches`], each keeping a later root
+/// move. Private to this module and made from a private field, so play cannot name or make one.
 #[derive(Clone, Copy, Debug)]
 struct Datagen<const SOFT_STAND_PAT: bool, const TABLE_MARGINS: bool>(());
 
@@ -211,6 +211,7 @@ impl<const SOFT: bool, const TABLE: bool> sealed::Sealed for Datagen<SOFT, TABLE
 impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
     const SOFT_STAND_PAT: bool = SOFT;
     const TABLE_MARGINS: bool = TABLE;
+    const KEEPS_LATER: bool = true;
 }
 
 /// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
@@ -225,7 +226,7 @@ pub fn walk(
 ) -> Vec<(Move, Option<Score>)> {
     // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
     match (switches.stand_pat_fail_soft, switches.table_margins) {
-        (false, false) => walk_with(board, moves, nodes, tt, Play),
+        (false, false) => walk_with(board, moves, nodes, tt, Datagen::<false, false>(())),
         (true, false) => walk_with(board, moves, nodes, tt, Datagen::<true, false>(())),
         (false, true) => walk_with(board, moves, nodes, tt, Datagen::<false, true>(())),
         (true, true) => walk_with(board, moves, nodes, tt, Datagen::<true, true>(())),
@@ -306,10 +307,58 @@ mod tests {
 
     use super::*;
     use crate::eval;
+    use crate::search::Play;
 
     /// Only the side to move's king can move and nothing can be taken, so a horizon node is its
     /// stand pat alone.
     const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
+
+    /// How far each bench position's line runs.
+    const KEPT_PLIES: usize = 40;
+
+    /// Walked along the line play's search plays, datagen's searches give the same label at every
+    /// ply and, at some, play a later root move like the completed iteration's in noisiness.
+    #[test]
+    fn datagen_s_searches_keep_a_later_root_move_and_every_label() {
+        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let mut kept = 0;
+        for fen in crate::bench::positions().into_iter().take(12) {
+            tt.clear();
+            let stop = AtomicBool::new(false);
+            let mut search = Search::new(&stop, &tt);
+            search.set_limits(node_limit(crate::datagen::NODES));
+            let mut learned = Learned::new();
+            search.swap_learned(&mut learned);
+            let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
+            let mut plain = Vec::new();
+            for _ in 0..KEPT_PLIES {
+                if ending(&board).is_some() {
+                    break;
+                }
+                let best = search.run(&mut board, &mut io::sink());
+                plain.push((best, label(&search)));
+                board.play(best);
+            }
+            search.swap_learned(&mut learned);
+            let line: Vec<Move> = plain.iter().map(|&(m, _)| m).collect();
+            let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
+            let walked = walk(
+                &mut board,
+                &line,
+                crate::datagen::NODES,
+                &tt,
+                Switches::default(),
+            );
+            for (ply, (&(m, got), &(p, want))) in walked.iter().zip(&plain).enumerate() {
+                assert_eq!(got, want, "{fen}, ply {ply}");
+                if m != p {
+                    kept += 1;
+                    assert_eq!(m.is_noisy(), p.is_noisy(), "{fen}, ply {ply}");
+                }
+            }
+        }
+        assert!(kept > 0, "no datagen search played a later root move");
+    }
 
     fn cut<S: Settings>(settings: S, beta: Score) -> Score {
         let stop = AtomicBool::new(false);

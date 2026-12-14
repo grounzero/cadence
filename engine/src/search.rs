@@ -120,6 +120,9 @@ pub trait Settings: sealed::Sealed + Copy {
     /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
     /// which takes it through the move loop instead so the two can be compared.
     const STORED_FIRST: bool = true;
+    /// A stop that cuts an iteration short plays a later root move that beat the completed
+    /// iteration's there. On in datagen's copies and never in play's.
+    const KEEPS_LATER: bool = false;
 }
 
 /// Play's and `bench`'s copy, the default.
@@ -327,6 +330,9 @@ struct Run {
     /// What a level samples among; separate from `lines`, which an aborted iteration leaves
     /// partial.
     accepted: Vec<RootLine>,
+    /// Every root search's windows and moves, which the tests read in place of the PV row.
+    #[cfg(test)]
+    trace: Vec<root::RootStep>,
 }
 
 impl Run {
@@ -344,6 +350,8 @@ impl Run {
             root_count: 0,
             lines: Vec::new(),
             accepted: Vec::new(),
+            #[cfg(test)]
+            trace: Vec::new(),
         }
     }
 
@@ -360,6 +368,8 @@ impl Run {
         self.root_count = 0;
         self.lines.clear();
         self.accepted.clear();
+        #[cfg(test)]
+        self.trace.clear();
     }
 }
 

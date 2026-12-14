@@ -14,6 +14,22 @@ use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::time;
 use crate::tune::{MILLI, Tunable};
 
+/// What a root search did, recorded for the tests so that they need not read the PV row.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RootStep {
+    /// A window's search began.
+    Window { depth: u32, beta: Score },
+    /// A root move's search finished, scoring `score` against the alpha it faced.
+    Searched {
+        mv: Move,
+        faced: Score,
+        score: Score,
+    },
+    /// The stop cut a root move's search short, after it beat its null window where `won_null`.
+    Cut { mv: Move, won_null: bool },
+}
+
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.
 fn mate_plies(n: u32) -> Score {
@@ -94,6 +110,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         self.run.score = if score == -INFINITE { ABORTED } else { score };
                         self.run.pv.push(best);
                     }
+                } else if S::KEEPS_LATER {
+                    self.play_later();
                 }
                 break;
             }
@@ -156,6 +174,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.wait_if_open_ended();
         self.publish_nodes();
         self.run.best
+    }
+
+    /// The root's row names the last move to beat alpha in the window the stop cut, where the
+    /// completed iteration's move was searched first. Where it names another, datagen plays it with
+    /// its line, and the score stays the completed iteration's, which scores the whole position.
+    fn play_later(&mut self) {
+        // Above one line the row is whichever line the stop cut.
+        if self.multipv != 1 {
+            return;
+        }
+        let row = self.table.line(0);
+        // Datagen's filter reads the played move's noisiness beside the completed move's score.
+        if let Some(&later) = row.first()
+            && later != self.run.best
+            && later.is_noisy() == self.run.best.is_noisy()
+        {
+            self.run.best = later;
+            self.run.pv.clear();
+            self.run.pv.extend_from_slice(row);
+        }
     }
 
     /// Called after `run`, so a level costs the search nothing. The set it drew from is reported
@@ -269,6 +307,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.expect(0, depth, Expected::Pv, alpha, beta);
         self.visit(0);
         self.table.clear(0);
+        #[cfg(test)]
+        self.run.trace.push(RootStep::Window { depth, beta });
         let mut best = Move::NULL;
         let mut best_score = -INFINITE;
         // Not the list index once an earlier line has taken a move.
@@ -292,12 +332,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 let later = self.derive(Expected::Pv, Via::Null);
                 -self.negamax(board, child, 1, -alpha - 1, -alpha, later)
             };
+            #[cfg(test)]
+            let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;
             if searched > 0 && !self.run.aborted && score > alpha && score < beta {
                 let open = self.derive(Expected::Pv, Via::Open);
                 score = -self.negamax(board, child, 1, -beta, -alpha, open);
             }
             board.unmake_move(m);
             searched += 1;
+            #[cfg(test)]
+            self.run.trace.push(if self.run.aborted {
+                RootStep::Cut { mv: m, won_null }
+            } else {
+                RootStep::Searched {
+                    mv: m,
+                    faced: alpha,
+                    score,
+                }
+            });
             if self.run.aborted {
                 break;
             }
@@ -316,3 +368,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         (best, best_score)
     }
 }
+
+#[cfg(test)]
+mod tests;
