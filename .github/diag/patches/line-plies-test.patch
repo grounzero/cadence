@@ -1,0 +1,103 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index c5d42d3..3fc40f4 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -37,7 +37,7 @@ mod stop;
+ 
+ use counters::Stats;
+ pub use depth::{
+-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
++    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction, line_plies,
+     lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
+     reduction,
+ };
+diff --git a/engine/tests/fifty_move.rs b/engine/tests/fifty_move.rs
+index a85b69c..6f620c8 100644
+--- a/engine/tests/fifty_move.rs
++++ b/engine/tests/fifty_move.rs
+@@ -122,13 +122,13 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
+     assert!(wrong.is_empty(), "{wrong:#?}");
+ }
+ 
+-/// The highest half-move count any node of a traced search stood at, by replaying each recorded
+-/// call's line from the node searched.
++/// The half-move count each recorded call of a traced search stood at, replaying its line from the
++/// node searched. A call into quiescence counts one more, for the stand pat or evasion it makes.
+ #[cfg(debug_assertions)]
+-fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> u8 {
++fn clocks(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> Vec<u32> {
+     let mut b = support::board(fen);
+     let mut line: Vec<cadence_core::Move> = Vec::new();
+-    let mut highest = 0;
++    let mut out = Vec::with_capacity(calls.len());
+     for c in calls {
+         let below = c.ply - root_ply;
+         while line.len() >= below.max(1) {
+@@ -147,14 +147,38 @@ fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: us
+             }
+             line.push(c.moved);
+         }
+-        highest = highest.max(b.halfmove_clock());
++        out.push(u32::from(b.halfmove_clock()) + u32::from(c.depth == 0));
+     }
+-    highest
++    out
++}
++
++/// Each recorded call the guard let keep its full depth whose subtree reached the hundredth
++/// half-move, named by its ply, depth and clock.
++#[cfg(debug_assertions)]
++fn breaches(calls: &[cadence_engine::search::Call], clocks: &[u32]) -> Vec<String> {
++    let mut out = Vec::new();
++    for (i, c) in calls.iter().enumerate() {
++        if clocks[i] + cadence_engine::search::line_plies(c.depth) >= 100 {
++            continue;
++        }
++        let reached = calls[i + 1..]
++            .iter()
++            .zip(&clocks[i + 1..])
++            .take_while(|(d, _)| d.ply > c.ply)
++            .find(|&(_, &k)| k >= 100);
++        if let Some((d, clock)) = reached {
++            out.push(format!(
++                "ply {} depth {} clock {}: ply {} reached half-move {clock}",
++                c.ply, c.depth, clocks[i], d.ply
++            ));
++        }
++    }
++    out
+ }
+ 
+ /// A node whose table entry keeps its full depth must have searched no line to the hundredth
+-/// half-move, or a later visit at a lower clock reads a draw that is not there. Checks extend a
+-/// line past its depth, so the queen and the two rooks are asked at clocks up to the guard's edge.
++/// half-move, or a later visit at a lower clock reads a draw that is not there. Every node of the
++/// search is held to it, and checks by both sides extend a line further than checks by one.
+ #[cfg(debug_assertions)]
+ #[test]
+ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move() {
+@@ -163,6 +187,7 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
+     for placement in [
+         "7k/8/8/8/8/3Q4/8/K7 w",
+         "7k/8/8/8/8/8/R7/1R4K1 w",
++        "q2k4/8/8/4Q3/8/8/8/K7 w",
+         support::MIDDLEGAME
+             .split(" - ")
+             .next()
+@@ -175,13 +200,9 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
+             let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
+             search.trace_calls();
+             let _ = search.node_window(&mut position(&fen), DEPTH, 1, -INFINITE, INFINITE);
+-            let root = support::board(&fen);
+-            let stored = tt.probe(root.key()).expect("the node stored its entry");
+-            let highest = highest_clock(&fen, search.calls(), 1);
+-            if u32::from(stored.depth) == DEPTH && highest >= 100 {
+-                wrong.push(format!(
+-                    "{fen}: stored at depth {DEPTH}, a line reached half-move {highest}"
+-                ));
++            let clocks = clocks(&fen, search.calls(), 1);
++            for breach in breaches(search.calls(), &clocks).into_iter().take(3) {
++                wrong.push(format!("{fen}: {breach}"));
+             }
+         }
+     }

@@ -1,0 +1,27 @@
+# A scratch reading, never merged: the fifty-move test held to every traced node, on main as it
+# stands, to show whether it fails before any change to the search.
+name: diag-line-plies-red
+
+on:
+  push:
+    branches: ['diag-line-plies-red']
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The test on main
+        run: |
+          set -u
+          git apply --whitespace=error .github/diag/patches/line-plies-test.patch
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked -p cadence-engine --test fifty_move > "$RUNNER_TEMP/test.log" 2>&1
+          echo "exit $?"
+          grep -E 'test result|^test |panicked|ply [0-9]+ depth' "$RUNNER_TEMP/test.log" | cut -c1-300 | head -60
