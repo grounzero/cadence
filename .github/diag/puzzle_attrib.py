@@ -4,6 +4,7 @@ iterations cost, for a scratch reading.
 
 Usage:
   puzzle_attrib.py attrib ENGINE PUZZLES.csv DEPTHS.jsonl OUT.jsonl SHARD SHARDS
+  puzzle_attrib.py control ENGINE PUZZLES.csv DEPTHS.jsonl OUT.jsonl SHARD SHARDS
   puzzle_attrib.py mates ENGINE PUZZLES.csv RESULTS.jsonl... --out OUT.jsonl
 
 The engine carries scratch switches read from CADENCE_OFF, a bit per rule. For each position where
@@ -40,17 +41,26 @@ RULES = [
     ("quiescence exchange pruning", 128),
     ("every rule off", 255),
 ]
+# Every rule on and the table resized, which moves the tree without removing a rule: how often a
+# gap closes by chance.
+CONTROLS = [
+    ("every rule on", 0, 16),
+    ("table 4 MB", 0, 4),
+    ("table 8 MB", 0, 8),
+    ("table 32 MB", 0, 32),
+    ("table 64 MB", 0, 64),
+]
 
 
 class Engine:
-    def __init__(self, path, off):
+    def __init__(self, path, off, hash_mb=16):
         env = dict(os.environ, CADENCE_OFF=str(off))
         self.p = subprocess.Popen(
             [path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env=env
         )
         self.send("uci")
         self.until("uciok")
-        self.send("setoption name Hash value 16")
+        self.send(f"setoption name Hash value {hash_mb}")
         self.send("setoption name Threads value 1")
         self.send("isready")
         self.until("readyok")
@@ -125,15 +135,19 @@ ENGINES = {}
 PATH = None
 
 
-def engine(off):
-    if off not in ENGINES:
-        ENGINES[off] = Engine(PATH, off)
-    return ENGINES[off]
+def engine(off, hash_mb=16):
+    if (off, hash_mb) not in ENGINES:
+        ENGINES[(off, hash_mb)] = Engine(PATH, off, hash_mb)
+    return ENGINES[(off, hash_mb)]
 
 
-def init(path):
-    global PATH
+def init(path, configs):
+    global PATH, CONFIGS
     PATH = path
+    CONFIGS = configs
+
+
+CONFIGS = None
 
 
 def attribute(task):
@@ -141,8 +155,8 @@ def attribute(task):
     board = board_at(pgn, moves, rec["ply"])
     out = {"id": rec["id"], "rating": rec["rating"], "ply": rec["ply"], "want": rec["want"],
            "depth": depth, "fen": board.fen(), "rules": []}
-    for name, off in RULES:
-        e = engine(off)
+    for name, off, hash_mb in CONFIGS:
+        e = engine(off, hash_mb)
         free, free_it = e.go(board, f"depth {depth} nodes {CAP}")
         alone, alone_it = e.go(board, f"depth {depth} nodes {CAP}", only=rec["want"])
         f, a = (free_it[-1] if free_it else None), (alone_it[-1] if alone_it else None)
@@ -173,7 +187,8 @@ def mate_cost(task):
 def main():
     mode, path, puzzles = sys.argv[1:4]
     pgns = histories(puzzles)
-    if mode == "attrib":
+    configs = [(n, o, 16) for n, o in RULES] if mode != "control" else CONTROLS
+    if mode in ("attrib", "control"):
         depths, out, shard, shards = sys.argv[4:8]
         tasks = []
         with open(depths) as f:
@@ -210,7 +225,7 @@ def main():
                             work.append((r["id"], pgns[r["id"]], r["moves"].split(), a["ply"]))
         print(f"{len(work)} searches that proved a mate at 5,000 nodes", flush=True)
         fn = mate_cost
-    with multiprocessing.Pool(WORKERS, initializer=init, initargs=(path,)) as pool:
+    with multiprocessing.Pool(WORKERS, initializer=init, initargs=(path, configs)) as pool:
         with open(out, "w") as f:
             for rec in pool.imap_unordered(fn, work, chunksize=2):
                 f.write(json.dumps(rec) + "\n")

@@ -1,6 +1,5 @@
-# A scratch reading, never merged: which search rule makes the free search pass a puzzle's solution
-# by, each switched off in turn by a scratch patch at the depth the gap was seen, and what a proved
-# mate's later iterations cost in nodes.
+# A scratch reading, never merged: how often a passed-by puzzle's gap closes by chance, every rule on
+# and the table resized, against which the rules switched off one at a time are read.
 name: diag-puzzles
 
 on:
@@ -12,55 +11,28 @@ permissions:
   actions: read
 
 env:
-  COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
-  # The run that played the whole set, and the run that followed its misses through the iterations.
+  # The run that played the whole set, the run that followed its misses, and the switched build.
   PLAYED: 49184630133
   FOLLOWED: 49186925028
+  SWITCHED: 49188643896
   SHARDS: 4
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: The engine with its scratch switches, whose bench must not move with none set
-        run: |
-          set -eu
-          mkdir -p /tmp/src out
-          git archive "$COMMIT" | tar -x -C /tmp/src
-          git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/switches.patch"
-          cd /tmp/src
-          rustup show active-toolchain > /dev/null || rustup toolchain install
-          cargo build --release --locked -q -p cadence-engine --bin cadence
-          got=$(./target/release/cadence bench 2>&1 | tail -n 1 | cut -d' ' -f1)
-          echo "bench $got, declared $(cat bench.txt)"
-          test "$got" = "$(cat bench.txt)"
-          cp target/release/cadence "$GITHUB_WORKSPACE/out/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: switched
-          path: out/
-          retention-days: 7
-
-  attribute:
-    needs: build
+  control:
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: switched
           path: bin
+          run-id: ${{ env.SWITCHED }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: inputs
@@ -79,56 +51,18 @@ jobs:
           path: prev
           run-id: ${{ env.FOLLOWED }}
           github-token: ${{ github.token }}
-      - name: Each rule off in turn at the depth of the gap
+      - name: Every rule on, the table resized, at the depth of the gap
         run: |
           set -eu
           chmod +x bin/cadence
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install --quiet chess==1.11.2
           mkdir -p out
-          /tmp/venv/bin/python -I .github/diag/puzzle_attrib.py attrib bin/cadence in/puzzles.csv \
-            prev/depths.jsonl out/attrib-${{ matrix.shard }}.jsonl ${{ matrix.shard }} "$SHARDS"
+          /tmp/venv/bin/python -I .github/diag/puzzle_attrib.py control bin/cadence in/puzzles.csv \
+            prev/depths.jsonl out/control-${{ matrix.shard }}.jsonl ${{ matrix.shard }} "$SHARDS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: attrib-${{ matrix.shard }}
-          path: out/
-          retention-days: 7
-
-  mates:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: switched
-          path: bin
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: inputs
-          path: in
-          run-id: ${{ env.PLAYED }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: report
-          path: prev
-          run-id: ${{ env.PLAYED }}
-          github-token: ${{ github.token }}
-      - name: The nodes a proved mate's search spends before and after the proof
-        run: |
-          set -eu
-          chmod +x bin/cadence
-          python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install --quiet chess==1.11.2
-          mkdir -p out
-          /tmp/venv/bin/python -I .github/diag/puzzle_attrib.py mates bin/cadence in/puzzles.csv \
-            prev/results-*.jsonl --out out/mates.jsonl
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: mates
+          name: control-${{ matrix.shard }}
           path: out/
           retention-days: 7
