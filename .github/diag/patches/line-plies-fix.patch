@@ -1,0 +1,125 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 03e53e6..b3924ae 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -243,6 +243,9 @@ pub struct Search<'a, S: Settings = Play> {
+     /// Every call into the main search since a gate asked for the record, in a debug build only.
+     #[cfg(debug_assertions)]
+     calls: Option<Vec<Call>>,
++    /// The highest half-move clock the current node's subtree has stood at, a quiescence node
++    /// counting one more, which decides whether its store keeps a score.
++    reach: u32,
+     /// Where each ply's current call sits in `calls`, so its store is written against it.
+     #[cfg(debug_assertions)]
+     traced: [usize; MAX_PLY],
+@@ -503,6 +506,7 @@ impl<'a, S: Settings> Search<'a, S> {
+             moved: [Move::NULL; MAX_PLY],
+             #[cfg(debug_assertions)]
+             calls: None,
++            reach: 0,
+             #[cfg(debug_assertions)]
+             traced: [0; MAX_PLY],
+             #[cfg(debug_assertions)]
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index a6500ae..89c7225 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -27,9 +27,11 @@ mod null_move;
+ mod probcut;
+ 
+ /// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
+-/// is stored at depth 0, where no probe cuts with the score, and only its move is used.
+-fn stored_depth(board: &Board, depth: u32) -> u32 {
+-    if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
++/// is stored at depth 0, where no probe cuts with the score, and only its move is used. So is one
++/// whose lines grew the clock by more than its depth allows, as checks by both sides can.
++fn stored_depth(board: &Board, depth: u32, reach: u32) -> u32 {
++    let clock = u32::from(board.halfmove_clock());
++    if clock + line_plies(depth) >= 100 || reach.saturating_sub(clock) > line_plies(depth) {
+         0
+     } else {
+         depth
+@@ -80,11 +82,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     }
+ 
+     /// Fail-soft. After an abort the value means nothing, and every caller discards it.
++    pub(super) fn negamax(
++        &mut self,
++        board: &mut Position,
++        depth: u32,
++        ply: usize,
++        alpha: Score,
++        beta: Score,
++        kind: Expected,
++    ) -> Score {
++        // The node's own clock until a line below it stands higher, for its store to read.
++        let outer = std::mem::replace(&mut self.reach, u32::from(board.halfmove_clock()));
++        let score = self.node_body(board, depth, ply, alpha, beta, kind);
++        self.reach = self.reach.max(outer);
++        score
++    }
++
++    /// Inlined into `negamax`, so the reach it keeps costs no call.
+     #[allow(
+         clippy::too_many_lines,
+         reason = "the move loop reads a dozen of the preamble's locals, and passing them separately measured faster than a shared node type (pull request 233 timing, 2026-11-08)"
+     )]
+-    pub(super) fn negamax(
++    #[inline(always)]
++    fn node_body(
+         &mut self,
+         board: &mut Position,
+         depth: u32,
+@@ -330,7 +350,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let depth_stored = if tabled {
+             lookup::TABLE_DEPTH
+         } else {
+-            stored_depth(board, depth)
++            stored_depth(board, depth, self.reach)
+         };
+         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
+         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
+diff --git a/engine/src/search/node/lookup.rs b/engine/src/search/node/lookup.rs
+index 73d7e7d..8d77279 100644
+--- a/engine/src/search/node/lookup.rs
++++ b/engine/src/search/node/lookup.rs
+@@ -123,7 +123,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         } else {
+             Bound::Upper
+         };
+-        let score = if board.halfmove_clock() >= CUTOFF_CLOCK {
++        // A probe below `CUTOFF_CLOCK` trusts a line to grow the clock no further than the draw.
++        let grown = self.reach.saturating_sub(u32::from(board.halfmove_clock()));
++        let short = grown <= u32::from(100 - CUTOFF_CLOCK);
++        let score = if board.halfmove_clock() >= CUTOFF_CLOCK || !short {
+             MOVE_ONLY
+         } else {
+             score::to_tt(best, ply)
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index 12ac4cd..c002e58 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -38,6 +38,23 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+     /// Stands pat only out of check: a side in check must answer it.
+     pub(super) fn quiesce(
++        &mut self,
++        board: &mut Position,
++        ply: usize,
++        alpha: Score,
++        beta: Score,
++    ) -> Score {
++        // One past the node's clock, for the stand pat or evasion its value may rest on.
++        let here = u32::from(board.halfmove_clock()) + 1;
++        let outer = std::mem::replace(&mut self.reach, here);
++        let score = self.quiescence_body(board, ply, alpha, beta);
++        self.reach = self.reach.max(outer);
++        score
++    }
++
++    /// Inlined into `quiesce`, so the reach it keeps costs no call.
++    #[inline(always)]
++    fn quiescence_body(
+         &mut self,
+         board: &mut Position,
+         ply: usize,

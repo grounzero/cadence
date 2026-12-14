@@ -1,5 +1,5 @@
-# A scratch reading, never merged: the fifty-move test held to every traced node, on main as it
-# stands, to show whether it fails before any change to the search.
+# A scratch reading, never merged: the fifty-move test held to every stored node, on main alone and
+# then with the reach fix, with the fix's gates and its bench against main's.
 name: diag-line-plies-red
 
 on:
@@ -10,19 +10,50 @@ permissions:
   contents: read
 
 jobs:
-  read:
+  green:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The test on main
+      - name: Main's bench, position by position
         run: |
-          set -u
-          git apply --whitespace=error .github/diag/patches/line-plies-test.patch
+          set -eu
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
-          cargo test --locked -p cadence-engine --test fifty_move > "$RUNNER_TEMP/test.log" 2>&1
-          echo "exit $?"
-          grep -E 'test result|^test |panicked|ply [0-9]+ depth' "$RUNNER_TEMP/test.log" | cut -c1-300 | head -60
-          cargo clippy --locked -p cadence-engine --all-targets --all-features -- -D warnings 2>&1 | tail -n 5
+          cargo build --locked --release -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench 2>/dev/null | grep -E '^ *[0-9]+ +[0-9]+ nodes' > "$RUNNER_TEMP/bench-main.txt"
+          tail -n 1 "$RUNNER_TEMP/bench-main.txt"
+      - name: The test and the fix applied
+        run: |
+          set -eu
+          git apply --whitespace=error .github/diag/patches/line-plies-test.patch
+          git apply --whitespace=error .github/diag/patches/line-plies-fix.patch
+          git diff --stat | tail -n 1
+      - name: Format
+        run: |
+          cargo fmt --all -- --check
+      - name: Clippy
+        if: always()
+        run: |
+          set -eu
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace -- -D warnings
+      - name: The fifty-move test
+        if: always()
+        run: cargo test --locked -p cadence-engine --test fifty_move 2>&1 | grep -E 'test result|^test |panicked|ply [0-9]+ depth' | cut -c1-260
+      - name: Bench with the fix, position by position
+        if: always()
+        run: |
+          set -eu
+          cargo build --locked --release -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench 2>/dev/null | grep -E '^ *[0-9]+ +[0-9]+ nodes' > bench-fix.txt
+          ./target/release/cadence bench 2>&1 | tail -n 1
+          diff "$RUNNER_TEMP/bench-main.txt" bench-fix.txt && echo "bench identical on every position" || true
+      - name: Every test
+        if: always()
+        run: |
+          cargo test --locked --workspace --no-fail-fast > "$RUNNER_TEMP/all.log" 2>&1 || true
+          grep -c '^test result: ok' "$RUNNER_TEMP/all.log" || true
+          grep -E 'test result: FAILED|panicked|^---- ' "$RUNNER_TEMP/all.log" | head -40 || true
+          ! grep -q -E 'test result: FAILED|^error: [0-9]+ target' "$RUNNER_TEMP/all.log"
