@@ -1,5 +1,5 @@
 # A scratch reading, never merged: how often a passed-by puzzle's gap closes by chance, every rule on
-# and the table resized, against which the rules switched off one at a time are read.
+# and a constant nudged, against which the rules switched off one at a time are read.
 name: diag-puzzles
 
 on:
@@ -11,14 +11,43 @@ permissions:
   actions: read
 
 env:
-  # The run that played the whole set, the run that followed its misses, and the switched build.
+  COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
+  # The run that played the whole set and the run that followed its misses.
   PLAYED: 49184630133
   FOLLOWED: 49186925028
-  SWITCHED: 49188643896
   SHARDS: 4
 
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The switched engine with its constants as options, whose bench must not move
+        run: |
+          set -eu
+          mkdir -p /tmp/src out
+          git archive "$COMMIT" | tar -x -C /tmp/src
+          git -C /tmp/src apply --whitespace=nowarn "$PWD/.github/diag/patches/switches.patch"
+          cd /tmp/src
+          rustup show active-toolchain > /dev/null || rustup toolchain install
+          cargo build --release --locked -q -p cadence-engine --bin cadence --features tune
+          got=$(./target/release/cadence bench 2>&1 | tail -n 1 | cut -d' ' -f1)
+          echo "bench $got, declared $(cat bench.txt)"
+          test "$got" = "$(cat bench.txt)"
+          cp target/release/cadence "$GITHUB_WORKSPACE/out/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switched-tune
+          path: out/
+          retention-days: 7
+
   control:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +58,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: switched
+          name: switched-tune
           path: bin
-          run-id: ${{ env.SWITCHED }}
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: inputs
@@ -51,7 +78,7 @@ jobs:
           path: prev
           run-id: ${{ env.FOLLOWED }}
           github-token: ${{ github.token }}
-      - name: Every rule on, the table resized, at the depth of the gap
+      - name: Every rule on, a constant nudged, at the depth of the gap
         run: |
           set -eu
           chmod +x bin/cadence

@@ -41,19 +41,19 @@ RULES = [
     ("quiescence exchange pruning", 128),
     ("every rule off", 255),
 ]
-# Every rule on and the table resized, which moves the tree without removing a rule: how often a
-# gap closes by chance.
+# Every rule on and a constant nudged, which moves the whole tree without removing a rule: how
+# often a gap closes by chance. Read through the tune build's options.
 CONTROLS = [
-    ("every rule on", 0, 16),
-    ("table 4 MB", 0, 4),
-    ("table 8 MB", 0, 8),
-    ("table 32 MB", 0, 32),
-    ("table 64 MB", 0, 64),
+    ("every rule on", 0, 16, ()),
+    ("aspiration delta 28", 0, 16, (("aspiration_delta", 28),)),
+    ("aspiration delta 32", 0, 16, (("aspiration_delta", 32),)),
+    ("history bonus scale 30", 0, 16, (("history_bonus_scale", 30),)),
+    ("history bonus scale 34", 0, 16, (("history_bonus_scale", 34),)),
 ]
 
 
 class Engine:
-    def __init__(self, path, off, hash_mb=16):
+    def __init__(self, path, off, hash_mb=16, options=()):
         env = dict(os.environ, CADENCE_OFF=str(off))
         self.p = subprocess.Popen(
             [path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env=env
@@ -61,6 +61,8 @@ class Engine:
         self.send("uci")
         self.until("uciok")
         self.send(f"setoption name Hash value {hash_mb}")
+        for name, value in options:
+            self.send(f"setoption name {name} value {value}")
         self.send("setoption name Threads value 1")
         self.send("isready")
         self.until("readyok")
@@ -135,10 +137,10 @@ ENGINES = {}
 PATH = None
 
 
-def engine(off, hash_mb=16):
-    if (off, hash_mb) not in ENGINES:
-        ENGINES[(off, hash_mb)] = Engine(PATH, off, hash_mb)
-    return ENGINES[(off, hash_mb)]
+def engine(off, hash_mb=16, options=()):
+    if (off, hash_mb, options) not in ENGINES:
+        ENGINES[(off, hash_mb, options)] = Engine(PATH, off, hash_mb, options)
+    return ENGINES[(off, hash_mb, options)]
 
 
 def init(path, configs):
@@ -155,8 +157,8 @@ def attribute(task):
     board = board_at(pgn, moves, rec["ply"])
     out = {"id": rec["id"], "rating": rec["rating"], "ply": rec["ply"], "want": rec["want"],
            "depth": depth, "fen": board.fen(), "rules": []}
-    for name, off, hash_mb in CONFIGS:
-        e = engine(off, hash_mb)
+    for name, off, hash_mb, options in CONFIGS:
+        e = engine(off, hash_mb, options)
         free, free_it = e.go(board, f"depth {depth} nodes {CAP}")
         alone, alone_it = e.go(board, f"depth {depth} nodes {CAP}", only=rec["want"])
         f, a = (free_it[-1] if free_it else None), (alone_it[-1] if alone_it else None)
@@ -187,7 +189,7 @@ def mate_cost(task):
 def main():
     mode, path, puzzles = sys.argv[1:4]
     pgns = histories(puzzles)
-    configs = [(n, o, 16) for n, o in RULES] if mode != "control" else CONTROLS
+    configs = [(n, o, 16, ()) for n, o in RULES] if mode != "control" else CONTROLS
     if mode in ("attrib", "control"):
         depths, out, shard, shards = sys.argv[4:8]
         tasks = []
