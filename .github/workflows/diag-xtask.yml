@@ -32,13 +32,13 @@ jobs:
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
           rustc --version
           cargo build --locked --manifest-path xtask/Cargo.toml
-          cargo test --locked --manifest-path xtask/Cargo.toml 2>&1 | tee test.log | grep -E '^test result|FAILED|panicked'
+          cargo test --locked --manifest-path xtask/Cargo.toml 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E '^test result|FAILED|panicked'
           grep -q '^test result: ok\.' test.log
           file xtask/target/debug/xtask
           shasum -a 256 xtask/target/debug/xtask
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp xtask/target/debug/xtask "$GITHUB_WORKSPACE/out/xtask"
-          ./xtask/target/debug/xtask check-boundary 2>&1 | tail -n 3
+          ./xtask/target/debug/xtask check-boundary 2>&1 | tail -n 8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xtask-1e1cd01
