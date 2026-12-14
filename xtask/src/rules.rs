@@ -91,8 +91,8 @@ const PLANNING_ALLOWED: &[(&str, &str)] = &[
 /// These spell the citation rules out to enforce them; every other rule still reads them.
 const CITATION_RULE_FILES: &[&str] = &[".githooks/check-message-metadata"];
 
-/// Adding one publishes a document, so it lands with the file.
-const ROOT_DOCUMENTS: &[&str] = &["README.md", "CHANGELOG.md"];
+/// The paths on [`PUBLIC_MARKDOWN`] at the root, the capitalised names prose may cite.
+const ROOT_DOCUMENTS: &[&str] = &["README.md", "CHANGELOG.md", "CONTRIBUTING.md"];
 
 /// Every Markdown file the tree may hold, by its path from the root. Adding a path publishes a
 /// document, so the list is changed only for that document.
@@ -533,12 +533,15 @@ mod tests {
         stray_non_ascii, unlisted_markdown, within_tree,
     };
 
-    /// A root document named in prose must be one the tree may hold.
+    /// The root documents are exactly the public list's paths at the root, so neither moves alone.
     #[test]
-    fn every_root_document_is_on_the_public_markdown_list() {
-        for name in ROOT_DOCUMENTS {
-            assert!(PUBLIC_MARKDOWN.contains(name), "{name}");
-        }
+    fn root_documents_are_the_public_markdown_at_the_root() {
+        let at_root: Vec<&str> = PUBLIC_MARKDOWN
+            .iter()
+            .copied()
+            .filter(|path| !path.contains('/'))
+            .collect();
+        assert_eq!(ROOT_DOCUMENTS, at_root.as_slice());
     }
 
     /// The list is exact paths, so a listed name elsewhere or in another case is refused.
