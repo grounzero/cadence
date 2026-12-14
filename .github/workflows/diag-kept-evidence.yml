@@ -61,7 +61,10 @@ jobs:
         working-directory: /tmp/src
         run: |
           set -o pipefail
-          cargo test --locked --workspace --no-fail-fast 2>&1 | tail -n 60
+          cargo test --locked --workspace --no-fail-fast > "$RUNNER_TEMP/all.log" 2>&1 || true
+          grep -E '^test result' "$RUNNER_TEMP/all.log" | sort | uniq -c
+          grep -n -E 'FAILED|panicked|^---- |^failures:|^error' "$RUNNER_TEMP/all.log" | head -80
+          ! grep -q -E 'test result: FAILED|^error: [0-9]+ target' "$RUNNER_TEMP/all.log"
 
   evidence:
     runs-on: ubuntu-24.04

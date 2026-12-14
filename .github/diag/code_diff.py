@@ -168,10 +168,24 @@ def main() -> int:
             if not DATAGEN.search(name) and not any(name in ys for ys in partner_b.values()):
                 unexplained.append(name)
         print(f"=== outside datagen's code and not the same code: {len(unexplained)}")
+        ska = {n: skeleton(x) for n, x in a.items()}
+        skb = {n: skeleton(x) for n, x in b.items()}
         for name in unexplained:
             print(f"  {demangled([name])[0][:300]}")
             for d in list(difflib.unified_diff(a.get(name, []), b.get(name, []), lineterm="", n=1))[:80]:
                 print(f"      {d[:160]}")
+            if name in ska and name in skb:
+                for tx, ty in zip(ska[name][1], skb[name][1]):
+                    if tx == ty or (tx, ty) in pairs:
+                        continue
+                    print(f"    callee pair not matched: {demangled([tx])[0][:120]} / {demangled([ty])[0][:120]}")
+                    if tx in a and ty in b:
+                        same = ska[tx][0] == skb[ty][0]
+                        print(f"      shapes equal: {same}; lengths {len(a[tx])}/{len(b[ty])}")
+                        for d in list(difflib.unified_diff(a[tx], b[ty], lineterm="", n=1))[:40]:
+                            print(f"        {d[:150]}")
+                    else:
+                        print(f"      present: first {tx in a}, second {ty in b}")
         return 1 if unexplained else 0
     return 0
 

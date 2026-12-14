@@ -95,7 +95,7 @@ index 019a769..c5d42d3 100644
              moved: [Move::NULL; MAX_PLY],
              #[cfg(debug_assertions)]
 diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
-index 586584f..7a1eeda 100644
+index 586584f..f224e92 100644
 --- a/engine/src/search/root.rs
 +++ b/engine/src/search/root.rs
 @@ -7,6 +7,7 @@ use std::io::Write;
@@ -134,19 +134,7 @@ index 586584f..7a1eeda 100644
  }
  
  /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
-@@ -79,6 +89,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
-         let mut previous: Option<Score> = None;
-         for depth in 1..=max_depth {
-             self.root_depth = depth;
-+            if S::KEEPS_LATER
-+                && let Some(evidence) = self.kept.evidence()
-+            {
-+                *evidence = Evidence::default();
-+            }
-             // Per iteration, so it belongs to the depth printed beside it.
-             self.run.seldepth = 0;
-             // Each line skips the moves the lines before it took.
-@@ -176,23 +191,45 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -176,23 +186,45 @@ impl<S: crate::search::Settings> Search<'_, S> {
          self.run.best
      }
  
@@ -202,7 +190,20 @@ index 586584f..7a1eeda 100644
          }
      }
  
-@@ -268,6 +305,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -246,6 +278,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         out: &mut dyn Write,
+         previous: Option<Score>,
+     ) -> (Move, Score) {
++        // Each iteration's windows are this call's, at the one line the evidence is read at.
++        if S::KEEPS_LATER
++            && let Some(evidence) = self.kept.evidence()
++        {
++            *evidence = Evidence::default();
++        }
+         let shallowest = self.tunables.unsigned(Tunable::AspirationDepth);
+         let centre = previous
+             .filter(|&p| self.multipv == 1 && depth >= shallowest && !score::is_decisive(p));
+@@ -268,6 +306,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  .unwrap_or(Score::MAX)
                  .max(delta.saturating_add(1));
              if score <= alpha && alpha > -INFINITE {
@@ -214,7 +215,7 @@ index 586584f..7a1eeda 100644
                  // The far bound moves halfway toward the failed one, which narrows the re-search
                  // without assuming the fail low will hold.
                  beta = alpha + (beta - alpha) / 2;
-@@ -278,6 +320,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -278,6 +321,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                      far
                  };
              } else if score >= beta && beta < INFINITE {
@@ -226,7 +227,7 @@ index 586584f..7a1eeda 100644
                  let far = score.saturating_add(wider);
                  beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
                      INFINITE
-@@ -308,7 +355,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -308,7 +356,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
          self.visit(0);
          self.table.clear(0);
          #[cfg(test)]
@@ -235,18 +236,20 @@ index 586584f..7a1eeda 100644
          let mut best = Move::NULL;
          let mut best_score = -INFINITE;
          // Not the list index once an earlier line has taken a move.
-@@ -332,9 +379,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
-                 let later = self.derive(Expected::Pv, Via::Null);
-                 -self.negamax(board, child, 1, -alpha - 1, -alpha, later)
+@@ -334,6 +382,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
              };
--            #[cfg(test)]
+             #[cfg(test)]
              let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;
--            if searched > 0 && !self.run.aborted && score > alpha && score < beta {
-+            if won_null {
++            // Datagen's alone, so play's copy keeps the condition below as it was compiled.
++            let null_won = S::KEEPS_LATER
++                && searched > 0
++                && !self.run.aborted
++                && score > alpha
++                && score < beta;
+             if searched > 0 && !self.run.aborted && score > alpha && score < beta {
                  let open = self.derive(Expected::Pv, Via::Open);
                  score = -self.negamax(board, child, 1, -beta, -alpha, open);
-             }
-@@ -342,7 +388,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -342,7 +396,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
              searched += 1;
              #[cfg(test)]
              self.run.trace.push(if self.run.aborted {
@@ -259,20 +262,20 @@ index 586584f..7a1eeda 100644
              } else {
                  RootStep::Searched {
                      mv: m,
-@@ -351,6 +401,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -351,6 +409,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  }
              });
              if self.run.aborted {
 +                if S::KEEPS_LATER
 +                    && let Some(evidence) = self.kept.evidence()
 +                {
-+                    evidence.cut = Some((alpha, won_null.then_some(m)));
++                    evidence.cut = Some((alpha, null_won.then_some(m)));
 +                }
                  break;
              }
              if score > best_score {
 diff --git a/engine/src/search/root/tests.rs b/engine/src/search/root/tests.rs
-index a9bc6ef..43b6027 100644
+index a9bc6ef..19833cc 100644
 --- a/engine/src/search/root/tests.rs
 +++ b/engine/src/search/root/tests.rs
 @@ -13,6 +13,7 @@ use crate::bench::positions;
@@ -387,7 +390,7 @@ index a9bc6ef..43b6027 100644
      let mut first_failed_low = false;
      for (i, &step) in steps.iter().enumerate() {
          match step {
-@@ -80,46 +110,53 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
+@@ -80,46 +110,57 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
                  if i == 0 {
                      assert_eq!(mv, completed, "the completed move is searched first");
                      first_failed_low = score <= faced;
@@ -399,7 +402,11 @@ index a9bc6ef..43b6027 100644
                  }
              }
 -            RootStep::Cut { mv, won_null } => {
-+            RootStep::Cut { mv, faced, won_null } => {
++            RootStep::Cut {
++                mv,
++                faced,
++                won_null,
++            } => {
                  if i == 0 {
                      assert_eq!(mv, completed, "the completed move is searched first");
                  }
@@ -468,7 +475,7 @@ index a9bc6ef..43b6027 100644
  }
  
  /// Along each bench position's game at datagen's node count, a stop that cuts an iteration short
-@@ -172,12 +209,12 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
+@@ -172,12 +213,12 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
      }
      assert!(differed > 0, "no stop played a later root move");
      for (case, n) in [
@@ -480,9 +487,9 @@ index a9bc6ef..43b6027 100644
 -        ("a null-window winner cut", cases.null_winner_cut),
 +        ("the row's move from a first window", cases.first_window),
 +        ("the row's move from a re-search", cases.research),
-+        ("the row's move after the first move failed low", cases.first_failed_low),
++        ("the row's move after a first fail low", cases.first_failed_low),
 +        ("a null-window winner cut in its re-search", cases.winner),
-+        ("a move that failed high in an earlier window", cases.failed_high),
++        ("an earlier window's fail high", cases.failed_high),
 +        ("a candidate unlike in noisiness", cases.unlike),
      ] {
          assert!(n > 0, "no stop met the case {case}: {cases:?}");
