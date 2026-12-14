@@ -8,7 +8,6 @@ use cadence_core::types::PromoPiece;
 use cadence_core::{MAX_MOVES, Move, MoveList, Piece, PieceType, Square};
 
 use crate::conthist::{self, OFFSETS};
-use crate::history::HISTORY_MAX;
 use crate::see;
 
 const fn rank(pt: PieceType) -> i32 {
@@ -63,31 +62,18 @@ fn piece_type_at(board: &Board, sq: Square) -> PieceType {
         .map_or_else(|| panic!("no piece on {sq}"), Piece::piece_type)
 }
 
-/// Bands are placed against these rather than literals, so retuning a capture key moves them.
+/// The two quiescence sorts' keys are placed against these rather than literals, so retuning a
+/// capture key moves them.
 const NOISY_MAX: i32 = QUEEN_PROMOTION + capture_key(PieceType::Pawn, PieceType::Queen);
 const NOISY_MIN: i32 = UNDERPROMOTION;
 
-/// Below every other band.
+/// Below every noisy key, a losing one's included.
 const QUIET: i32 = -512;
-
-/// Wider than the history score's whole range, which the stage order rests on; the assertion below
-/// keeps the two in step.
-const BAND: i32 = 1 << 16;
-
-const _: () = assert!(BAND > 2 * HISTORY_MAX);
-const _: () = assert!(NOISY_MAX as i64 * BAND as i64 <= i32::MAX as i64);
-const _: () = assert!(QUIET as i64 * BAND as i64 - HISTORY_MAX as i64 >= i32::MIN as i64);
-
-/// Two ranks, not one: the sort is stable, so a shared rank would leave the slots in generator
-/// order.
-const KILLER: [i32; 2] = [-128, -129];
 
 /// A subtraction rather than a rank, so the group moves and nothing inside it does.
 const LOSING: i32 = 256;
 
-const _: () = assert!(KILLER[0] > KILLER[1]);
-const _: () = assert!(KILLER[0] < NOISY_MIN);
-const _: () = assert!(NOISY_MAX - LOSING < KILLER[1]);
+const _: () = assert!(NOISY_MAX - LOSING < NOISY_MIN);
 const _: () = assert!(NOISY_MIN - LOSING > QUIET);
 
 /// Where a noisy move that loses material is tried.
@@ -95,35 +81,31 @@ const _: () = assert!(NOISY_MIN - LOSING > QUIET);
 enum Losing {
     /// No exchange is evaluated.
     Kept,
-    BehindKillers,
+    BehindKeeping,
 }
 
-/// Rank times [`BAND`], plus the history score where there is one.
-fn move_key(board: &Board, m: Move, killers: [Move; 2], losing: Losing, history: &[i32]) -> i32 {
-    if m.is_noisy() {
-        let key = noisy_key(board, m);
-        if matches!(losing, Losing::Kept) || see::see_ge(board, m, 0) {
-            key * BAND
-        } else {
-            (key - LOSING) * BAND
-        }
-    } else if m == killers[0] {
-        KILLER[0] * BAND
-    } else if m == killers[1] {
-        KILLER[1] * BAND
+/// A noisy move's rank, lowered where it loses and the sort demotes, and one rank for every quiet
+/// move.
+fn move_key(board: &Board, m: Move, losing: Losing) -> i32 {
+    if !m.is_noisy() {
+        return QUIET;
+    }
+    let key = noisy_key(board, m);
+    if matches!(losing, Losing::Kept) || see::see_ge(board, m, 0) {
+        key
     } else {
-        QUIET * BAND + history.get(m.from_to()).copied().unwrap_or(0)
+        key - LOSING
     }
 }
 
 /// No exchange is evaluated: the caller is about to skip a losing move anyway.
 pub fn sort_noisy(board: &Board, list: &mut MoveList) {
-    sort_impl(board, list, 0, [Move::NULL; 2], Losing::Kept, &[]);
+    sort_impl(board, list, Losing::Kept);
 }
 
 /// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
 pub fn sort_evasions(board: &Board, list: &mut MoveList) {
-    sort_impl(board, list, 0, [Move::NULL; 2], Losing::BehindKillers, &[]);
+    sort_impl(board, list, Losing::BehindKeeping);
 }
 
 /// The main search's order for the whole list, as the picker yields it. A start at or past the
@@ -182,22 +164,12 @@ impl<'a> Tables<'a> {
     }
 }
 
-fn sort_impl(
-    board: &Board,
-    list: &mut MoveList,
-    start: usize,
-    killers: [Move; 2],
-    losing: Losing,
-    history: &[i32],
-) {
-    let all = list.as_mut_slice();
-    if start >= all.len() {
-        return;
-    }
-    let moves = &mut all[start..];
+/// The whole list by key, the greater first, and in generation order among equals.
+fn sort_impl(board: &Board, list: &mut MoveList, losing: Losing) {
+    let moves = list.as_mut_slice();
     let mut keys = [0i32; MAX_MOVES];
     for (key, &m) in keys.iter_mut().zip(moves.iter()) {
-        *key = move_key(board, m, killers, losing, history);
+        *key = move_key(board, m, losing);
     }
     for i in 1..moves.len() {
         let (m, k) = (moves[i], keys[i]);
@@ -269,8 +241,8 @@ enum Band {
     LosingCapture,
 }
 
-/// In the order the sort's bands fell: the bands' constants above separate them, so taking them
-/// in turn is the sorted order.
+/// The main search's order, which this sequence alone defines. The constants above rank only the
+/// two quiescence sorts.
 #[derive(Clone, Copy)]
 enum Stage {
     Head,

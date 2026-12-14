@@ -149,8 +149,8 @@ fn a_killer_the_position_does_not_have_changes_nothing() {
     assert!(checked > 30, "{checked}");
 }
 
-/// Nothing in the signature says a slot holds a quiet move; the branch order in `picker::move_key`
-/// enforces it, and a capture ranked as a killer would sort below every other capture.
+/// Nothing in the signature says a slot holds a quiet move; the picker looks for a killer among the
+/// quiet moves alone, and a capture ranked as a killer would sort below every other capture.
 #[test]
 fn a_noisy_move_named_as_a_killer_keeps_its_noisy_rank() {
     let mut checked = 0;
