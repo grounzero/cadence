@@ -310,9 +310,7 @@ impl Session {
             "stop" => self.stop_search(),
             "ponderhit" => self.ponderhit(),
             "ucinewgame" => {
-                self.stop_search();
-                self.tt.clear_with(self.threads);
-                self.clear_learned();
+                self.forget();
                 self.lag = None;
                 self.played = None;
             }
