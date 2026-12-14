@@ -38,20 +38,9 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("--nodes {v} is not a count above zero"))?;
             }
-            "--stand-pat" => match it.next().map(String::as_str) {
-                Some("fail-hard") => out.switches.stand_pat_fail_soft = false,
-                Some("fail-soft") => out.switches.stand_pat_fail_soft = true,
-                other => {
-                    return Err(format!(
-                        "--stand-pat {other:?} is not fail-hard or fail-soft"
-                    ));
-                }
-            },
-            "--margins" => match it.next().map(String::as_str) {
-                Some("static") => out.switches.table_margins = false,
-                Some("table") => out.switches.table_margins = true,
-                other => return Err(format!("--margins {other:?} is not static or table")),
-            },
+            flag @ ("--stand-pat" | "--margins") => {
+                out.switches.set(flag, it.next().map(String::as_str))?;
+            }
             "--handcrafted" => out.handcrafted = true,
             other => return Err(format!("{other} is not a walk option")),
         }

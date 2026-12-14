@@ -17,6 +17,7 @@ use crate::position::Position;
 use crate::score::{ABORTED, Score};
 use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
+pub use crate::time::Limits;
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
 use crate::tune::{Tunable, Tunables};
@@ -45,7 +46,6 @@ pub use depth::{
 pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
-pub use limits::Limits;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
     lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,

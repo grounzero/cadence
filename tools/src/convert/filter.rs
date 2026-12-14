@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 
-use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::splitmix64;
@@ -144,13 +143,7 @@ pub(super) fn candidates(
     counts: &mut Counts,
 ) -> Result<Vec<Candidate>, String> {
     let record = &game.record;
-    let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
-    let mut board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
-    for &bits in &record.plies {
-        let m =
-            decode_move(&generate_legal(&board), bits).ok_or("a random ply that is not legal")?;
-        board.play(m);
-    }
+    let mut board = record.start()?;
     counts.games += 1;
     let held = request.every > 0 && game.number.is_multiple_of(u64::from(request.every));
     let white_first = board.side_to_move() == cadence_core::Colour::White;

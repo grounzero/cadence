@@ -8,28 +8,16 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use cadence_core::rng::Rng;
+
 const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 
 const DEFAULT_SEED: u64 = 0x00CA_DE7C_E5EE_D001;
 
-/// splitmix64.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// The AND of three draws leaves about one bit in eight set, the density that tends to hash
-    /// well.
-    fn sparse(&mut self) -> u64 {
-        self.next() & self.next() & self.next()
-    }
+/// The AND of three draws leaves about one bit in eight set, the density that tends to hash well.
+fn sparse(rng: &mut Rng) -> u64 {
+    rng.next_u64() & rng.next_u64() & rng.next_u64()
 }
 
 fn bit(f: i32, r: i32) -> Option<u64> {
@@ -106,7 +94,7 @@ fn search(sq: u32, dirs: &[(i32, i32)], rng: &mut Rng) -> Found {
     let mut tries = 0u64;
     loop {
         tries += 1;
-        let magic = rng.sparse();
+        let magic = sparse(rng);
         // Cheap reject: a candidate whose product with the mask has too few
         // high bits cannot spread the index well.
         if (mask.wrapping_mul(magic) >> 56).count_ones() < 6 {
@@ -160,7 +148,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
 
 /// The numbers for `seed`, as the Rust source `core`'s magic module holds.
 fn generate(seed: u64) -> String {
-    let mut rng = Rng(seed);
+    let mut rng = Rng::new(seed);
 
     let rooks: Vec<Found> = (0..64).map(|sq| search(sq, &ROOK_DIRS, &mut rng)).collect();
     let bishops: Vec<Found> = (0..64)

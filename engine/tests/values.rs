@@ -13,11 +13,14 @@ use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
-use cadence_dataset::chunk::{Chunk, GameRecord, Header, KIND_UNIFORM, chunk_name, encode_move};
+use cadence_dataset::chunk::{
+    Chunk, GameRecord, Header, KIND_UNIFORM, chunk_name, decode_move, encode_move,
+};
 use cadence_dataset::sha256::sha256;
 use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
 use cadence_engine::datagen::opening::RANDOM_PLIES;
 use cadence_engine::datagen::values::handcrafted;
+use cadence_engine::eval::evaluate;
 
 const SEED: u64 = 0x5eed;
 
@@ -133,4 +136,28 @@ fn another_kind_of_value_or_no_directory_is_refused() {
         assert_eq!(ran.status.code(), Some(2), "{ran:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each value is the evaluation of the position its move was played from, and the first of them the
+/// position the record's arrays and random plies reach. The game is replayed here by hand, so the
+/// function's own replay is held to another.
+#[test]
+fn a_game_s_values_are_those_of_its_positions_after_the_random_plies() {
+    let mut rng = Rng::new(11);
+    let record = game(&mut rng, 0, 30);
+    assert_eq!(record.plies.len(), RANDOM_PLIES, "the random plies");
+    let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
+    let mut board = Board::from_fen(&fen).expect("a start");
+    for &bits in &record.plies {
+        let m = decode_move(&generate_legal(&board), bits).expect("a legal ply");
+        board.play(m);
+    }
+    let mut expected = Vec::new();
+    for &(bits, _) in &record.moves {
+        expected.push(i16::try_from(evaluate(&board)).expect("a stored score"));
+        let m = decode_move(&generate_legal(&board), bits).expect("a legal move");
+        board.play(m);
+    }
+    assert_eq!(expected.len(), 30, "the game's moves");
+    assert_eq!(handcrafted(&record).expect("replays"), expected);
 }

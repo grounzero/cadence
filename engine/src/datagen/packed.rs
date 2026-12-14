@@ -19,6 +19,7 @@ use cadence_nnue::net::EMBEDDED;
 use super::game::{self, Switches};
 use super::opening::{self, Probe};
 use super::{NODES, game_seed};
+use crate::score::{self, Score};
 use crate::tt::Table;
 pub use repair::{repair, repair_with};
 pub use run::{Player, Written, run, utc};
@@ -81,7 +82,7 @@ pub fn shipped_net_sha256() -> [u8; 32] {
 ///
 /// # Panics
 ///
-/// If a score lies outside the record's range, which no finished search gives.
+/// If a score is one [`stored_score`] refuses, which no finished search of a game gives.
 pub fn play_with(
     chunk_seed: u64,
     index: u32,
@@ -97,14 +98,6 @@ pub fn play_with(
     let (mut start, refused) =
         opening::next_of_kind(&mut rng, tt, kind == KIND_STANDARD, probe, net);
     let played = game::play_as(&mut start.board, NODES, tt, switches);
-    let label = |score: Option<i32>| {
-        score.map_or(NO_SCORE, |s| {
-            i16::try_from(s)
-                .ok()
-                .filter(|s| s.abs() <= SCORE_LIMIT)
-                .unwrap_or_else(|| panic!("a score of {s} outside the record's range"))
-        })
-    };
     GameRecord {
         index,
         seed,
@@ -115,10 +108,61 @@ pub fn play_with(
         moves: played
             .moves
             .iter()
-            .map(|&(m, s)| (encode_move(m), label(s)))
+            .map(|&(m, s)| (encode_move(m), stored_score(s)))
             .collect(),
         outcome: played.outcome.code(),
         ending: played.ending.code(),
         refused: u16::try_from(refused).unwrap_or(u16::MAX),
+    }
+}
+
+/// A search's score as a record holds it, and `NO_SCORE` where the search finished no depth.
+///
+/// # Panics
+///
+/// If the score lies outside the record's range, or is decided and not a mate. The dataset's filter
+/// knows a mate and no table's band, and no search of a game loads a table.
+fn stored_score(score: Option<Score>) -> i16 {
+    score.map_or(NO_SCORE, |s| {
+        assert!(
+            score::is_mate(s) || !score::is_decisive(s),
+            "a decided score of {s} that is not a mate"
+        );
+        i16::try_from(s)
+            .ok()
+            .filter(|s| s.abs() <= SCORE_LIMIT)
+            .unwrap_or_else(|| panic!("a score of {s} outside the record's range"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_holds_an_evaluation_a_mate_and_an_unfinished_search() {
+        assert_eq!(stored_score(None), NO_SCORE);
+        assert_eq!(stored_score(Some(-37)), -37);
+        assert_eq!(stored_score(Some(score::MAX_EVAL - 1)), 29_999);
+        assert_eq!(stored_score(Some(score::mate_in(3))), 31_997);
+        assert_eq!(stored_score(Some(score::mated_in(0))), -32_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "a decided score of 31743 that is not a mate")]
+    fn a_table_s_win_is_refused() {
+        let _ = stored_score(Some(score::tb_win_in(0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "that is not a mate")]
+    fn a_table_s_loss_at_the_band_s_edge_is_refused() {
+        let _ = stored_score(Some(-score::TB_WIN_IN_MAX_PLY));
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the record's range")]
+    fn a_score_past_the_mate_is_refused() {
+        let _ = stored_score(Some(score::INFINITE));
     }
 }

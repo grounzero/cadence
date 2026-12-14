@@ -20,6 +20,7 @@ mod walk;
 
 use cadence_core::rng::{Rng, splitmix64};
 
+use crate::score::{self, Score};
 use crate::tt::Table;
 use crate::version::VERSION;
 use record::Record;
@@ -36,6 +37,11 @@ pub use pool::{generate, spawn_search};
 /// Compiled in, like `bench`'s depth, so a record's provenance line names every setting that shaped
 /// it.
 pub const NODES: u64 = cadence_dataset::constants::NODES;
+
+// The dataset's filter drops a mate by its own bound and a record holds scores up to its own limit,
+// so each is held here to the search's scale, in every build.
+const _: () = assert!(score::MATE_IN_MAX_PLY == cadence_dataset::constants::MATE_BOUND as Score);
+const _: () = assert!(score::MATE <= cadence_dataset::chunk::SCORE_LIMIT as Score);
 
 /// Cleared at the start of every game.
 pub const HASH_MB: usize = cadence_dataset::constants::HASH_MB;

@@ -143,21 +143,12 @@ pub fn reduced_depth(child: u32, r: u32) -> u32 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::tune::PARAMS;
-
-    fn tunables() -> Tunables {
-        let mut tunables = Tunables::DEFAULT;
-        for param in PARAMS {
-            param.set(&mut tunables, kani::any());
-        }
-        tunables
-    }
 
     /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
     #[kani::proof]
     #[kani::unwind(22)]
     fn the_exemptions_hold_through_every_term() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (in_check, gives_check, losing) = (kani::any(), kani::any(), kani::any());
         let m = Move::from_bits(kani::any());
         let killers = [Move::from_bits(kani::any()), Move::from_bits(kani::any())];
@@ -188,7 +179,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(22)]
     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (depth, index): (u32, usize) = (kani::any(), kani::any());
         let (history, pv, cut): (i32, bool, bool) = (kani::any(), kani::any(), kani::any());
         let base = lmr_reduction(&tunables, depth, index);

@@ -10,9 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
-use cadence_core::position::Board;
 use cadence_dataset::chunk::{Chunk, GameRecord, decode_move};
 use cadence_dataset::durable::{self, Disk};
 use cadence_dataset::sha256::sha256;
@@ -33,13 +31,7 @@ type Written = Result<Option<String>, String>;
 ///
 /// A start, a random ply or a move the rules do not allow.
 pub fn handcrafted(record: &GameRecord) -> Result<Vec<i16>, String> {
-    let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
-    let mut board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
-    for &bits in &record.plies {
-        let m = decode_move(&generate_legal(&board), bits)
-            .ok_or_else(|| format!("random ply {bits:#06x} is not legal"))?;
-        board.play(m);
-    }
+    let mut board = record.start()?;
     let mut values = Vec::with_capacity(record.moves.len());
     for &(bits, _) in &record.moves {
         let Ok(value) = i16::try_from(eval::evaluate(&board)) else {
