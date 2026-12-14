@@ -339,7 +339,6 @@ mod tests {
 
     use super::spawn_search;
     use super::{generate_with, workers};
-    use crate::datagen::command::USAGE;
     use crate::datagen::{HASH_MB, MAX_THREADS, play, provenance};
     use crate::tt::Table;
 
@@ -394,7 +393,9 @@ mod tests {
         assert_eq!(workers(100_000, 1_000_000), MAX_THREADS);
         assert_eq!(workers(0, 10), 1);
         assert_eq!(workers(4, 10), 4);
-        assert!(USAGE.ends_with(&format!("and to {MAX_THREADS}")), "{USAGE}");
+        let words = ["datagen", "play"].map(str::to_string);
+        let help = crate::help::text(&words).expect("the help for play");
+        assert!(help.ends_with(&format!("and to {MAX_THREADS}.")), "{help}");
     }
 
     /// Game 0 is held until the others have started every game the window allows, and a while
