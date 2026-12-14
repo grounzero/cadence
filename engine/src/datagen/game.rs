@@ -426,4 +426,34 @@ mod tests {
         );
         assert_eq!(nodes_at(Datagen::<false, false>(()), 6), play, "both off");
     }
+
+    /// Enough for the four copies to play four games, and few enough to play each to its end twice.
+    const WALKED_NODES: u64 = 2_000;
+
+    /// Under each setting of the switches a walk along a game finds every move and label the game
+    /// recorded, so the walk's copy of the search is the game's. No two settings play one game, or
+    /// a walk sent to another setting's copy would pass.
+    #[test]
+    fn a_walk_along_a_game_finds_its_moves_and_labels_under_every_setting() {
+        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let mut games: Vec<(Switches, Played)> = Vec::new();
+        for stand_pat_fail_soft in [false, true] {
+            for table_margins in [false, true] {
+                let switches = Switches {
+                    stand_pat_fail_soft,
+                    table_margins,
+                };
+                let mut board = Position::new(Board::from_fen(MARGINS).expect("a fen"));
+                let game = play_as(&mut board, WALKED_NODES, &tt, switches);
+                let line: Vec<Move> = game.moves.iter().map(|&(m, _)| m).collect();
+                let mut board = Position::new(Board::from_fen(MARGINS).expect("a fen"));
+                let walked = walk(&mut board, &line, WALKED_NODES, &tt, switches);
+                assert_eq!(walked, game.moves, "{switches:?}");
+                for (other, earlier) in &games {
+                    assert_ne!(earlier, &game, "{other:?} and {switches:?}");
+                }
+                games.push((switches, game));
+            }
+        }
+    }
 }
