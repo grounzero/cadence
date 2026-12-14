@@ -210,7 +210,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if let Some(&first) = self.table.line(0).first() {
             candidates.push((alpha, 1, first, self.table.line(0).to_vec()));
         }
-        if let Some((mv, bound, line)) = failed_high {
+        if let Some((mv, bound, line)) = failed_high.filter(|_| false) {
             candidates.push((bound, 2, mv, line));
         }
         candidates.sort_by_key(|&(bound, rank, ..)| (std::cmp::Reverse(bound), rank));

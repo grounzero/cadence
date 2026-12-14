@@ -1,0 +1,27 @@
+# A scratch build, never merged: datagen's kept move without the earlier fail high, an instrument
+# whose walk against the kept-evidence change tells its two new kinds apart.
+name: diag-kept-no-fail-high
+
+on:
+  push:
+    branches: ['diag-kept-no-fail-high']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The release build holds the bench
+        run: |
+          set -eu
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo build --locked --release -q -p cadence-engine --bin cadence
+          got=$(./target/release/cadence bench 2>&1 | awk '/ nps$/ {n=$1} END {print n}')
+          echo "bench $got, declared $(cat bench.txt)"
+          test "$got" = "$(cat bench.txt)"
