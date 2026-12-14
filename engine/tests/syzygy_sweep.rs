@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Real searches with every five-man table, asked whether any node's window disagrees with the kind
-//! it was searched as. It reads the full set `CADENCE_SYZYGY_PATH` names, which CI fetches nightly.
+//! it was searched as. It reads the full set `CADENCE_SYZYGY_PATH` names, which CI fetches.
 
 mod support;
 
