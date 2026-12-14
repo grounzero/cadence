@@ -1,0 +1,43 @@
+# A scratch build, never merged: xtask from main at 1e1cd01, as the pre-commit hook builds it, on
+# Apple silicon, with xtask's own tests, so a copy can stand in for a local build.
+name: diag-xtask
+
+on:
+  push:
+    branches: ['diag-xtask']
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: 1e1cd01fd9030fb6bc1b33045ce6a1d002d74631
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: xtask at the source commit, debug as the hook builds it, and its tests
+        run: |
+          set -eu
+          uname -m
+          mkdir -p /tmp/src out
+          git archive "$SOURCE" | tar -x -C /tmp/src
+          cd /tmp/src
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          rustc --version
+          cargo build --locked --manifest-path xtask/Cargo.toml
+          cargo test --locked --manifest-path xtask/Cargo.toml 2>&1 | grep -E '^test result|FAILED|panicked'
+          file xtask/target/debug/xtask
+          shasum -a 256 xtask/target/debug/xtask
+          cp xtask/target/debug/xtask "$GITHUB_WORKSPACE/out/xtask"
+          ./xtask/target/debug/xtask check-boundary | tail -n 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xtask-1e1cd01
+          path: out/xtask
+          retention-days: 30
