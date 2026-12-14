@@ -19,6 +19,9 @@ ANON = re.compile(r"<anon\.[0-9a-f]+\.[0-9]+(\+0x[0-9a-f]+)?>")
 ADRP = re.compile(r"^adrp\s+(x[0-9]+),")
 LOW = re.compile(r"^(add|ldr[a-z]*|str[a-z]*)\s+.*?\[?(x[0-9]+), #(0x[0-9a-f]+|[0-9]+)\]?")
 DATAGEN = re.compile(r"Datagen|datagen")
+BARE = re.compile(r"\[(x[0-9]+)\]")
+PADDING = re.compile(r"^(nop[a-z]*\b.*|cs nop[a-z]*\b.*|xchg\s+%ax,%ax|int3|udf\b.*|data16.*)$")
+SYMBOL = re.compile(r"<([^>]+)>")
 
 
 def normalise(text: str, pages: set[str]) -> str:
@@ -35,6 +38,9 @@ def normalise(text: str, pages: set[str]) -> str:
     m = LOW.match(text)
     if m and m.group(2) in pages:
         text = text.replace(f"#{m.group(3)}", "#lo12")
+    m = BARE.search(text)
+    if m and m.group(1) in pages:
+        text = text.replace(m.group(0), f"[{m.group(1)}, #lo12]")
     return text
 
 
@@ -60,7 +66,47 @@ def functions(binary: str) -> dict[str, list[str]]:
             body.append(normalise(m.group(1), pages))
     if name is not None:
         found[name] = body
+    # Alignment padding after a function's last instruction moves with whatever follows it.
+    for body in found.values():
+        while body and PADDING.match(body[-1]):
+            body.pop()
     return {n: b for n, b in found.items() if not n.startswith("<veneer>")}
+
+
+def skeleton(body: list[str]) -> tuple[tuple[str, ...], list[str]]:
+    """The body with each named target replaced by a placeholder, and the targets in order."""
+    shape, targets = [], []
+    for ins in body:
+        m = SYMBOL.search(ins)
+        if m and m.group(1) not in ("veneer", "anon", "page"):
+            base = m.group(1).split("+0x")[0]
+            shape.append(ins.replace(m.group(0), "<T" + m.group(1)[len(base):] + ">"))
+            targets.append(base)
+        else:
+            shape.append(ins)
+    return tuple(shape), targets
+
+
+def equivalent(a: dict, b: dict) -> set[tuple[str, str]]:
+    """The greatest set of pairs whose bodies match once each pair of targets is itself a pair in
+    the set, so a call to a copy the linker folded under another name still reads equal."""
+    ska = {n: skeleton(x) for n, x in a.items()}
+    skb = {n: skeleton(x) for n, x in b.items()}
+    by_shape: dict[tuple, list[str]] = {}
+    for n, (shape, _) in skb.items():
+        by_shape.setdefault(shape, []).append(n)
+    pairs = {(x, y) for x, (shape, _) in ska.items() for y in by_shape.get(shape, [])}
+    changed = True
+    while changed:
+        changed = False
+        for x, y in list(pairs):
+            for tx, ty in zip(ska[x][1], skb[y][1]):
+                inside = tx in a and ty in b
+                if (inside and (tx, ty) not in pairs) or (not inside and tx != ty):
+                    pairs.discard((x, y))
+                    changed = True
+                    break
+    return pairs
 
 
 def demangled(names: list[str]) -> list[str]:
@@ -101,10 +147,32 @@ def main() -> int:
                 for d in shown[:6]:
                     print(f"      {d[:160]}")
     if play_only:
-        print(f"=== changed, added or removed outside datagen's code: {len(outside)}")
-        for text in outside:
-            print(f"  {text[:300]}")
-        return 1 if outside else 0
+        pairs = equivalent(a, b)
+        partner_b: dict[str, list[str]] = {}
+        for x, y in pairs:
+            partner_b.setdefault(x, []).append(y)
+        unexplained = []
+        print("=== outside datagen's code, read with folded copies matched")
+        for name in differ + only_a:
+            if DATAGEN.search(name):
+                continue
+            text = demangled([name])[0]
+            if (name, name) in pairs:
+                print(f"  same code, a folded target renamed: {text[:200]}")
+            elif partner_b.get(name):
+                other = demangled(partner_b[name][:1])[0]
+                print(f"  same code under another name: {text[:150]} == {other[:150]}")
+            else:
+                unexplained.append(name)
+        for name in only_b:
+            if not DATAGEN.search(name) and not any(name in ys for ys in partner_b.values()):
+                unexplained.append(name)
+        print(f"=== outside datagen's code and not the same code: {len(unexplained)}")
+        for name in unexplained:
+            print(f"  {demangled([name])[0][:300]}")
+            for d in list(difflib.unified_diff(a.get(name, []), b.get(name, []), lineterm="", n=1))[:80]:
+                print(f"      {d[:160]}")
+        return 1 if unexplained else 0
     return 0
 
 

@@ -8,13 +8,18 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
+  # Where set, the code comparison reads that run's binaries instead of building its own.
+  BINS_RUN: '49258267354'
   CARGO_TERM_COLOR: never
 
 jobs:
   gates:
+    # This round reads the kept binaries only; the gates passed in run 49258267354.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -60,6 +65,7 @@ jobs:
           cargo test --locked --workspace --no-fail-fast 2>&1 | tail -n 60
 
   evidence:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -120,7 +126,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.BINS_RUN != ''
+        with:
+          name: bins-${{ matrix.os }}
+          path: bin
+          run-id: ${{ env.BINS_RUN }}
+          github-token: ${{ github.token }}
       - name: Release builds of the tag and the patched tree, as shipped and with v0 symbol names
+        if: env.BINS_RUN == ''
         run: |
           set -eu
           mkdir -p bin
@@ -144,22 +158,30 @@ jobs:
           done
           sha256sum bin/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BINS_RUN == ''
         with:
           name: bins-${{ matrix.os }}
           path: bin/
           retention-days: 7
       - name: A demangler that prints each copy's type arguments
         run: cargo install --locked --quiet rustfilt@0.2.1 && rustfilt --version
-      - name: Every function, as shipped
+      - name: Every function outside datagen's code, as shipped
+        if: always()
         run: |
-          python3 .github/diag/code_diff.py bin/main-shipped bin/kept-shipped > shipped.txt
-          head -n 400 shipped.txt
+          set +e
+          chmod +x bin/*
+          sha256sum bin/*
+          python3 .github/diag/code_diff.py bin/main-shipped bin/kept-shipped --play > shipped.txt
+          status=$?
+          sed -n '/^=== /,$p' shipped.txt
+          exit $status
       - name: Every function outside datagen's code, by v0 name
+        if: always()
         run: |
           set +e
           python3 .github/diag/code_diff.py bin/main-v0 bin/kept-v0 --play > v0.txt
           status=$?
-          head -n 400 v0.txt
+          head -n 12 v0.txt
           sed -n '/^=== /,$p' v0.txt
           exit $status
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
