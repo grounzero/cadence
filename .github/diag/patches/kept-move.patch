@@ -1,7 +1,16 @@
 diff --git a/engine/src/datagen/game.rs b/engine/src/datagen/game.rs
-index 0b37b15..f8eead5 100644
+index 0b37b15..23ce148 100644
 --- a/engine/src/datagen/game.rs
 +++ b/engine/src/datagen/game.rs
+@@ -11,7 +11,7 @@ use cadence_core::{Colour, Move, generate_legal};
+ 
+ use crate::position::Position;
+ use crate::score::Score;
+-use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
++use crate::search::{Learned, Limits, Search, Settings, sealed};
+ use crate::tt::Table;
+ 
+ /// Every variant is a rule of chess.
 @@ -194,15 +194,15 @@ pub struct Switches {
  /// If the search returns an illegal move.
  pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches) -> Played {
@@ -38,7 +47,13 @@ index 0b37b15..f8eead5 100644
          (true, false) => walk_with(board, moves, nodes, tt, Datagen::<true, false>(())),
          (false, true) => walk_with(board, moves, nodes, tt, Datagen::<false, true>(())),
          (true, true) => walk_with(board, moves, nodes, tt, Datagen::<true, true>(())),
-@@ -311,6 +312,53 @@ mod tests {
+@@ -306,11 +307,59 @@ mod tests {
+ 
+     use super::*;
+     use crate::eval;
++    use crate::search::Play;
+ 
+     /// Only the side to move's king can move and nothing can be taken, so a horizon node is its
      /// stand pat alone.
      const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
  
