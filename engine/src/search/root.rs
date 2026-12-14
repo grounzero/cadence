@@ -7,6 +7,7 @@ use std::io::Write;
 use cadence_core::{Move, MoveList, generate_legal};
 
 use super::depth::extension;
+use super::sealed::{Evidence, Keeps};
 use super::{Expected, MAX_DEPTH, Search, Via};
 use crate::level;
 use crate::position::Position;
@@ -19,15 +20,24 @@ use crate::tune::{MILLI, Tunable};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum RootStep {
     /// A window's search began.
-    Window { depth: u32, beta: Score },
+    Window {
+        depth: u32,
+        alpha: Score,
+        beta: Score,
+    },
     /// A root move's search finished, scoring `score` against the alpha it faced.
     Searched {
         mv: Move,
         faced: Score,
         score: Score,
     },
-    /// The stop cut a root move's search short, after it beat its null window where `won_null`.
-    Cut { mv: Move, won_null: bool },
+    /// The stop cut a root move's search short at alpha `faced`, after it beat its null window
+    /// where `won_null`.
+    Cut {
+        mv: Move,
+        faced: Score,
+        won_null: bool,
+    },
 }
 
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
@@ -176,23 +186,45 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.run.best
     }
 
-    /// The root's row names the last move to beat alpha in the window the stop cut, where the
-    /// completed iteration's move was searched first. Where it names another, datagen plays it with
-    /// its line, and the score stays the completed iteration's, which scores the whole position.
+    /// Each candidate a stop leaves is a lower bound on a root move one ply deeper than the
+    /// completed iteration: the row's last move to beat alpha in the window cut, a move cut in its
+    /// open re-search after it beat its null window, and a move that failed high in an earlier
+    /// window. The highest bound is played, a tie going to the window cut, and the score stays the
+    /// completed iteration's, which scores the whole position.
     fn play_later(&mut self) {
         // Above one line the row is whichever line the stop cut.
         if self.multipv != 1 {
             return;
         }
-        let row = self.table.line(0);
+        let completed = self.run.best;
+        let (cut, failed_high) = match self.kept.evidence() {
+            Some(evidence) => (evidence.cut.take(), evidence.failed_high.take()),
+            None => (None, None),
+        };
+        let alpha = cut.map_or(-INFINITE, |(alpha, _)| alpha);
+        // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
+        let mut candidates: Vec<(Score, u8, Move, Vec<Move>)> = Vec::new();
+        if let Some((_, Some(winner))) = cut {
+            candidates.push((alpha.saturating_add(1), 0, winner, vec![winner]));
+        }
+        if let Some(&first) = self.table.line(0).first() {
+            candidates.push((alpha, 1, first, self.table.line(0).to_vec()));
+        }
+        if let Some((mv, bound, line)) = failed_high {
+            candidates.push((bound, 2, mv, line));
+        }
+        candidates.sort_by_key(|&(bound, rank, ..)| (std::cmp::Reverse(bound), rank));
         // Datagen's filter reads the played move's noisiness beside the completed move's score.
-        if let Some(&later) = row.first()
-            && later != self.run.best
-            && later.is_noisy() == self.run.best.is_noisy()
-        {
-            self.run.best = later;
+        let Some((_, _, mv, line)) = candidates
+            .into_iter()
+            .find(|&(_, _, mv, _)| mv == completed || mv.is_noisy() == completed.is_noisy())
+        else {
+            return;
+        };
+        if mv != completed {
+            self.run.best = mv;
             self.run.pv.clear();
-            self.run.pv.extend_from_slice(row);
+            self.run.pv.extend_from_slice(&line);
         }
     }
 
@@ -246,6 +278,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         out: &mut dyn Write,
         previous: Option<Score>,
     ) -> (Move, Score) {
+        // Each iteration's windows are this call's, at the one line the evidence is read at.
+        if S::KEEPS_LATER
+            && let Some(evidence) = self.kept.evidence()
+        {
+            *evidence = Evidence::default();
+        }
         let shallowest = self.tunables.unsigned(Tunable::AspirationDepth);
         let centre = previous
             .filter(|&p| self.multipv == 1 && depth >= shallowest && !score::is_decisive(p));
@@ -268,6 +306,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 .unwrap_or(Score::MAX)
                 .max(delta.saturating_add(1));
             if score <= alpha && alpha > -INFINITE {
+                if S::KEEPS_LATER
+                    && let Some(evidence) = self.kept.evidence()
+                {
+                    evidence.failed_high = None;
+                }
                 // The far bound moves halfway toward the failed one, which narrows the re-search
                 // without assuming the fail low will hold.
                 beta = alpha + (beta - alpha) / 2;
@@ -278,6 +321,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     far
                 };
             } else if score >= beta && beta < INFINITE {
+                if S::KEEPS_LATER
+                    && let Some(evidence) = self.kept.evidence()
+                {
+                    evidence.failed_high = Some((best, score, self.table.line(0).to_vec()));
+                }
                 let far = score.saturating_add(wider);
                 beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
                     INFINITE
@@ -308,7 +356,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.visit(0);
         self.table.clear(0);
         #[cfg(test)]
-        self.run.trace.push(RootStep::Window { depth, beta });
+        self.run.trace.push(RootStep::Window { depth, alpha, beta });
         let mut best = Move::NULL;
         let mut best_score = -INFINITE;
         // Not the list index once an earlier line has taken a move.
@@ -334,6 +382,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
             };
             #[cfg(test)]
             let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;
+            // Datagen's alone, so play's copy keeps the condition below as it was compiled.
+            let null_won = S::KEEPS_LATER
+                && searched > 0
+                && !self.run.aborted
+                && score > alpha
+                && score < beta;
             if searched > 0 && !self.run.aborted && score > alpha && score < beta {
                 let open = self.derive(Expected::Pv, Via::Open);
                 score = -self.negamax(board, child, 1, -beta, -alpha, open);
@@ -342,7 +396,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             searched += 1;
             #[cfg(test)]
             self.run.trace.push(if self.run.aborted {
-                RootStep::Cut { mv: m, won_null }
+                RootStep::Cut {
+                    mv: m,
+                    faced: alpha,
+                    won_null,
+                }
             } else {
                 RootStep::Searched {
                     mv: m,
@@ -351,6 +409,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
             });
             if self.run.aborted {
+                if S::KEEPS_LATER
+                    && let Some(evidence) = self.kept.evidence()
+                {
+                    evidence.cut = Some((alpha, null_won.then_some(m)));
+                }
                 break;
             }
             if score > best_score {

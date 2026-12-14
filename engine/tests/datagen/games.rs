@@ -12,6 +12,7 @@ use cadence_engine::datagen::game::{self, Ending, Outcome, Played, ending};
 use cadence_engine::datagen::opening::{self, RANDOM_PLIES, WINDOW};
 use cadence_engine::datagen::record::Record;
 use cadence_engine::position::Position;
+use cadence_engine::score::Score;
 use cadence_engine::search::{Learned, Limits};
 use cadence_engine::tt::Table;
 
@@ -136,10 +137,16 @@ fn a_huge_thread_count_starts_no_more_workers_than_games() {
 /// Past the opening moves, so no reply is forced and the histories have quiet moves to learn from.
 const OPEN_GAME: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
 
-/// A game searched move by move as the generator plays one, the table cleared at its start and
-/// `learned`, where given, lent to every search and handed back at the end. Also returns which
-/// tables the search held written after the first move, in the order `learned_written` gives.
-fn by_hand(fen: &str, mut learned: Option<&mut Learned>, tt: &Table) -> (Played, [bool; 3]) {
+/// A game searched move by move as the generator plays one, the table cleared at its start,
+/// `learned` lent to every search where given, and `follow`'s moves played in place of the search's
+/// own, since a generator's kept later root move is not one play's search chooses. Also returns
+/// which tables the search held written after the first move, in the order `learned_written` gives.
+fn by_hand(
+    fen: &str,
+    mut learned: Option<&mut Learned>,
+    tt: &Table,
+    follow: Option<&[Move]>,
+) -> (Played, [bool; 3]) {
     tt.clear();
     let stop = AtomicBool::new(false);
     let limits = Limits {
@@ -165,7 +172,11 @@ fn by_hand(fen: &str, mut learned: Option<&mut Learned>, tt: &Table) -> (Played,
             best,
             (search.completed_depth() > 0).then_some(search.score()),
         ));
-        pos.play(best);
+        pos.play(
+            follow
+                .and_then(|line| line.get(moves.len() - 1).copied())
+                .unwrap_or(best),
+        );
     };
     if let Some(lent) = learned {
         search.swap_learned(lent);
@@ -178,12 +189,25 @@ fn by_hand(fen: &str, mut learned: Option<&mut Learned>, tt: &Table) -> (Played,
     (played, first)
 }
 
+/// Each move's label and the game's end, which searches along the same line give alike whichever
+/// move a stop plays.
+fn labels(game: &Played) -> (Vec<Option<Score>>, Ending, Outcome) {
+    let scores = game.moves.iter().map(|&(_, score)| score).collect();
+    (scores, game.ending, game.outcome)
+}
+
 /// The first move is searched from empty tables either way, and every later one from what the
-/// moves before it wrote, which the generator's game must match.
+/// moves before it wrote, which the generator's game must match along its own line.
 #[test]
 fn a_games_searches_carry_one_set_of_histories_from_move_to_move() {
-    let (lent, written) = by_hand(OPEN_GAME, Some(&mut Learned::new()), &table());
-    let (unlent, _) = by_hand(OPEN_GAME, None, &table());
+    let played = game::play(
+        &mut Position::new(board(OPEN_GAME)),
+        datagen::NODES,
+        &table(),
+    );
+    let line: Vec<Move> = played.moves.iter().map(|&(m, _)| m).collect();
+    let (lent, written) = by_hand(OPEN_GAME, Some(&mut Learned::new()), &table(), Some(&line));
+    let (unlent, _) = by_hand(OPEN_GAME, None, &table(), Some(&line));
     assert!(
         written[0],
         "the first search wrote no quiet history for the second to start from"
@@ -193,16 +217,13 @@ fn a_games_searches_carry_one_set_of_histories_from_move_to_move() {
         "the first search did not start from empty tables"
     );
     assert_ne!(
-        lent, unlent,
+        labels(&lent),
+        labels(&unlent),
         "carrying the histories changed nothing, so this cannot tell carried from emptied"
     );
-    let played = game::play(
-        &mut Position::new(board(OPEN_GAME)),
-        datagen::NODES,
-        &table(),
-    );
     assert_eq!(
-        played, lent,
+        labels(&played),
+        labels(&lent),
         "the generator's searches do not carry one set of histories through the game"
     );
 }
@@ -218,17 +239,20 @@ fn each_game_starts_from_empty_histories() {
         &tt,
     );
     let second = game::play(&mut Position::new(board(OPEN_GAME)), datagen::NODES, &tt);
-    let (fresh, _) = by_hand(OPEN_GAME, Some(&mut Learned::new()), &table());
+    let line: Vec<Move> = second.moves.iter().map(|&(m, _)| m).collect();
+    let (fresh, _) = by_hand(OPEN_GAME, Some(&mut Learned::new()), &table(), Some(&line));
     assert_eq!(
-        second, fresh,
+        labels(&second),
+        labels(&fresh),
         "the second game did not play as a first game does"
     );
 
     let mut earlier = Learned::new();
-    let _ = by_hand(cadence_core::START_FEN, Some(&mut earlier), &table());
-    let (leaked, _) = by_hand(OPEN_GAME, Some(&mut earlier), &table());
+    let _ = by_hand(cadence_core::START_FEN, Some(&mut earlier), &table(), None);
+    let (leaked, _) = by_hand(OPEN_GAME, Some(&mut earlier), &table(), Some(&line));
     assert_ne!(
-        leaked, fresh,
+        labels(&leaked),
+        labels(&fresh),
         "an earlier game's histories changed nothing, so this cannot tell"
     );
 }

@@ -212,6 +212,7 @@ impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
     const SOFT_STAND_PAT: bool = SOFT;
     const TABLE_MARGINS: bool = TABLE;
     const KEEPS_LATER: bool = true;
+    type Kept = sealed::Evidence;
 }
 
 /// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
