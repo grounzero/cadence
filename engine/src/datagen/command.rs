@@ -21,25 +21,12 @@ use super::walk::walk_from_args;
 #[cfg(feature = "packed-datagen")]
 use super::{HASH_MB, packed, panic_text, spawn_search, values, verify};
 use super::{HOLDOUT_EVERY, MAX_THREADS, extract, generate};
+use crate::help;
 #[cfg(feature = "packed-datagen")]
 use crate::sync::unpoisoned;
 #[cfg(feature = "packed-datagen")]
 use crate::tt::Table;
 use crate::version::VERSION;
-
-pub(super) const USAGE: &str = "usage: cadence datagen play --games N --seed S [--threads N] [--out PATH]\n       \
-     cadence datagen extract <games> --train PATH --holdout PATH [--every N]\n       \
-     cadence datagen run --out DIR --run-seed HEX|fresh [--threads N] [--chunk-games N] \
-     [--standard-share P] [--stand-pat fail-hard|fail-soft] [--margins static|table] \
-     [--host NAME] (packed-datagen feature)\n       \
-     cadence datagen repair CHUNK.tmp (packed-datagen feature)\n       \
-     cadence datagen values PATH... --what handcrafted --out DIR [--threads N] \
-     (packed-datagen feature)\n       \
-     cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest] (packed-datagen \
-     feature)\n       \
-     cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft] \
-     [--margins static|table] [--handcrafted] < LINES\n\
-     --threads is cut to the number of games and to 256";
 
 /// What a build without the packed writer answers `run` and `repair` with.
 pub const WITHOUT_PACKED: &str =
@@ -68,7 +55,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(e)) => {
             eprintln!("cadence datagen: {e}");
-            eprintln!("{USAGE}");
+            eprintln!("{}", help::datagen_usage());
             ExitCode::from(2)
         }
         Err(Failure::Work(e)) => {

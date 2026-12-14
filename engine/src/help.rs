@@ -24,6 +24,23 @@ pub fn text(args: &[String]) -> Option<&'static str> {
     }
 }
 
+/// What a `datagen` command line that does not parse is answered with: each subcommand's usage,
+/// which is the first paragraph of its help, so the two cannot differ.
+#[must_use]
+pub fn datagen_usage() -> String {
+    let commands = [
+        DATAGEN_PLAY,
+        DATAGEN_EXTRACT,
+        DATAGEN_RUN,
+        DATAGEN_REPAIR,
+        DATAGEN_VALUES,
+        DATAGEN_VERIFY,
+        DATAGEN_WALK,
+    ];
+    let usages = commands.map(|help| help.split("\n\n").next().unwrap_or(help));
+    usages.join("\n")
+}
+
 const BENCH: &str = "\
 usage: cadence bench
 
@@ -142,7 +159,7 @@ taking its rook, and the score `none` where no depth finished.
 
 #[cfg(test)]
 mod tests {
-    use super::text;
+    use super::{datagen_usage, text};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
@@ -171,5 +188,20 @@ mod tests {
         }
         assert_eq!(text(&words("unknown")), None);
         assert_eq!(text(&[]), None);
+    }
+
+    #[test]
+    fn the_datagen_usage_is_each_subcommand_s_own() {
+        let usage = datagen_usage();
+        let commands = [
+            "play", "extract", "run", "repair", "values", "verify", "walk",
+        ];
+        for command in commands {
+            let help = text(&words(&format!("datagen {command}"))).expect("its help");
+            let own = help.split("\n\n").next().expect("a first paragraph");
+            assert!(own.starts_with("usage: cadence datagen "), "{command}");
+            assert!(usage.contains(own), "{command}");
+        }
+        assert_eq!(usage.matches("usage: ").count(), commands.len());
     }
 }
