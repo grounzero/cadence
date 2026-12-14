@@ -1,0 +1,31 @@
+# A scratch reading, never merged: lines of checks by both sides against the fifty-move guard's
+# bound on a line's plies, read from traced searches.
+name: diag-line-plies
+
+on:
+  push:
+    branches: ['diag-line-plies']
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Traced searches of positions where both sides can check
+        run: |
+          set -eu
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked -p cadence-engine --test mutual_checks -- --nocapture 2>&1 \
+            | grep -E '^depth |test result|panicked|error' | tee reading.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: reading
+          path: reading.txt
+          retention-days: 30
