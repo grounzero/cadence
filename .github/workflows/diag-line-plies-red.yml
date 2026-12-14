@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   red:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -64,6 +65,11 @@ jobs:
           ./target/release/cadence bench 2>/dev/null | grep -E '^ *[0-9]+ +[0-9]+ nodes' > bench-fix.txt
           ./target/release/cadence bench 2>&1 | tail -n 1
           diff "$RUNNER_TEMP/bench-main.txt" bench-fix.txt && echo "bench identical on every position" || true
+      - name: The handcrafted count with the fix
+        if: always()
+        run: |
+          cargo test --locked -p cadence-engine --test bench the_handcrafted_count -- --nocapture 2>&1 \
+            | grep -o -E 'took [0-9]+ nodes, handcrafted-bench.txt says [0-9]+' || true
       - name: Every test
         if: always()
         run: |
