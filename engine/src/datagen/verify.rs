@@ -7,9 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
-use cadence_core::position::Board;
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::AnyNetwork;
@@ -197,13 +195,7 @@ fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
 /// Every random ply and move legal from the record's start, no ending before the last move, and the
 /// ending recomputed equal to the one stored.
 fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
-    let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
-    let mut board = Position::new(Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?);
-    for &bits in &record.plies {
-        let m = decode_move(&generate_legal(&board), bits)
-            .ok_or_else(|| format!("random ply {bits:#06x} is not legal"))?;
-        board.play(m);
-    }
+    let mut board = Position::new(record.start()?);
     for &(bits, _) in &record.moves {
         if let Some((end, _)) = ending(&board) {
             return Err(format!("a move after the game ended by {}", end.word()));
