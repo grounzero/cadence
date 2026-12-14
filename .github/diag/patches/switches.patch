@@ -1,0 +1,123 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 44207a8..1b2735b 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -21,6 +21,15 @@ use crate::time::{self, Budget};
+ use crate::tt::{Bound, Table};
+ use crate::tune::{Tunable, Tunables};
+ 
++/// Scratch switches read once from `CADENCE_OFF`, a bit per rule, for a reading and never merged.
++pub(crate) fn diag_off(bit: u32) -> bool {
++    static OFF: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *OFF.get_or_init(|| {
++        std::env::var("CADENCE_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
++    }) & bit
++        != 0
++}
++
+ mod counters;
+ mod depth;
+ mod evals;
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index bba1cc7..f704e15 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -182,7 +182,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         // Below the null move, unlike the other margin tests: nothing between writes what it reads,
+         // so the placement saves the test at every node the null move cuts. An open window refuses
+         // it, as it refuses every other margin rule.
+-        let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
++        let futile = !pv
++            && clock_open
++            && !crate::search::diag_off(16)
++            && futile_node(&self.tunables, eval, depth, alpha);
+         self.stats.futility_nodes.add_if(futile);
+ 
+         let original_alpha = alpha;
+@@ -235,7 +238,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             // Beside the margin, not above it: they overlap on 43% of one population, and whichever
+             // is asked first keeps the moves it takes.
+             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha)
+-                .filter(|_| clock_open);
++                .filter(|_| clock_open && !crate::search::diag_off(32));
+             self.stats.lmp_nodes.add_if(give_up.is_some());
+ 
+             while let Some((m, i, quiet_index)) =
+@@ -370,6 +373,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+ 
+     /// A method so the counter is written where the rule runs.
+     fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
++        if crate::search::diag_off(8) {
++            return depth;
++        }
+         let known = tt_move != Move::NULL;
+         let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
+         self.stats.iir_nodes.add_if(r > 0);
+diff --git a/engine/src/search/node/late_move.rs b/engine/src/search/node/late_move.rs
+index b64b956..c21c2e9 100644
+--- a/engine/src/search/node/late_move.rs
++++ b/engine/src/search/node/late_move.rs
+@@ -32,6 +32,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let lessened = pv_reduction(shifted, pv);
+         self.stats.lmr_pv_lessened.add_if(lessened < shifted);
+         let r = cut_node_reduction(lessened, kind == Expected::Cut);
++        let r = if crate::search::diag_off(64) { 0 } else { r };
+         self.stats.lmr_cut_reduced_more.add_if(r > lessened);
+         if r == 0 {
+             let full = self.derive(kind, Via::Null);
+diff --git a/engine/src/search/node/null_move.rs b/engine/src/search/node/null_move.rs
+index be6cc04..d1636a5 100644
+--- a/engine/src/search/node/null_move.rs
++++ b/engine/src/search/node/null_move.rs
+@@ -21,6 +21,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+         refused: bool,
+     ) -> Option<Score> {
++        if crate::search::diag_off(2) {
++            return None;
++        }
+         let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
+             && beta == alpha + 1
+             && !score::is_decisive(beta)
+diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
+index e6a9d09..17e1e69 100644
+--- a/engine/src/search/node/probcut.rs
++++ b/engine/src/search/node/probcut.rs
+@@ -23,6 +23,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         beta: Score,
+         kind: Expected,
+     ) -> Option<Score> {
++        if crate::search::diag_off(4) {
++            return None;
++        }
+         let eval = self.heuristics.evals[ply];
+         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
+             // Asked as though the window were null, so the counter sees only nodes the window
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 4fa1f7e..8e213fd 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -191,6 +191,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         alpha: Score,
+         beta: Score,
+     ) -> Option<Score> {
++        if crate::search::diag_off(1) {
++            return None;
++        }
+         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
+         // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
+         if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
+diff --git a/engine/src/search/quiesce.rs b/engine/src/search/quiesce.rs
+index 12ac4cd..702b655 100644
+--- a/engine/src/search/quiesce.rs
++++ b/engine/src/search/quiesce.rs
+@@ -17,7 +17,8 @@ use crate::tune::Tunable;
+ impl<S: crate::search::Settings> Search<'_, S> {
+     /// Whether a capture's exchange falls short of the margin this search reads.
+     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
+-        !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
++        !crate::search::diag_off(128)
++            && !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+     }
+ 
+     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
