@@ -212,6 +212,15 @@ mod tests {
         }
     }
 
+    /// Sixteen seeds' choices, computed apart from this crate with splitmix64's first output as the
+    /// draw. A build that drew otherwise would choose other moves for the same position and rung.
+    #[test]
+    fn the_choice_is_the_same_for_a_seed_on_every_build() {
+        let pick = |seed| choose(&[0, 20, 45, 90], 19, seed);
+        let chosen: Vec<usize> = (0..16).map(pick).collect();
+        assert_eq!(chosen, [0, 2, 1, 1, 1, 1, 3, 0, 0, 0, 0, 1, 2, 1, 0, 0]);
+    }
+
     #[test]
     fn a_sole_candidate_is_the_one_chosen() {
         assert_eq!(choose(&[0], 19, 7), 0);
