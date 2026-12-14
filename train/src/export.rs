@@ -154,19 +154,7 @@ pub fn fold(
     inputs: Inputs,
     factor: f32,
 ) -> Result<Vec<u8>, ExportError> {
-    let Some(hidden) = width_of(quantised.len(), inputs) else {
-        return Err(ExportError::Length {
-            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
-            got: quantised.len(),
-        });
-    };
-    let want = inputs.payload_len(hidden) * 2;
-    if raw.len() != want {
-        return Err(ExportError::RawLength {
-            want,
-            got: raw.len(),
-        });
-    }
+    let hidden = unquantised_width(quantised, raw, inputs)?;
     let first = inputs.rows() * hidden + hidden;
     let mut folded = quantised.to_vec();
     for word in 0..=2 * hidden {
@@ -198,19 +186,7 @@ pub fn fold(
 /// summed first-layer weight that does not quantise to the checkpoint's own.
 pub fn fold_shared(quantised: &[u8], raw: &[u8], shared: &[f32]) -> Result<Vec<u8>, ExportError> {
     let inputs = Inputs::Bucketed;
-    let Some(hidden) = width_of(quantised.len(), inputs) else {
-        return Err(ExportError::Length {
-            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
-            got: quantised.len(),
-        });
-    };
-    let want = inputs.payload_len(hidden) * 2;
-    if raw.len() != want {
-        return Err(ExportError::RawLength {
-            want,
-            got: raw.len(),
-        });
-    }
+    let hidden = unquantised_width(quantised, raw, inputs)?;
     let block = NUM_INPUTS * hidden;
     if shared.len() != block {
         return Err(ExportError::SharedLength {
@@ -233,6 +209,35 @@ pub fn fold_shared(quantised: &[u8], raw: &[u8], shared: &[f32]) -> Result<Vec<u
     Ok(folded)
 }
 
+/// The hidden width of a padded quantised checkpoint under `inputs`.
+///
+/// # Errors
+///
+/// A length neither width has.
+fn checkpoint_width(quantised: &[u8], inputs: Inputs) -> Result<usize, ExportError> {
+    width_of(quantised.len(), inputs).ok_or_else(|| ExportError::Length {
+        want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
+        got: quantised.len(),
+    })
+}
+
+/// As [`checkpoint_width`], for a checkpoint read beside its unquantised weights.
+///
+/// # Errors
+///
+/// A checkpoint of neither width, or unquantised weights of another length than its width has.
+fn unquantised_width(quantised: &[u8], raw: &[u8], inputs: Inputs) -> Result<usize, ExportError> {
+    let hidden = checkpoint_width(quantised, inputs)?;
+    let want = inputs.payload_len(hidden) * 2;
+    if raw.len() != want {
+        return Err(ExportError::RawLength {
+            want,
+            got: raw.len(),
+        });
+    }
+    Ok(hidden)
+}
+
 /// The result is what the engine loads, at the width the checkpoint's length names under `inputs`,
 /// refused by the same checks as a file.
 ///
@@ -247,12 +252,7 @@ pub fn export(
     trainer: &str,
     manifest: &[u8],
 ) -> Result<AnyNetwork, ExportError> {
-    let Some(hidden) = width_of(quantised.len(), inputs) else {
-        return Err(ExportError::Length {
-            want: inputs.payload_len(HIDDEN).next_multiple_of(PADDING),
-            got: quantised.len(),
-        });
-    };
+    let hidden = checkpoint_width(quantised, inputs)?;
     let (payload, pad) = quantised.split_at(inputs.payload_len(hidden));
     if pad.iter().zip(FILL.iter().cycle()).any(|(b, f)| b != f) {
         return Err(ExportError::Padding);
