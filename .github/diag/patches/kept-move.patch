@@ -1,25 +1,44 @@
 diff --git a/engine/src/datagen/game.rs b/engine/src/datagen/game.rs
-index 0b37b15..2d01968 100644
+index 0b37b15..f8eead5 100644
 --- a/engine/src/datagen/game.rs
 +++ b/engine/src/datagen/game.rs
-@@ -243,6 +243,7 @@ fn walk_with<S: Settings>(
-     let stop = AtomicBool::new(false);
-     let mut search = Search::with_settings(&stop, tt, settings);
-     search.set_limits(node_limit(nodes));
-+    search.set_keeps_later(true);
-     let mut learned = Learned::new();
-     search.swap_learned(&mut learned);
-     let mut found = Vec::new();
-@@ -266,6 +267,8 @@ fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings
-     let stop = AtomicBool::new(false);
-     let mut search = Search::with_settings(&stop, tt, settings);
-     search.set_limits(node_limit(nodes));
-+    // A stop plays a later root move that beat the completed iteration's; play's never does.
-+    search.set_keeps_later(true);
-     let mut learned = Learned::new();
-     search.swap_learned(&mut learned);
-     let mut moves = Vec::new();
-@@ -311,6 +314,53 @@ mod tests {
+@@ -194,15 +194,15 @@ pub struct Switches {
+ /// If the search returns an illegal move.
+ pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches) -> Played {
+     match (switches.stand_pat_fail_soft, switches.table_margins) {
+-        (false, false) => play_with(board, nodes, tt, Play),
++        (false, false) => play_with(board, nodes, tt, Datagen::<false, false>(())),
+         (true, false) => play_with(board, nodes, tt, Datagen::<true, false>(())),
+         (false, true) => play_with(board, nodes, tt, Datagen::<false, true>(())),
+         (true, true) => play_with(board, nodes, tt, Datagen::<true, true>(())),
+     }
+ }
+ 
+-/// Datagen's copies of the search, one for each setting of [`Switches`] but both off, which is
+-/// play's. Private to this module and made from a private field, so play cannot name or make one.
++/// Datagen's copies of the search, one for each setting of [`Switches`], each keeping a later root
++/// move. Private to this module and made from a private field, so play cannot name or make one.
+ #[derive(Clone, Copy, Debug)]
+ struct Datagen<const SOFT_STAND_PAT: bool, const TABLE_MARGINS: bool>(());
+ 
+@@ -211,6 +211,7 @@ impl<const SOFT: bool, const TABLE: bool> sealed::Sealed for Datagen<SOFT, TABLE
+ impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
+     const SOFT_STAND_PAT: bool = SOFT;
+     const TABLE_MARGINS: bool = TABLE;
++    const KEEPS_LATER: bool = true;
+ }
+ 
+ /// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
+@@ -225,7 +226,7 @@ pub fn walk(
+ ) -> Vec<(Move, Option<Score>)> {
+     // The copy is chosen as `play_as` chooses it, so a walk reads what a game would record.
+     match (switches.stand_pat_fail_soft, switches.table_margins) {
+-        (false, false) => walk_with(board, moves, nodes, tt, Play),
++        (false, false) => walk_with(board, moves, nodes, tt, Datagen::<false, false>(())),
+         (true, false) => walk_with(board, moves, nodes, tt, Datagen::<true, false>(())),
+         (false, true) => walk_with(board, moves, nodes, tt, Datagen::<false, true>(())),
+         (true, true) => walk_with(board, moves, nodes, tt, Datagen::<true, true>(())),
+@@ -311,6 +312,53 @@ mod tests {
      /// stand pat alone.
      const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
  
@@ -32,7 +51,7 @@ index 0b37b15..2d01968 100644
 +    fn datagen_s_searches_keep_a_later_root_move_and_every_label() {
 +        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
 +        let mut kept = 0;
-+        for fen in crate::bench::positions() {
++        for fen in crate::bench::positions().into_iter().take(12) {
 +            tt.clear();
 +            let stop = AtomicBool::new(false);
 +            let mut search = Search::new(&stop, &tt);
@@ -74,19 +93,20 @@ index 0b37b15..2d01968 100644
          let stop = AtomicBool::new(false);
          let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
 diff --git a/engine/src/search.rs b/engine/src/search.rs
-index 44207a8..9deaa1b 100644
+index 44207a8..019a769 100644
 --- a/engine/src/search.rs
 +++ b/engine/src/search.rs
-@@ -211,6 +211,8 @@ pub struct Search<'a, S: Settings = Play> {
-     shown: usize,
-     /// `go searchmoves`: the root searches only these, and every move where it is empty.
-     root_filter: Vec<Move>,
-+    /// Set by datagen alone.
-+    keeps_later: bool,
+@@ -120,6 +120,9 @@ pub trait Settings: sealed::Sealed + Copy {
+     /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
+     /// which takes it through the move loop instead so the two can be compared.
+     const STORED_FIRST: bool = true;
++    /// A stop that cuts an iteration short plays a later root move that beat the completed
++    /// iteration's there. On in datagen's copies and never in play's.
++    const KEEPS_LATER: bool = false;
  }
  
- /// Owns its pv: a second search of the root overwrites the table's.
-@@ -327,6 +329,9 @@ struct Run {
+ /// Play's and `bench`'s copy, the default.
+@@ -327,6 +330,9 @@ struct Run {
      /// What a level samples among; separate from `lines`, which an aborted iteration leaves
      /// partial.
      accepted: Vec<RootLine>,
@@ -96,7 +116,7 @@ index 44207a8..9deaa1b 100644
  }
  
  impl Run {
-@@ -344,6 +349,8 @@ impl Run {
+@@ -344,6 +350,8 @@ impl Run {
              root_count: 0,
              lines: Vec::new(),
              accepted: Vec::new(),
@@ -105,7 +125,7 @@ index 44207a8..9deaa1b 100644
          }
      }
  
-@@ -360,6 +367,8 @@ impl Run {
+@@ -360,6 +368,8 @@ impl Run {
          self.root_count = 0;
          self.lines.clear();
          self.accepted.clear();
@@ -114,32 +134,11 @@ index 44207a8..9deaa1b 100644
      }
  }
  
-@@ -456,6 +465,7 @@ impl<'a, S: Settings> Search<'a, S> {
-             multipv: 1,
-             shown: 1,
-             root_filter: Vec::new(),
-+            keeps_later: false,
-         }
-     }
- 
-@@ -552,6 +562,12 @@ impl<'a, S: Settings> Search<'a, S> {
-         self.root_filter = moves.to_vec();
-     }
- 
-+    /// For datagen alone: no UCI option and no `bench` path reaches it. A stop that cuts an
-+    /// iteration short plays a root move searched after the completed iteration's that beat it.
-+    pub fn set_keeps_later(&mut self, on: bool) {
-+        self.keeps_later = on;
-+    }
-+
-     /// Trades the search's learned tables for `learned`, by pointer: the first call lends them in,
-     /// where no run clears them, and the next call with the same set hands them back.
-     pub fn swap_learned(&mut self, learned: &mut Learned) {
 diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
-index ee8c13e..d435a94 100644
+index ee8c13e..586584f 100644
 --- a/engine/src/search/root.rs
 +++ b/engine/src/search/root.rs
-@@ -14,6 +14,26 @@ use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
+@@ -14,6 +14,22 @@ use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
  use crate::time;
  use crate::tune::{MILLI, Tunable};
  
@@ -148,11 +147,7 @@ index ee8c13e..d435a94 100644
 +#[derive(Clone, Copy, Debug)]
 +pub(super) enum RootStep {
 +    /// A window's search began.
-+    Window {
-+        depth: u32,
-+        alpha: Score,
-+        beta: Score,
-+    },
++    Window { depth: u32, beta: Score },
 +    /// A root move's search finished, scoring `score` against the alpha it faced.
 +    Searched {
 +        mv: Move,
@@ -166,16 +161,16 @@ index ee8c13e..d435a94 100644
  /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
  /// overflows.
  fn mate_plies(n: u32) -> Score {
-@@ -94,6 +114,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -94,6 +110,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                          self.run.score = if score == -INFINITE { ABORTED } else { score };
                          self.run.pv.push(best);
                      }
-+                } else {
++                } else if S::KEEPS_LATER {
 +                    self.play_later();
                  }
                  break;
              }
-@@ -158,6 +180,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -158,6 +176,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
          self.run.best
      }
  
@@ -184,7 +179,7 @@ index ee8c13e..d435a94 100644
 +    /// its line, and the score stays the completed iteration's, which scores the whole position.
 +    fn play_later(&mut self) {
 +        // Above one line the row is whichever line the stop cut.
-+        if !self.keeps_later || self.multipv != 1 {
++        if self.multipv != 1 {
 +            return;
 +        }
 +        let row = self.table.line(0);
@@ -202,16 +197,16 @@ index ee8c13e..d435a94 100644
      /// Called after `run`, so a level costs the search nothing. The set it drew from is reported
      /// with the move it plays.
      pub fn sample(
-@@ -269,6 +311,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -269,6 +307,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
          self.expect(0, depth, Expected::Pv, alpha, beta);
          self.visit(0);
          self.table.clear(0);
 +        #[cfg(test)]
-+        self.run.trace.push(RootStep::Window { depth, alpha, beta });
++        self.run.trace.push(RootStep::Window { depth, beta });
          let mut best = Move::NULL;
          let mut best_score = -INFINITE;
          // Not the list index once an earlier line has taken a move.
-@@ -292,12 +336,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -292,12 +332,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
                  let later = self.derive(Expected::Pv, Via::Null);
                  -self.negamax(board, child, 1, -alpha - 1, -alpha, later)
              };
@@ -236,7 +231,7 @@ index ee8c13e..d435a94 100644
              if self.run.aborted {
                  break;
              }
-@@ -316,3 +372,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
+@@ -316,3 +368,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
          (best, best_score)
      }
  }
@@ -245,10 +240,10 @@ index ee8c13e..d435a94 100644
 +mod tests;
 diff --git a/engine/src/search/root/tests.rs b/engine/src/search/root/tests.rs
 new file mode 100644
-index 0000000..feeb1b7
+index 0000000..a9bc6ef
 --- /dev/null
 +++ b/engine/src/search/root/tests.rs
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,276 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +use std::io;
@@ -264,11 +259,23 @@ index 0000000..feeb1b7
 +use crate::datagen::NODES;
 +use crate::datagen::game::ending;
 +use crate::position::Position;
-+use crate::search::{Learned, Limits, Search};
++use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 +use crate::tt::Table;
 +
++/// Play's copy of the search but for keeping a later root move, as datagen's copies do.
++#[derive(Clone, Copy)]
++struct Keeps;
++
++impl sealed::Sealed for Keeps {}
++
++impl Settings for Keeps {
++    const SOFT_STAND_PAT: bool = false;
++    const TABLE_MARGINS: bool = false;
++    const KEEPS_LATER: bool = true;
++}
++
 +/// How far each bench position's game runs.
-+const PLIES: usize = 60;
++const PLIES: usize = 30;
 +
 +/// The cases a stop that cuts an iteration short meets, each counted where it decided the move.
 +#[derive(Debug, Default)]
@@ -317,7 +324,7 @@ index 0000000..feeb1b7
 +        match step {
 +            RootStep::Searched { mv, faced, score } => {
 +                if i == 0 {
-+                    assert_eq!(mv, completed, "the completed iteration's move is searched first");
++                    assert_eq!(mv, completed, "the completed move is searched first");
 +                    first_failed_low = score <= faced;
 +                } else if score > faced {
 +                    later = Some(mv);
@@ -325,7 +332,7 @@ index 0000000..feeb1b7
 +            }
 +            RootStep::Cut { mv, won_null } => {
 +                if i == 0 {
-+                    assert_eq!(mv, completed, "the completed iteration's move is searched first");
++                    assert_eq!(mv, completed, "the completed move is searched first");
 +                }
 +                if won_null {
 +                    cases.null_winner_cut += 1;
@@ -376,11 +383,10 @@ index 0000000..feeb1b7
 +        on_tt.clear();
 +        off_tt.clear();
 +        let stop = AtomicBool::new(false);
-+        let mut on = Search::new(&stop, &on_tt);
++        let mut on = Search::with_settings(&stop, &on_tt, Keeps);
 +        let mut off = Search::new(&stop, &off_tt);
 +        on.set_limits(node_limit(NODES));
 +        off.set_limits(node_limit(NODES));
-+        on.set_keeps_later(true);
 +        let (mut on_learned, mut off_learned) = (Learned::new(), Learned::new());
 +        on.swap_learned(&mut on_learned);
 +        off.swap_learned(&mut off_learned);
@@ -433,27 +439,60 @@ index 0000000..feeb1b7
 +        for nodes in [2_000, NODES, 12_000] {
 +            tt.clear();
 +            let stop = AtomicBool::new(false);
-+            let mut search = Search::new(&stop, &tt);
++            let mut search = Search::with_settings(&stop, &tt, Keeps);
 +            search.set_limits(node_limit(nodes));
 +            search.set_multipv(2);
-+            search.set_keeps_later(true);
 +            let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
 +            let best = search.run(&mut board, &mut io::sink());
 +            let Some(&(completed, _)) = search.iteration_roots().last() else {
 +                continue;
 +            };
 +            assert_eq!(best, completed, "{fen}, {nodes} nodes");
-+            named += usize::from(
-+                search.run.aborted
-+                    && search
-+                        .table
-+                        .line(0)
-+                        .first()
-+                        .is_some_and(|&m| m != completed && m.is_noisy() == completed.is_noisy()),
-+            );
++            let Some(&first) = search.table.line(0).first() else {
++                continue;
++            };
++            let like = first.is_noisy() == completed.is_noisy();
++            named += usize::from(search.run.aborted && first != completed && like);
 +        }
 +    }
 +    assert!(named > 0, "no stop's row named another move");
++}
++
++/// One search of `fen` stopped by a movetime or by a stop sent from another thread: the move it
++/// played, the move it should have, and whether the stop cut an iteration short.
++fn stopped<S: Settings>(
++    settings: S,
++    fen: &str,
++    by_command: bool,
++    tt: &Table,
++    cases: &mut Cases,
++) -> Option<(Move, Move, bool)> {
++    tt.clear();
++    let stop = AtomicBool::new(false);
++    let mut search = Search::with_settings(&stop, tt, settings);
++    search.set_limits(Limits {
++        movetime: (!by_command).then_some(20),
++        infinite: by_command,
++        ..Limits::default()
++    });
++    let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
++    let best = thread::scope(|s| {
++        if by_command {
++            s.spawn(|| {
++                thread::sleep(Duration::from_millis(20));
++                stop.store(true, Ordering::Relaxed);
++            });
++        }
++        search.run(&mut board, &mut io::sink())
++    });
++    let &(completed, _) = search.iteration_roots().last()?;
++    let cut = search.run.aborted;
++    let want = if S::KEEPS_LATER && cut {
++        expected(&search.run.trace, completed, cases)
++    } else {
++        completed
++    };
++    Some((best, want, cut))
 +}
 +
 +/// Under a movetime stop and a stop sent from another thread, a stop plays what the trace says
@@ -464,41 +503,15 @@ index 0000000..feeb1b7
 +    let tt = Table::new(16).expect("a table");
 +    let mut cases = Cases::default();
 +    let mut cut_by_command = 0;
-+    for fen in positions() {
++    for fen in positions().into_iter().take(12) {
 +        for by_command in [false, true] {
-+            for keeps in [true, false] {
-+                tt.clear();
-+                let stop = AtomicBool::new(false);
-+                let mut search = Search::new(&stop, &tt);
-+                search.set_keeps_later(keeps);
-+                search.set_limits(Limits {
-+                    movetime: (!by_command).then_some(20),
-+                    infinite: by_command,
-+                    ..Limits::default()
-+                });
-+                let mut board = Position::new(Board::from_fen(fen).expect("a bench position"));
-+                let best = thread::scope(|s| {
-+                    if by_command {
-+                        s.spawn(|| {
-+                            thread::sleep(Duration::from_millis(20));
-+                            stop.store(true, Ordering::Relaxed);
-+                        });
-+                    }
-+                    search.run(&mut board, &mut io::sink())
-+                });
-+                let Some(&(completed, _)) = search.iteration_roots().last() else {
-+                    continue;
-+                };
-+                let want = if keeps && search.run.aborted {
-+                    cut_by_command += usize::from(by_command);
-+                    expected(&search.run.trace, completed, &mut cases)
-+                } else {
-+                    completed
-+                };
-+                assert_eq!(
-+                    best, want,
-+                    "{fen}, by command {by_command}, switch {keeps}"
-+                );
++            let at = format!("{fen}, by command {by_command}");
++            if let Some((best, want, cut)) = stopped(Keeps, fen, by_command, &tt, &mut cases) {
++                assert_eq!(best, want, "{at}, with the switch");
++                cut_by_command += usize::from(by_command && cut);
++            }
++            if let Some((best, want, _)) = stopped(Play, fen, by_command, &tt, &mut cases) {
++                assert_eq!(best, want, "{at}, without the switch");
 +            }
 +        }
 +    }

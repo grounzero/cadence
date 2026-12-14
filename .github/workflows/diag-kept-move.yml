@@ -108,3 +108,58 @@ jobs:
             bench-*.txt
             uci-*.txt
           retention-days: 30
+
+  code:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Release builds of the tag and the patched tree, as shipped and with v0 symbol names
+        run: |
+          set -eu
+          mkdir -p bin
+          for t in main kept; do
+            for names in shipped v0; do
+              d=/tmp/$t-$names
+              mkdir -p "$d"
+              git archive "$COMMIT" | tar -x -C "$d"
+              if [ "$t" = kept ]; then
+                git -C "$d" apply --whitespace=error "$PWD/.github/diag/patches/kept-move.patch"
+              fi
+              if [ "$names" = v0 ]; then
+                sed -i 's/^rustflags = \["-C", "\(target-feature=[^"]*\)"\]$/rustflags = ["-C", "\1", "-C", "symbol-mangling-version=v0"]/' "$d/.cargo/config.toml"
+                test "$(grep -c symbol-mangling-version "$d/.cargo/config.toml")" -ge 3
+              fi
+              (cd "$d" && { rustup show active-toolchain > /dev/null || rustup toolchain install; } \
+                && cargo build --release --locked -q -p cadence-engine --bin cadence)
+              cp "$d/target/release/cadence" "bin/$t-$names"
+              echo "$t $names: $(./bin/$t-$names bench 2>/dev/null | tail -n 1)"
+            done
+          done
+          sha256sum bin/*
+      - name: Every function, as shipped
+        run: |
+          python3 .github/diag/code_diff.py bin/main-shipped bin/kept-shipped > shipped.txt
+          head -n 400 shipped.txt
+      - name: Every function outside datagen's code, by v0 name
+        run: |
+          set +e
+          python3 .github/diag/code_diff.py bin/main-v0 bin/kept-v0 --play > v0.txt
+          status=$?
+          head -n 400 v0.txt
+          sed -n '/^=== /,$p' v0.txt
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: code-${{ matrix.os }}
+          path: |
+            shipped.txt
+            v0.txt
+          retention-days: 30
