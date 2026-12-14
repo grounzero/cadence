@@ -1,0 +1,110 @@
+# A scratch reading, never merged: datagen's kept later root move on 0.7.1+11, its gates and tests,
+# and play's bench and node-limited searches compared position by position with the tag's.
+name: diag-kept-move
+
+on:
+  push:
+    branches: ['diag-kept-move']
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: 47917f5ee6de7056919700d8ad8e4454885b1985
+  CARGO_TERM_COLOR: never
+
+jobs:
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The patched tree
+        run: |
+          set -eu
+          mkdir -p /tmp/src
+          git archive "$COMMIT" | tar -x -C /tmp/src
+          git -C /tmp/src apply --whitespace=error "$PWD/.github/diag/patches/kept-move.patch"
+          cd /tmp/src
+          rustup show active-toolchain > /dev/null || rustup toolchain install
+      - name: Format
+        working-directory: /tmp/src
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path xtask/Cargo.toml -- --check
+      - name: Clippy
+        if: always()
+        working-directory: /tmp/src
+        run: |
+          set -eu
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace -- -D warnings
+      - name: The new tests, with their cases printed
+        if: always()
+        working-directory: /tmp/src
+        run: |
+          set -eu
+          f=engine/src/search/root/tests.rs
+          sed -i 's|^    assert!(differed > 0, "no stop played a later root move");|    eprintln!("cases {cases:?}, differed {differed}");\n&|' "$f"
+          grep -c 'eprintln!("cases' "$f"
+          time cargo test --locked -p cadence-engine --lib search::root::tests -- --nocapture --test-threads 1
+          time cargo test --locked -p cadence-engine --lib datagen::game::tests::datagen_s_searches -- --nocapture
+          sed -i '/eprintln!("cases {cases:?}, differed {differed}");/d' "$f"
+      - name: Every test
+        if: always()
+        working-directory: /tmp/src
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tail -n 60
+
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The tag's binary and the patched one
+        run: |
+          set -eu
+          mkdir -p /tmp/main /tmp/kept bin
+          git archive "$COMMIT" | tar -x -C /tmp/main
+          git archive "$COMMIT" | tar -x -C /tmp/kept
+          git -C /tmp/kept apply --whitespace=error "$PWD/.github/diag/patches/kept-move.patch"
+          for t in main kept; do
+            (cd /tmp/$t && (rustup show active-toolchain > /dev/null || rustup toolchain install) \
+              && cargo build --release --locked -q -p cadence-engine --bin cadence)
+            cp /tmp/$t/target/release/cadence bin/$t
+          done
+      - name: Bench, position by position
+        run: |
+          set -eu
+          for t in main kept; do
+            ./bin/$t bench 2>/dev/null | grep -E '^ *[0-9]+ +[0-9]+ nodes' > bench-$t.txt
+            ./bin/$t bench 2>&1 | tail -n 1
+          done
+          wc -l bench-main.txt
+          echo "declared $(cat /tmp/main/bench.txt)"
+          diff bench-main.txt bench-kept.txt && echo "bench identical on every position"
+          cat bench-kept.txt
+      - name: Node-limited searches over UCI, every bench position
+        run: |
+          set -eu
+          for t in main kept; do
+            python3 .github/diag/uci_nodes.py "bin/$t" /tmp/main/engine/bench_positions.txt \
+              2000,5000,12000,30000 > uci-$t.txt
+          done
+          wc -l uci-main.txt uci-kept.txt
+          grep -c ' bestmove ' uci-main.txt
+          diff uci-main.txt uci-kept.txt && echo "node-limited searches identical"
+          sha256sum uci-main.txt uci-kept.txt bench-main.txt bench-kept.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence
+          path: |
+            bench-*.txt
+            uci-*.txt
+          retention-days: 30
