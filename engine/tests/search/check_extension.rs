@@ -4,10 +4,14 @@
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::{MAX_PLY, generate_legal};
+use cadence_core::position::Board;
+use cadence_core::{MAX_PLY, START_FEN, generate_legal};
+use cadence_engine::bench;
 use cadence_engine::eval;
+use cadence_engine::position::{Position, shipped_net};
 use cadence_engine::score::{self, mate_in};
-use cadence_engine::search::{Limits, extension};
+use cadence_engine::search::{Limits, checks_from_ahead, extension};
+use cadence_engine::tt::Table;
 
 use super::{EXTEND_WITHIN, pv_bound, sample};
 use crate::support::{self, searched as search, table};
@@ -17,21 +21,75 @@ use crate::support::{self, searched as search, table};
 /// question.
 #[test]
 fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
+    // Level material, so only the cap decides, however long the run of checks.
+    let board = support::position(START_FEN);
     for root_depth in [0u32, 1, 2, 7, 20] {
         let cap = EXTEND_WITHIN * root_depth as usize;
         for ply in 0..cap + 4 {
             assert_eq!(
-                extension(false, ply, root_depth),
+                extension(&board, 0, false, ply, root_depth),
                 0,
                 "root depth {root_depth}, ply {ply}: a move that gave no check extended"
             );
+            for run in [1u8, 2, 9] {
+                assert_eq!(
+                    extension(&board, run, true, ply, root_depth),
+                    u32::from(ply < cap),
+                    "root depth {root_depth}, ply {ply}, check {run} of a run: the cap is {cap}"
+                );
+            }
+        }
+    }
+}
+
+/// A side five pawns ahead has the first check of a run extended and no later one, whatever the
+/// side in check holds, and a side a pawn short of that lead, or behind, has every check extended.
+/// Bench position 23, a queen against a bare king, shows it in a search: 372,901 nodes, where
+/// every check extended took 637,665 and other queen endings passed 100,000,000.
+#[test]
+fn a_side_far_ahead_has_only_the_first_check_of_a_run_extended() {
+    const QUEEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
+    for (fen, ahead) in [
+        // A queen against a bare king.
+        ("k7/8/8/8/8/8/8/Q6K b - - 0 1", true),
+        // A rook against a bare king, exactly the lead.
+        ("k7/8/8/8/8/8/8/R6K b - - 0 1", true),
+        // A rook against a pawn, a pawn short of it.
+        ("k7/7p/8/8/8/8/8/R6K b - - 0 1", false),
+        // A rook against a queen, from the side behind.
+        ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", false),
+        // A queen and a rook against a rook, nine ahead.
+        ("k7/8/8/8/8/8/1r6/Q5RK b - - 0 1", true),
+        // Two queens against a queen, nine ahead.
+        ("k7/8/8/8/8/8/1q6/QQ5K b - - 0 1", true),
+    ] {
+        let board = support::position(fen);
+        assert!(board.in_check(), "{fen}: no check to extend");
+        assert_eq!(checks_from_ahead(&board), ahead, "{fen}: the lead");
+        for run in 1..=4u8 {
             assert_eq!(
-                extension(true, ply, root_depth),
-                u32::from(ply < cap),
-                "root depth {root_depth}, ply {ply}: the cap is {cap}"
+                extension(&board, run, true, 1, 10),
+                u32::from(run == 1 || !ahead),
+                "{fen}: check {run} of a run"
             );
         }
     }
+    // The ending as the bench searches it.
+    assert!(
+        bench::positions().contains(&QUEEN),
+        "{QUEEN} has left the bench"
+    );
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(bench::HASH_MB).expect("a bench-sized table");
+    let net = shipped_net().expect("the net this build ships");
+    let board = Board::from_fen(QUEEN).expect("the bench's queen ending");
+    let mut s = support::search(Limits::depth(bench::DEPTH), &stop, &tt);
+    let _ = s.run(&mut Position::scored_by(board, net), &mut std::io::sink());
+    assert!(
+        s.nodes() < 500_000,
+        "{} nodes, where the rule took 372,901 and no rule 637,665",
+        s.nodes()
+    );
 }
 
 /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
@@ -48,8 +106,11 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
             2,
             2,
         ),
-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
-        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
+        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#, with a pawn on a7 holding White's lead to four.
+        ("5rk1/p4Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
+        // The same from five ahead: the queen's check is the second of its run and is not
+        // extended, so the mate costs a ply more.
+        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 4),
     ] {
         let mut b = support::position(fen);
         let r = search(&mut b, Limits::depth(depth));

@@ -435,3 +435,46 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
         );
     }
 }
+
+/// A queen checks a bare king twice, makes a quiet move and checks again: the run counts the
+/// checking side's own moves across the replies and starts again after the quiet one. A null move
+/// at ply 1, over the run an earlier node left there, ends the passing side's run as well.
+#[test]
+fn a_run_of_checks_spans_the_replies_and_ends_on_a_quiet_move_or_a_pass() {
+    const QUEEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = Search::new(&stop, &tt);
+    let mut board = Position::new(Board::from_fen(QUEEN).expect("the queen ending"));
+    let line = [
+        ("b2c2", 1),
+        ("c7d7", 0),
+        ("c2d2", 2),
+        ("d7e7", 0),
+        ("a1b1", 0),
+        ("e7f7", 0),
+        ("d2f2", 1),
+    ];
+    for (ply, (uci, run)) in line.into_iter().enumerate() {
+        let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
+        search.make(&mut board, ply, m);
+        assert_eq!(board.in_check(), run > 0, "{uci}: the check");
+        assert_eq!(search.heuristics.runs[ply + 1], run, "{uci}: the run");
+    }
+
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = Search::new(&stop, &tt);
+    let root = Board::from_fen(MIDDLEGAME).expect("the middlegame");
+    let m = parse_uci(&generate_legal(&root), "h2h3").expect("a legal move");
+    let mut board = Position::new(root);
+    search.root_depth = DEPTH;
+    search.make(&mut board, 0, m);
+    search.heuristics.runs[2] = 3;
+    search.heuristics.evals[1] = Some(BETA + 200);
+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
+    assert!(
+        search.stats.null_attempts.get() > 0,
+        "the null move was refused"
+    );
+    assert_eq!(search.heuristics.runs[2], 0, "the run after the pass");
+}

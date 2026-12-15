@@ -37,9 +37,9 @@ mod stop;
 
 use counters::Stats;
 pub use depth::{
-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
-    reduction,
+    EXTEND_LEAD, EXTEND_RUN, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
+    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
+    pv_reduction, reduced_depth, reduction,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
@@ -233,6 +233,9 @@ struct Heuristics {
     corrhist: CorrectionHistory,
     /// `None` in check: a position under attack has no quiet reading worth comparing.
     evals: [Option<Score>; MAX_PLY],
+    /// The checks in a row the side that moved into each ply has given, that move included. The
+    /// root's entry is never written, so a run is counted from the root.
+    runs: [u8; MAX_PLY + 1],
     /// True while [`Search::swap_learned`] has a caller's tables lent in, false once they are
     /// handed back; never set where `bench` runs.
     kept: bool,
@@ -247,6 +250,7 @@ impl Heuristics {
             frames: [None; MAX_PLY],
             corrhist: CorrectionHistory::new(),
             evals: [None; MAX_PLY],
+            runs: [0; MAX_PLY + 1],
             kept: false,
         }
     }

@@ -47,6 +47,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.moved[ply] = Move::NULL;
         }
         board.make_null_move();
+        // A pass ends the passing side's run of checks.
+        self.heuristics.runs[ply + 1] = 0;
         // The pass hands the move over, and the null move cuts only where that child fails low.
         let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
         board.unmake_null_move();

@@ -3,7 +3,8 @@
 //! A re-search can undo every move's reduction here; the rules that cannot be undone are in
 //! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
 
-use cadence_core::Move;
+use cadence_core::position::Board;
+use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
 use crate::tune::{MILLI, Tunable, Tunables};
@@ -12,10 +13,43 @@ use crate::tune::{MILLI, Tunable, Tunables};
 /// ends on depth, not ply.
 const EXTEND_WITHIN: usize = 2;
 
-/// `check` is the child's `in_check`, read after the move is made.
+/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side has only the first check of a
+/// run extended.
+pub const EXTEND_LEAD: u32 = 5;
+
+/// The checks in a row a side [`EXTEND_LEAD`] ahead has extended. The next costs a ply like any
+/// move, so a line of checks in a won ending runs out of depth.
+pub const EXTEND_RUN: u8 = 1;
+
+/// `check` is the child's `in_check`, read on `board` after the move is made, and `run` counts the
+/// mover's checks in a row up to this one. The material is counted only past [`EXTEND_RUN`].
 #[must_use]
-pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
+pub fn extension(board: &Board, run: u8, check: bool, ply: usize, root_depth: u32) -> u32 {
+    u32::from(
+        check
+            && ply < EXTEND_WITHIN * root_depth as usize
+            && !(run > EXTEND_RUN && checks_from_ahead(board)),
+    )
+}
+
+/// Whether the side that has just moved leads the side to move by [`EXTEND_LEAD`] pawns or more.
+#[must_use]
+pub fn checks_from_ahead(board: &Board) -> bool {
+    let checked = board.side_to_move();
+    material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
+}
+
+fn material(board: &Board, c: Colour) -> u32 {
+    [
+        (PieceType::Pawn, 1),
+        (PieceType::Knight, 3),
+        (PieceType::Bishop, 3),
+        (PieceType::Rook, 5),
+        (PieceType::Queen, 9),
+    ]
+    .iter()
+    .map(|&(pt, value)| value * board.pieces(c, pt).count())
+    .sum()
 }
 
 /// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
