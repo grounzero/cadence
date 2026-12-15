@@ -34,7 +34,7 @@ impl Ending {
         Ending::InsufficientMaterial,
     ];
 
-    /// What a packed record and extraction's counts store, the ending's index in `ALL`.
+    /// What a packed record stores, the ending's index in `ALL`.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -62,19 +62,6 @@ impl Ending {
             Ending::InsufficientMaterial => "material",
         }
     }
-
-    #[must_use]
-    pub fn from_word(word: &str) -> Option<Ending> {
-        [
-            Ending::Mate,
-            Ending::Stalemate,
-            Ending::Repetition,
-            Ending::FiftyMoves,
-            Ending::InsufficientMaterial,
-        ]
-        .into_iter()
-        .find(|e| e.word() == word)
-    }
 }
 
 /// From White's point of view.
@@ -89,7 +76,7 @@ impl Outcome {
     /// Every outcome, each at the index its code names.
     pub const ALL: [Outcome; 3] = [Outcome::White, Outcome::Black, Outcome::Draw];
 
-    /// What a packed record and extraction's counts store, the outcome's index in `ALL`.
+    /// What a packed record stores, the outcome's index in `ALL`.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -105,7 +92,6 @@ impl Outcome {
         Outcome::ALL.get(usize::from(code)).copied()
     }
 
-    /// What the tuner reads.
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
@@ -113,13 +99,6 @@ impl Outcome {
             Outcome::Black => "0-1",
             Outcome::Draw => "1/2-1/2",
         }
-    }
-
-    #[must_use]
-    pub fn from_text(text: &str) -> Option<Outcome> {
-        [Outcome::White, Outcome::Black, Outcome::Draw]
-            .into_iter()
-            .find(|o| o.text() == text)
     }
 }
 

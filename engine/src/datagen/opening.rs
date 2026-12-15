@@ -33,22 +33,9 @@ pub struct Opening {
 /// What screens a start, which a test replaces.
 pub type Probe<'a> = dyn Fn(&mut Position, &Table) -> Option<Score> + 'a;
 
-fn screen(board: &mut Position, tt: &Table) -> Option<Score> {
-    game::probe(board, SCREEN_NODES, tt)
-}
-
-/// `None` if the random plies end the game or the screen refuses it, as it does a probe that did not
-/// finish.
-///
-/// # Panics
-///
-/// If the drawn start does not parse.
-pub fn draw(rng: &mut Rng, tt: &Table) -> Option<Opening> {
-    draw_with(rng, tt, &screen, false, None)
-}
-
 /// The standard array for both sides when `standard`, and otherwise two drawn uniformly; scored by
-/// `net` where one is given, the screen included.
+/// `net` where one is given, the screen included. `None` if the random plies end the game or the
+/// screen refuses it, as it does a probe that did not finish.
 fn draw_with(
     rng: &mut Rng,
     tt: &Table,
@@ -87,16 +74,8 @@ fn draw_with(
     })
 }
 
-/// Also returns how many were refused.
-pub fn next(rng: &mut Rng, tt: &Table) -> (Opening, u32) {
-    next_with(rng, tt, &screen)
-}
-
-fn next_with(rng: &mut Rng, tt: &Table, probe: &Probe<'_>) -> (Opening, u32) {
-    next_of_kind(rng, tt, false, probe, None)
-}
-
-/// A start the screen refuses is drawn again under the same kind, so the share holds.
+/// A start the screen refuses is drawn again under the same kind, so the share holds. Also returns
+/// how many were refused.
 pub fn next_of_kind(
     rng: &mut Rng,
     tt: &Table,
@@ -123,7 +102,7 @@ mod tests {
 
     use cadence_core::rng::Rng;
 
-    use super::{next_with, screen};
+    use super::{SCREEN_NODES, game, next_of_kind};
     use crate::datagen::HASH_MB;
     use crate::tt::Table;
 
@@ -137,10 +116,10 @@ mod tests {
             if calls.get() == 1 {
                 None
             } else {
-                screen(board, tt)
+                game::probe(board, SCREEN_NODES, tt)
             }
         };
-        let (_, refused) = next_with(&mut Rng::new(3), &tt, &probe);
+        let (_, refused) = next_of_kind(&mut Rng::new(3), &tt, false, &probe, None);
         assert_eq!(refused, 1, "the unfinished probe's start was taken");
     }
 }

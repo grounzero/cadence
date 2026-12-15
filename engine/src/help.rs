@@ -12,8 +12,6 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("bench"), _) => Some(BENCH),
         (Some("perft"), _) => Some(PERFT),
         (Some("spsa"), _) => Some(SPSA),
-        (Some("datagen"), Some("play")) => Some(DATAGEN_PLAY),
-        (Some("datagen"), Some("extract")) => Some(DATAGEN_EXTRACT),
         (Some("datagen"), Some("run")) => Some(DATAGEN_RUN),
         (Some("datagen"), Some("repair")) => Some(DATAGEN_REPAIR),
         (Some("datagen"), Some("values")) => Some(DATAGEN_VALUES),
@@ -29,8 +27,6 @@ pub fn text(args: &[String]) -> Option<&'static str> {
 #[must_use]
 pub fn datagen_usage() -> String {
     let commands = [
-        DATAGEN_PLAY,
-        DATAGEN_EXTRACT,
         DATAGEN_RUN,
         DATAGEN_REPAIR,
         DATAGEN_VALUES,
@@ -64,24 +60,11 @@ Prints an SPSA tuner's input block: one line for each search constant a tune
 may move, with its default, range and step.";
 
 const DATAGEN: &str = "\
-usage: cadence datagen <play | extract | run | repair | values | verify | walk> ...
+usage: cadence datagen <run | repair | values | verify | walk> ...
 
-Self-play games and their positions. Run `cadence datagen <command> --help` for
+Self-play games in packed chunks. Run `cadence datagen <command> --help` for
 each command. run, repair, values and verify are built only with the
 packed-datagen feature.";
-
-const DATAGEN_PLAY: &str = "\
-usage: cadence datagen play --games N --seed S [--threads N] [--out PATH]
-
-Plays games against itself and writes them to PATH. The same seed and game
-count give the same file at any thread count. --threads is cut to the number of
-games and to 256.";
-
-const DATAGEN_EXTRACT: &str = "\
-usage: cadence datagen extract <games> --train PATH --holdout PATH [--every N]
-
-Cuts a games file into positions, sending every Nth game to the holdout set. It
-refuses an input with repeated seeds or games, or an edited header.";
 
 const DATAGEN_RUN: &str = "\
 usage: cadence datagen run --out DIR --run-seed HEX|fresh [--threads N]
@@ -172,8 +155,6 @@ mod tests {
             "perft",
             "spsa",
             "datagen",
-            "datagen play",
-            "datagen extract",
             "datagen run",
             "datagen repair",
             "datagen values",
@@ -193,9 +174,7 @@ mod tests {
     #[test]
     fn the_datagen_usage_is_each_subcommand_s_own() {
         let usage = datagen_usage();
-        let commands = [
-            "play", "extract", "run", "repair", "values", "verify", "walk",
-        ];
+        let commands = ["run", "repair", "values", "verify", "walk"];
         for command in commands {
             let help = text(&words(&format!("datagen {command}"))).expect("its help");
             let own = help.split("\n\n").next().expect("a first paragraph");
