@@ -45,6 +45,9 @@ cargo xtask check-changelog
 - **Comments are at most two sentences.** Say the one thing the code cannot.
 - **No planning references** in code, comments, test names or messages, such as task or step numbers.
   Write the condition instead ("revisit when the table is resized").
+- **No first-person plural for the authors** in Markdown or commit messages: no "we", "us" or
+  "our". Name who acts (the project, the maintainer, Cadence). Code is not read for this, where the
+  word names the side to move.
 - **No `unsafe`** in `core`, `engine` or `nnue`; they forbid it.
 - **No new Markdown files.** The repository's Markdown files are a fixed list, and the boundary check
   refuses any other.
