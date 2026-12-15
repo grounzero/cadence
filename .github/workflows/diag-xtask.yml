@@ -1,4 +1,4 @@
-# A scratch build, never merged: xtask from main at 1e1cd01, as the pre-commit hook builds it, on
+# A scratch build, never merged: xtask from main at 5223403, as the pre-commit hook builds it, on
 # Apple silicon, with xtask's own tests, so a copy can stand in for a local build.
 name: diag-xtask
 
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE: 1e1cd01fd9030fb6bc1b33045ce6a1d002d74631
+  SOURCE: 52234038683ab71ae5ba8e3fb290a537291ce49c
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -41,6 +41,6 @@ jobs:
           ./xtask/target/debug/xtask check-boundary 2>&1 | tail -n 8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: xtask-1e1cd01
+          name: xtask-5223403
           path: out/xtask
           retention-days: 30
