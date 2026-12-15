@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Every rule that answers a node before its moves are searched, or gives a move up unsearched,
+//! asked in every state the rules of the game decide. A count the search keeps is classed here as
+//! one of those rules or as none, so a new one fails until it is classed.
+
+mod support;
+
+use std::sync::atomic::AtomicBool;
+
+use cadence_core::{MAX_PLY, generate_legal, parse_uci};
+use cadence_engine::eval;
+use cadence_engine::score::{DRAW, INFINITE, Score, mated_in};
+use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin};
+use cadence_engine::tt::Table;
+use cadence_engine::tune::{Tunable, Tunables};
+use support::{position, table};
+
+/// The handcrafted set, which every search here reads.
+const HCE: &Tunables = &Tunables::HCE;
+
+/// A rule that returns a node's value without searching its moves, or leaves a move unsearched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    ReverseFutility,
+    NullMove,
+    CaptureProbe,
+    Futility,
+    LateMove,
+    Stored,
+    QuiescenceStored,
+    StandPat,
+    LastPly,
+}
+
+const EXITS: [Exit; 9] = [
+    Exit::ReverseFutility,
+    Exit::NullMove,
+    Exit::CaptureProbe,
+    Exit::Futility,
+    Exit::LateMove,
+    Exit::Stored,
+    Exit::QuiescenceStored,
+    Exit::StandPat,
+    Exit::LastPly,
+];
+
+/// A state in which the rules of the game give the node's value.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    Mated,
+    Stalemated,
+    Hundredth,
+    NinetyNinth,
+    Repeated,
+    Insufficient,
+}
+
+const STATES: [State; 6] = [
+    State::Mated,
+    State::Stalemated,
+    State::Hundredth,
+    State::NinetyNinth,
+    State::Repeated,
+    State::Insufficient,
+];
+
+/// The game's value at a node the rules decide.
+#[derive(Clone, Copy, Debug)]
+enum Value {
+    Mated,
+    Drawn,
+}
+
+/// The counts that count a rule's answer or the moves it gave up, each with its rule, in the order
+/// of [`Asked::counts`].
+const ANSWERS: [(&str, Exit); 6] = [
+    ("reverse_futility_cutoffs", Exit::ReverseFutility),
+    ("null_cutoffs", Exit::NullMove),
+    ("probcut_cutoffs", Exit::CaptureProbe),
+    ("futility_skipped", Exit::Futility),
+    ("lmp_skipped", Exit::LateMove),
+    ("quiescence_table_cutoffs", Exit::QuiescenceStored),
+];
+
+/// Every other count the search keeps: tries, refusals, reductions, ordering and evaluation. A
+/// cutoff on the stored move searched first is a searched move's, so it is here too.
+const OTHERS: &[&str] = &[
+    "corrhist_updates",
+    "corrhist_applied",
+    "null_attempts",
+    "null_refused_material",
+    "null_refused_table",
+    "lmr_reductions",
+    "lmr_researches",
+    "lmr_pv_lessened",
+    "lmr_cut_reduced_more",
+    "lmr_losing_captures",
+    "history_reduced_less",
+    "history_reduced_more",
+    "history_debits",
+    "continuation_credits",
+    "continuation_debits",
+    "continuation_absent",
+    "futility_nodes",
+    "futility_kept_check",
+    "lmp_nodes",
+    "lmp_kept_check",
+    "reverse_futility_refused_window",
+    "probcut_attempts",
+    "probcut_searches",
+    "probcut_refused_window",
+    "iir_nodes",
+    "stored_first",
+    "stored_first_cutoffs",
+    "evasion_lists",
+    "evasion_lists_reordered",
+    "probcut_exchanges",
+    "quiescence_exchanges",
+    "evasion_exchanges",
+    "static_evals",
+    "table_evals",
+];
+
+/// A FEN and the moves made from it, as a search makes them, to reach the node asked.
+type Line = (&'static str, &'static [&'static str]);
+
+/// A queen against a bare king, the queen's side to move: at a low clock, at the ninety-ninth
+/// half-move and at the hundredth.
+const QUEEN: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 0 60", &["g8h8"]);
+const QUEEN_99: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 98 60", &["g8h8"]);
+const QUEEN_100: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 99 60", &["g8h8"]);
+
+/// A queen each with Black's undefended and White to move.
+const TAKE: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 0 60", &["h8g8"]);
+const TAKE_100: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 99 60", &["h8g8"]);
+
+/// A king and three pawns to move against a queen: the pawn moves reset the count and lose, and at
+/// the ninety-ninth half-move the king's moves draw.
+const PAWNS: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 0 60", &["b1a1"]);
+const PAWNS_99: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 98 60", &["b1a1"]);
+const PAWNS_100: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 99 60", &["b1a1"]);
+
+/// White, a queen for a rook ahead, mated on the back rank. Its likes are the rook moved quietly
+/// and the rook left where the queen takes it.
+const MATE: &str = "4r2k/8/8/8/8/8/Q4PPP/6K1 b - - 0 60";
+const MATED: Line = (MATE, &["e8e1"]);
+const MATED_QUIET: Line = (MATE, &["e8e7"]);
+const MATED_HANGS: Line = (MATE, &["e8a8"]);
+
+/// White, a bishop ahead, left without a move by the pawn's advance. Its like has one move.
+const STALEMATE: &str = "k7/8/8/8/7p/5p2/5P1P/6BK b - - 0 60";
+const STALEMATED: Line = (STALEMATE, &["h4h3"]);
+const STALEMATE_FREE: Line = (STALEMATE, &["a8b8"]);
+
+/// The first three positions with the kings gone out and back, so each repeats its first, and
+/// each one's like half way.
+const QUEEN_FEN: &str = "7k/8/8/8/8/3Q4/8/K7 w - - 0 60";
+const QUEEN_REPEATED: Line = (QUEEN_FEN, &["a1a2", "h8g8", "a2a1", "g8h8"]);
+const QUEEN_HALF: Line = (QUEEN_FEN, &["a1a2", "h8g8"]);
+const TAKE_FEN: &str = "3q2k1/5pp1/7p/8/8/8/5PPP/3Q2K1 w - - 0 60";
+const TAKE_REPEATED: Line = (TAKE_FEN, &["g1h1", "g8h8", "h1g1", "h8g8"]);
+const TAKE_HALF: Line = (TAKE_FEN, &["g1h1", "g8h8"]);
+const PAWNS_FEN: &str = "7k/ppp5/8/8/8/3Q4/8/K7 b - - 0 60";
+const PAWNS_REPEATED: Line = (PAWNS_FEN, &["h8g8", "a1a2", "g8h8", "a2a1"]);
+const PAWNS_HALF: Line = (PAWNS_FEN, &["h8g8", "a1a2"]);
+
+/// Material that cannot mate: a bishop ahead to move, a bishop each on one colour with one to
+/// take, and a bare king to move. Each one's like has a pawn besides.
+const BISHOP: Line = ("6k1/8/8/8/8/3B4/8/K7 b - - 0 60", &["g8h8"]);
+const BISHOP_PAWN: Line = ("6k1/8/8/8/8/3B4/1P6/K7 b - - 0 60", &["g8h8"]);
+const BISHOPS: Line = ("6k1/8/8/8/3b4/8/8/1K4B1 b - - 0 60", &["g8h8"]);
+const BISHOPS_PAWN: Line = ("6k1/8/8/8/3b4/8/2P5/1K4B1 b - - 0 60", &["g8h8"]);
+const BARE: Line = ("8/8/4k3/8/8/3B4/8/1K6 w - - 0 60", &["b1a1"]);
+const BARE_PAWN: Line = ("8/8/4k3/8/8/3B4/1P6/1K6 w - - 0 60", &["b1a1"]);
+
+/// What one rule owes one state.
+enum Cell {
+    /// The node, a like node the state does not hold, and the game's value at the node.
+    Row(Line, Line, Value),
+    /// The state leaves the rule nothing to answer.
+    Never,
+    /// The node's answer is not yet the game's, with what it stands on instead.
+    Open(Line, Value, &'static str),
+}
+
+/// Every rule against every state, with no arm left to a wildcard. A rule or a state added
+/// fails to compile here until it has its cells.
+fn cell(state: State, exit: Exit) -> Cell {
+    use Exit::{
+        CaptureProbe, Futility, LastPly, LateMove, NullMove, QuiescenceStored, ReverseFutility,
+        StandPat, Stored,
+    };
+    match state {
+        State::Mated => match exit {
+            CaptureProbe => Cell::Row(MATED, MATED_HANGS, Value::Mated),
+            ReverseFutility | NullMove | Futility | LateMove | Stored | QuiescenceStored
+            | StandPat | LastPly => Cell::Row(MATED, MATED_QUIET, Value::Mated),
+        },
+        State::Stalemated => match exit {
+            // A side without a move has no capture to probe and no move to give up.
+            CaptureProbe | Futility | LateMove => Cell::Never,
+            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
+                Cell::Row(STALEMATED, STALEMATE_FREE, Value::Drawn)
+            }
+        },
+        State::Hundredth => match exit {
+            CaptureProbe => Cell::Row(TAKE_100, TAKE, Value::Drawn),
+            Futility | LateMove => Cell::Row(PAWNS_100, PAWNS, Value::Drawn),
+            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
+                Cell::Row(QUEEN_100, QUEEN, Value::Drawn)
+            }
+        },
+        State::NinetyNinth => match exit {
+            // A capture or a promotion resets the count, so the rule decides no node that has one.
+            CaptureProbe => Cell::Never,
+            Futility | LateMove => Cell::Row(PAWNS_99, PAWNS, Value::Drawn),
+            LastPly => Cell::Open(QUEEN_99, Value::Drawn, "the last ply stands on the evaluation"),
+            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat => {
+                Cell::Row(QUEEN_99, QUEEN, Value::Drawn)
+            }
+        },
+        State::Repeated => match exit {
+            CaptureProbe => Cell::Row(TAKE_REPEATED, TAKE_HALF, Value::Drawn),
+            Futility | LateMove => Cell::Row(PAWNS_REPEATED, PAWNS_HALF, Value::Drawn),
+            // The like is the same position first reached, so the table holds its answer.
+            Stored | QuiescenceStored => Cell::Row(QUEEN_REPEATED, QUEEN, Value::Drawn),
+            ReverseFutility | NullMove | StandPat | LastPly => {
+                Cell::Row(QUEEN_REPEATED, QUEEN_HALF, Value::Drawn)
+            }
+        },
+        State::Insufficient => match exit {
+            CaptureProbe => Cell::Row(BISHOPS, BISHOPS_PAWN, Value::Drawn),
+            Futility | LateMove => Cell::Row(BARE, BARE_PAWN, Value::Drawn),
+            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
+                Cell::Row(BISHOP, BISHOP_PAWN, Value::Drawn)
+            }
+        },
+    }
+}
+
+/// One question's answer, beside what set it and what the search counted.
+#[derive(Debug)]
+struct Asked {
+    score: Score,
+    eval: Score,
+    alpha: Score,
+    beta: Score,
+    ply: usize,
+    nodes: u64,
+    /// In the order of [`ANSWERS`].
+    counts: [u64; 6],
+}
+
+/// The depth, ply and window a rule is asked at, from the node's static evaluation. Each window is
+/// one the rule answers at a node the game's rules leave open.
+fn question(exit: Exit, eval: Score, plies: usize) -> (u32, usize, Score, Score) {
+    let returned = eval - reverse_futility_margin(HCE, 1);
+    let futile = eval + futility_margin(HCE, 1);
+    let (depth, beta) = match exit {
+        Exit::ReverseFutility => (1, Some(returned)),
+        // A point above where reverse futility returns, so the pass is the first to answer.
+        Exit::NullMove => (1, Some(returned + 1)),
+        Exit::CaptureProbe => (HCE.unsigned(Tunable::ProbcutDepth), Some(eval + 100)),
+        Exit::Futility => (1, Some(futile + 1)),
+        // A point below the margin's alpha, so only the count gives moves up.
+        Exit::LateMove => (1, Some(futile)),
+        Exit::QuiescenceStored | Exit::StandPat => (0, Some(eval)),
+        Exit::Stored => (2, None),
+        Exit::LastPly => (1, None),
+    };
+    let ply = if exit == Exit::LastPly {
+        MAX_PLY
+    } else {
+        plies
+    };
+    beta.map_or((depth, ply, -INFINITE, INFINITE), |beta| {
+        (depth, ply, beta - 1, beta)
+    })
+}
+
+/// A rule's question put to the node at the end of `line`. Its moves are made as a search makes
+/// them, so the null move is open to the node and an earlier position of the line can repeat.
+fn ask(exit: Exit, (fen, moves): Line, tt: &Table) -> Asked {
+    let mut board = position(fen);
+    for uci in moves {
+        let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
+        board.make_move(m);
+    }
+    let eval = eval::evaluate(&board);
+    let (depth, ply, alpha, beta) = question(exit, eval, moves.len());
+    let stop = AtomicBool::new(false);
+    let mut search = support::search(Limits::depth(depth.max(1)), &stop, tt);
+    let score = search.node_window(&mut board, depth, ply, alpha, beta);
+    Asked {
+        score,
+        eval,
+        alpha,
+        beta,
+        ply,
+        nodes: search.nodes(),
+        counts: [
+            search.reverse_futility_cutoffs(),
+            search.null_cutoffs(),
+            search.probcut_cutoffs(),
+            search.futility_skipped(),
+            search.lmp_skipped(),
+            search.quiescence_table_cutoffs(),
+        ],
+    }
+}
+
+/// Whether the rule answered a question asked twice on one table: by its count where it has one,
+/// and otherwise by the single node its answer takes.
+fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
+    let counted = |rule: Exit, asked: &Asked| {
+        ANSWERS
+            .iter()
+            .position(|&(_, counts)| counts == rule)
+            .is_some_and(|i| asked.counts[i] > 0)
+    };
+    match exit {
+        Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
+            counted(exit, first)
+        }
+        Exit::LateMove => counted(exit, first) && !counted(Exit::Futility, first),
+        Exit::Stored => first.nodes > 1 && second.nodes == 1 && second.score == first.score,
+        Exit::QuiescenceStored => counted(exit, second),
+        Exit::StandPat => first.nodes == 1 && first.score >= first.beta,
+        Exit::LastPly => first.nodes == 1 && first.score == first.eval,
+    }
+}
+
+/// Whether an answer is the game's: on the value's side of alpha, and the value itself where the
+/// window is open or the node is mated.
+fn agrees(asked: &Asked, value: Value) -> bool {
+    let (value, exact) = match value {
+        Value::Mated => (mated_in(asked.ply), true),
+        Value::Drawn => (DRAW, asked.beta > asked.alpha + 1),
+    };
+    (value > asked.alpha) == (asked.score > asked.alpha) && (!exact || asked.score == value)
+}
+
+/// Each rule answers its question at a node like the state's, and at the state's node the answer
+/// is the game's. A stored result is asked for on the table its like filled.
+#[test]
+fn each_rule_answers_as_the_game_does_in_each_decided_state() {
+    let mut wrong = Vec::new();
+    for state in STATES {
+        for exit in EXITS {
+            let at = format!("{state:?} with {exit:?}");
+            let shared = matches!(exit, Exit::Stored | Exit::QuiescenceStored);
+            let twice = |line: Line, tt: &Table| [ask(exit, line, tt), ask(exit, line, tt)];
+            match cell(state, exit) {
+                Cell::Never => {}
+                Cell::Row(node, like, value) => {
+                    let tt = table();
+                    let [first, second] = twice(like, &tt);
+                    if !fired(exit, &first, &second) {
+                        wrong.push(format!("{at}: unanswered at its like: {first:?}, {second:?}"));
+                    }
+                    let fresh = table();
+                    let answers = twice(node, if shared { &tt } else { &fresh });
+                    let read = if shared { 2 } else { 1 };
+                    for asked in answers.iter().take(read) {
+                        if !agrees(asked, value) {
+                            wrong.push(format!("{at}: {asked:?}"));
+                        }
+                    }
+                }
+                Cell::Open(node, value, why) => {
+                    let asked = ask(exit, node, &table());
+                    if agrees(&asked, value) {
+                        wrong.push(format!("{at}: the game's answer now, where {why}: {asked:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The names of the counts the search keeps, read from its source.
+fn kept_counts() -> Vec<&'static str> {
+    let source = include_str!("../src/search/counters.rs");
+    let (_, rest) = source
+        .split_once("struct Stats {")
+        .expect("the struct of counts");
+    let (fields, _) = rest.split_once("\n}").expect("the struct's end");
+    fields
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pub(super) "))
+        .filter_map(|field| field.strip_suffix(": Counter,"))
+        .collect()
+}
+
+/// A count added to the search is classed as a rule's answer, with that rule's cells, or as none.
+#[test]
+fn every_count_the_search_keeps_is_classed() {
+    let mut kept = kept_counts();
+    assert!(kept.len() > ANSWERS.len(), "the counts were not read");
+    let mut classed: Vec<&str> = ANSWERS.iter().map(|&(name, _)| name).collect();
+    classed.extend(OTHERS);
+    kept.sort_unstable();
+    classed.sort_unstable();
+    assert_eq!(kept, classed, "a count is unclassed, or a classed one is gone");
+}

@@ -1,0 +1,48 @@
+# A scratch reading, never merged: every rule that answers a node early, asked in every state the
+# rules of the game decide, as a test file formatted, linted and run on main.
+name: diag-exit-matrix
+
+on:
+  push:
+    branches: ['diag-exit-matrix']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The lines of a test log worth reading.
+  SHOW: 'test result|^test |panicked|assertion|left: |right: |^    "|^error|^warning'
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The file as the formatter leaves it
+        run: |
+          set -eu
+          cp .github/diag/exits.rs engine/tests/exits.rs
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo fmt --all
+          cmp -s .github/diag/exits.rs engine/tests/exits.rs && echo "formatted as written" \
+            || sed 's/^/FMT|/' engine/tests/exits.rs
+      - name: Clippy
+        if: always()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/clippy.log"
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings \
+            > "$log" 2>&1 && passed=1 || passed=0
+          grep -E -A14 '^(error|warning)' "$log" | cut -c1-200 | head -150 || true
+          test "$passed" = 1
+      - name: The tests on main
+        if: always()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/exits.log"
+          cargo test --locked -p cadence-engine --test exits > "$log" 2>&1 \
+            && passed=1 || passed=0
+          grep -E "$SHOW" "$log" | cut -c1-600 | head -150 || true
+          test "$passed" = 1
