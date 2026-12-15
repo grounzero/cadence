@@ -1,0 +1,144 @@
+# A scratch reading, never merged: only the first check of a run extended for a side five pawns
+# ahead, measured on the last tag's tree and with each part of its bookkeeping moved away.
+name: diag-first-in-a-run
+
+on:
+  push:
+    branches: ['diag-first-in-a-run']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The last tag, which the change is cut from.
+  BASE: 47917f5ee6de7056919700d8ad8e4454885b1985
+  # The lines of a test log worth reading.
+  SHOW: 'FAILED|failed|panicked|assertion|left: |right: |^    "|^error|^warning|nodes'
+
+defaults:
+  run:
+    working-directory: src
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: diag
+      - name: The change, as the formatter leaves it
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cp -r engine "$RUNNER_TEMP/engine-as-written"
+          cargo fmt --all
+          diff -ru "$RUNNER_TEMP/engine-as-written" engine > "$RUNNER_TEMP/fmt.diff" \
+            && echo "formatted as written" || sed 's/^/FMT|/' "$RUNNER_TEMP/fmt.diff"
+      - name: Clippy
+        if: always()
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace -- -D warnings
+      - name: The bench, position by position, and the handcrafted count
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          ./target/release/cadence bench > bench.out 2>&1
+          grep -E 'nodes' bench.out | sed 's/^/POS| /'
+          echo "BENCH: $(tail -n 1 bench.out)"
+          cargo test --release --locked -q -p cadence-engine --test bench -- --exact \
+            the_handcrafted_count_equals_handcrafted_bench_txt > hand.log 2>&1
+          hand=$(grep -oE 'handcrafted search took [0-9]+ nodes' hand.log | head -n 1)
+          echo "HANDCRAFTED: $hand"
+          exit 0
+      - name: Syzygy gates on the fixture tables
+        if: always()
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/syzygy"
+          list="$PWD/tests/fixtures/syzygy.sha256"
+          mkdir -p "$dir"
+          while read -r _ file; do
+            case "$file" in
+              *.rtbw) group=3-4-5-wdl ;;
+              *.rtbz) group=3-4-5-dtz ;;
+              *) echo "not a table: $file"; exit 1 ;;
+            esac
+            curl -fsS --retry 3 --retry-all-errors -o "$dir/$file" \
+              "https://tablebase.lichess.ovh/tables/standard/$group/$file"
+          done < tests/fixtures/syzygy.sha256
+          (cd "$dir" && sha256sum -c "$list" > /dev/null)
+          CADENCE_SYZYGY_PATH="$dir" cargo test --locked -p cadence-engine --test syzygy \
+            -- --ignored > syzygy.log 2>&1 && passed=1 || passed=0
+          grep -E "$SHOW|^test result" syzygy.log | cut -c1-700 | head -60 || true
+          test "$passed" = 1
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: diag
+      - name: Every test
+        shell: bash
+        run: |
+          set -u
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked --workspace --no-fail-fast > test.log 2>&1 && passed=1 || passed=0
+          grep -E "$SHOW" test.log | cut -c1-900 | head -220 || true
+          total=$(grep -h '^test result:' test.log | awk '{n += $4} END {print n + 0}')
+          floor=$(grep -o 'floor=[0-9]*' .github/workflows/ci.yml | head -n 1)
+          echo "PASSED $total tests in all, where ci.yml has $floor"
+          test "$passed" = 1
+
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [no-increment, no-reset, own-ply, null-keeps-run, no-lead, no-cap, no-first]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: diag
+      - name: The rule's tests and the bench with one part moved away
+        shell: bash
+        run: |
+          set -u
+          part='${{ matrix.part }}'
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          python3 ../diag/.github/diag/mutate.py "$part"
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked -p cadence-engine --lib node::tests > lib.log 2>&1 \
+            && verdict=pass || verdict=fail
+          echo "MUTANT $part, the node's own tests: $verdict"
+          grep -E 'FAILED|left: |right: |^error' lib.log | cut -c1-300 | head -16 || true
+          cargo test --locked -p cadence-engine --test search check_extension > ext.log 2>&1 \
+            && verdict=pass || verdict=fail
+          echo "MUTANT $part, the extension's tests: $verdict"
+          grep -E 'FAILED|left: |right: |^error|nodes' ext.log | cut -c1-300 | head -16 || true
+          cargo build --release --locked -q -p cadence-engine --bin cadence
+          echo "MUTANT $part, bench: $(./target/release/cadence bench 2>&1 | tail -n 1)"
