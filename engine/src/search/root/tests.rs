@@ -49,6 +49,8 @@ struct Cases {
     failed_high: usize,
     /// A candidate passed over for being unlike the completed move in noisiness.
     unlike: usize,
+    /// An earlier window's fail high dropped because the window cut searched its move again.
+    searched_again: usize,
 }
 
 fn node_limit(nodes: u64) -> Limits {
@@ -98,6 +100,15 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
             failed_high = Some((mv, score));
         } else {
             assert!(score <= alpha, "an earlier window of the iteration failed");
+            failed_high = None;
+        }
+    }
+    // A finished search of that move in the window the stop cut replaces the bound.
+    for &step in steps {
+        if let RootStep::Searched { mv, .. } = step
+            && failed_high.is_some_and(|(kept, _)| kept == mv)
+        {
+            cases.searched_again += 1;
             failed_high = None;
         }
     }
@@ -219,6 +230,7 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
         ("a null-window winner cut in its re-search", cases.winner),
         ("an earlier window's fail high", cases.failed_high),
         ("a candidate unlike in noisiness", cases.unlike),
+        ("an earlier fail high searched again", cases.searched_again),
     ] {
         assert!(n > 0, "no stop met the case {case}: {cases:?}");
     }

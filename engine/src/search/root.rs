@@ -189,8 +189,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Each candidate a stop leaves is a lower bound on a root move one ply deeper than the
     /// completed iteration: the row's last move to beat alpha in the window cut, a move cut in its
     /// open re-search after it beat its null window, and a move that failed high in an earlier
-    /// window. The highest bound is played, a tie going to the window cut, and the score stays the
-    /// completed iteration's, which scores the whole position.
+    /// window and was not searched again. The highest bound is played, a tie going to the window
+    /// cut, and the score stays the completed iteration's, which scores the whole position.
     fn play_later(&mut self) {
         // Above one line the row is whichever line the stop cut.
         if self.multipv != 1 {
@@ -415,6 +415,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     evidence.cut = Some((alpha, null_won.then_some(m)));
                 }
                 break;
+            }
+            // Searched to a finish, the move has a result that replaces an earlier window's bound.
+            if S::KEEPS_LATER
+                && let Some(evidence) = self.kept.evidence()
+                && evidence.failed_high.as_ref().is_some_and(|k| k.0 == m)
+            {
+                evidence.failed_high = None;
             }
             if score > best_score {
                 best_score = score;
