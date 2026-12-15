@@ -50,7 +50,8 @@ cargo xtask check-changelog
   refuses any other.
 - **The bench.** A change that alters the search must change the node count on purpose. Its commit
   updates `bench.txt` to the new count, and its message ends with a line `Bench: <n>` giving that
-  count. Any other change leaves the count alone.
+  count. It also updates the lines of `bench-groups.txt` for the groups of positions it moved, and
+  leaves the other lines as they are. Any other change leaves the counts alone.
 - **Commit messages**:
   - a one-line subject saying what changed;
   - a line or two of body if needed;
