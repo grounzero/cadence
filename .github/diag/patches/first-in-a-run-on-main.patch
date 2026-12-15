@@ -1,0 +1,392 @@
+diff --git a/bench.txt b/bench.txt
+index f0a13b0b..fc99a8ad 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7479360
++6924656
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 1119e4d0..e73defaf 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -38,9 +38,9 @@ mod stop;
+ 
+ use counters::Stats;
+ pub use depth::{
+-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction,
+-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
+-    reduction,
++    EXTEND_LEAD, EXTEND_RUN, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
++    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
++    pv_reduction, reduced_depth, reduction,
+ };
+ #[cfg(debug_assertions)]
+ pub use expected::Call;
+@@ -275,6 +275,9 @@ struct Heuristics {
+     corrhist: CorrectionHistory,
+     /// `None` in check: a position under attack has no quiet reading worth comparing.
+     evals: [Option<Score>; MAX_PLY],
++    /// The checks in a row the side that moved into each ply has given, that move included. The
++    /// root's entry is never written, so a run is counted from the root.
++    runs: [u8; MAX_PLY + 1],
+     /// True while [`Search::swap_learned`] has a caller's tables lent in, false once they are
+     /// handed back; never set where `bench` runs.
+     kept: bool,
+@@ -289,6 +292,7 @@ impl Heuristics {
+             frames: [None; MAX_PLY],
+             corrhist: CorrectionHistory::new(),
+             evals: [None; MAX_PLY],
++            runs: [0; MAX_PLY + 1],
+             kept: false,
+         }
+     }
+diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
+index d7381d6b..c466d676 100644
+--- a/engine/src/search/depth.rs
++++ b/engine/src/search/depth.rs
+@@ -3,7 +3,8 @@
+ //! A re-search can undo every move's reduction here; the rules that cannot be undone are in
+ //! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
+ 
+-use cadence_core::Move;
++use cadence_core::position::Board;
++use cadence_core::{Colour, Move, PieceType};
+ 
+ use crate::history;
+ use crate::tune::{MILLI, Tunable, Tunables};
+@@ -12,10 +13,43 @@ use crate::tune::{MILLI, Tunable, Tunables};
+ /// ends on depth, not ply.
+ const EXTEND_WITHIN: usize = 2;
+ 
+-/// `check` is the child's `in_check`, read after the move is made.
++/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side has only the first check of a
++/// run extended.
++pub const EXTEND_LEAD: u32 = 5;
++
++/// The checks in a row a side [`EXTEND_LEAD`] ahead has extended. A reply to the next keeps its
++/// depth, so a won ending's line of checks ends on depth and not on the ply cap.
++pub const EXTEND_RUN: u8 = 1;
++
++/// `check` is the child's `in_check`, read on `board` after the move is made, and `run` counts the
++/// mover's checks in a row up to this one. The material is counted only past [`EXTEND_RUN`].
+ #[must_use]
+-pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
+-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
++pub fn extension(board: &Board, run: u8, check: bool, ply: usize, root_depth: u32) -> u32 {
++    u32::from(
++        check
++            && ply < EXTEND_WITHIN * root_depth as usize
++            && !(run > EXTEND_RUN && checks_from_ahead(board)),
++    )
++}
++
++/// Whether the side that has just moved leads the side to move by [`EXTEND_LEAD`] pawns or more.
++#[must_use]
++pub fn checks_from_ahead(board: &Board) -> bool {
++    let checked = board.side_to_move();
++    material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
++}
++
++fn material(board: &Board, c: Colour) -> u32 {
++    [
++        (PieceType::Pawn, 1),
++        (PieceType::Knight, 3),
++        (PieceType::Bishop, 3),
++        (PieceType::Rook, 5),
++        (PieceType::Queen, 9),
++    ]
++    .iter()
++    .map(|&(pt, value)| value * board.pieces(c, pt).count())
++    .sum()
+ }
+ 
+ /// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
+diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
+index 9fd3d9cb..5f4085f9 100644
+--- a/engine/src/search/node.rs
++++ b/engine/src/search/node.rs
+@@ -201,7 +201,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         let cut = !stored.is_null() && {
+             searched.set(0);
+             self.make(board, ply, stored);
+-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
++            let run = self.heuristics.runs[ply + 1];
++            let ext = extension(board, run, board.in_check(), ply + 1, self.root_depth);
+             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
+             board.unmake_move(stored);
+             if self.run.aborted {
+@@ -266,7 +267,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 self.make(board, ply, m);
+                 // Free after `make_move`, and also the reduction's check exemption.
+                 let gives_check = board.in_check();
+-                let ext = extension(gives_check, ply + 1, self.root_depth);
++                let run = self.heuristics.runs[ply + 1];
++                let ext = extension(board, run, gives_check, ply + 1, self.root_depth);
+                 let child = depth - 1 + ext;
+                 // The first move gets the node's own window; every later one is asked the
+                 // null-window question first.
+@@ -379,6 +381,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+         // The child probes its bucket first, so its read starts before the accumulator's update.
+         let tt = self.tt;
+         board.make_move_then(m, |key| tt.touch(key));
++        // The mover's last move led to the ply above this one.
++        let before = self.heuristics.runs[ply.saturating_sub(1)];
++        self.heuristics.runs[ply + 1] = if board.in_check() {
++            before.saturating_add(1)
++        } else {
++            0
++        };
+     }
+ 
+     /// A method so the counter is written where the rule runs.
+diff --git a/engine/src/search/node/null_move.rs b/engine/src/search/node/null_move.rs
+index be6cc04b..0b4fcb4e 100644
+--- a/engine/src/search/node/null_move.rs
++++ b/engine/src/search/node/null_move.rs
+@@ -47,6 +47,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             self.moved[ply] = Move::NULL;
+         }
+         board.make_null_move();
++        // A pass ends the passing side's run of checks.
++        self.heuristics.runs[ply + 1] = 0;
+         // The pass hands the move over, and the null move cuts only where that child fails low.
+         let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
+         board.unmake_null_move();
+diff --git a/engine/src/search/node/tests.rs b/engine/src/search/node/tests.rs
+index 31fc0957..1036e611 100644
+--- a/engine/src/search/node/tests.rs
++++ b/engine/src/search/node/tests.rs
+@@ -435,3 +435,51 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
+         );
+     }
+ }
++
++/// A queen checks a bare king twice, makes a quiet move and checks again. The run counts the
++/// checking side's own moves across the replies and starts again after the quiet one.
++#[test]
++fn a_run_of_checks_spans_the_replies_and_ends_on_a_quiet_move() {
++    const QUEEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    let mut board = Position::new(Board::from_fen(QUEEN).expect("the queen ending"));
++    let line = [
++        ("b2c2", 1),
++        ("c7d7", 0),
++        ("c2d2", 2),
++        ("d7e7", 0),
++        ("a1b1", 0),
++        ("e7f7", 0),
++        ("d2f2", 1),
++    ];
++    for (ply, (uci, run)) in line.into_iter().enumerate() {
++        let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
++        search.make(&mut board, ply, m);
++        assert_eq!(board.in_check(), run > 0, "{uci}: the check");
++        assert_eq!(search.heuristics.runs[ply + 1], run, "{uci}: the run");
++    }
++}
++
++/// A null move at ply 1 over the run an earlier node left there. The pass is no check, so the
++/// passing side's next check is the first of a run.
++#[test]
++fn a_null_move_ends_the_passing_sides_run() {
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(1).expect("a one mebibyte table");
++    let mut search = Search::new(&stop, &tt);
++    let root = Board::from_fen(MIDDLEGAME).expect("the middlegame");
++    let m = parse_uci(&generate_legal(&root), "h2h3").expect("a legal move");
++    let mut board = Position::new(root);
++    search.root_depth = DEPTH;
++    search.make(&mut board, 0, m);
++    search.heuristics.runs[2] = 3;
++    search.heuristics.evals[1] = Some(BETA + 200);
++    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
++    assert!(
++        search.stats.null_attempts.get() > 0,
++        "the null move was refused"
++    );
++    assert_eq!(search.heuristics.runs[2], 0, "the run after the pass");
++}
+diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
+index 31489b23..ccdbe334 100644
+--- a/engine/src/search/root.rs
++++ b/engine/src/search/root.rs
+@@ -371,7 +371,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             self.name_current(m, i + 1, legal, out);
+             self.make(board, 0, m);
+             // The root extends a checking move like any node.
+-            let ext = extension(board.in_check(), 1, depth);
++            let ext = extension(board, self.heuristics.runs[1], board.in_check(), 1, depth);
+             let child = depth - 1 + ext;
+             let mut score = if searched == 0 {
+                 let first = self.derive(Expected::Pv, Via::First);
+diff --git a/engine/tests/ordering/stored_move.rs b/engine/tests/ordering/stored_move.rs
+index 0569dc11..29afe813 100644
+--- a/engine/tests/ordering/stored_move.rs
++++ b/engine/tests/ordering/stored_move.rs
+@@ -283,8 +283,8 @@ fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
+ }
+ 
+ /// Against no table, so it mixes the score's saving with the move's and the sort's: the one gate
+-/// that fails if `negamax` never reads the move. The bound sits between this tree's 5,084 nodes of
+-/// 5,923 and the 5,330 it reads when `negamax` passes the move by.
++/// that fails if `negamax` never reads the move. The bound sits between this tree's 4,033 nodes of
++/// 4,410 and the 4,236 it reads when `negamax` passes the move by.
+ #[test]
+ fn the_tables_move_saves_nodes() {
+     let fens = deep_fens();
+@@ -309,7 +309,7 @@ fn the_tables_move_saves_nodes() {
+         fens.len()
+     );
+     assert!(
+-        with * 25 < 22 * without,
++        with * 16 < 15 * without,
+         "{with} against {without} is what the table was worth before its move was read"
+     );
+ }
+diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
+index 0bfcc5a6..430dd1f4 100644
+--- a/engine/tests/search/check_extension.rs
++++ b/engine/tests/search/check_extension.rs
+@@ -4,10 +4,14 @@
+ 
+ use std::sync::atomic::AtomicBool;
+ 
+-use cadence_core::{MAX_PLY, generate_legal};
++use cadence_core::position::Board;
++use cadence_core::{MAX_PLY, START_FEN, generate_legal};
++use cadence_engine::bench;
+ use cadence_engine::eval;
++use cadence_engine::position::{Position, shipped_net};
+ use cadence_engine::score::{self, mate_in};
+-use cadence_engine::search::{Limits, extension};
++use cadence_engine::search::{Limits, checks_from_ahead, extension};
++use cadence_engine::tt::Table;
+ 
+ use super::{EXTEND_WITHIN, pv_bound, sample};
+ use crate::support::{self, searched as search, table};
+@@ -17,23 +21,80 @@ use crate::support::{self, searched as search, table};
+ /// question.
+ #[test]
+ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
++    // Level material, so only the cap decides, however long the run of checks.
++    let board = support::position(START_FEN);
+     for root_depth in [0u32, 1, 2, 7, 20] {
+         let cap = EXTEND_WITHIN * root_depth as usize;
+         for ply in 0..cap + 4 {
+             assert_eq!(
+-                extension(false, ply, root_depth),
++                extension(&board, 0, false, ply, root_depth),
+                 0,
+                 "root depth {root_depth}, ply {ply}: a move that gave no check extended"
+             );
++            for run in [1u8, 2, 9] {
++                assert_eq!(
++                    extension(&board, run, true, ply, root_depth),
++                    u32::from(ply < cap),
++                    "root depth {root_depth}, ply {ply}, check {run} of a run: the cap is {cap}"
++                );
++            }
++        }
++    }
++}
++
++/// A side five pawns ahead has the first check of a run extended and no later one, whatever the
++/// side in check holds. A side a pawn short of that lead, or behind, has every check extended.
++#[test]
++fn a_side_far_ahead_has_only_the_first_check_of_a_run_extended() {
++    for (fen, ahead) in [
++        // A queen against a bare king.
++        ("k7/8/8/8/8/8/8/Q6K b - - 0 1", true),
++        // A rook against a bare king, exactly the lead.
++        ("k7/8/8/8/8/8/8/R6K b - - 0 1", true),
++        // A rook against a pawn, a pawn short of it.
++        ("k7/7p/8/8/8/8/8/R6K b - - 0 1", false),
++        // A rook against a queen, from the side behind.
++        ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", false),
++        // A queen and a rook against a rook, nine ahead.
++        ("k7/8/8/8/8/8/1r6/Q5RK b - - 0 1", true),
++        // Two queens against a queen, nine ahead.
++        ("k7/8/8/8/8/8/1q6/QQ5K b - - 0 1", true),
++    ] {
++        let board = support::position(fen);
++        assert!(board.in_check(), "{fen}: no check to extend");
++        assert_eq!(checks_from_ahead(&board), ahead, "{fen}: the lead");
++        for run in 1..=4u8 {
+             assert_eq!(
+-                extension(true, ply, root_depth),
+-                u32::from(ply < cap),
+-                "root depth {root_depth}, ply {ply}: the cap is {cap}"
++                extension(&board, run, true, 1, 10),
++                u32::from(run == 1 || !ahead),
++                "{fen}: check {run} of a run"
+             );
+         }
+     }
+ }
+ 
++/// Bench position 23, a queen against a bare king, searched as the bench searches it. The rule
++/// takes it to 372,901 nodes from 637,665, and other queen endings without it pass 100,000,000.
++#[test]
++fn the_benchs_queen_ending_stays_small() {
++    const FEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
++    assert!(
++        bench::positions().contains(&FEN),
++        "{FEN} has left the bench"
++    );
++    let stop = AtomicBool::new(false);
++    let tt = Table::new(bench::HASH_MB).expect("a bench-sized table");
++    let net = shipped_net().expect("the net this build ships");
++    let board = Board::from_fen(FEN).expect("the bench's queen ending");
++    let mut s = support::search(Limits::depth(bench::DEPTH), &stop, &tt);
++    let _ = s.run(&mut Position::scored_by(board, net), &mut std::io::sink());
++    assert!(
++        s.nodes() < 500_000,
++        "{} nodes, where the rule took 372,901 and no rule 637,665",
++        s.nodes()
++    );
++}
++
+ /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
+ /// which lines were extended, as a node count cannot. No extension fails the first assertion and
+ /// extending by two or every move fails the second; before the extension these mates needed depths
+@@ -48,8 +109,11 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
+             2,
+             2,
+         ),
+-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
+-        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
++        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#, with a pawn on a7 holding White's lead to four.
++        ("5rk1/p4Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
++        // The same from five ahead: the queen's check is the second of its run and is not
++        // extended, so the mate costs a ply more.
++        ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 4),
+     ] {
+         let mut b = support::position(fen);
+         let r = search(&mut b, Limits::depth(depth));
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ec7c7ae8..d97224a0 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -206,10 +206,10 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("c2c4", 47),
+     ("g2g3", 15),
+     ("b2b3", 107),
+-    ("h1h7", 519),
++    ("h1h7", 518),
+     ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("g1g4", 535),
++    ("a1a4", 539),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index b967cfd4..62f88893 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-38545944
++20008853

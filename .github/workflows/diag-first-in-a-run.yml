@@ -11,10 +11,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  # The last tag, which the change is cut from.
-  BASE: 47917f5ee6de7056919700d8ad8e4454885b1985
+  # The last tag, which the change is cut from, and main as the change merges into it.
+  TAG: 47917f5ee6de7056919700d8ad8e4454885b1985
+  MAIN: 9ac805f564b9f1a5a1878558de030571436748ee
   # The lines of a test log worth reading.
-  SHOW: 'FAILED|failed|panicked|assertion|left: |right: |^    "|^error|^warning|nodes'
+  SHOW: 'FAILED|panicked|assertion|left: |right: |^    "|^error|^warning|^depth'
 
 defaults:
   run:
@@ -24,10 +25,14 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [tag, main]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BASE }}
+          ref: ${{ matrix.base == 'tag' && env.TAG || env.MAIN }}
           path: src
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,8 +40,10 @@ jobs:
       - name: The change, as the formatter leaves it
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = "$BASE"
-          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          patch=first-in-a-run
+          if [ '${{ matrix.base }}' = main ]; then patch=first-in-a-run-on-main; fi
+          git apply --whitespace=nowarn "../diag/.github/diag/patches/$patch.patch"
+          echo "BASE ${{ matrix.base }} at $(git rev-parse --short HEAD), with $patch"
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
           cp -r engine "$RUNNER_TEMP/engine-as-written"
           cargo fmt --all
@@ -86,10 +93,14 @@ jobs:
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [tag, main]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BASE }}
+          ref: ${{ matrix.base == 'tag' && env.TAG || env.MAIN }}
           path: src
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,8 +109,10 @@ jobs:
         shell: bash
         run: |
           set -u
-          test "$(git rev-parse HEAD)" = "$BASE"
-          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          patch=first-in-a-run
+          if [ '${{ matrix.base }}' = main ]; then patch=first-in-a-run-on-main; fi
+          git apply --whitespace=nowarn "../diag/.github/diag/patches/$patch.patch"
+          echo "BASE ${{ matrix.base }} at $(git rev-parse --short HEAD), with $patch"
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
           cargo test --locked --workspace --no-fail-fast > test.log 2>&1 && passed=1 || passed=0
           grep -E "$SHOW" test.log | cut -c1-900 | head -220 || true
@@ -118,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BASE }}
+          ref: ${{ env.TAG }}
           path: src
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +141,7 @@ jobs:
         run: |
           set -u
           part='${{ matrix.part }}'
-          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse HEAD)" = "$TAG"
           git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
           python3 ../diag/.github/diag/mutate.py "$part"
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
@@ -153,7 +166,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BASE }}
+          ref: ${{ env.TAG }}
           path: src
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,7 +175,7 @@ jobs:
         shell: bash
         run: |
           set -u
-          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse HEAD)" = "$TAG"
           git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
           python3 ../diag/.github/diag/mutate.py '${{ matrix.move }}'
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
