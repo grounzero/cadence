@@ -1,5 +1,5 @@
 # A scratch reading, never merged: every rule that answers a node early, asked in every state the
-# rules of the game decide, as a test file formatted, linted and run on main.
+# rules of the game decide, on main and with one guard moved away at a time.
 name: diag-exit-matrix
 
 on:
@@ -20,23 +20,15 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The file as the formatter leaves it
+      - name: Format
         run: |
           set -eu
           cp .github/diag/exits.rs engine/tests/exits.rs
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
-          cargo fmt --all
-          cmp -s .github/diag/exits.rs engine/tests/exits.rs && echo "formatted as written" \
-            || sed 's/^/FMT|/' engine/tests/exits.rs
+          cargo fmt --all -- --check
       - name: Clippy
         if: always()
-        run: |
-          set -u
-          log="$RUNNER_TEMP/clippy.log"
-          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings \
-            > "$log" 2>&1 && passed=1 || passed=0
-          grep -E -A14 '^(error|warning)' "$log" | cut -c1-200 | head -150 || true
-          test "$passed" = 1
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: The tests on main
         if: always()
         run: |
@@ -46,3 +38,33 @@ jobs:
             && passed=1 || passed=0
           grep -E "$SHOW" "$log" | cut -c1-600 | head -150 || true
           test "$passed" = 1
+
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        guards:
+          - stalemate-reverse-futility stalemate-null-move stalemate-stand-pat last-ply-no-move
+          - repetition-node repetition-quiescence insufficient-node insufficient-quiescence
+          - ninety-nine-late-move ninety-nine-futility ninety-nine-stand-pat stored-clock
+          - hundred-reverse-futility hundred-capture-probe hundred-null-move
+          - hundred-quiescence hundred-node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tests with one guard moved away at a time
+        run: |
+          set -u
+          cp .github/diag/exits.rs engine/tests/exits.rs
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          for guard in ${{ matrix.guards }}; do
+            python3 .github/diag/mutate.py "$guard"
+            for file in exits fifty_move; do
+              log="$RUNNER_TEMP/$guard-$file.log"
+              cargo test --locked -p cadence-engine --test "$file" > "$log" 2>&1 \
+                && echo "MUTANT $guard, $file: passes" || echo "MUTANT $guard, $file: fails"
+              grep -E '^    "|left: |right: |^error' "$log" | cut -c1-330 | head -24 || true
+            done
+            git checkout -- engine/src
+          done

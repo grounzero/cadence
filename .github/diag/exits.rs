@@ -215,7 +215,11 @@ fn cell(state: State, exit: Exit) -> Cell {
             // A capture or a promotion resets the count, so the rule decides no node that has one.
             CaptureProbe => Cell::Never,
             Futility | LateMove => Cell::Row(PAWNS_99, PAWNS, Value::Drawn),
-            LastPly => Cell::Open(QUEEN_99, Value::Drawn, "the last ply stands on the evaluation"),
+            LastPly => Cell::Open(
+                QUEEN_99,
+                Value::Drawn,
+                "the last ply stands on the evaluation",
+            ),
             ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat => {
                 Cell::Row(QUEEN_99, QUEEN, Value::Drawn)
             }
@@ -357,7 +361,9 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
                     let tt = table();
                     let [first, second] = twice(like, &tt);
                     if !fired(exit, &first, &second) {
-                        wrong.push(format!("{at}: unanswered at its like: {first:?}, {second:?}"));
+                        wrong.push(format!(
+                            "{at}: unanswered at its like: {first:?}, {second:?}"
+                        ));
                     }
                     let fresh = table();
                     let answers = twice(node, if shared { &tt } else { &fresh });
@@ -371,7 +377,9 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
                 Cell::Open(node, value, why) => {
                     let asked = ask(exit, node, &table());
                     if agrees(&asked, value) {
-                        wrong.push(format!("{at}: the game's answer now, where {why}: {asked:?}"));
+                        wrong.push(format!(
+                            "{at}: the game's answer now, where {why}: {asked:?}"
+                        ));
                     }
                 }
             }
@@ -403,5 +411,8 @@ fn every_count_the_search_keeps_is_classed() {
     classed.extend(OTHERS);
     kept.sort_unstable();
     classed.sort_unstable();
-    assert_eq!(kept, classed, "a count is unclassed, or a classed one is gone");
+    assert_eq!(
+        kept, classed,
+        "a count is unclassed, or a classed one is gone"
+    );
 }
