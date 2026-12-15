@@ -65,11 +65,12 @@ const STATES: [State; 6] = [
     State::Insufficient,
 ];
 
-/// The game's value at a node the rules decide.
-#[derive(Clone, Copy, Debug)]
+/// The game's value at a node the rules decide, or its floor where one move escapes the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Mated,
     Drawn,
+    AboveDraw,
 }
 
 /// The counts that count a rule's answer or the moves it gave up, each with its rule, in the order
@@ -135,11 +136,19 @@ const QUEEN_100: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 99 60", &["g8h8"]);
 const TAKE: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 0 60", &["h8g8"]);
 const TAKE_100: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 99 60", &["h8g8"]);
 
-/// A king and three pawns to move against a queen: the pawn moves reset the count and lose, and at
-/// the ninety-ninth half-move the king's moves draw.
+/// A king and three pawns to move against a queen.
 const PAWNS: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 0 60", &["b1a1"]);
-const PAWNS_99: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 98 60", &["b1a1"]);
 const PAWNS_100: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 99 60", &["b1a1"]);
+
+/// A rook to move against a queen and a pawn it can take. The capture is searched first and
+/// loses, and at the ninety-ninth half-move every quiet move after it draws.
+const CAPTURE: Line = ("4r2k/Q7/8/4P3/8/8/8/1K6 w - - 0 60", &["b1a1"]);
+const CAPTURE_99: Line = ("4r2k/Q7/8/4P3/8/8/8/1K6 w - - 98 60", &["b1a1"]);
+
+/// A queen and a pawn against a bare king. At the ninety-ninth half-move only the pawn's moves,
+/// generated last, keep more than the draw.
+const QUEEN_PAWN: Line = ("6k1/8/8/8/8/3Q4/P7/K7 b - - 0 60", &["g8h8"]);
+const QUEEN_PAWN_99: Line = ("6k1/8/8/8/8/3Q4/P7/K7 b - - 98 60", &["g8h8"]);
 
 /// White, a queen for a rook ahead, mated on the back rank. Its likes are the rook moved quietly
 /// and the rook left where the queen takes it.
@@ -214,7 +223,8 @@ fn cell(state: State, exit: Exit) -> Cell {
         State::NinetyNinth => match exit {
             // A capture or a promotion resets the count, so the rule decides no node that has one.
             CaptureProbe => Cell::Never,
-            Futility | LateMove => Cell::Row(PAWNS_99, PAWNS, Value::Drawn),
+            Futility => Cell::Row(CAPTURE_99, CAPTURE, Value::Drawn),
+            LateMove => Cell::Row(QUEEN_PAWN_99, QUEEN_PAWN, Value::AboveDraw),
             LastPly => Cell::Open(
                 QUEEN_99,
                 Value::Drawn,
@@ -256,9 +266,15 @@ struct Asked {
     counts: [u64; 6],
 }
 
-/// The depth, ply and window a rule is asked at, from the node's static evaluation. Each window is
-/// one the rule answers at a node the game's rules leave open.
-fn question(exit: Exit, eval: Score, plies: usize) -> (u32, usize, Score, Score) {
+/// The depth, ply and window a rule is asked at, from the node's static evaluation. At a decided
+/// node the skip rules' alpha stands a point under the game's value where they still answer
+/// there, so a move wrongly given up fails low.
+fn question(
+    exit: Exit,
+    eval: Score,
+    plies: usize,
+    decided: Option<Value>,
+) -> (u32, usize, Score, Score) {
     let returned = eval - reverse_futility_margin(HCE, 1);
     let futile = eval + futility_margin(HCE, 1);
     let (depth, beta) = match exit {
@@ -266,7 +282,9 @@ fn question(exit: Exit, eval: Score, plies: usize) -> (u32, usize, Score, Score)
         // A point above where reverse futility returns, so the pass is the first to answer.
         Exit::NullMove => (1, Some(returned + 1)),
         Exit::CaptureProbe => (HCE.unsigned(Tunable::ProbcutDepth), Some(eval + 100)),
+        Exit::Futility if decided == Some(Value::Drawn) => (1, Some(futile.max(DRAW - 1) + 1)),
         Exit::Futility => (1, Some(futile + 1)),
+        Exit::LateMove if decided == Some(Value::AboveDraw) => (1, Some(DRAW + 1)),
         // A point below the margin's alpha, so only the count gives moves up.
         Exit::LateMove => (1, Some(futile)),
         Exit::QuiescenceStored | Exit::StandPat => (0, Some(eval)),
@@ -285,14 +303,14 @@ fn question(exit: Exit, eval: Score, plies: usize) -> (u32, usize, Score, Score)
 
 /// A rule's question put to the node at the end of `line`. Its moves are made as a search makes
 /// them, so the null move is open to the node and an earlier position of the line can repeat.
-fn ask(exit: Exit, (fen, moves): Line, tt: &Table) -> Asked {
+fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> Asked {
     let mut board = position(fen);
     for uci in moves {
         let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
         board.make_move(m);
     }
     let eval = eval::evaluate(&board);
-    let (depth, ply, alpha, beta) = question(exit, eval, moves.len());
+    let (depth, ply, alpha, beta) = question(exit, eval, moves.len(), decided);
     let stop = AtomicBool::new(false);
     let mut search = support::search(Limits::depth(depth.max(1)), &stop, tt);
     let score = search.node_window(&mut board, depth, ply, alpha, beta);
@@ -338,11 +356,12 @@ fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
 }
 
 /// Whether an answer is the game's: on the value's side of alpha, and the value itself where the
-/// window is open or the node is mated.
+/// window is open or the node is mated. A floor is held only from an alpha at or above the draw.
 fn agrees(asked: &Asked, value: Value) -> bool {
     let (value, exact) = match value {
         Value::Mated => (mated_in(asked.ply), true),
         Value::Drawn => (DRAW, asked.beta > asked.alpha + 1),
+        Value::AboveDraw => return asked.alpha < DRAW || asked.score > asked.alpha,
     };
     (value > asked.alpha) == (asked.score > asked.alpha) && (!exact || asked.score == value)
 }
@@ -358,19 +377,21 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
             let at = format!("{state:?} with {exit:?}");
             let shared = matches!(exit, Exit::Stored | Exit::QuiescenceStored);
             let skips = matches!(exit, Exit::Futility | Exit::LateMove);
-            let twice = |line: Line, tt: &Table| [ask(exit, line, tt), ask(exit, line, tt)];
+            let twice = |line: Line, decided: Option<Value>, tt: &Table| {
+                [ask(exit, line, decided, tt), ask(exit, line, decided, tt)]
+            };
             match cell(state, exit) {
                 Cell::Never => {}
                 Cell::Row(node, like, value) => {
                     let tt = table();
-                    let [first, second] = twice(like, &tt);
+                    let [first, second] = twice(like, None, &tt);
                     if !fired(exit, &first, &second) {
                         wrong.push(format!(
                             "{at}: unanswered at its like: {first:?}, {second:?}"
                         ));
                     }
                     let fresh = table();
-                    let answers = twice(node, if shared { &tt } else { &fresh });
+                    let answers = twice(node, Some(value), if shared { &tt } else { &fresh });
                     let read = if shared { 2 } else { 1 };
                     for asked in answers.iter().take(read) {
                         if !agrees(asked, value) {
@@ -382,7 +403,7 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
                     }
                 }
                 Cell::Open(node, value, why) => {
-                    let asked = ask(exit, node, &table());
+                    let asked = ask(exit, node, Some(value), &table());
                     if agrees(&asked, value) {
                         wrong.push(format!(
                             "{at}: the game's answer now, where {why}: {asked:?}"
