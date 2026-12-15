@@ -3,6 +3,7 @@
 //! The positions every reader of a game leaves out, and the ply bands it counts them by, so the
 //! writer's extraction and the converter cannot count them differently.
 
+use crate::chunk::NO_SCORE;
 use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
 
 /// Plies of the game proper in one band of the counts.
@@ -31,6 +32,37 @@ pub fn ply_band(ply: usize) -> usize {
 #[must_use]
 pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
+}
+
+/// The run of labels ending a game that each show one side ahead by `win` or more in White's view,
+/// a mate past any bound and a move with no score ending it. `white_first` says who makes the first
+/// of `moves`, each labelled from its mover's side.
+#[must_use]
+pub fn won_tail(moves: &[(u16, i16)], white_first: bool, win: i16) -> usize {
+    let mut leader = None;
+    let mut run = 0;
+    for (ply, &(_, score)) in moves.iter().enumerate().rev() {
+        if score == NO_SCORE {
+            break;
+        }
+        let for_white = if (ply % 2 == 0) == white_first {
+            i32::from(score)
+        } else {
+            -i32::from(score)
+        };
+        let white_ahead = if for_white >= i32::from(win) {
+            true
+        } else if for_white <= -i32::from(win) {
+            false
+        } else {
+            break;
+        };
+        if *leader.get_or_insert(white_ahead) != white_ahead {
+            break;
+        }
+        run += 1;
+    }
+    run
 }
 
 /// Why the position before the move at `ply` is left out, `None` where it may train. `score` is

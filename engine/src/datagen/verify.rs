@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_core::{PieceType, generate_legal};
-use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
+use cadence_core::{Colour, PieceType, generate_legal};
+use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, decode_move};
+use cadence_dataset::filter::{is_mate, won_tail};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::AnyNetwork;
 
@@ -22,6 +23,12 @@ use crate::tt::Table;
 
 /// In pawns; the ends hold everything past them.
 pub const BALANCE_CAP: i32 = 9;
+
+/// A won tail is at least this many labels ending a game, each showing one side ahead by
+/// `TAIL_WIN_CP` or more: the converter's adjudication test, read from the end.
+pub const TAIL_LABELS: usize = 8;
+
+pub const TAIL_WIN_CP: i16 = 1_000;
 
 /// What one chunk holds, once every check has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +48,10 @@ pub struct Summary {
     pub balance: Vec<u64>,
     /// Games regenerated and compared.
     pub replayed: u64,
+    /// By ending, games whose last labels hold a won tail.
+    pub won_tails: [u64; 5],
+    /// By ending, games whose last label is a mate.
+    pub mates_last: [u64; 5],
 }
 
 /// Every check on one chunk; `replay_every` regenerates each game whose index it divides, so game 0
@@ -86,6 +97,8 @@ pub fn chunk(
         phase: vec![0; PHASE_MAX as usize + 1],
         balance: vec![0; 2 * BALANCE_CAP as usize + 1],
         replayed: 0,
+        won_tails: [0; 5],
+        mates_last: [0; 5],
     };
     for record in &read.records {
         let game = |e: String| at(format!("game {}: {e}", record.index));
@@ -198,6 +211,7 @@ fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
 /// ending recomputed equal to the one stored.
 fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
     let mut board = Position::new(record.start()?);
+    let white_first = board.side_to_move() == Colour::White;
     for &(bits, _) in &record.moves {
         if let Some((end, _)) = ending(&board) {
             return Err(format!("a move after the game ended by {}", end.word()));
@@ -227,8 +241,18 @@ fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
     summary.games += 1;
     summary.plies += record.moves.len() as u64;
     summary.kinds[kind] += 1;
-    summary.endings[kind][usize::from(record.ending)] += 1;
+    let end = usize::from(record.ending);
+    summary.endings[kind][end] += 1;
     summary.outcomes[kind][usize::from(record.outcome)] += 1;
+    if won_tail(&record.moves, white_first, TAIL_WIN_CP) >= TAIL_LABELS {
+        summary.won_tails[end] += 1;
+    }
+    if let Some(&(_, last)) = record.moves.last()
+        && last != NO_SCORE
+        && is_mate(i32::from(last))
+    {
+        summary.mates_last[end] += 1;
+    }
     Ok(())
 }
 
@@ -368,6 +392,7 @@ pub fn report(summaries: &[Summary]) -> String {
     let mut phase = vec![0_u64; PHASE_MAX as usize + 1];
     let mut lead = vec![0_u64; 2 * BALANCE_CAP as usize + 1];
     let (mut games, mut plies, mut replayed) = (0, 0, 0);
+    let (mut won_tails, mut mates_last) = ([0_u64; 5], [0_u64; 5]);
     for s in summaries {
         games += s.games;
         plies += s.plies;
@@ -387,6 +412,12 @@ pub fn report(summaries: &[Summary]) -> String {
         for (all, n) in lead.iter_mut().zip(&s.balance) {
             *all += n;
         }
+        for (all, n) in won_tails.iter_mut().zip(s.won_tails) {
+            *all += n;
+        }
+        for (all, n) in mates_last.iter_mut().zip(s.mates_last) {
+            *all += n;
+        }
     }
     let _ = writeln!(
         text,
@@ -402,6 +433,14 @@ pub fn report(summaries: &[Summary]) -> String {
             kinds[k], e[0], e[1], e[2], e[3], e[4], o[0], o[1], o[2]
         );
     }
+    let (w, m) = (won_tails, mates_last);
+    let _ = writeln!(
+        text,
+        "won tails of {TAIL_LABELS} labels at {TAIL_WIN_CP} cp by ending: mate {} stalemate {} \
+         repetition {} fifty {} material {}; a mate last: mate {} stalemate {} repetition {} \
+         fifty {} material {}",
+        w[0], w[1], w[2], w[3], w[4], m[0], m[1], m[2], m[3], m[4]
+    );
     let positions: u64 = phase.iter().sum();
     let share = |n: u64| 100.0 * n as f64 / positions.max(1) as f64;
     let _ = writeln!(
