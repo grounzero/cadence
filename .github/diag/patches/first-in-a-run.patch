@@ -41,7 +41,7 @@ index 44207a89..bb4506fe 100644
          }
      }
 diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
-index d83ae61c..fc0c4529 100644
+index d83ae61c..c29aa84a 100644
 --- a/engine/src/search/depth.rs
 +++ b/engine/src/search/depth.rs
 @@ -3,7 +3,8 @@
@@ -63,8 +63,8 @@ index d83ae61c..fc0c4529 100644
 +/// run extended.
 +pub const EXTEND_LEAD: u32 = 5;
 +
-+/// The checks in a row a side [`EXTEND_LEAD`] ahead has extended. A reply to the next keeps its
-+/// depth, so a won ending's line of checks ends on depth and not on the ply cap.
++/// The checks in a row a side [`EXTEND_LEAD`] ahead has extended. The next costs a ply like any
++/// move, so a line of checks in a won ending runs out of depth.
 +pub const EXTEND_RUN: u8 = 1;
 +
 +/// `check` is the child's `in_check`, read on `board` after the move is made, and `run` counts the
@@ -153,18 +153,19 @@ index be6cc04b..0b4fcb4e 100644
          let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
          board.unmake_null_move();
 diff --git a/engine/src/search/node/tests.rs b/engine/src/search/node/tests.rs
-index 31fc0957..1036e611 100644
+index 31fc0957..8ed78357 100644
 --- a/engine/src/search/node/tests.rs
 +++ b/engine/src/search/node/tests.rs
-@@ -435,3 +435,51 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
+@@ -435,3 +435,46 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
          );
      }
  }
 +
-+/// A queen checks a bare king twice, makes a quiet move and checks again. The run counts the
-+/// checking side's own moves across the replies and starts again after the quiet one.
++/// A queen checks a bare king twice, makes a quiet move and checks again: the run counts the
++/// checking side's own moves across the replies and starts again after the quiet one. A null move
++/// at ply 1, over the run an earlier node left there, ends the passing side's run as well.
 +#[test]
-+fn a_run_of_checks_spans_the_replies_and_ends_on_a_quiet_move() {
++fn a_run_of_checks_spans_the_replies_and_ends_on_a_quiet_move_or_a_pass() {
 +    const QUEEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
 +    let stop = AtomicBool::new(false);
 +    let tt = Table::new(1).expect("a one mebibyte table");
@@ -185,13 +186,7 @@ index 31fc0957..1036e611 100644
 +        assert_eq!(board.in_check(), run > 0, "{uci}: the check");
 +        assert_eq!(search.heuristics.runs[ply + 1], run, "{uci}: the run");
 +    }
-+}
 +
-+/// A null move at ply 1 over the run an earlier node left there. The pass is no check, so the
-+/// passing side's next check is the first of a run.
-+#[test]
-+fn a_null_move_ends_the_passing_sides_run() {
-+    let stop = AtomicBool::new(false);
 +    let tt = Table::new(1).expect("a one mebibyte table");
 +    let mut search = Search::new(&stop, &tt);
 +    let root = Board::from_fen(MIDDLEGAME).expect("the middlegame");
@@ -246,7 +241,7 @@ index 0569dc11..29afe813 100644
      );
  }
 diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
-index 0bfcc5a6..430dd1f4 100644
+index 0bfcc5a6..41119bac 100644
 --- a/engine/tests/search/check_extension.rs
 +++ b/engine/tests/search/check_extension.rs
 @@ -4,10 +4,14 @@
@@ -266,7 +261,7 @@ index 0bfcc5a6..430dd1f4 100644
  
  use super::{EXTEND_WITHIN, pv_bound, sample};
  use crate::support::{self, searched as search, table};
-@@ -17,23 +21,80 @@ use crate::support::{self, searched as search, table};
+@@ -17,21 +21,75 @@ use crate::support::{self, searched as search, table};
  /// question.
  #[test]
  fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
@@ -293,9 +288,12 @@ index 0bfcc5a6..430dd1f4 100644
 +}
 +
 +/// A side five pawns ahead has the first check of a run extended and no later one, whatever the
-+/// side in check holds. A side a pawn short of that lead, or behind, has every check extended.
++/// side in check holds, and a side a pawn short of that lead, or behind, has every check extended.
++/// Bench position 23, a queen against a bare king, shows it in a search: 372,901 nodes, where
++/// every check extended took 637,665 and other queen endings passed 100,000,000.
 +#[test]
 +fn a_side_far_ahead_has_only_the_first_check_of_a_run_extended() {
++    const QUEEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
 +    for (fen, ahead) in [
 +        // A queen against a bare king.
 +        ("k7/8/8/8/8/8/8/Q6K b - - 0 1", true),
@@ -324,21 +322,15 @@ index 0bfcc5a6..430dd1f4 100644
              );
          }
      }
- }
- 
-+/// Bench position 23, a queen against a bare king, searched as the bench searches it. The rule
-+/// takes it to 372,901 nodes from 637,665, and other queen endings without it pass 100,000,000.
-+#[test]
-+fn the_benchs_queen_ending_stays_small() {
-+    const FEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
++    // The ending as the bench searches it.
 +    assert!(
-+        bench::positions().contains(&FEN),
-+        "{FEN} has left the bench"
++        bench::positions().contains(&QUEEN),
++        "{QUEEN} has left the bench"
 +    );
 +    let stop = AtomicBool::new(false);
 +    let tt = Table::new(bench::HASH_MB).expect("a bench-sized table");
 +    let net = shipped_net().expect("the net this build ships");
-+    let board = Board::from_fen(FEN).expect("the bench's queen ending");
++    let board = Board::from_fen(QUEEN).expect("the bench's queen ending");
 +    let mut s = support::search(Limits::depth(bench::DEPTH), &stop, &tt);
 +    let _ = s.run(&mut Position::scored_by(board, net), &mut std::io::sink());
 +    assert!(
@@ -346,12 +338,10 @@ index 0bfcc5a6..430dd1f4 100644
 +        "{} nodes, where the rule took 372,901 and no rule 637,665",
 +        s.nodes()
 +    );
-+}
-+
+ }
+ 
  /// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
- /// which lines were extended, as a node count cannot. No extension fails the first assertion and
- /// extending by two or every move fails the second; before the extension these mates needed depths
-@@ -48,8 +109,11 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
+@@ -48,8 +106,11 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
              2,
              2,
          ),
