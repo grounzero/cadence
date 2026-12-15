@@ -222,6 +222,8 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 
 #[cfg(test)]
 mod tests {
+    use cadence_dataset::constants::DECIDED_BOUND;
+
     use super::request_from;
 
     /// The cap is one to 255 copies, and absent unless asked.
@@ -252,6 +254,21 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
+    }
+
+    /// A mate's ceiling stays below the decided scores, so a mate kept at it trains as an evaluation
+    /// and is not dropped as a decided score.
+    #[test]
+    fn the_mate_score_stays_below_the_decided_scores() {
+        let ask = |n: i16| {
+            let n = n.to_string();
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(&["--mate-score", n.as_str()]);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args).map(|r| r.mate_score)
+        };
+        assert_eq!(ask(DECIDED_BOUND - 1), Ok(Some(DECIDED_BOUND - 1)));
+        assert!(ask(DECIDED_BOUND).is_err_and(|e| e.contains("1 to 31486")));
     }
 
     /// The selection by disagreement is read only with values to read it from, and its two figures

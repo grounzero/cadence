@@ -55,7 +55,7 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
 #[cfg(test)]
 mod tests {
     use super::{Dropped, PLY_BANDS, dropped, is_mate, ply_band};
-    use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+    use crate::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND};
 
     #[test]
     fn the_first_reason_in_order_is_the_one_given() {
@@ -71,9 +71,18 @@ mod tests {
         let bound = i32::from(MATE_BOUND);
         assert_eq!(
             dropped(FIRST_PLY, false, false, Some(-bound)),
-            Some(Dropped::Mate)
+            Some(Dropped::Decided)
         );
-        assert_eq!(dropped(FIRST_PLY, false, false, Some(bound - 1)), None);
+        let decided = i32::from(DECIDED_BOUND);
+        for s in [decided, -decided, bound - 1, 1 - bound] {
+            assert_eq!(
+                dropped(FIRST_PLY, false, false, Some(s)),
+                Some(Dropped::Decided)
+            );
+        }
+        for s in [decided - 1, 1 - decided] {
+            assert_eq!(dropped(FIRST_PLY, false, false, Some(s)), None);
+        }
         assert!(is_mate(bound) && is_mate(-bound) && !is_mate(1 - bound));
     }
 
