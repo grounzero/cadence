@@ -176,7 +176,7 @@ pub(crate) mod sealed {
     }
 
     /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
-    /// iteration's head, and a fail low clears the fail high before it.
+    /// iteration's head, and a fail low or a later search of its move clears the fail high.
     #[derive(Default)]
     pub struct Evidence {
         /// A move that failed high in an earlier window of the iteration, its bound and its line.
