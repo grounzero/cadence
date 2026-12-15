@@ -86,7 +86,7 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::{Dropped, PLY_BANDS, dropped, is_mate, ply_band, won_tail};
+    use super::{Dropped, PLY_BANDS, dropped, is_mate, longest_won_run, ply_band};
     use crate::chunk::NO_SCORE;
     use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
 
@@ -113,22 +113,24 @@ mod tests {
     /// Each label is its mover's, so a side ahead reads with alternating signs: White moves at even
     /// plies when it moves first.
     #[test]
-    fn a_won_tail_is_the_last_labels_showing_one_side_ahead() {
-        let tail = |scores: &[i16], white_first: bool| {
+    fn a_won_run_is_the_longest_stretch_of_one_side_ahead_in_the_window() {
+        let run = |scores: &[i16], white_first: bool, window: usize| {
             let moves: Vec<(u16, i16)> = scores.iter().map(|&s| (0, s)).collect();
-            won_tail(&moves, white_first, 1_000)
+            longest_won_run(&moves, white_first, 1_000, window)
         };
-        assert_eq!(tail(&[0, 0, 1_000, -1_200, 1_500, -1_000], true), 4);
-        assert_eq!(tail(&[0, 0, 1_000, -1_200, 1_500, -1_000], false), 4);
-        assert_eq!(tail(&[1_500; 6], true), 1);
+        assert_eq!(run(&[0, 0, 1_000, -1_200, 1_500, -1_000], true, 6), 4);
+        assert_eq!(run(&[0, 0, 1_000, -1_200, 1_500, -1_000], false, 6), 4);
+        assert_eq!(run(&[1_500, -1_500, 1_500, 0, 0, 0], true, 6), 3);
+        assert_eq!(run(&[1_500, -1_500, 1_500, 0, 0, 0], true, 3), 0);
+        assert_eq!(run(&[1_500, -1_500, -1_500, 1_500, -1_500], true, 5), 3);
+        assert_eq!(run(&[1_500; 6], true, 6), 1);
         assert_eq!(
-            tail(&[1_500, -1_500, NO_SCORE, -1_500, 1_500, -1_500], true),
+            run(&[1_500, -1_500, NO_SCORE, -1_500, 1_500, -1_500], true, 6),
             3
         );
-        assert_eq!(tail(&[1_500, -1_500, 1_500, NO_SCORE], true), 0);
-        assert_eq!(tail(&[999, -1_000], true), 1);
-        assert_eq!(tail(&[MATE_BOUND, -MATE_BOUND], true), 2);
-        assert_eq!(tail(&[], true), 0);
+        assert_eq!(run(&[999, -1_000], true, 100), 1);
+        assert_eq!(run(&[MATE_BOUND, -MATE_BOUND], true, 100), 2);
+        assert_eq!(run(&[], true, 100), 0);
     }
 
     #[test]

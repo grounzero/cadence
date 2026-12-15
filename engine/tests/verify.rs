@@ -18,7 +18,6 @@ use cadence_core::position::Board;
 use cadence_dataset::chunk::{
     Chunk, HEADER_LEN, Header, NO_SCORE, TRAILER_LEN, Trailer, chunk_name, decode_move,
 };
-use cadence_dataset::constants::MATE_BOUND;
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_engine::datagen::game::Switches;
@@ -320,18 +319,18 @@ fn an_edited_label_is_found_only_by_the_regeneration() {
     );
 }
 
-/// Every label set to White's lead at the tail's bound, each game counts by its ending unless a
-/// missing label falls among its last; a game whose last label is a mate is counted apart too.
+/// Every label set to White's lead at the run's bound, a game counts by its ending; one whose
+/// labels miss a score every eighth move, or whose run is a label short, does not.
 #[test]
-fn games_whose_last_labels_hold_a_win_are_counted_by_their_ending() {
-    let dir = scratch("won-tail");
+fn games_holding_a_won_run_among_their_last_labels_are_counted_by_their_ending() {
+    let dir = scratch("won-run");
     let path = written(&dir, SEED);
     let mut chunk = Chunk::read(&std::fs::read(&path).expect("reads")).expect("reads");
-    let lead = verify::TAIL_WIN_CP;
+    let lead = verify::RUN_WIN_CP;
     for record in &mut chunk.records {
         assert!(
-            record.moves.len() >= verify::TAIL_LABELS,
-            "a game too short for a tail"
+            record.moves.len() >= verify::RUN_LABELS,
+            "a game too short for a run"
         );
         let white_first = record.start().expect("a start").side_to_move() == Colour::White;
         for (ply, (_, score)) in record.moves.iter_mut().enumerate() {
@@ -339,10 +338,15 @@ fn games_whose_last_labels_hold_a_win_are_counted_by_their_ending() {
             *score = if white { lead } else { -lead };
         }
     }
+    for (ply, (_, score)) in chunk.records[0].moves.iter_mut().enumerate() {
+        if ply % verify::RUN_LABELS == verify::RUN_LABELS - 1 {
+            *score = NO_SCORE;
+        }
+    }
     let n = chunk.records[1].moves.len();
-    chunk.records[1].moves[n - 3].1 = NO_SCORE;
-    let last = chunk.records[2].moves.last_mut().expect("a move");
-    last.1 = last.1.signum() * MATE_BOUND;
+    for (_, score) in &mut chunk.records[1].moves[..=n - verify::RUN_LABELS] {
+        *score = 0;
+    }
     replace(
         &path,
         &Chunk::bytes(&chunk.header, &chunk.records).expect("a chunk"),
@@ -351,16 +355,15 @@ fn games_whose_last_labels_hold_a_win_are_counted_by_their_ending() {
     let _ = std::fs::remove_dir_all(&dir);
     let summary = summary.expect("verifies");
     let ending = |i: usize| usize::from(chunk.records[i].ending);
-    let (mut won, mut mate) = ([0_u64; 5], [0_u64; 5]);
-    won[ending(0)] += 1;
+    let mut won = [0_u64; 5];
     won[ending(2)] += 1;
-    mate[ending(2)] += 1;
-    assert_eq!((summary.won_tails, summary.mates_last), (won, mate));
+    assert_eq!(summary.won_runs, won);
     let report = verify::report(std::slice::from_ref(&summary));
     let line = format!(
-        "won tails of {} labels at {} cp",
-        verify::TAIL_LABELS,
-        verify::TAIL_WIN_CP
+        "won runs of {} labels at {} cp in the last {}",
+        verify::RUN_LABELS,
+        verify::RUN_WIN_CP,
+        verify::RUN_WINDOW
     );
     assert!(report.contains(&line), "{report}");
 }
