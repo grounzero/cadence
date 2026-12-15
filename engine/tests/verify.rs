@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use cadence_core::Colour;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_dataset::chunk::{
-    Chunk, HEADER_LEN, Header, TRAILER_LEN, Trailer, chunk_name, decode_move,
+    Chunk, HEADER_LEN, Header, NO_SCORE, TRAILER_LEN, Trailer, chunk_name, decode_move,
 };
+use cadence_dataset::constants::MATE_BOUND;
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_engine::datagen::game::Switches;
@@ -316,6 +318,51 @@ fn an_edited_label_is_found_only_by_the_regeneration() {
         error.contains("game 1: does not regenerate as written"),
         "{error}"
     );
+}
+
+/// Every label set to White's lead at the tail's bound, each game counts by its ending unless a
+/// missing label falls among its last; a game whose last label is a mate is counted apart too.
+#[test]
+fn games_whose_last_labels_hold_a_win_are_counted_by_their_ending() {
+    let dir = scratch("won-tail");
+    let path = written(&dir, SEED);
+    let mut chunk = Chunk::read(&std::fs::read(&path).expect("reads")).expect("reads");
+    let lead = verify::TAIL_WIN_CP;
+    for record in &mut chunk.records {
+        assert!(
+            record.moves.len() >= verify::TAIL_LABELS,
+            "a game too short for a tail"
+        );
+        let white_first = record.start().expect("a start").side_to_move() == Colour::White;
+        for (ply, (_, score)) in record.moves.iter_mut().enumerate() {
+            let white = (ply % 2 == 0) == white_first;
+            *score = if white { lead } else { -lead };
+        }
+    }
+    let n = chunk.records[1].moves.len();
+    chunk.records[1].moves[n - 3].1 = NO_SCORE;
+    let last = chunk.records[2].moves.last_mut().expect("a move");
+    last.1 = last.1.signum() * MATE_BOUND;
+    replace(
+        &path,
+        &Chunk::bytes(&chunk.header, &chunk.records).expect("a chunk"),
+    );
+    let summary = check(&path, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    let summary = summary.expect("verifies");
+    let ending = |i: usize| usize::from(chunk.records[i].ending);
+    let (mut won, mut mate) = ([0_u64; 5], [0_u64; 5]);
+    won[ending(0)] += 1;
+    won[ending(2)] += 1;
+    mate[ending(2)] += 1;
+    assert_eq!((summary.won_tails, summary.mates_last), (won, mate));
+    let report = verify::report(std::slice::from_ref(&summary));
+    let line = format!(
+        "won tails of {} labels at {} cp",
+        verify::TAIL_LABELS,
+        verify::TAIL_WIN_CP
+    );
+    assert!(report.contains(&line), "{report}");
 }
 
 #[test]

@@ -54,7 +54,8 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::{Dropped, PLY_BANDS, dropped, is_mate, ply_band};
+    use super::{Dropped, PLY_BANDS, dropped, is_mate, ply_band, won_tail};
+    use crate::chunk::NO_SCORE;
     use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
 
     #[test]
@@ -75,6 +76,27 @@ mod tests {
         );
         assert_eq!(dropped(FIRST_PLY, false, false, Some(bound - 1)), None);
         assert!(is_mate(bound) && is_mate(-bound) && !is_mate(1 - bound));
+    }
+
+    /// Each label is its mover's, so a side ahead reads with alternating signs: White moves at even
+    /// plies when it moves first.
+    #[test]
+    fn a_won_tail_is_the_last_labels_showing_one_side_ahead() {
+        let tail = |scores: &[i16], white_first: bool| {
+            let moves: Vec<(u16, i16)> = scores.iter().map(|&s| (0, s)).collect();
+            won_tail(&moves, white_first, 1_000)
+        };
+        assert_eq!(tail(&[0, 0, 1_000, -1_200, 1_500, -1_000], true), 4);
+        assert_eq!(tail(&[0, 0, 1_000, -1_200, 1_500, -1_000], false), 4);
+        assert_eq!(tail(&[1_500; 6], true), 1);
+        assert_eq!(
+            tail(&[1_500, -1_500, NO_SCORE, -1_500, 1_500, -1_500], true),
+            3
+        );
+        assert_eq!(tail(&[1_500, -1_500, 1_500, NO_SCORE], true), 0);
+        assert_eq!(tail(&[999, -1_000], true), 1);
+        assert_eq!(tail(&[MATE_BOUND, -MATE_BOUND], true), 2);
+        assert_eq!(tail(&[], true), 0);
     }
 
     #[test]
