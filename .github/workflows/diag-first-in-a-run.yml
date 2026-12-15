@@ -142,3 +142,33 @@ jobs:
           grep -E 'FAILED|left: |right: |^error|nodes' ext.log | cut -c1-300 | head -16 || true
           cargo build --release --locked -q -p cadence-engine --bin cadence
           echo "MUTANT $part, bench: $(./target/release/cadence bench 2>&1 | tail -n 1)"
+
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        move: [none, passed-by]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: diag
+      - name: The two table gates' figures, with the table's move read and passed by
+        shell: bash
+        run: |
+          set -u
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git apply --whitespace=nowarn ../diag/.github/diag/patches/first-in-a-run.patch
+          python3 ../diag/.github/diag/mutate.py '${{ matrix.move }}'
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          echo "GATES with the table's move ${{ matrix.move }}"
+          cargo test --locked -q -p cadence-engine --test ordering \
+            stored_move::the_tables_move_saves_nodes -- --exact --nocapture 2>&1 \
+            | grep -E '^depth|panicked|test result' || true
+          cargo test --locked -q -p cadence-engine --test tt search::the_table_saves_nodes \
+            -- --exact --nocapture 2>&1 | grep -E '^depth|panicked|test result' || true

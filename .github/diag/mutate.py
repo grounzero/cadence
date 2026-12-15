@@ -26,6 +26,15 @@ MUTATIONS = {
     "no-lead": (DEPTH, "!(run > EXTEND_RUN && checks_from_ahead(board))", "!(run > EXTEND_RUN)"),
     # Every check of a run is extended, as before the rule.
     "no-cap": (DEPTH, "pub const EXTEND_RUN: u8 = 1;", "pub const EXTEND_RUN: u8 = 255;"),
+    # The main search passes the table's move by.
+    "passed-by": (
+        NODE,
+        "            Lookup::Search(found) => found,\n",
+        "            Lookup::Search(mut found) => {\n"
+        "                found.tt_move = Move::NULL;\n"
+        "                found\n"
+        "            }\n",
+    ),
     # Every check from five ahead is refused, the first of a run included.
     "no-first": (DEPTH, "pub const EXTEND_RUN: u8 = 1;", "pub const EXTEND_RUN: u8 = 0;"),
 }

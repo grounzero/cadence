@@ -1,3 +1,10 @@
+diff --git a/bench.txt b/bench.txt
+index f0a13b0b..fc99a8ad 100644
+--- a/bench.txt
++++ b/bench.txt
+@@ -1 +1 @@
+-7479360
++6924656
 diff --git a/engine/src/search.rs b/engine/src/search.rs
 index 44207a89..bb4506fe 100644
 --- a/engine/src/search.rs
@@ -34,7 +41,7 @@ index 44207a89..bb4506fe 100644
          }
      }
 diff --git a/engine/src/search/depth.rs b/engine/src/search/depth.rs
-index d83ae61c..9da9a413 100644
+index d83ae61c..fc0c4529 100644
 --- a/engine/src/search/depth.rs
 +++ b/engine/src/search/depth.rs
 @@ -3,7 +3,8 @@
@@ -65,7 +72,7 @@ index d83ae61c..9da9a413 100644
  #[must_use]
 -pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
 -    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
-+pub fn extension(board: &Board, check: bool, run: u8, ply: usize, root_depth: u32) -> u32 {
++pub fn extension(board: &Board, run: u8, check: bool, ply: usize, root_depth: u32) -> u32 {
 +    u32::from(
 +        check
 +            && ply < EXTEND_WITHIN * root_depth as usize
@@ -95,7 +102,7 @@ index d83ae61c..9da9a413 100644
  
  /// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
 diff --git a/engine/src/search/node.rs b/engine/src/search/node.rs
-index bba1cc75..f1330857 100644
+index bba1cc75..bbef5498 100644
 --- a/engine/src/search/node.rs
 +++ b/engine/src/search/node.rs
 @@ -198,7 +198,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
@@ -104,7 +111,7 @@ index bba1cc75..f1330857 100644
              self.make(board, ply, stored);
 -            let ext = extension(board.in_check(), ply + 1, self.root_depth);
 +            let run = self.heuristics.runs[ply + 1];
-+            let ext = extension(board, board.in_check(), run, ply + 1, self.root_depth);
++            let ext = extension(board, run, board.in_check(), ply + 1, self.root_depth);
              let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
              board.unmake_move(stored);
              if self.run.aborted {
@@ -114,7 +121,7 @@ index bba1cc75..f1330857 100644
                  let gives_check = board.in_check();
 -                let ext = extension(gives_check, ply + 1, self.root_depth);
 +                let run = self.heuristics.runs[ply + 1];
-+                let ext = extension(board, gives_check, run, ply + 1, self.root_depth);
++                let ext = extension(board, run, gives_check, ply + 1, self.root_depth);
                  let child = depth - 1 + ext;
                  // The first move gets the node's own window; every later one is asked the
                  // null-window question first.
@@ -202,7 +209,7 @@ index 31fc0957..1036e611 100644
 +    assert_eq!(search.heuristics.runs[2], 0, "the run after the pass");
 +}
 diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
-index ee8c13ee..18b04786 100644
+index ee8c13ee..b6b3e9d7 100644
 --- a/engine/src/search/root.rs
 +++ b/engine/src/search/root.rs
 @@ -283,7 +283,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
@@ -210,12 +217,12 @@ index ee8c13ee..18b04786 100644
              self.make(board, 0, m);
              // The root extends a checking move like any node.
 -            let ext = extension(board.in_check(), 1, depth);
-+            let ext = extension(board, board.in_check(), self.heuristics.runs[1], 1, depth);
++            let ext = extension(board, self.heuristics.runs[1], board.in_check(), 1, depth);
              let child = depth - 1 + ext;
              let mut score = if searched == 0 {
                  let first = self.derive(Expected::Pv, Via::First);
 diff --git a/engine/tests/search/check_extension.rs b/engine/tests/search/check_extension.rs
-index 0bfcc5a6..ce89cdfc 100644
+index 0bfcc5a6..430dd1f4 100644
 --- a/engine/tests/search/check_extension.rs
 +++ b/engine/tests/search/check_extension.rs
 @@ -4,10 +4,14 @@
@@ -230,7 +237,7 @@ index 0bfcc5a6..ce89cdfc 100644
 +use cadence_engine::position::{Position, shipped_net};
  use cadence_engine::score::{self, mate_in};
 -use cadence_engine::search::{Limits, extension};
-+use cadence_engine::search::{EXTEND_RUN, Limits, checks_from_ahead, extension};
++use cadence_engine::search::{Limits, checks_from_ahead, extension};
 +use cadence_engine::tt::Table;
  
  use super::{EXTEND_WITHIN, pv_bound, sample};
@@ -246,13 +253,13 @@ index 0bfcc5a6..ce89cdfc 100644
          for ply in 0..cap + 4 {
              assert_eq!(
 -                extension(false, ply, root_depth),
-+                extension(&board, false, 0, ply, root_depth),
++                extension(&board, 0, false, ply, root_depth),
                  0,
                  "root depth {root_depth}, ply {ply}: a move that gave no check extended"
              );
 +            for run in [1u8, 2, 9] {
 +                assert_eq!(
-+                    extension(&board, true, run, ply, root_depth),
++                    extension(&board, run, true, ply, root_depth),
 +                    u32::from(ply < cap),
 +                    "root depth {root_depth}, ply {ply}, check {run} of a run: the cap is {cap}"
 +                );
@@ -287,8 +294,8 @@ index 0bfcc5a6..ce89cdfc 100644
 -                extension(true, ply, root_depth),
 -                u32::from(ply < cap),
 -                "root depth {root_depth}, ply {ply}: the cap is {cap}"
-+                extension(&board, true, run, 1, 10),
-+                u32::from(run <= EXTEND_RUN || !ahead),
++                extension(&board, run, true, 1, 10),
++                u32::from(run == 1 || !ahead),
 +                "{fen}: check {run} of a run"
              );
          }
@@ -334,3 +341,28 @@ index 0bfcc5a6..ce89cdfc 100644
      ] {
          let mut b = support::position(fen);
          let r = search(&mut b, Limits::depth(depth));
+diff --git a/engine/tests/search/window.rs b/engine/tests/search/window.rs
+index ec7c7ae8..d97224a0 100644
+--- a/engine/tests/search/window.rs
++++ b/engine/tests/search/window.rs
+@@ -206,10 +206,10 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
+     ("c2c4", 47),
+     ("g2g3", 15),
+     ("b2b3", 107),
+-    ("h1h7", 519),
++    ("h1h7", 518),
+     ("f1f5", 541),
+-    ("g1g4", 541),
+-    ("a1a5", 529),
++    ("g1g4", 535),
++    ("a1a4", 539),
+ ];
+ 
+ /// With no table, the window is the only thing that can move the count. The ceiling is the
+diff --git a/handcrafted-bench.txt b/handcrafted-bench.txt
+index b967cfd4..62f88893 100644
+--- a/handcrafted-bench.txt
++++ b/handcrafted-bench.txt
+@@ -1 +1 @@
+-38545944
++20008853
