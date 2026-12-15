@@ -34,35 +34,37 @@ pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
 }
 
-/// The run of labels ending a game that each show one side ahead by `win` or more in White's view,
-/// a mate past any bound and a move with no score ending it. `white_first` says who makes the first
-/// of `moves`, each labelled from its mover's side.
+/// The longest run among a game's last `window` labels that each show one side ahead by `win` or
+/// more in White's view, a mate past any bound and a move with no score breaking it. `white_first`
+/// says who makes the first of `moves`, each labelled from its mover's side.
 #[must_use]
-pub fn won_tail(moves: &[(u16, i16)], white_first: bool, win: i16) -> usize {
-    let mut leader = None;
-    let mut run = 0;
-    for (ply, &(_, score)) in moves.iter().enumerate().rev() {
-        if score == NO_SCORE {
-            break;
-        }
+pub fn longest_won_run(moves: &[(u16, i16)], white_first: bool, win: i16, window: usize) -> usize {
+    let from = moves.len().saturating_sub(window);
+    let (mut leader, mut run, mut longest) = (None, 0, 0);
+    for (ply, &(_, score)) in moves.iter().enumerate().skip(from) {
         let for_white = if (ply % 2 == 0) == white_first {
             i32::from(score)
         } else {
             -i32::from(score)
         };
-        let white_ahead = if for_white >= i32::from(win) {
-            true
+        let ahead = if score == NO_SCORE {
+            None
+        } else if for_white >= i32::from(win) {
+            Some(true)
         } else if for_white <= -i32::from(win) {
-            false
+            Some(false)
         } else {
-            break;
+            None
         };
-        if *leader.get_or_insert(white_ahead) != white_ahead {
-            break;
-        }
-        run += 1;
+        run = if ahead.is_some() && ahead == leader {
+            run + 1
+        } else {
+            usize::from(ahead.is_some())
+        };
+        leader = ahead;
+        longest = longest.max(run);
     }
-    run
+    longest
 }
 
 /// Why the position before the move at `ply` is left out, `None` where it may train. `score` is
