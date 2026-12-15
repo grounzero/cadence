@@ -30,9 +30,9 @@ impl Rank {
     #[must_use]
     pub fn reported(self, searched: Score) -> Score {
         match self {
-            Rank::Win if is_mate(searched) && searched > 0 => searched,
+            Rank::Win if is_mate(searched) && searched > DRAW => searched,
             Rank::Win => tb_win_in(1),
-            Rank::Loss if is_mate(searched) && searched < 0 => searched,
+            Rank::Loss if is_mate(searched) && searched < DRAW => searched,
             Rank::Loss => tb_loss_in(1),
             // The counter decides these and the table cannot say how, so the search speaks.
             Rank::MaybeWin | Rank::MaybeLoss => searched,
