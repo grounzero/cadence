@@ -148,8 +148,8 @@ const MATED: Line = (MATE, &["e8e1"]);
 const MATED_QUIET: Line = (MATE, &["e8e7"]);
 const MATED_HANGS: Line = (MATE, &["e8a8"]);
 
-/// White, a bishop ahead, left without a move by the pawn's advance. Its like has one move.
-const STALEMATE: &str = "k7/8/8/8/7p/5p2/5P1P/6BK b - - 0 60";
+/// White, two bishops ahead, left without a move by the pawn's advance. Its like has one move.
+const STALEMATE: &str = "k7/8/8/8/7p/1p3p2/1P3P1P/B5BK b - - 0 60";
 const STALEMATED: Line = (STALEMATE, &["h4h3"]);
 const STALEMATE_FREE: Line = (STALEMATE, &["a8b8"]);
 
@@ -314,15 +314,17 @@ fn ask(exit: Exit, (fen, moves): Line, tt: &Table) -> Asked {
     }
 }
 
+/// Whether the search counted an answer of `rule`, or a move it gave up.
+fn counted(rule: Exit, asked: &Asked) -> bool {
+    ANSWERS
+        .iter()
+        .position(|&(_, counts)| counts == rule)
+        .is_some_and(|i| asked.counts[i] > 0)
+}
+
 /// Whether the rule answered a question asked twice on one table: by its count where it has one,
 /// and otherwise by the single node its answer takes.
 fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
-    let counted = |rule: Exit, asked: &Asked| {
-        ANSWERS
-            .iter()
-            .position(|&(_, counts)| counts == rule)
-            .is_some_and(|i| asked.counts[i] > 0)
-    };
     match exit {
         Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
             counted(exit, first)
@@ -345,8 +347,9 @@ fn agrees(asked: &Asked, value: Value) -> bool {
     (value > asked.alpha) == (asked.score > asked.alpha) && (!exact || asked.score == value)
 }
 
-/// Each rule answers its question at a node like the state's, and at the state's node the answer
-/// is the game's. A stored result is asked for on the table its like filled.
+/// Each rule answers its question at a node like the state's. At the state's node the answer is the
+/// game's and neither skip rule gives a move up, with a stored result asked for on the table its
+/// like filled.
 #[test]
 fn each_rule_answers_as_the_game_does_in_each_decided_state() {
     let mut wrong = Vec::new();
@@ -354,6 +357,7 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
         for exit in EXITS {
             let at = format!("{state:?} with {exit:?}");
             let shared = matches!(exit, Exit::Stored | Exit::QuiescenceStored);
+            let skips = matches!(exit, Exit::Futility | Exit::LateMove);
             let twice = |line: Line, tt: &Table| [ask(exit, line, tt), ask(exit, line, tt)];
             match cell(state, exit) {
                 Cell::Never => {}
@@ -371,6 +375,9 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
                     for asked in answers.iter().take(read) {
                         if !agrees(asked, value) {
                             wrong.push(format!("{at}: {asked:?}"));
+                        }
+                        if skips && counted(exit, asked) {
+                            wrong.push(format!("{at}: a move given up: {asked:?}"));
                         }
                     }
                 }

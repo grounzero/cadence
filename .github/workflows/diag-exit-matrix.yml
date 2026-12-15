@@ -20,12 +20,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Format
+      - name: The file as the formatter leaves it
         run: |
           set -eu
           cp .github/diag/exits.rs engine/tests/exits.rs
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
-          cargo fmt --all -- --check
+          cargo fmt --all
+          cmp -s .github/diag/exits.rs engine/tests/exits.rs && echo "formatted as written" \
+            || sed 's/^/FMT|/' engine/tests/exits.rs
       - name: Clippy
         if: always()
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -50,7 +52,7 @@ jobs:
           - repetition-node repetition-quiescence insufficient-node insufficient-quiescence
           - ninety-nine-late-move ninety-nine-futility ninety-nine-stand-pat stored-clock
           - hundred-reverse-futility hundred-capture-probe hundred-null-move
-          - hundred-quiescence hundred-node
+          - hundred-quiescence hundred-node lost-skip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The tests with one guard moved away at a time

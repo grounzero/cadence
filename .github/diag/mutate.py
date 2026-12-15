@@ -101,6 +101,11 @@ MUTANTS = {
         "            // Corrected as the main search's",
         "            // Corrected as the main search's",
     ),
+    "lost-skip": (
+        NODE,
+        "                if !lost\n                    && (self.futile(",
+        "                if true\n                    && (self.futile(",
+    ),
     "hundred-node": (
         NODE,
         "        if board.halfmove_clock() >= 100 {\n"
