@@ -1,0 +1,13 @@
+diff --git a/engine/src/search/pruning.rs b/engine/src/search/pruning.rs
+index 0ed0a2e..2eb4651 100644
+--- a/engine/src/search/pruning.rs
++++ b/engine/src/search/pruning.rs
+@@ -193,7 +193,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     ) -> Option<Score> {
+         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
+         // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
+-        if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
++        if u32::from(board.halfmove_clock()) + line_plies(depth) >= 1000 {
+             return None;
+         }
+         if beta != alpha + 1 {

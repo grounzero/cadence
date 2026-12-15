@@ -1,0 +1,13 @@
+diff --git a/engine/src/search/node/probcut.rs b/engine/src/search/node/probcut.rs
+index e6a9d09..97cf127 100644
+--- a/engine/src/search/node/probcut.rs
++++ b/engine/src/search/node/probcut.rs
+@@ -34,7 +34,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
+             }
+             return None;
+         };
+-        if board.halfmove_clock() >= 100 {
++        if board.halfmove_clock() >= 200 {
+             return None;
+         }
+         let eval = eval?;

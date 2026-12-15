@@ -1,0 +1,171 @@
+diff --git a/engine/src/search/root/tests.rs b/engine/src/search/root/tests.rs
+index 1d91043..2f4589b 100644
+--- a/engine/src/search/root/tests.rs
++++ b/engine/src/search/root/tests.rs
+@@ -315,3 +315,166 @@ fn time_and_command_stops_play_as_the_trace_says() {
+         "no stop sent from another thread cut an iteration short"
+     );
+ }
++
++/// As `expected` with no case counted. With `fresh`, the fail high an earlier window left is
++/// dropped once the cut window has searched its move to a finish.
++fn choice(
++    trace: &[RootStep],
++    completed: Move,
++    fresh: bool,
++) -> (Move, bool, Option<(Move, Score, Score, Score)>) {
++    let all = windows(trace);
++    let &(depth, _, _, steps) = all.last().expect("a window");
++    let iteration: Vec<_> = all.iter().rev().take_while(|w| w.0 == depth).collect();
++    let mut failed_high = None;
++    for &&(_, alpha, beta, earlier) in iteration.iter().skip(1).rev() {
++        let mut best: Option<(Move, Score)> = None;
++        for &step in earlier {
++            if let RootStep::Searched { mv, score, .. } = step
++                && best.is_none_or(|(_, b)| score > b)
++            {
++                best = Some((mv, score));
++            }
++        }
++        let (mv, score) = best.expect("a finished window searched a move");
++        if score >= beta {
++            failed_high = Some((mv, score));
++        } else {
++            assert!(score <= alpha, "an earlier window of the iteration failed");
++            failed_high = None;
++        }
++    }
++    let stood = failed_high.is_some();
++    let mut again = None;
++    if let Some((kept, bound)) = failed_high {
++        for &step in steps {
++            if let RootStep::Searched { mv, faced, score } = step
++                && mv == kept
++            {
++                again = Some((kept, bound, faced, score));
++            }
++        }
++    }
++    if fresh && again.is_some() {
++        failed_high = None;
++    }
++    let mut row = None;
++    let mut cut = (-INFINITE, None);
++    for &step in steps {
++        match step {
++            RootStep::Searched { mv, faced, score } => {
++                if score > faced {
++                    row = Some(mv);
++                }
++            }
++            RootStep::Cut {
++                mv,
++                faced,
++                won_null,
++            } => {
++                cut = (faced, won_null.then_some(mv));
++            }
++            RootStep::Window { .. } => unreachable!("one window"),
++        }
++    }
++    let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
++    if let Some(winner) = cut.1 {
++        candidates.push((cut.0.saturating_add(1), 0, winner));
++    }
++    if let Some(mv) = row {
++        candidates.push((cut.0, 1, mv));
++    }
++    if let Some((mv, bound)) = failed_high {
++        candidates.push((bound, 2, mv));
++    }
++    candidates.sort_by_key(|&(bound, rank, _)| (std::cmp::Reverse(bound), rank));
++    for (_, _, mv) in candidates {
++        if mv == completed {
++            return (completed, stood, again);
++        }
++        if mv.is_noisy() != completed.is_noisy() {
++            continue;
++        }
++        return (mv, stood, again);
++    }
++    (completed, stood, again)
++}
++
++/// A reading, not a gate: how often a kept fail high had its move searched again to a finish in
++/// the window the stop cut, and how often that changed the move played.
++#[test]
++fn diag_stale_fail_high() {
++    const GAME: usize = 60;
++    for with_net in [false, true] {
++        if with_net
++            && crate::position::shipped_net()
++                .expect("a readable net")
++                .is_none()
++        {
++            println!("STALE no net is shipped in this build");
++            continue;
++        }
++        for nodes in [2_000, NODES, 12_000, 30_000] {
++            let tt = Table::new(16).expect("a table");
++            let (mut searches, mut cuts, mut later, mut kept) = (0, 0, 0, 0);
++            let (mut again, mut lower, mut decided, mut shown) = (0, 0, 0, 0);
++            for fen in positions() {
++                tt.clear();
++                let stop = AtomicBool::new(false);
++                let mut search = Search::with_settings(&stop, &tt, Keeps);
++                search.set_limits(node_limit(nodes));
++                let mut learned = Learned::new();
++                search.swap_learned(&mut learned);
++                let start = Board::from_fen(fen).expect("a bench position");
++                let mut board = if with_net {
++                    Position::scored_by(
++                        start,
++                        crate::position::shipped_net().expect("a readable net"),
++                    )
++                } else {
++                    Position::new(start)
++                };
++                for ply in 0..GAME {
++                    if ending(&board).is_some() {
++                        break;
++                    }
++                    let played = search.run(&mut board, &mut io::sink());
++                    searches += 1;
++                    let last = search.iteration_roots().last().copied();
++                    if search.run.aborted
++                        && let Some((completed, _)) = last
++                    {
++                        cuts += 1;
++                        let (stale, stood, seen) = choice(&search.run.trace, completed, false);
++                        let (fresh, _, _) = choice(&search.run.trace, completed, true);
++                        assert_eq!(played, stale, "{fen}, ply {ply}: the trace's rule");
++                        later += usize::from(played != completed);
++                        kept += usize::from(stood);
++                        if let Some((mv, bound, faced, score)) = seen {
++                            again += 1;
++                            lower += usize::from(score < bound);
++                            if fresh != stale {
++                                decided += 1;
++                                if shown < 6 {
++                                    shown += 1;
++                                    println!(
++                                        "STALE case net {with_net} nodes {nodes} ply {ply} {fen}: \
++                                         kept {mv:?} at {bound}, again faced {faced} scored \
++                                         {score}; completed {completed:?} played {stale:?} fresh \
++                                         {fresh:?}"
++                                    );
++                                }
++                            }
++                        }
++                    }
++                    board.play(played);
++                }
++                search.swap_learned(&mut learned);
++            }
++            println!(
++                "STALE net {with_net} nodes {nodes}: searches {searches} cuts {cuts} later \
++                 {later} kept {kept} again {again} lower {lower} decided {decided}"
++            );
++        }
++    }
++}

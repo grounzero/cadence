@@ -1,0 +1,89 @@
+# A scratch reading, never merged: the fifty-move rows put to every rule above the draw, on main
+# and with each rule's clock guard moved away, and a count of kept fail highs searched again.
+name: diag-exit-rows
+
+on:
+  push:
+    branches: ['diag-exit-rows']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The lines of a test log worth reading.
+  SHOW: 'test result|^test |panicked|assertion|left: |right: |^    "|^error|^STALE'
+
+jobs:
+  rows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The rows applied
+        run: |
+          set -eu
+          git apply --whitespace=error .github/diag/patches/exit-rows-test.patch
+          git diff --stat | tail -n 1
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: always()
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: The fifty-move tests on main
+        if: always()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/rows.log"
+          cargo test --locked -p cadence-engine --test fifty_move --no-run > /dev/null 2>&1 || true
+          start=$(date +%s)
+          cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
+            && passed=1 || passed=0
+          echo "ran in $(( $(date +%s) - start )) s"
+          grep -E "$SHOW" "$log" | cut -c1-260 | head -120 || true
+          test "$passed" = 1
+
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        guard: [reverse-futility, null-move, probcut]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Main's tests with one guard moved away
+        run: |
+          set -u
+          log="$RUNNER_TEMP/old.log"
+          git apply --whitespace=error ".github/diag/patches/mutant-${{ matrix.guard }}.patch"
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
+            && echo "main's tests: pass" || echo "main's tests: fail"
+          grep -E "$SHOW" "$log" | cut -c1-260 | head -60 || true
+      - name: The rows with the guard moved away, which must fail
+        run: |
+          set -u
+          log="$RUNNER_TEMP/new.log"
+          git apply --whitespace=error .github/diag/patches/exit-rows-test.patch
+          cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
+            && passed=1 || passed=0
+          grep -E "$SHOW" "$log" | cut -c1-260 | head -120 || true
+          test "$passed" = 0
+
+  stale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kept fail highs searched again
+        run: |
+          set -u
+          log="$RUNNER_TEMP/stale.log"
+          git apply --whitespace=error .github/diag/patches/stale-evidence.patch
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked --release -p cadence-engine --lib diag_stale_fail_high \
+            -- --nocapture > "$log" 2>&1 && passed=1 || passed=0
+          grep -E "$SHOW" "$log" | cut -c1-420 | head -120 || true
+          test "$passed" = 1
