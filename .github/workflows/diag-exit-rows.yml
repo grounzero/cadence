@@ -1,5 +1,6 @@
-# A scratch reading, never merged: the fifty-move rows put to every rule above the draw, on main
-# and with each rule's clock guard moved away, and a count of kept fail highs searched again.
+# A scratch reading, never merged: the fifty-move rows put to every rule above the draw, the last
+# ply read at the ninety-ninth half-move, and a kept fail high dropped once its move is searched
+# again, as a test alone and then with a fix.
 name: diag-exit-rows
 
 on:
@@ -12,7 +13,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   # The lines of a test log worth reading.
-  SHOW: 'test result|^test |panicked|assertion|left: |right: |^    "|^error|^STALE'
+  SHOW: 'test result|^test |panicked|assertion|left: |right: |^    "|^error|^LAST|no stop met'
 
 jobs:
   rows:
@@ -36,54 +37,87 @@ jobs:
         run: |
           set -u
           log="$RUNNER_TEMP/rows.log"
-          cargo test --locked -p cadence-engine --test fifty_move --no-run > /dev/null 2>&1 || true
-          start=$(date +%s)
           cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
             && passed=1 || passed=0
-          echo "ran in $(( $(date +%s) - start )) s"
           grep -E "$SHOW" "$log" | cut -c1-260 | head -120 || true
           test "$passed" = 1
 
-  mutants:
+  last-ply:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        guard: [reverse-futility, null-move, probcut]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Main's tests with one guard moved away
+      - name: The last ply at the ninety-ninth half-move
         run: |
           set -u
-          log="$RUNNER_TEMP/old.log"
-          git apply --whitespace=error ".github/diag/patches/mutant-${{ matrix.guard }}.patch"
+          log="$RUNNER_TEMP/last.log"
+          git apply --whitespace=error .github/diag/patches/last-ply-reading.patch
           rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
-          cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
-            && echo "main's tests: pass" || echo "main's tests: fail"
-          grep -E "$SHOW" "$log" | cut -c1-260 | head -60 || true
-      - name: The rows with the guard moved away, which must fail
+          cargo test --locked -p cadence-engine --test fifty_move diag_last_ply \
+            -- --nocapture > "$log" 2>&1 && passed=1 || passed=0
+          grep -E "$SHOW" "$log" | cut -c1-260 | head -40 || true
+          test "$passed" = 1
+
+  stale-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The test alone on main, which must fail
         run: |
           set -u
-          log="$RUNNER_TEMP/new.log"
-          git apply --whitespace=error .github/diag/patches/exit-rows-test.patch
-          cargo test --locked -p cadence-engine --test fifty_move > "$log" 2>&1 \
+          log="$RUNNER_TEMP/red.log"
+          git apply --whitespace=error .github/diag/patches/stale-test.patch
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+          cargo test --locked -p cadence-engine --lib search::root > "$log" 2>&1 \
             && passed=1 || passed=0
-          grep -E "$SHOW" "$log" | cut -c1-260 | head -120 || true
+          grep -E "$SHOW" "$log" | cut -c1-320 | head -40 || true
           test "$passed" = 0
 
-  stale:
+  stale-green:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Kept fail highs searched again
+      - name: The test and the fix applied
+        run: |
+          set -eu
+          git apply --whitespace=error .github/diag/patches/stale-test.patch
+          git apply --whitespace=error .github/diag/patches/stale-fix.patch
+          git diff --stat | tail -n 1
+          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: always()
+        run: |
+          set -eu
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace -- -D warnings
+      - name: The root's tests
+        if: always()
         run: |
           set -u
-          log="$RUNNER_TEMP/stale.log"
-          git apply --whitespace=error .github/diag/patches/stale-evidence.patch
-          rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install
-          cargo test --locked --release -p cadence-engine --lib diag_stale_fail_high \
-            -- --nocapture > "$log" 2>&1 && passed=1 || passed=0
-          grep -E "$SHOW" "$log" | cut -c1-420 | head -120 || true
+          log="$RUNNER_TEMP/green.log"
+          cargo test --locked -p cadence-engine --lib search::root > "$log" 2>&1 \
+            && passed=1 || passed=0
+          grep -E "$SHOW" "$log" | cut -c1-320 | head -40 || true
           test "$passed" = 1
+      - name: The bench with the fix
+        if: always()
+        run: |
+          set -eu
+          cargo build --locked --release -q -p cadence-engine --bin cadence
+          got=$(./target/release/cadence bench 2>&1 | awk '/ nps$/ {n=$1} END {print n}')
+          echo "bench $got, declared $(cat bench.txt)"
+          test "$got" = "$(cat bench.txt)"
+      - name: Every test
+        if: always()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/all.log"
+          cargo test --locked --workspace --no-fail-fast > "$log" 2>&1 || true
+          grep -c '^test result: ok' "$log" || true
+          grep -E 'test result: FAILED|panicked|^---- |^error' "$log" \
+            | cut -c1-260 | head -40 || true
+          ! grep -q -E 'test result: FAILED|^error: [0-9]+ target' "$log"

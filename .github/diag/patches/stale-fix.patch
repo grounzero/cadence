@@ -1,0 +1,42 @@
+diff --git a/engine/src/search.rs b/engine/src/search.rs
+index 40e89f7..1119e4d 100644
+--- a/engine/src/search.rs
++++ b/engine/src/search.rs
+@@ -176,7 +176,7 @@ pub(crate) mod sealed {
+     }
+ 
+     /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
+-    /// iteration's head, and a fail low clears the fail high before it.
++    /// iteration's head, and a fail low or a later search of its move clears the fail high.
+     #[derive(Default)]
+     pub struct Evidence {
+         /// A move that failed high in an earlier window of the iteration, its bound and its line.
+diff --git a/engine/src/search/root.rs b/engine/src/search/root.rs
+index f224e92..31489b2 100644
+--- a/engine/src/search/root.rs
++++ b/engine/src/search/root.rs
+@@ -189,8 +189,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
+     /// Each candidate a stop leaves is a lower bound on a root move one ply deeper than the
+     /// completed iteration: the row's last move to beat alpha in the window cut, a move cut in its
+     /// open re-search after it beat its null window, and a move that failed high in an earlier
+-    /// window. The highest bound is played, a tie going to the window cut, and the score stays the
+-    /// completed iteration's, which scores the whole position.
++    /// window and was not searched again. The highest bound is played, a tie going to the window
++    /// cut, and the score stays the completed iteration's, which scores the whole position.
+     fn play_later(&mut self) {
+         // Above one line the row is whichever line the stop cut.
+         if self.multipv != 1 {
+@@ -416,6 +416,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
+                 }
+                 break;
+             }
++            // Searched to a finish, the move has a result that replaces an earlier window's bound.
++            if S::KEEPS_LATER
++                && let Some(evidence) = self.kept.evidence()
++                && evidence.failed_high.as_ref().is_some_and(|k| k.0 == m)
++            {
++                evidence.failed_high = None;
++            }
+             if score > best_score {
+                 best_score = score;
+                 best = m;
