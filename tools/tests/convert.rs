@@ -12,9 +12,7 @@ use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{generate_legal, parse_uci};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
-use cadence_dataset::constants::{
-    DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES,
-};
+use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
 use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
