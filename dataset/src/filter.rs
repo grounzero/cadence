@@ -3,7 +3,7 @@
 //! The positions every reader of a game leaves out, and the ply bands it counts them by, so the
 //! writer's extraction and the converter cannot count them differently.
 
-use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+use crate::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND};
 
 /// Plies of the game proper in one band of the counts.
 pub const PLY_BAND: usize = 10;
@@ -18,7 +18,7 @@ pub enum Dropped {
     InCheck,
     Noisy,
     NoScore,
-    Mate,
+    Decided,
 }
 
 /// The band a ply is counted in.
@@ -31,6 +31,12 @@ pub fn ply_band(ply: usize) -> usize {
 #[must_use]
 pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
+}
+
+/// A mate or a table's result, of either sign: past every evaluation.
+#[must_use]
+pub fn is_decided(score: i32) -> bool {
+    score.unsigned_abs() >= u32::from(DECIDED_BOUND.unsigned_abs())
 }
 
 /// Why the position before the move at `ply` is left out, `None` where it may train. `score` is
@@ -46,7 +52,7 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
     } else {
         match score {
             None => Some(Dropped::NoScore),
-            Some(s) if is_mate(s) => Some(Dropped::Mate),
+            Some(s) if is_decided(s) => Some(Dropped::Decided),
             Some(_) => None,
         }
     }

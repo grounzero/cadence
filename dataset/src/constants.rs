@@ -26,5 +26,9 @@ pub const FIRST_PLY: usize = 8;
 pub const LAST_PLY: usize = 240;
 
 /// At or above this in magnitude a score is a mate, the engine's `MATE_IN_MAX_PLY`, held equal to it
-/// by a test.
+/// at compile time.
 pub const MATE_BOUND: i16 = 31_744;
+
+/// At or above this in magnitude a score is decided, a mate or a table's result: the engine's
+/// `TB_WIN_IN_MAX_PLY`, held equal to it at compile time.
+pub const DECIDED_BOUND: i16 = 31_487;

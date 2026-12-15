@@ -128,7 +128,7 @@ fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) 
             counts.no_score += 1;
             counts.unscored[band] += 1;
         }
-        Dropped::Mate => {
+        Dropped::Decided => {
             counts.mate += 1;
             counts.dropped[pieces][2] += 1;
         }

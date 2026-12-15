@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
@@ -127,8 +127,8 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 }
             },
             "--mate-score" => match value.parse::<i16>() {
-                Ok(n) if (1..MATE_BOUND).contains(&n) => request.mate_score = Some(n),
-                _ => return Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
+                Ok(n) if (1..DECIDED_BOUND).contains(&n) => request.mate_score = Some(n),
+                _ => return Err(format!("bad {arg} `{value}`: 1 to {}", DECIDED_BOUND - 1)),
             },
             "--values" => request.values = Some(PathBuf::from(value)),
             "--values-scale" => match value.parse::<u16>() {
