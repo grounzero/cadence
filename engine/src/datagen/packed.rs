@@ -124,14 +124,15 @@ pub fn play_with(
 /// knows a mate and no table's band, and no search of a game loads a table.
 fn stored_score(score: Option<Score>) -> i16 {
     score.map_or(NO_SCORE, |s| {
+        let number = score::value(s);
         assert!(
             score::is_mate(s) || !score::is_decisive(s),
-            "a decided score of {s} that is not a mate"
+            "a decided score of {number} that is not a mate"
         );
-        i16::try_from(s)
+        i16::try_from(number)
             .ok()
-            .filter(|s| s.abs() <= SCORE_LIMIT)
-            .unwrap_or_else(|| panic!("a score of {s} outside the record's range"))
+            .filter(|n| n.abs() <= SCORE_LIMIT)
+            .unwrap_or_else(|| panic!("a score of {number} outside the record's range"))
     })
 }
 

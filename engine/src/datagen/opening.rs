@@ -11,7 +11,7 @@ use cadence_nnue::AnyNetwork;
 
 use super::game;
 use crate::position::Position;
-use crate::score::Score;
+use crate::score::{self, Score};
 use crate::tt::Table;
 
 /// Half for each side.
@@ -21,7 +21,7 @@ pub const RANDOM_PLIES: usize = cadence_dataset::constants::RANDOM_PLIES;
 pub const SCREEN_NODES: u64 = cadence_dataset::constants::SCREEN_NODES;
 
 /// Drops gross imbalance without trying to keep a start balanced.
-pub const WINDOW: Score = cadence_dataset::constants::WINDOW;
+pub const WINDOW: i32 = cadence_dataset::constants::WINDOW;
 
 pub struct Opening {
     pub white: u32,
@@ -66,7 +66,7 @@ fn draw_with(
         return None;
     }
     let score = probe(&mut board, tt)?;
-    (score.abs() <= WINDOW).then_some(Opening {
+    (score::value(score).abs() <= WINDOW).then_some(Opening {
         white,
         black,
         plies,
