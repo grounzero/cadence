@@ -5,6 +5,7 @@
 //! as one unit, a directory whose manifest is written last.
 
 mod args;
+mod binpack;
 mod counts;
 mod dataset;
 mod filter;
@@ -32,7 +33,7 @@ use self::counts::{
 use self::dataset::{Dataset, check_listing, read_manifest};
 use self::filter::{Candidate, VISIT_SALT, candidates, copies_of, keep};
 use self::plan::{GamePlan, for_each_game, plan_games};
-use self::report::{manifest, report, write_synced};
+use self::report::{Beside, manifest, report, write_synced};
 use self::values::{Source, Sources};
 
 /// The unit published, and the line reporting it when the sync after its rename failed.
@@ -50,6 +51,13 @@ pub struct Adjudication {
     pub win_plies: usize,
     pub draw_cp: i16,
     pub draw_plies: usize,
+}
+
+/// How many binpack positions a conversion keeps: a count, or as many as its games gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    Count(u64),
+    Matched,
 }
 
 /// What the command line asks.
@@ -89,6 +97,9 @@ pub struct Request {
     /// target, a win's score held at `proven_score` and a draw's at zero.
     pub proven: Option<PathBuf>,
     pub proven_score: Option<i16>,
+    /// Binpack files whose positions are read after the games, and how many of them are kept.
+    pub binpacks: Vec<PathBuf>,
+    pub binpack_take: Option<Take>,
     /// Games read at once, each on its own thread; the records and their order are the same at any
     /// count.
     pub threads: usize,
@@ -181,17 +192,18 @@ pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, St
     converted
 }
 
-/// Every chosen game's positions through the filters and kept, in batches; the values sources are
-/// returned for the manifest's digests of them.
+/// Every chosen game's positions through the filters and kept, in batches, then the binpacks'
+/// positions into the last counts; the values sources and the binpacks read are returned for the
+/// manifest.
 fn visit(
     request: &Request,
     sets: &[Dataset],
     plan: &GamePlan,
     counts: &mut [[Counts; 2]],
     kept: &mut Kept,
-) -> Result<Sources, String> {
+) -> Result<(Sources, Vec<binpack::Read>), String> {
     let mut seen = KeySet::new();
-    in_batches(request, sets, plan, |games| {
+    let sources = in_batches(request, sets, plan, |games| {
         let (read, found) = read_batch(request, games, counts.len())?;
         for (sums, ns) in counts.iter_mut().zip(&read) {
             for (sum, n) in sums.iter_mut().zip(ns) {
@@ -206,7 +218,18 @@ fn visit(
             }
         }
         Ok(())
-    })
+    })?;
+    let Some(take) = request.binpack_take else {
+        return Ok((sources, Vec::new()));
+    };
+    let (games, rest) = counts.split_at_mut(sets.len());
+    let want = match take {
+        Take::Count(n) => n,
+        Take::Matched => games.iter().flatten().map(|c| c.train + c.holdout).sum(),
+    };
+    let [_, binpacked] = rest.first_mut().ok_or("no counts for the binpacks")?;
+    let read = binpack::visit(request, want, binpacked, kept, &mut seen)?;
+    Ok((sources, read))
 }
 
 /// The cap's answers, one pass over every game for each shard of network inputs, so that a pass
@@ -337,14 +360,15 @@ fn convert_into(
     steps: &mut dyn Steps,
 ) -> Result<Converted, String> {
     let buckets = staging.join("buckets");
-    let mut counts = vec![[Counts::new(), Counts::new()]; sets.len()];
+    let rows = sets.len() + usize::from(!request.binpacks.is_empty());
+    let mut counts = vec![[Counts::new(), Counts::new()]; rows];
     let counter = match request.max_copies {
         Some(cap) if request.copy_shards > 1 => Cap::Decided(decide(request, sets, plan, cap)?),
         Some(_) => Cap::Counted(CopyCounts::with_capacity(plan.train_moves)),
         None => Cap::Counted(CopyCounts::new()),
     };
     let mut kept = Kept::new(&buckets, request.shuffle_seed, counter)?;
-    let mut sources = visit(request, sets, plan, &mut counts, &mut kept)?;
+    let (mut sources, binpacks) = visit(request, sets, plan, &mut counts, &mut kept)?;
     if let Cap::Decided(shards) = &kept.copies
         && !shards.iter().all(Decisions::spent)
     {
@@ -380,7 +404,12 @@ fn convert_into(
             copies: copies(train),
         }
     });
-    let report = report(sets, &counts, plan, overlap, &by_input, request);
+    let beside = Beside {
+        values: sources.values.as_mut().map(Source::digest),
+        proven: sources.proven.as_mut().map(Source::digest),
+        binpacks: &binpacks,
+    };
+    let report = report(sets, &counts, plan, overlap, &by_input, request, &beside);
     let Kept {
         train,
         holdout,
@@ -402,8 +431,6 @@ fn convert_into(
     let holdout_sha = holdout.drain(&staging.join("holdout.bin"), &mut rng)?;
     fs::remove_dir(&buckets).map_err(|e| format!("{}: {e}", buckets.display()))?;
     write_synced(&staging.join("report.txt"), report.as_bytes())?;
-    let values = sources.values.as_mut().map(Source::digest);
-    let proven = sources.proven.as_mut().map(Source::digest);
     let manifest = manifest(
         request,
         sets,
@@ -411,7 +438,7 @@ fn convert_into(
         (train_len, holdout_len),
         (&train_sha, &holdout_sha),
         &report,
-        (values.as_deref(), proven.as_deref()),
+        &beside,
     );
     write_synced(&staging.join("MANIFEST.tsv"), manifest.as_bytes())?;
     let hashed = [
@@ -537,6 +564,8 @@ mod tests {
             disagreement_copy: None,
             proven: None,
             proven_score: None,
+            binpacks: Vec::new(),
+            binpack_take: None,
             threads: 2,
             copy_shards: 1,
         }
