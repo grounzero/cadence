@@ -25,6 +25,7 @@ use super::values::{SLOPE, TOP, percentile};
 pub(super) struct Beside<'a> {
     pub(super) values: Option<String>,
     pub(super) proven: Option<String>,
+    pub(super) researched: Option<String>,
     pub(super) binpacks: &'a [Read],
 }
 
@@ -194,6 +195,14 @@ fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) 
     }
     if request.disagreement_copy.is_some() {
         let _ = writeln!(text, "  {name} second copies {}", c.second_copies);
+    }
+    if request.researched.is_some() {
+        let [labelled, decided] = c.researched;
+        let _ = writeln!(
+            text,
+            "  {name} labelled by a re-searched score {labelled}, kept as a proven result from one \
+             {decided}"
+        );
     }
     if request.proven.is_some() {
         let [loss, draw, win] = c.proven;
@@ -378,6 +387,17 @@ fn filters(request: &Request, beside: &Beside) -> String {
             filters,
             ", the tables' proven results {digest} as the targets they settle, mates among them, \
              a win's score {won}"
+        );
+    }
+    if let Some(digest) = beside.researched.as_deref() {
+        let decided = match request.proven_score {
+            Some(n) => format!("a decided one a proven result at {n}"),
+            None => "a decided one dropped as a mate".to_string(),
+        };
+        let _ = write!(
+            filters,
+            ", the re-searched scores {digest} as the labels of the scored positions they hold, \
+             {decided}"
         );
     }
     if let Some(take) = request.binpack_take {

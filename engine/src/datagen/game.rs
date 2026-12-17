@@ -12,6 +12,7 @@ use cadence_core::{Colour, Move, generate_legal};
 use crate::position::Position;
 use crate::score::Score;
 use crate::search::{Learned, Limits, Search, Settings, sealed};
+use crate::syzygy::Tables;
 use crate::tt::Table;
 
 /// Every variant is a rule of chess.
@@ -251,6 +252,52 @@ pub fn walk(
     with_copy!(switches, |settings| walk_with(
         board, moves, nodes, tt, settings
     ))
+}
+
+/// Datagen's search, `tables` probed in it, at each position of a line's moves that its marks
+/// name and `None` at the rest. As a game does, it clears `tt` first and carries the histories
+/// through every search it makes.
+pub fn research(
+    board: &mut Position,
+    line: (&[Move], &[bool]),
+    (nodes, switches): (u64, Switches),
+    tt: &Table,
+    tables: &Tables,
+) -> Vec<Option<Score>> {
+    with_copy!(switches, |settings| research_with(
+        board, line, nodes, tt, settings, tables
+    ))
+}
+
+/// As `with_search` sets a game's searches up, with the tables set before the first.
+fn research_with<S: Settings>(
+    board: &mut Position,
+    (moves, wanted): (&[Move], &[bool]),
+    nodes: u64,
+    tt: &Table,
+    settings: S,
+    tables: &Tables,
+) -> Vec<Option<Score>> {
+    tt.clear();
+    let stop = AtomicBool::new(false);
+    let mut search = Search::with_settings(&stop, tt, settings);
+    search.set_limits(node_limit(nodes));
+    search.set_tables(tables, false);
+    let mut learned = Learned::new();
+    search.swap_learned(&mut learned);
+    let mut found = Vec::with_capacity(moves.len());
+    for (ply, &m) in moves.iter().enumerate() {
+        let score = if wanted.get(ply).copied().unwrap_or(false) {
+            search.run(board, &mut io::sink());
+            label(&search)
+        } else {
+            None
+        };
+        found.push(score);
+        board.play(m);
+    }
+    search.swap_learned(&mut learned);
+    found
 }
 
 /// A game's searches, made for `body`: the table cleared, `nodes` a search, and one set of

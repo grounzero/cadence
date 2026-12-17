@@ -345,6 +345,7 @@ fn candidate(
         pieces,
         gap: None,
         relabelled: None,
+        researched: None,
     })
 }
 

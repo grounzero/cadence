@@ -34,6 +34,8 @@ pub(super) struct Game {
     pub(super) values: Option<Vec<i16>>,
     /// The tables' proven result a move, where the conversion was given them.
     pub(super) proven: Option<Vec<i16>>,
+    /// The re-searched score a move, where the conversion was given them.
+    pub(super) researched: Option<Vec<i16>>,
 }
 
 /// Counts for one dataset and one start kind.
@@ -83,6 +85,9 @@ pub(super) struct Counts {
     pub(super) proven: [u64; 3],
     pub(super) proven_changed: u64,
     pub(super) proven_mates: u64,
+    /// The kept records labelled by a re-searched score, and those among them kept as a proven
+    /// result from one.
+    pub(super) researched: [u64; 2],
 }
 
 impl Counts {
@@ -139,6 +144,7 @@ impl Counts {
             proven,
             proven_changed,
             proven_mates,
+            researched,
         } = other;
         for (sum, n) in [
             (&mut self.games, games),
@@ -192,6 +198,9 @@ impl Counts {
             *sum += n;
         }
         for (sum, n) in self.proven.iter_mut().zip(proven) {
+            *sum += n;
+        }
+        for (sum, n) in self.researched.iter_mut().zip(researched) {
             *sum += n;
         }
     }

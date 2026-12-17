@@ -15,7 +15,10 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, en
 use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
-use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
+use cadence_dataset::values::{
+    DECIDED_LOSS, DECIDED_WIN, HANDCRAFTED, PROVEN, RESEARCHED, UNPROVEN, UNSEARCHED, Values,
+    values_name,
+};
 
 /// One fault planted in a dataset directory.
 type Fault = fn(&Path);
@@ -1584,6 +1587,105 @@ fn a_proof_that_is_not_one_is_refused() {
         assert!(!ok && text.contains(why), "{why}: {text}");
         assert_eq!(units, 0, "{why}: a unit was published");
     }
+}
+
+/// A re-searched score for each kind of stored score: a decided win above 250, a decided loss under
+/// -250, a score 1,000 higher from 100 to 200, and every other unsearched.
+fn research_of(score: i16) -> i16 {
+    match score {
+        251..=299 => DECIDED_WIN,
+        -300..=-251 => DECIDED_LOSS,
+        100..=200 => score + 1_000,
+        _ => UNSEARCHED,
+    }
+}
+
+/// The records whose scores `research_of` leaves alone, sorted.
+fn unsearched(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let kept = records
+        .iter()
+        .filter(|r| matches!(label(r).0, -250..=99 | 201..=250));
+    sorted(kept.cloned().collect())
+}
+
+/// A re-searched score labels its position with the game's own result; a decided one is a proven
+/// result with a score given for it and dropped as decided without one; every other position is as
+/// it was.
+#[test]
+fn a_re_searched_score_labels_the_position_it_holds() {
+    let dir = scratch("researched");
+    let chunks = [games(39, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 39, &chunks);
+    let held = dir.join("held");
+    values_of(&held, 39, &chunks, RESEARCHED, research_of);
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let path = held.to_str().expect("a path");
+    let mut outcomes = Vec::new();
+    for (out, scored_too) in [("with", true), ("without", false)] {
+        let mut flags = vec!["--shuffle-seed", "5", "--researched", path];
+        if scored_too {
+            flags.extend(["--proven-score", "1500"]);
+        }
+        let (ok, text, units) = convert(&[&manifest], &dir.join(out), &flags);
+        assert!(ok, "{text}");
+        let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+        outcomes.push((text, written, all_records(&units[0])));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let wins = scored(&before, |s| (251..=299).contains(&s));
+    let losses = scored(&before, |s| (-300..=-251).contains(&s));
+    let moved = scored(&before, |s| (100..=200).contains(&s));
+    assert!(
+        wins > 0 && losses > 0 && moved > 0,
+        "{wins} {losses} {moved}"
+    );
+    let (text, written, with) = &outcomes[0];
+    assert_eq!(with.len(), before.len());
+    assert_eq!(scored(with, |s| s == 1_500), wins);
+    assert_eq!(scored(with, |s| s == -1_500), losses);
+    assert_eq!(scored(with, |s| (1_100..=1_200).contains(&s)), moved);
+    for record in with {
+        match label(record).0 {
+            1_500 => assert_eq!(label(record).1, WIN),
+            -1_500 => assert_eq!(label(record).1, LOSS),
+            _ => {}
+        }
+    }
+    assert_eq!(unsearched(with), unsearched(&before));
+    let (decided, labelled) = (wins + losses, moved + wins + losses);
+    let row = format!("labelled by a re-searched score {labelled}, ");
+    assert!(text.contains(&row), "{row}\n{text}");
+    let row = format!("kept as a proven result from one {decided}\n");
+    assert!(text.contains(&row), "{row}\n{text}");
+    assert!(written.contains("the re-searched scores "), "{written}");
+    assert!(
+        written.contains("a decided one a proven result at 1500"),
+        "{written}"
+    );
+    let (_, _, without) = &outcomes[1];
+    assert_eq!(without.len(), before.len() - decided);
+    assert_eq!(scored(without, |s| (1_100..=1_200).contains(&s)), moved);
+}
+
+/// A re-searched score past the mate bound that marks no decided side is refused by name.
+#[test]
+fn a_re_searched_score_past_the_mate_bound_is_refused() {
+    let dir = scratch("researched-refused");
+    let chunks = [games(40, 12, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 40, &chunks);
+    let held = dir.join("held");
+    values_of(&held, 40, &chunks, RESEARCHED, |_| 31_800);
+    let path = held.to_str().expect("a path");
+    let flags = ["--shuffle-seed", "5", "--researched", path];
+    let (ok, text, units) = convert(&[&manifest], &dir.join("out"), &flags);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !ok && text.contains("31800 is not a re-searched score"),
+        "{text}"
+    );
+    assert_eq!(units.len(), 0);
 }
 
 /// The binpack format note's worked example, the start then e2 to e4 scored 30 in a game White won
