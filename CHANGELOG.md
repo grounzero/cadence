@@ -56,6 +56,9 @@ result.
 
 ### Changed
 
+- Datagen and tools: the dataset filter drops a position scored as a table's
+  result as it drops a mate, so `cadence-tools convert --mate-score N` and
+  `--proven-score N` take N from 1 to 31,486, below every such score.
 - Training: `cadence-tools convert` records in each unit, as `verified.tsv`,
   the hash of each file it wrote with the file's size and modification time.
   `cadence-train` takes that hash for a file unchanged since, where it read and

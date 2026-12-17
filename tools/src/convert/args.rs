@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
@@ -79,11 +79,11 @@ fn sharded(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
-/// A score of 1 to one under the mate bound.
-fn below_mate(arg: &str, value: &str) -> Result<i16, String> {
+/// A score of 1 to one under the decided scores, so a position kept at it trains as an evaluation.
+fn below_decided(arg: &str, value: &str) -> Result<i16, String> {
     match value.parse::<i16>() {
-        Ok(n) if (1..MATE_BOUND).contains(&n) => Ok(n),
-        _ => Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
+        Ok(n) if (1..DECIDED_BOUND).contains(&n) => Ok(n),
+        _ => Err(format!("bad {arg} `{value}`: 1 to {}", DECIDED_BOUND - 1)),
     }
 }
 
@@ -182,7 +182,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                     ));
                 }
             },
-            "--mate-score" => request.mate_score = Some(below_mate(arg, value)?),
+            "--mate-score" => request.mate_score = Some(below_decided(arg, value)?),
             "--values" => request.values = Some(PathBuf::from(value)),
             "--values-scale" => match value.parse::<u16>() {
                 Ok(n) if n >= 1 => scale = Some(n),
@@ -194,7 +194,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
             },
             "--proven" => request.proven = Some(PathBuf::from(value)),
-            "--proven-score" => request.proven_score = Some(below_mate(arg, value)?),
+            "--proven-score" => request.proven_score = Some(below_decided(arg, value)?),
             "--researched" => request.researched = Some(PathBuf::from(value)),
             "--binpack" => request.binpacks.push(PathBuf::from(value)),
             "--binpack-take" => request.binpack_take = Some(parse_take(value).ok_or_else(bad)?),
@@ -281,7 +281,7 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 
 #[cfg(test)]
 mod tests {
-    use cadence_dataset::constants::MATE_BOUND;
+    use cadence_dataset::constants::DECIDED_BOUND;
 
     use super::{Take, request_from};
 
@@ -313,6 +313,21 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
+    }
+
+    /// A mate's ceiling stays below the decided scores, so a mate kept at it trains as an evaluation
+    /// and is not dropped as a decided score.
+    #[test]
+    fn the_mate_score_stays_below_the_decided_scores() {
+        let ask = |n: i16| {
+            let n = n.to_string();
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(&["--mate-score", n.as_str()]);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args).map(|r| r.mate_score)
+        };
+        assert_eq!(ask(DECIDED_BOUND - 1), Ok(Some(DECIDED_BOUND - 1)));
+        assert!(ask(DECIDED_BOUND).is_err_and(|e| e.contains("1 to 31486")));
     }
 
     /// The selection by disagreement is read only with values to read it from, and its two figures
@@ -382,11 +397,12 @@ mod tests {
         assert_eq!(researched.map(|r| r.proven_score), Ok(Some(1_500)));
         let researched = ask(&["--researched", "r"]).expect("alone");
         assert_eq!(researched.researched, Some("r".into()));
-        let (top, past) = ((MATE_BOUND - 1).to_string(), MATE_BOUND.to_string());
+        let top = (DECIDED_BOUND - 1).to_string();
+        let past = DECIDED_BOUND.to_string();
         let flags = ["--proven", "p", "--proven-score", top.as_str()];
         assert_eq!(
             ask(&flags).map(|r| r.proven_score),
-            Ok(Some(MATE_BOUND - 1))
+            Ok(Some(DECIDED_BOUND - 1))
         );
         for bad in ["0", "-5", past.as_str()] {
             let args = ["--proven", "p", "--proven-score", bad];
