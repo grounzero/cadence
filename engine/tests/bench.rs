@@ -2,15 +2,21 @@
 
 //! The count is only a signal if it is a function of the code alone. This pins the list's coverage,
 //! agreement to the node within and across processes, the last line's format for CI and
-//! `OpenBench`, and the count against `bench.txt`.
+//! `OpenBench`, the count against `bench.txt`, and each group's count against `bench-groups.txt`.
 
 mod support;
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, generate_legal};
-use cadence_engine::bench::{self, DEPTH, POSITIONS};
+use cadence_engine::bench::{self, DEPTH, POSITIONS, Report};
 use cadence_engine::search::Limits;
 use cadence_engine::time::budget;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+/// One run of each search for every test that reads only its counts.
+static BENCH: LazyLock<Report> = LazyLock::new(bench::bench);
+static HANDCRAFTED: LazyLock<Report> = LazyLock::new(bench::handcrafted);
 
 fn positions() -> Vec<String> {
     POSITIONS
@@ -172,7 +178,7 @@ fn the_count_equals_bench_txt() {
         .trim()
         .parse()
         .unwrap_or_else(|_| panic!("bench.txt holds {text:?}, not a count"));
-    let got = bench::bench().nodes;
+    let got = BENCH.nodes;
     assert_eq!(
         got, expected,
         "bench is {got} nodes, bench.txt says {expected}: if the change is intended, update \
@@ -192,11 +198,70 @@ fn the_handcrafted_count_equals_handcrafted_bench_txt() {
         .trim()
         .parse()
         .unwrap_or_else(|_| panic!("handcrafted-bench.txt holds {text:?}, not a count"));
-    let got = bench::handcrafted().nodes;
+    let got = HANDCRAFTED.nodes;
     assert_eq!(
         got, expected,
         "the handcrafted search took {got} nodes, handcrafted-bench.txt says {expected}: a change \
          that moves it updates the file in the same pull request and puts `Handcrafted: {got}` in \
          the commit message, as the bench is declared"
+    );
+}
+
+/// Each group of the list by the name in its header, with the number of positions under it.
+fn groups() -> Vec<(String, usize)> {
+    let mut groups: Vec<(String, usize)> = Vec::new();
+    for line in POSITIONS.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix("# --- ") {
+            let name = header.trim_end_matches('-').trim();
+            groups.push((name.to_string(), 0));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let group = groups
+                .last_mut()
+                .unwrap_or_else(|| panic!("{line}: a position above every group header"));
+            group.1 += 1;
+        }
+    }
+    groups
+}
+
+fn nodes_of(report: &Report, positions: Range<usize>) -> u64 {
+    report.lines[positions].iter().map(|l| l.nodes).sum()
+}
+
+/// The lines of `bench-groups.txt` as this build counts them: a group's nodes in the bench, its
+/// nodes in the handcrafted search, and its name.
+fn counted_groups() -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut first = 0;
+    for (name, positions) in groups() {
+        let held = first..first + positions;
+        let shipped = nodes_of(&BENCH, held.clone());
+        let handcrafted = nodes_of(&HANDCRAFTED, held);
+        lines.push(format!("{shipped:>10} {handcrafted:>10}  {name}"));
+        first += positions;
+    }
+    assert_eq!(first, BENCH.lines.len(), "the groups hold every position");
+    lines
+}
+
+/// A change that moves a count changes the lines of the groups it moved, and every line it leaves
+/// alone must still be true. The message carries the file as this build counts it.
+#[test]
+fn each_groups_count_equals_bench_groups_txt() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench-groups.txt");
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("bench-groups.txt is missing at the repository root ({e})"));
+    let declared: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let counted = counted_groups();
+    let moved: Vec<&str> = counted
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !declared.contains(line))
+        .collect();
+    assert!(
+        moved.is_empty() && declared.len() == counted.len(),
+        "bench-groups.txt does not hold these lines: {moved:#?}\nA change that moves a group's \
+         count changes that group's line and no other. Its lines as this build counts them:\n{}",
+        counted.join("\n")
     );
 }
