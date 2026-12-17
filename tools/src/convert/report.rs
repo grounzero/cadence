@@ -392,7 +392,7 @@ fn filters(request: &Request, beside: &Beside) -> String {
     if let Some(digest) = beside.researched.as_deref() {
         let decided = match request.proven_score {
             Some(n) => format!("a decided one a proven result at {n}"),
-            None => "a decided one dropped as a mate".to_string(),
+            None => "a decided one dropped as decided".to_string(),
         };
         let _ = write!(
             filters,

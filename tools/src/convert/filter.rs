@@ -9,7 +9,7 @@ use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
-use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};
 use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
 use cadence_dataset::values::{DECIDED_LOSS, DECIDED_WIN, UNPROVEN, UNSEARCHED};
@@ -174,7 +174,7 @@ fn target(request: &Request, game: &Game, ply: usize, score: i16, own: (i16, u8)
         _ => (0, DRAW),
     };
     // A decided re-searched score is a proven result where a score is given for it, and is
-    // dropped as a mate is where not.
+    // dropped as any decided score is where not.
     let again = game
         .researched
         .as_ref()
@@ -185,7 +185,7 @@ fn target(request: &Request, game: &Game, ply: usize, score: i16, own: (i16, u8)
         _ if !searched => (label, mover),
         (DECIDED_WIN, Some(n)) => (n, WIN),
         (DECIDED_LOSS, Some(n)) => (-n, LOSS),
-        _ if decided => (MATE_BOUND * again.signum(), mover),
+        _ if decided => (DECIDED_BOUND * again.signum(), mover),
         (value, _) => (value, mover),
     };
     let searched = searched.then_some(decided);

@@ -123,7 +123,7 @@ A conversion may also read the re-searched scores from the files `cadence
 datagen values --what researched` writes, each the label of the scored position
 it holds with the game's own result. A re-searched score that found a mate or a
 table's result is kept as a proven result with --proven-score, and is dropped as
-a mate is without it.
+any decided score is without it.
 
   --researched DIR
       read each chunk's re-searched scores from DIR
