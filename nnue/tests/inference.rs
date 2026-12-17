@@ -329,6 +329,38 @@ fn a_swapping_castle_en_passant_and_a_promotion_update_as_a_refresh() {
     }
 }
 
+/// One move updated from its parent at one width and compared with a refresh, returning how many
+/// rows its dirty pieces take down and add.
+fn updates_as_a_refresh<const H: usize>(net: &Network<H>, fen: &str, uci: &str) -> (usize, usize) {
+    let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+    let legal = generate_legal(&board);
+    let m = parse_uci(&legal, uci).unwrap_or_else(|| panic!("{uci} is not legal in {fen}"));
+    let parent = net.refresh(&board);
+    let dirty = board.make_move(m);
+    let updated = net.update(&parent, &dirty, &board);
+    assert_eq!(updated, net.refresh(&board), "{uci} in {fen} at {H}");
+    let removed = dirty.as_slice().iter().filter(|d| d.from.get().is_some());
+    let added = dirty.as_slice().iter().filter(|d| d.to.get().is_some());
+    (removed.count(), added.count())
+}
+
+/// A quiet move, a capture and a capturing promotion each update as a refresh at every width, and
+/// each has a shape the widest runs in one pass: one row out or two, and one in.
+#[test]
+fn a_quiet_move_a_capture_and_a_capturing_promotion_update_as_a_refresh() {
+    let cases = [
+        ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4", (1, 1)),
+        ("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4d5", (2, 1)),
+        ("3rk3/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7d8q", (2, 1)),
+    ];
+    let (net, wide, wider) = (net(), wide(), wider());
+    for (fen, uci, shape) in cases {
+        assert_eq!(updates_as_a_refresh(&net, fen, uci), shape, "{uci}");
+        assert_eq!(updates_as_a_refresh(&wide, fen, uci), shape, "{uci}");
+        assert_eq!(updates_as_a_refresh(&wider, fen, uci), shape, "{uci}");
+    }
+}
+
 #[test]
 fn the_fast_output_equals_the_reference() {
     let net = net();
