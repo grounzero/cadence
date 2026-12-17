@@ -86,7 +86,7 @@ draws its random choices from the shuffle seed:
       the win chance its score gives at a slope of K centipawns
   --mate-score N
       keep a mate-scored position with its score held at N, where it would
-      otherwise be dropped
+      otherwise be dropped, 1 to one under the decided scores
 
 A conversion may also read one value a stored move, from the files `cadence
 datagen values` writes, and choose positions by their disagreement: the distance
@@ -117,7 +117,7 @@ outcome, is refused.
   --proven DIR
       read each chunk's proven results from DIR
   --proven-score N
-      the score a proven win is held at, 1 to one under the mate bound
+      the score a proven win is held at, 1 to one under the decided scores
 
 A conversion may also read positions from binpack files after its games, each
 position through the same base filters and kept beside them in one shuffled
