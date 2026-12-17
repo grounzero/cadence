@@ -1523,7 +1523,10 @@ fn a_proven_result_is_the_target_of_the_position_it_settles() {
     let wins = scored(&after, |s| s == 1_500);
     let losses = scored(&after, |s| s == -1_500);
     let draws = scored(&after, |s| s == 0);
-    assert!(wins > 0 && losses > 0 && draws > 0, "{wins} {losses} {draws}");
+    assert!(
+        wins > 0 && losses > 0 && draws > 0,
+        "{wins} {losses} {draws}"
+    );
     assert_eq!(after.len(), before.len() + wins, "the mates kept");
     assert_eq!(losses, scored(&before, |s| s < -200));
     assert_eq!(draws, scored(&before, |s| s == 0));
