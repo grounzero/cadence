@@ -1638,6 +1638,10 @@ fn binpack_positions_are_kept_beside_the_games() {
             text.contains("leaning to a decided result 2 and against it 0, past the full scale 0"),
             "{text}"
         );
+        assert!(
+            text.contains("opposite sign or zero 1 and of the same sign 0; positions holding"),
+            "{text}"
+        );
         assert!(written.contains("\nbinpack\t"), "{written}");
         assert!(written.contains("\nkept\tbinpack\tstandard\t"), "{written}");
         assert!(

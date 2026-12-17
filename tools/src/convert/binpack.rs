@@ -35,6 +35,10 @@ const HOLD_SALT: u64 = 0x6269_6e5f_686f_6c64;
 const BLOCKS_PER_THREAD: usize = 2;
 /// Chess960 starts are the uniform kind; every binpack position is counted as a standard one.
 const STANDARD: usize = 1;
+/// What a file's scores show of how they were read: decided games' scores leaning to their result
+/// and against it, scores past the full scale, consecutive scores of opposite sign or zero and of
+/// the same sign, and positions holding the skip value.
+const CHECKS: usize = 6;
 
 /// What a conversion read from one binpack file.
 pub(super) struct Read {
@@ -48,10 +52,9 @@ pub(super) struct Read {
     positions: u64,
     /// Whether reading ended because the count asked for was kept, before the file's end.
     stopped: bool,
-    /// Scored positions of decided games whose score leans to their result, those whose score
-    /// leans against it, and scores past the full scale: a score read with the wrong sign or from
-    /// the wrong side shows as the second, and one on another scale as the third.
-    leaning: [u64; 3],
+    /// The checks, in `CHECKS`'s order: a score difference read with the wrong sign shows in the
+    /// second and fifth and past the full scale, and a skip value read wrongly past it too.
+    checks: [u64; CHECKS],
 }
 
 impl Read {
@@ -65,16 +68,20 @@ impl Read {
         format!(
             "binpack {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
              positions {}, {end}; scores leaning to a decided result {} and against it {}, \
-             past the full scale {}",
+             past the full scale {}; consecutive scores of opposite sign or zero {} and of the \
+             same sign {}; positions holding the skip value {}",
             self.path.display(),
             self.sha256,
             self.bytes,
             self.cut,
             self.chains,
             self.positions,
-            self.leaning[0],
-            self.leaning[1],
-            self.leaning[2]
+            self.checks[0],
+            self.checks[1],
+            self.checks[2],
+            self.checks[3],
+            self.checks[4],
+            self.checks[5]
         )
     }
 
@@ -168,7 +175,7 @@ fn read_file(
         chains: 0,
         positions: 0,
         stopped: false,
-        leaning: [0; 3],
+        checks: [0; CHECKS],
     };
     let full = request.threads.max(1) * BLOCKS_PER_THREAD;
     let mut ended = false;
@@ -192,11 +199,11 @@ fn read_file(
                 }
             }
         }
-        for (local, found, leaning) in decode_batch(request, &blocks)? {
+        for (local, found, checks) in decode_batch(request, &blocks)? {
             counts.add(&local);
             read.chains += local.games;
             read.positions += local.visited;
-            for (sum, n) in read.leaning.iter_mut().zip(leaning) {
+            for (sum, n) in read.checks.iter_mut().zip(checks) {
                 *sum += n;
             }
             for candidate in &found {
@@ -216,9 +223,8 @@ fn read_file(
     Ok(read)
 }
 
-/// A block's counts, its candidates in order, and its scores leaning to a decided result, against
-/// it, and past the full scale.
-type Found = (Counts, Vec<Candidate>, [u64; 3]);
+/// A block's counts, its candidates in order, and its checks.
+type Found = (Counts, Vec<Candidate>, [u64; CHECKS]);
 type Decoded = Result<Found, String>;
 
 /// Each block's candidates and counts, decoded on up to `--threads` threads and returned in the
@@ -253,25 +259,37 @@ fn decode_all(request: &Request, blocks: &[Vec<u8>]) -> Vec<Decoded> {
 /// One block's positions through the base filters, with the counts their reading made.
 fn decode(request: &Request, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
-    let (mut found, mut leaning) = (Vec::new(), [0; 3]);
-    let (mut held, mut this_chain) = (false, BTreeSet::new());
+    let (mut found, mut checks) = (Vec::new(), [0; CHECKS]);
+    let (mut held, mut this_chain, mut previous) = (false, BTreeSet::new(), None);
     format::walk(block, &mut |p: &Position| {
-        let scored = p.score != format::NO_SCORE;
-        if scored && p.score != 0 && p.result != 0 {
-            leaning[usize::from((p.score > 0) != (p.result > 0))] += 1;
-        }
-        leaning[2] += u64::from(scored && p.score.unsigned_abs() > FULL.unsigned_abs());
         if p.first {
             counts.games += 1;
             this_chain.clear();
+            previous = None;
             let draw = splitmix64(request.shuffle_seed ^ HOLD_SALT ^ p.board.key()).0;
             held = request.every > 0 && draw.is_multiple_of(u64::from(request.every));
         }
+        check(&mut checks, p, previous);
+        previous = (p.score != format::NO_SCORE).then_some(p.score);
         if let Some(c) = candidate(request, p, held, &mut this_chain, &mut counts) {
             found.push(c);
         }
     })?;
-    Ok((counts, found, leaning))
+    Ok((counts, found, checks))
+}
+
+/// One position's part in its file's checks, `previous` the scored position before it in its chain.
+fn check(checks: &mut [u64; CHECKS], p: &Position, previous: Option<i16>) {
+    let scored = p.score != format::NO_SCORE;
+    if scored && p.score != 0 && p.result != 0 {
+        checks[usize::from((p.score > 0) != (p.result > 0))] += 1;
+    }
+    checks[2] += u64::from(scored && p.score.unsigned_abs() > FULL.unsigned_abs());
+    if let Some(before) = previous.filter(|_| scored) {
+        let same = i32::from(before) * i32::from(p.score) > 0;
+        checks[3 + usize::from(same)] += 1;
+    }
+    checks[5] += u64::from(!scored);
 }
 
 /// A position that passes every filter, as the record it is kept as, or `None` with the filter
@@ -332,7 +350,34 @@ fn candidate(
 
 #[cfg(test)]
 mod tests {
-    use super::{FULL, label, ln, score_of};
+    use cadence_core::Move;
+    use cadence_core::fen::START_FEN;
+    use cadence_core::position::Board;
+
+    use super::format::{NO_SCORE, Position};
+    use super::{CHECKS, FULL, check, label, ln, score_of};
+
+    /// Leaning to the result and against it, past the full scale, consecutive scores of opposite
+    /// sign and of the same sign, and a skip value, each counted once where it should be.
+    #[test]
+    fn a_file_s_checks_count_each_sign_scale_and_skip_value() {
+        let board = Board::from_fen(START_FEN).expect("the start");
+        let at = |score: i16, result: i8| Position {
+            board: &board,
+            played: Move::from_bits(0),
+            score,
+            ply: 20,
+            result,
+            first: false,
+        };
+        let mut checks = [0; CHECKS];
+        check(&mut checks, &at(300, 1), None);
+        check(&mut checks, &at(-250, -1), Some(300));
+        check(&mut checks, &at(-200, 1), Some(-250));
+        check(&mut checks, &at(NO_SCORE, 1), Some(-200));
+        check(&mut checks, &at(32_500, 0), None);
+        assert_eq!(checks, [2, 1, 1, 1, 1, 1]);
+    }
 
     /// The arithmetic logarithm agrees with the library's to well under a rounding of the score.
     #[test]
