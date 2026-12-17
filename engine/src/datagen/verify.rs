@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_core::{PieceType, generate_legal};
+use cadence_core::{Colour, PieceType, generate_legal};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
+use cadence_dataset::filter::longest_won_run;
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::AnyNetwork;
 
@@ -22,6 +23,15 @@ use crate::tt::Table;
 
 /// In pawns; the ends hold everything past them.
 pub const BALANCE_CAP: i32 = 9;
+
+/// A won run is at least this many labels in a row among a game's last `RUN_WINDOW`, each showing
+/// one side ahead by `RUN_WIN_CP` or more, as the converter's adjudication tests a ply.
+pub const RUN_LABELS: usize = 8;
+
+pub const RUN_WIN_CP: i16 = 1_000;
+
+/// A fifty-move draw's last 100 labels are the whole stretch since its last capture or pawn move.
+pub const RUN_WINDOW: usize = 100;
 
 /// What one chunk holds, once every check has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +51,8 @@ pub struct Summary {
     pub balance: Vec<u64>,
     /// Games regenerated and compared.
     pub replayed: u64,
+    /// By ending, games holding a won run among their last labels.
+    pub won_runs: [u64; 5],
 }
 
 /// Every check on one chunk; `replay_every` regenerates each game whose index it divides, so game 0
@@ -86,6 +98,7 @@ pub fn chunk(
         phase: vec![0; PHASE_MAX as usize + 1],
         balance: vec![0; 2 * BALANCE_CAP as usize + 1],
         replayed: 0,
+        won_runs: [0; 5],
     };
     for record in &read.records {
         let game = |e: String| at(format!("game {}: {e}", record.index));
@@ -198,6 +211,7 @@ fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
 /// ending recomputed equal to the one stored.
 fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
     let mut board = Position::new(record.start()?);
+    let white_first = board.side_to_move() == Colour::White;
     for &(bits, _) in &record.moves {
         if let Some((end, _)) = ending(&board) {
             return Err(format!("a move after the game ended by {}", end.word()));
@@ -227,8 +241,12 @@ fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
     summary.games += 1;
     summary.plies += record.moves.len() as u64;
     summary.kinds[kind] += 1;
-    summary.endings[kind][usize::from(record.ending)] += 1;
+    let end = usize::from(record.ending);
+    summary.endings[kind][end] += 1;
     summary.outcomes[kind][usize::from(record.outcome)] += 1;
+    if longest_won_run(&record.moves, white_first, RUN_WIN_CP, RUN_WINDOW) >= RUN_LABELS {
+        summary.won_runs[end] += 1;
+    }
     Ok(())
 }
 
@@ -368,6 +386,7 @@ pub fn report(summaries: &[Summary]) -> String {
     let mut phase = vec![0_u64; PHASE_MAX as usize + 1];
     let mut lead = vec![0_u64; 2 * BALANCE_CAP as usize + 1];
     let (mut games, mut plies, mut replayed) = (0, 0, 0);
+    let mut won_runs = [0_u64; 5];
     for s in summaries {
         games += s.games;
         plies += s.plies;
@@ -387,6 +406,9 @@ pub fn report(summaries: &[Summary]) -> String {
         for (all, n) in lead.iter_mut().zip(&s.balance) {
             *all += n;
         }
+        for (all, n) in won_runs.iter_mut().zip(s.won_runs) {
+            *all += n;
+        }
     }
     let _ = writeln!(
         text,
@@ -402,6 +424,13 @@ pub fn report(summaries: &[Summary]) -> String {
             kinds[k], e[0], e[1], e[2], e[3], e[4], o[0], o[1], o[2]
         );
     }
+    let w = won_runs;
+    let _ = writeln!(
+        text,
+        "won runs of {RUN_LABELS} labels at {RUN_WIN_CP} cp in the last {RUN_WINDOW}, by ending: \
+         mate {} stalemate {} repetition {} fifty {} material {}",
+        w[0], w[1], w[2], w[3], w[4]
+    );
     let positions: u64 = phase.iter().sum();
     let share = |n: u64| 100.0 * n as f64 / positions.max(1) as f64;
     let _ = writeln!(

@@ -200,33 +200,6 @@ Testing currently runs on the project's own machines. Their worker setup is
 in `openbench/`; run `python3 openbench/setup-worker.py --help` for its
 options.
 
-## Get involved
-
-Cadence is developed in the open, and reports from people running it are among the most useful help
-it gets.
-
-- **Report a bug.** Open an issue with the
-  [bug report form](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml). Say:
-  - which version you ran: `uci` prints `id name Cadence` and the version;
-  - which release file, or which commit you built;
-  - your system, processor and GUI;
-  - the UCI commands that show the problem, if you have them.
-- **Try it in your GUI or on your hardware.** The
-  [GUI report](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) and
-  [hardware report](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml)
-  forms record what works where. A hardware report is `cadence bench` on your machine: its node count
-  should match `bench.txt` for that version, and its speed tells us how Cadence runs on processors we
-  do not have.
-- **Suggest an idea.** The
-  [idea form](https://github.com/grounzero/cadence/issues/new?template=idea.yml) takes ideas for the
-  search, the evaluation or anything else, in your own words. If you saw it in another engine, say
-  which and where, but please do not paste code. Ideas are studied and then written independently.
-- **Send a pull request.** Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
-  anything larger than a small fix.
-
-To report a security problem, please use **Report a vulnerability** on the repository's Security tab,
-which reaches the maintainer privately, rather than a public issue.
-
 ## For developers
 
 ### Tests
@@ -277,6 +250,33 @@ Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` 
 | `cadence-train overfit` | Checking a training setup before a full run. |
 
 Run any of them with `--help` for its options.
+
+## Get involved
+
+Cadence is developed in the open, and reports from people running it are among the most useful help
+it gets.
+
+- **Report a bug.** Open an issue with the
+  [bug report form](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml). Say:
+  - which version you ran: `uci` prints `id name Cadence` and the version;
+  - which release file, or which commit you built;
+  - your system, processor and GUI;
+  - the UCI commands that show the problem, if you have them.
+- **Try it in your GUI or on your hardware.** The
+  [GUI report](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) and
+  [hardware report](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml)
+  forms record what works where. A hardware report is `cadence bench` on your machine: its node count
+  should match `bench.txt` for that version, and its speed shows how Cadence runs on processors the
+  project does not have.
+- **Suggest an idea.** The
+  [idea form](https://github.com/grounzero/cadence/issues/new?template=idea.yml) takes ideas for the
+  search, the evaluation or anything else, in your own words. If you saw it in another engine, say
+  which and where, but please do not paste code. Ideas are studied and then written independently.
+- **Send a pull request.** Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
+  anything larger than a small fix.
+
+To report a security problem, please use **Report a vulnerability** on the repository's Security tab,
+which reaches the maintainer privately, rather than a public issue.
 
 ## Acknowledgements
 

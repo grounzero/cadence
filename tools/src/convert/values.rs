@@ -4,11 +4,11 @@
 //! chunk's games before a value is read, and how far a value's win chance lies from a score's.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::GameRecord;
 use cadence_dataset::sha256::{Sha256, hex, sha256};
-use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
+use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
 
 use super::filter::logistic;
 
@@ -17,26 +17,44 @@ pub(super) const SLOPE: f64 = 400.0;
 /// A disagreement is counted in thousandths of a win chance, none to the whole of it.
 pub(super) const TOP: usize = 1_000;
 
-/// A directory of values files and each one read from it, by chunk name.
+/// A directory of values files of one kind and each one read from it, by chunk name.
 pub(super) struct Source {
     dir: PathBuf,
+    kind: u8,
     read: Vec<(String, [u8; 32])>,
 }
 
+/// A kind of value as a refusal names it.
+fn described(kind: u8) -> &'static str {
+    match kind {
+        HANDCRAFTED => "the handcrafted evaluation",
+        _ => "the tables' proven results",
+    }
+}
+
+/// The values files read beside the games: the handcrafted evaluations and the tables' proven
+/// results, each where the conversion was given a directory of them.
+pub(super) struct Sources {
+    pub(super) values: Option<Source>,
+    pub(super) proven: Option<Source>,
+}
+
 impl Source {
-    pub(super) fn new(dir: PathBuf) -> Source {
-        Source {
-            dir,
+    /// A source of values of `kind` from `dir`, where a directory is given.
+    pub(super) fn new(dir: Option<&Path>, kind: u8) -> Option<Source> {
+        Some(Source {
+            dir: dir?.to_path_buf(),
+            kind,
             read: Vec::new(),
-        }
+        })
     }
 
     /// A chunk's values, one list a game in the chunk's order.
     ///
     /// # Errors
     ///
-    /// A file that is missing, does not read, holds another kind of value, names another chunk, or
-    /// whose games or moves are not the chunk's.
+    /// A file that is missing, does not read, holds another kind of value, names another chunk,
+    /// whose games or moves are not the chunk's, or holding a proven result that names no outcome.
     pub(super) fn of(
         &mut self,
         chunk: &str,
@@ -46,10 +64,11 @@ impl Source {
         let name = values_name(chunk);
         let bytes = fs::read(self.dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         let values = Values::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-        if values.what != HANDCRAFTED {
+        if values.what != self.kind {
             return Err(format!(
-                "{name}: values of kind {}, not the handcrafted evaluation",
-                values.what
+                "{name}: values of kind {}, not {}",
+                values.what,
+                described(self.kind)
             ));
         }
         let named = hex(&values.chunk);
@@ -73,6 +92,13 @@ impl Source {
                     game.len(),
                     record.moves.len()
                 ));
+            }
+        }
+        if self.kind == PROVEN {
+            for &value in values.games.iter().flatten() {
+                if !matches!(value, -1..=1 | UNPROVEN) {
+                    return Err(format!("{name}: {value} is not a proven result"));
+                }
             }
         }
         self.read.push((name, sha256(&bytes)));

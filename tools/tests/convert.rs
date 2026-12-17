@@ -15,7 +15,7 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, en
 use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
-use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
+use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
 
 /// One fault planted in a dataset directory.
 type Fault = fn(&Path);
@@ -1212,9 +1212,20 @@ fn a_mate_score_is_kept_at_the_ceiling_it_is_given() {
     assert!(text.contains(" mate 0 "), "{text}");
 }
 
-/// A values file for each chunk in `dir`, named as `datagen values` names them, each move's value
-/// what `value` gives its stored score.
+/// A handcrafted values file for each chunk in `dir`, as `values_of` writes one.
 fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i16) -> i16) {
+    values_of(dir, run_seed, chunks, HANDCRAFTED, value);
+}
+
+/// A values file of `what` for each chunk in `dir`, named as `datagen values` names them, each
+/// move's value what `value` gives its stored score.
+fn values_of(
+    dir: &Path,
+    run_seed: u64,
+    chunks: &[Vec<GameRecord>],
+    what: u8,
+    value: fn(i16) -> i16,
+) {
     std::fs::create_dir_all(dir).expect("a values directory");
     for (i, records) in chunks.iter().enumerate() {
         let index = u32::try_from(i).expect("an index");
@@ -1224,7 +1235,7 @@ fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i
             .map(|r| r.moves.iter().map(|&(_, score)| value(score)).collect())
             .collect();
         let values = Values {
-            what: HANDCRAFTED,
+            what,
             chunk: sha256(&bytes),
             games,
         };
@@ -1458,6 +1469,213 @@ fn a_values_file_that_is_not_its_chunks_is_refused() {
         assert!(!ok && text.contains(why), "{why}: {text}");
         assert_eq!(units, 0, "{why}: a unit was published");
     }
+}
+
+/// A proof for each kind of stored score: a mate a win, an exact zero a draw, a score under -200 a
+/// loss, a position with no score a win it cannot take, and every other unproven.
+fn proof_of(score: i16) -> i16 {
+    match score {
+        0 => 0,
+        s if s == NO_SCORE || s >= MATE_BOUND => 1,
+        s if s < -200 => -1,
+        _ => UNPROVEN,
+    }
+}
+
+/// The records whose scores `proof_of` leaves unproven, sorted.
+fn unproven(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let kept = records
+        .iter()
+        .filter(|r| matches!(label(r).0, -200..=-1 | 1..=299));
+    sorted(kept.cloned().collect())
+}
+
+/// How many of `records` hold a score `wanted` takes.
+fn scored(records: &[Vec<u8>], wanted: impl Fn(i16) -> bool) -> usize {
+    records.iter().filter(|r| wanted(label(r).0)).count()
+}
+
+/// A proven result replaces both labels of a scored position, a win's score held at the ceiling
+/// given, and keeps a mate the base filter drops; an unproven or unscored position is as it was.
+#[test]
+fn a_proven_result_is_the_target_of_the_position_it_settles() {
+    let dir = scratch("proven");
+    let chunks = [games(35, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 35, &chunks);
+    let held = dir.join("held");
+    values_of(&held, 35, &chunks, PROVEN, proof_of);
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--proven",
+        held.to_str().expect("a path"),
+        "--proven-score",
+        "1500",
+    ];
+    let (ok, text, units) = convert(&[&manifest], &dir.join("out"), &flags);
+    assert!(ok, "{text}");
+    let after = all_records(&units[0]);
+    let filters = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+    let _ = std::fs::remove_dir_all(&dir);
+    let wins = scored(&after, |s| s == 1_500);
+    let losses = scored(&after, |s| s == -1_500);
+    let draws = scored(&after, |s| s == 0);
+    assert!(
+        wins > 0 && losses > 0 && draws > 0,
+        "{wins} {losses} {draws}"
+    );
+    assert_eq!(after.len(), before.len() + wins, "the mates kept");
+    assert_eq!(losses, scored(&before, |s| s < -200));
+    assert_eq!(draws, scored(&before, |s| s == 0));
+    for record in &after {
+        let (score, result) = label(record);
+        match score {
+            1_500 => assert_eq!(result, WIN),
+            -1_500 => assert_eq!(result, LOSS),
+            0 => assert_eq!(result, DRAW),
+            _ => {}
+        }
+    }
+    assert_eq!(unproven(&after), unproven(&before));
+    let row = format!("labelled by the tables: wins {wins} draws {draws} losses {losses}, ");
+    assert!(text.contains(&row), "{row}\n{text}");
+    assert!(
+        text.contains(&format!(", mates among them {wins}\n")),
+        "{text}"
+    );
+    assert!(!plain.contains("labelled by the tables"), "{plain}");
+    assert!(filters.contains("proven results "), "{filters}");
+    assert!(filters.contains(" a win's score 1500"), "{filters}");
+}
+
+/// A proven result that names no outcome, or a file of the other kind under either flag, is
+/// refused by name, and nothing is published.
+#[test]
+fn a_proof_that_is_not_one_is_refused() {
+    let dir = scratch("proven-refused");
+    let chunks = [games(36, 12, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 36, &chunks);
+    let odd = dir.join("odd");
+    values_of(&odd, 36, &chunks, PROVEN, |_| 7);
+    let handcrafted = dir.join("handcrafted");
+    values_of(&handcrafted, 36, &chunks, HANDCRAFTED, |_| 0);
+    let proven = dir.join("proven");
+    values_of(&proven, 36, &chunks, PROVEN, |_| 0);
+    let cases = [
+        ("--proven", odd, "7 is not a proven result"),
+        ("--proven", handcrafted, "not the tables' proven"),
+        ("--values", proven, "not the handcrafted"),
+    ];
+    let mut outcomes = Vec::new();
+    for (i, (flag, held, why)) in cases.iter().enumerate() {
+        let held = held.to_str().expect("a path");
+        let mut flags = vec!["--shuffle-seed", "5", *flag, held];
+        if *flag == "--proven" {
+            flags.extend(["--proven-score", "1500"]);
+        }
+        let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{i}")), &flags);
+        outcomes.push((ok, text, units.len(), *why));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for (ok, text, units, why) in outcomes {
+        assert!(!ok && text.contains(why), "{why}: {text}");
+        assert_eq!(units, 0, "{why}: a unit was published");
+    }
+}
+
+/// The binpack format note's worked example, the start then e2 to e4 scored 30 in a game White won
+/// and e7 to e5 scored -25, its ply set to 20 so both positions fall inside the window.
+const EXAMPLE_BINPACK: [u8; 44] = [
+    0x42, 0x49, 0x4E, 0x50, 0x24, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+    0x2D, 0x84, 0x4A, 0xD2, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x3E, 0x95, 0x5B, 0xE3,
+    0x0C, 0x70, 0x00, 0x3C, 0x80, 0x14, 0x00, 0x00, 0x00, 0x01, 0x42, 0x80,
+];
+
+/// A binpack's positions join the games' in one unit, each labelled by its value and result, as
+/// many as the count asks and the first of them first; the report and manifest name the file.
+#[test]
+fn binpack_positions_are_kept_beside_the_games() {
+    let dir = scratch("binpack");
+    let manifest = dataset(&dir.join("data"), 37, &[games(37, 12, |_| 0)]);
+    let packed = dir.join("example.binpack");
+    std::fs::write(&packed, EXAMPLE_BINPACK).expect("writes");
+    let file = packed.to_str().expect("a path");
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let mut outcomes = Vec::new();
+    for take in ["2", "1"] {
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--binpack",
+            file,
+            "--binpack-take",
+            take,
+        ];
+        let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{take}")), &flags);
+        assert!(ok, "{text}");
+        let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+        outcomes.push((text, written, all_records(&units[0])));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 11";
+    let after = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 11";
+    let record = |fen: &str, score: i16, result: u8| {
+        encode(&Board::from_fen(fen).expect("a position"), score, result).to_vec()
+    };
+    let added = [record(start, 1, WIN), record(after, -1, LOSS)];
+    for ((text, written, records), n) in outcomes.into_iter().zip([2, 1]) {
+        let mut expected = before.clone();
+        expected.extend_from_slice(&added[..n]);
+        assert_eq!(sorted(records), sorted(expected), "{n}");
+        let line = "chains 1 positions 2";
+        assert!(text.contains("binpack ") && text.contains(line), "{text}");
+        assert!(
+            text.contains("leaning to a decided result 2 and against it 0, past the full scale 0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("opposite sign or zero 1 and of the same sign 0; positions holding"),
+            "{text}"
+        );
+        assert!(written.contains("\nbinpack\t"), "{written}");
+        assert!(written.contains("\nkept\tbinpack\tstandard\t"), "{written}");
+        assert!(
+            written.contains(", binpack positions kept up to "),
+            "{written}"
+        );
+    }
+}
+
+/// A binpack cut short at its end is read to its last whole block, and the bytes left are counted.
+#[test]
+fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
+    let dir = scratch("binpack-cut");
+    let manifest = dataset(&dir.join("data"), 38, &[games(38, 12, |_| 0)]);
+    let packed = dir.join("cut.binpack");
+    let mut bytes = EXAMPLE_BINPACK.to_vec();
+    bytes.extend_from_slice(&EXAMPLE_BINPACK[..20]);
+    std::fs::write(&packed, bytes).expect("writes");
+    let file = packed.to_str().expect("a path");
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--binpack",
+        file,
+        "--binpack-take",
+        "9",
+    ];
+    let (ok, text, _) = convert(&[&manifest], &dir.join("out"), &flags);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(" bytes 44 cut-block-bytes-unread 20 "),
+        "{text}"
+    );
 }
 
 /// A conversion read on one thread and on several writes the same bytes and the same report, with

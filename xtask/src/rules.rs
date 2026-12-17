@@ -13,6 +13,7 @@ use std::path::Path;
 //   * no home directory's absolute path, [`HOME_PATHS`];
 //   * ASCII outside [`ALLOWED_NON_ASCII`] and [`ALLOWED_IN_PLACE`];
 //   * no planning noun with a number;
+//   * no first-person plural in a Markdown file, [`FIRST_PERSON`];
 //   * no `ADR` citation;
 //   * no `F` with two or three digits in a comment, squares and `noqa:` codes aside.
 //
@@ -104,12 +105,67 @@ pub(crate) const PUBLIC_MARKDOWN: &[&str] = &[
     "docs/calibration/strength.md",
 ];
 
-/// A file ending `.md` in any case whose path is not on [`PUBLIC_MARKDOWN`].
-pub(crate) fn unlisted_markdown(rel: &str) -> bool {
+/// A file ending `.md` in any case.
+fn is_markdown(rel: &str) -> bool {
     Path::new(rel)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        && !PUBLIC_MARKDOWN.contains(&rel)
+}
+
+/// A file ending `.md` in any case whose path is not on [`PUBLIC_MARKDOWN`].
+pub(crate) fn unlisted_markdown(rel: &str) -> bool {
+    is_markdown(rel) && !PUBLIC_MARKDOWN.contains(&rel)
+}
+
+/// The words a public document and a public message do not use for their authors, in lower case.
+/// Code is not read for them, since there the word names the side to move.
+pub(crate) const FIRST_PERSON: &[&str] = &["we", "us", "our", "ours", "ourselves"];
+
+/// "Let us" contracted, matched whole because its stem is an ordinary verb.
+pub(crate) const LET_US: &str = "let's";
+
+const fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The first word of [`FIRST_PERSON`] a line uses, as written, with any contraction it carries.
+/// A word alone between double quotes or backquotes names the word and passes, and so does `US`.
+pub(crate) fn first_person(line: &str) -> Option<&str> {
+    let mut from = 0;
+    while let Some(offset) = line[from..].find(is_word_char) {
+        let start = from + offset;
+        let word = line[start..]
+            .find(|c: char| !is_word_char(c))
+            .map_or(line.len(), |n| start + n);
+        // An apostrophe with letters after it joins a contraction to its word.
+        let tail = line[word..].strip_prefix('\'').map_or(0, |rest| {
+            rest.find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(rest.len())
+        });
+        let end = if tail > 0 { word + 1 + tail } else { word };
+        from = end;
+        let (stem, token) = (&line[start..word], &line[start..end]);
+        let named = FIRST_PERSON.contains(&stem.to_ascii_lowercase().as_str())
+            || token.eq_ignore_ascii_case(LET_US);
+        let before = line[..start].chars().next_back();
+        let quoted = matches!(before, Some('"' | '`')) && before == line[end..].chars().next();
+        if named && stem != "US" && !quoted {
+            return Some(token);
+        }
+    }
+    None
+}
+
+/// The report for a Markdown line that speaks as its authors.
+fn authors_voice(line: &str, rel: &str) -> Option<String> {
+    if !is_markdown(rel) {
+        return None;
+    }
+    let word = first_person(line)?;
+    Some(format!(
+        "the first-person plural `{word}`. Name who acts (the project, the maintainer, \
+         Cadence) or write the sentence without a person"
+    ))
 }
 
 /// Where a machine's home directories live, compared without case, so none is published.
@@ -495,6 +551,9 @@ pub(crate) fn scan(
                 ),
             ));
         }
+        if let Some(reason) = authors_voice(line, rel) {
+            out.push((at, reason));
+        }
         let spells_the_rule = CITATION_RULE_FILES.contains(&rel);
         if let Some(cite) = record_citation(line).filter(|_| !spells_the_rule) {
             out.push((
@@ -527,10 +586,10 @@ mod tests {
     use super::NOT_ALLOWED;
     use crate::repo_root;
     use crate::rules::{
-        ALLOWED_IN_PLACE, ALLOWED_NON_ASCII, PLANNING_WORDS, PUBLIC_MARKDOWN, ROOT_DOCUMENTS,
-        describe, docs_tokens, finding_citation, home_path, in_place_allowances, invisible,
-        is_label_gap, md_paths, planning_label, record_citation, replacement_for, scan,
-        stray_non_ascii, unlisted_markdown, within_tree,
+        ALLOWED_IN_PLACE, ALLOWED_NON_ASCII, FIRST_PERSON, LET_US, PLANNING_WORDS, PUBLIC_MARKDOWN,
+        ROOT_DOCUMENTS, describe, docs_tokens, finding_citation, first_person, home_path,
+        in_place_allowances, invisible, is_label_gap, md_paths, planning_label, record_citation,
+        replacement_for, scan, stray_non_ascii, unlisted_markdown, within_tree,
     };
 
     /// The root documents are exactly the public list's paths at the root, so neither moves alone.
@@ -992,6 +1051,63 @@ mod tests {
                 .any(|(_, r)| r.contains("is not a file"));
             assert_eq!(found, refused, "{line} cited from {rel}");
         }
+    }
+
+    #[test]
+    fn a_public_document_does_not_speak_as_its_authors() {
+        for (line, word) in [
+            ("its speed tells us how Cadence runs", "us"),
+            ("We measured it twice.", "We"),
+            ("That is our plan.", "our"),
+            ("The mistake was ours.", "ours"),
+            ("so we're not sure", "we're"),
+            ("Let's try the wider window.", "Let's"),
+            ("the work was done by ourselves", "ourselves"),
+            ("(us)", "us"),
+            // Quoted speech is still speech: only a word alone in its quotes is a name.
+            ("\"we said so\"", "we"),
+            ("tell-us more", "us"),
+        ] {
+            assert_eq!(first_person(line), Some(word), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_named_word_and_words_that_hold_the_letters_pass() {
+        for line in [
+            "The check refuses \"we\", \"us\" and \"our\".",
+            "Write `we` nowhere.",
+            "`our_king` is the side to move's king",
+            "The bonus is used in four of the hours.",
+            "A US keyboard layout, and the US's own.",
+            "The engine lets the clock run.",
+            "weigh the house; focus on the tour",
+        ] {
+            assert_eq!(first_person(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_authors_voice_is_refused_in_markdown_and_left_alone_in_code() {
+        let prose = scan("README.md", "Its speed tells us more.\n", &|_| true);
+        assert_eq!(prose.len(), 1, "{prose:?}");
+        assert!(prose[0].1.contains("`us`"), "{prose:?}");
+        let code = scan(NOT_ALLOWED, "// our rook is on the open file\n", &|_| true);
+        assert!(code.is_empty(), "{code:?}");
+    }
+
+    /// The message gate and the file check spell the authors' words twice, so the gate is held to
+    /// this file's list.
+    #[test]
+    fn the_message_gate_s_words_are_this_file_s_list() {
+        let gate = std::fs::read_to_string(repo_root().join(".githooks/check-message-metadata"))
+            .expect("read the message gate");
+        for word in FIRST_PERSON {
+            assert!(gate.contains(&format!("low == \"{word}\"")), "{word}");
+        }
+        assert_eq!(gate.matches("low == \"").count(), FIRST_PERSON.len());
+        assert_eq!(LET_US, "let's");
+        assert!(gate.contains("\"let\" q \"s\""), "the contraction");
     }
 
     /// The message hook and the file check spell one rule twice, so the hook's pattern is held to

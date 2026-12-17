@@ -98,7 +98,8 @@ Closes a chunk a killed run left behind, keeping its whole records. Built only
 with the packed-datagen feature.";
 
 const DATAGEN_VALUES: &str = "\
-usage: cadence datagen values PATH... --what handcrafted --out DIR [--threads N]
+usage: cadence datagen values PATH... --what handcrafted|proven [--syzygy DIR]
+                              --out DIR [--threads N]
 
 Writes one value for every stored move of each chunk into DIR, in a file named
 for the chunk and tied to it by the chunk's SHA-256, which the converter reads
@@ -107,6 +108,10 @@ packed-datagen feature.
 
   --what handcrafted   the handcrafted evaluation of the position each move was
                        played from, from the mover's side
+  --what proven        the result the tables prove for the mover there under
+                       its fifty-move counter: 1 a win, 0 a draw, -1 a loss,
+                       or none where they do not settle it
+  --syzygy DIR         the tables --what proven reads, as SyzygyPath takes them
   --out DIR            where the files go, made if it is not there
   --threads N          threads to use";
 

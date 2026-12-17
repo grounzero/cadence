@@ -3,7 +3,8 @@
 //! A re-search can undo every move's reduction here; the rules that cannot be undone are in
 //! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
 
-use cadence_core::Move;
+use cadence_core::position::Board;
+use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
 use crate::tune::{MILLI, Tunable, Tunables};
@@ -12,10 +13,44 @@ use crate::tune::{MILLI, Tunable, Tunables};
 /// ends on depth, not ply.
 const EXTEND_WITHIN: usize = 2;
 
-/// `check` is the child's `in_check`, read after the move is made.
+/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended
+/// against a side holding [`EXTEND_FEW`] or less in pieces.
+pub const EXTEND_LEAD: u32 = 5;
+
+/// The most a side in check may hold in pieces, counted as for the lead, for the checks against it
+/// to go unextended: one minor. A rook, a queen or a second minor keeps them extended at any lead.
+pub const EXTEND_FEW: u32 = 3;
+
+/// `check` is the child's `in_check`, read on `board` after the move is made. The material is
+/// counted only for a check the cap would extend.
 #[must_use]
-pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
+pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32 {
+    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize && !checks_from_ahead(board))
+}
+
+/// Whether the side that has just moved leads the side to move, which holds [`EXTEND_FEW`] or less
+/// in pieces, by [`EXTEND_LEAD`] pawns or more.
+#[must_use]
+pub fn checks_from_ahead(board: &Board) -> bool {
+    let checked = board.side_to_move();
+    pieces(board, checked) <= EXTEND_FEW
+        && material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
+}
+
+fn material(board: &Board, c: Colour) -> u32 {
+    board.pieces(c, PieceType::Pawn).count() + pieces(board, c)
+}
+
+fn pieces(board: &Board, c: Colour) -> u32 {
+    [
+        (PieceType::Knight, 3),
+        (PieceType::Bishop, 3),
+        (PieceType::Rook, 5),
+        (PieceType::Queen, 9),
+    ]
+    .iter()
+    .map(|&(pt, value)| value * board.pieces(c, pt).count())
+    .sum()
 }
 
 /// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
