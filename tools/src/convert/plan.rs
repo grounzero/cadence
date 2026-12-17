@@ -159,6 +159,10 @@ pub(super) fn for_each_game(
             Some(source) => Some(source.of(name, sha, &records)?),
             None => None,
         };
+        let mut researched = match sources.researched.as_mut() {
+            Some(source) => Some(source.of(name, sha, &records)?),
+            None => None,
+        };
         let mut at: Vec<usize> = (0..records.len()).collect();
         if let Some(rng) = rng.as_mut() {
             shuffle(&mut at, rng);
@@ -176,6 +180,7 @@ pub(super) fn for_each_game(
                     number: game_number(&header, record.index),
                     values: lists.as_mut().map(|all| std::mem::take(&mut all[i])),
                     proven: proven.as_mut().map(|all| std::mem::take(&mut all[i])),
+                    researched: researched.as_mut().map(|all| std::mem::take(&mut all[i])),
                     record,
                 })?;
             }

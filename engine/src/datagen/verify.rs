@@ -150,7 +150,7 @@ fn sidecar(path: &Path, name: &str, digest: &str) -> Result<(), String> {
 }
 
 /// The settings that shaped the games are this build's, and the build was a clean, known commit.
-fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
+pub(super) fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
     let built: [(&str, i64, i64); 5] = [
         (
             "nodes",

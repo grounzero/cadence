@@ -7,8 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::GameRecord;
+use cadence_dataset::constants::MATE_BOUND;
 use cadence_dataset::sha256::{Sha256, hex, sha256};
-use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
+use cadence_dataset::values::{
+    DECIDED_LOSS, DECIDED_WIN, HANDCRAFTED, PROVEN, RESEARCHED, UNPROVEN, UNSEARCHED, Values,
+    values_name,
+};
 
 use super::filter::logistic;
 
@@ -28,15 +32,30 @@ pub(super) struct Source {
 fn described(kind: u8) -> &'static str {
     match kind {
         HANDCRAFTED => "the handcrafted evaluation",
-        _ => "the tables' proven results",
+        PROVEN => "the tables' proven results",
+        _ => "the re-searched scores",
     }
 }
 
-/// The values files read beside the games: the handcrafted evaluations and the tables' proven
-/// results, each where the conversion was given a directory of them.
+/// What a value of `kind` must be, where `value` is not one: a proven result is a win, a draw, a
+/// loss or none, and a re-searched score is a score short of a mate, a decided side or none.
+fn odd(kind: u8, value: i16) -> Option<&'static str> {
+    let marker = matches!(value, UNSEARCHED | DECIDED_WIN | DECIDED_LOSS);
+    match kind {
+        PROVEN if !matches!(value, -1..=1 | UNPROVEN) => Some("a proven result"),
+        RESEARCHED if !marker && value.unsigned_abs() >= MATE_BOUND.unsigned_abs() => {
+            Some("a re-searched score")
+        }
+        _ => None,
+    }
+}
+
+/// The values files read beside the games: the handcrafted evaluations, the tables' proven results
+/// and the re-searched scores, each where the conversion was given a directory of them.
 pub(super) struct Sources {
     pub(super) values: Option<Source>,
     pub(super) proven: Option<Source>,
+    pub(super) researched: Option<Source>,
 }
 
 impl Source {
@@ -94,11 +113,9 @@ impl Source {
                 ));
             }
         }
-        if self.kind == PROVEN {
-            for &value in values.games.iter().flatten() {
-                if !matches!(value, -1..=1 | UNPROVEN) {
-                    return Err(format!("{name}: {value} is not a proven result"));
-                }
+        for &value in values.games.iter().flatten() {
+            if let Some(should) = odd(self.kind, value) {
+                return Err(format!("{name}: {value} is not {should}"));
             }
         }
         self.read.push((name, sha256(&bytes)));
