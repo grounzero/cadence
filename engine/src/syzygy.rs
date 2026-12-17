@@ -177,6 +177,29 @@ impl Tables {
         Some(found.ignore_rounding().0)
     }
 
+    /// The side to move's own outcome under its fifty-move counter, where the tables prove it:
+    /// `None` outside them, where a probe fails, or where a rounded distance leaves the counter's
+    /// verdict open.
+    #[must_use]
+    pub fn proven(&self, board: &Board) -> Option<Wdl> {
+        if !self.covers(board) {
+            return None;
+        }
+        let outcome = self.probe_wdl(board)?;
+        let counter = u32::from(board.halfmove_clock());
+        // A counter run part-way can turn a win into a draw and never a draw into anything else.
+        if outcome == Wdl::Draw || counter == 0 {
+            return Some(outcome);
+        }
+        // A rank is the side's that moved into the position, so it reads the other way round here.
+        match Rank::from_distance(self.answered(Tablebase::probe_dtz, board)?, counter) {
+            Rank::Win => Some(Wdl::Loss),
+            Rank::Loss => Some(Wdl::Win),
+            Rank::CursedWin | Rank::Draw | Rank::BlessedLoss => Some(Wdl::Draw),
+            Rank::MaybeWin | Rank::MaybeLoss => None,
+        }
+    }
+
     /// The moves of `candidates`, or every legal move where it is empty, that a table ranks best,
     /// and of a win ranked by distance only the fastest to zeroing. `None` where the root is outside
     /// the tables or a probe fails.

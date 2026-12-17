@@ -18,7 +18,7 @@ pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
-     [--disagreement-copy N]] [--threads N] [--copy-shards N]";
+     [--disagreement-copy N]] [--proven DIR --proven-score N] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
@@ -45,6 +45,8 @@ fn blank() -> Request {
         values_scale: 1_000,
         disagreement_keep: None,
         disagreement_copy: None,
+        proven: None,
+        proven_score: None,
         threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         copy_shards: 1,
     }
@@ -66,6 +68,14 @@ fn sharded(request: &Request) -> Result<(), String> {
             "--copy-shards needs --max-copies and refuses --dedup, which reads every key at once"
                 .to_string(),
         );
+    }
+    Ok(())
+}
+
+/// The tables' proven results are read only with the score a proven win is held at.
+fn proven_paired(request: &Request) -> Result<(), String> {
+    if request.proven.is_some() != request.proven_score.is_some() {
+        return Err("--proven and --proven-score go together".to_string());
     }
     Ok(())
 }
@@ -140,6 +150,11 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 Ok(n) if (1..=1_000).contains(&n) => copy = Some(n),
                 _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
             },
+            "--proven" => request.proven = Some(PathBuf::from(value)),
+            "--proven-score" => match value.parse::<i16>() {
+                Ok(n) if (1..MATE_BOUND).contains(&n) => request.proven_score = Some(n),
+                _ => return Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
+            },
             "--threads" => request.threads = count(arg, value, usize::MAX)?,
             "--copy-shards" => request.copy_shards = count(arg, value, 4_096)?,
             other => return Err(format!("unknown flag {other}")),
@@ -156,6 +171,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     request.values_scale = scale.unwrap_or(1_000);
     request.disagreement_keep = keep;
     request.disagreement_copy = copy;
+    proven_paired(&request)?;
     sharded(&request)?;
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());
@@ -222,6 +238,8 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 
 #[cfg(test)]
 mod tests {
+    use cadence_dataset::constants::MATE_BOUND;
+
     use super::request_from;
 
     /// The cap is one to 255 copies, and absent unless asked.
@@ -296,6 +314,36 @@ mod tests {
         ] {
             let args = ["--values", "v", bad[0], bad[1]];
             assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad:?}");
+        }
+    }
+
+    /// The tables' proven results are read only with the score a win is held at, which stays below
+    /// the mate bound, and neither is asked alone.
+    #[test]
+    fn the_proven_results_come_with_the_score_a_win_is_held_at() {
+        let ask = |extra: &[&str]| {
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(extra);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args)
+        };
+        let both = ask(&["--proven", "p", "--proven-score", "1500"]);
+        assert_eq!(both.as_ref().map(|r| r.proven_score), Ok(Some(1_500)));
+        assert!(both.is_ok_and(|r| r.proven.is_some()));
+        let plain = ask(&[]).expect("neither");
+        assert_eq!((plain.proven, plain.proven_score), (None, None));
+        for alone in [["--proven", "p"], ["--proven-score", "1500"]] {
+            assert!(ask(&alone).is_err_and(|e| e.contains("go together")));
+        }
+        let (top, past) = ((MATE_BOUND - 1).to_string(), MATE_BOUND.to_string());
+        let flags = ["--proven", "p", "--proven-score", top.as_str()];
+        assert_eq!(
+            ask(&flags).map(|r| r.proven_score),
+            Ok(Some(MATE_BOUND - 1))
+        );
+        for bad in ["0", "-5", past.as_str()] {
+            let args = ["--proven", "p", "--proven-score", bad];
+            assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");
         }
     }
 }

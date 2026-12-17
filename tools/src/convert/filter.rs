@@ -11,6 +11,7 @@ use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
 use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};
 use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
+use cadence_dataset::values::UNPROVEN;
 
 use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, bucket};
 use super::values::{TOP, apart, kept_at, twice};
@@ -42,6 +43,8 @@ pub(super) struct Candidate {
     pub(super) pieces: usize,
     /// How far its score's win chance lies from its value's, where its game came with values.
     pub(super) gap: Option<u16>,
+    /// Its game's own result for the mover, where the tables' proven result replaced it.
+    pub(super) relabelled: Option<u8>,
 }
 
 /// Writes a passed position's record to its split and counts it, unless it repeats one under
@@ -83,6 +86,11 @@ pub(super) fn keep(
         counts.results[p.pieces][usize::from(p.result)] += 1;
         counts.magnitudes[p.pieces] += u64::from(p.score.unsigned_abs());
         counts.second_copies += u64::from(copy > 0);
+        if let Some(own) = p.relabelled {
+            counts.proven[usize::from(p.result)] += 1;
+            counts.proven_changed += u64::from(own != p.result);
+            counts.proven_mates += u64::from(p.mated);
+        }
         if let Some(gap) = p.gap {
             counts.gaps[usize::from(gap).min(TOP)] += 1;
         }
@@ -162,10 +170,20 @@ pub(super) fn candidates(
             Some(n) if mated => n * score.signum(),
             _ => score,
         };
-        let mover = result_for_mover(
+        let own = result_for_mover(
             record.outcome,
             board.side_to_move() == cadence_core::Colour::White,
         );
+        // A result the tables prove is a scored position's target, its score held to match.
+        let proof = game.proven.as_ref().map_or(UNPROVEN, |list| list[ply]);
+        let proved = score != NO_SCORE && proof != UNPROVEN;
+        let won = request.proven_score.unwrap_or(0);
+        let (label, mover) = match proof {
+            _ if !proved => (label, own),
+            1 => (won, WIN),
+            -1 => (-won, LOSS),
+            _ => (0, DRAW),
+        };
         let gap = game
             .values
             .as_ref()
@@ -222,6 +240,7 @@ pub(super) fn candidates(
                 band,
                 pieces,
                 gap,
+                relabelled: proved.then_some(own),
             });
         }
         // A score past the swing cap decides the game, and the positions after it are dropped.
