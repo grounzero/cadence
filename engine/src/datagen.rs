@@ -4,13 +4,13 @@
 //! whichever thread finished first.
 
 mod command;
-pub mod extract;
 pub mod game;
 pub mod opening;
 #[cfg(feature = "packed-datagen")]
 pub mod packed;
+#[cfg(any(test, feature = "packed-datagen"))]
 mod pool;
-pub mod record;
+#[cfg(any(test, feature = "packed-datagen"))]
 mod staged;
 #[cfg(feature = "packed-datagen")]
 pub mod values;
@@ -18,11 +18,9 @@ pub mod values;
 pub mod verify;
 mod walk;
 
-use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::rng::splitmix64;
 
-use crate::tt::Table;
-use crate::version::VERSION;
-use record::Record;
+use crate::score;
 
 #[cfg(feature = "packed-datagen")]
 use command::Failure;
@@ -31,16 +29,20 @@ pub use command::{WITHOUT_PACKED, run};
 pub(crate) use command::{number, split};
 #[cfg(feature = "packed-datagen")]
 pub(crate) use pool::panic_text;
-pub use pool::{generate, spawn_search};
+#[cfg(feature = "packed-datagen")]
+pub use pool::spawn_search;
 
-/// Compiled in, like `bench`'s depth, so a record's provenance line names every setting that shaped
-/// it.
+/// Compiled in, like `bench`'s depth, so a chunk's header names every setting that shaped it.
 pub const NODES: u64 = cadence_dataset::constants::NODES;
+
+// The dataset's filter drops a mate by its own bound and a record holds scores up to its own limit,
+// so each is held here to the search's scale, in every build.
+const _: () =
+    assert!(score::value(score::MATE_IN_MAX_PLY) == cadence_dataset::constants::MATE_BOUND as i32);
+const _: () = assert!(score::value(score::MATE) <= cadence_dataset::chunk::SCORE_LIMIT as i32);
 
 /// Cleared at the start of every game.
 pub const HASH_MB: usize = cadence_dataset::constants::HASH_MB;
-
-pub const HOLDOUT_EVERY: u64 = 10;
 
 /// The most workers a run starts.
 pub const MAX_THREADS: usize = 256;
@@ -53,27 +55,6 @@ pub const AHEAD: u64 = 1_024;
 #[must_use]
 pub fn game_seed(seed: u64, number: u64) -> u64 {
     splitmix64(splitmix64(seed).0 ^ number).0
-}
-
-/// A function of `seed` and `number` alone, whatever `tt` held before.
-#[must_use]
-pub fn play(seed: u64, number: u64, tt: &Table) -> Record {
-    let mut rng = Rng::new(game_seed(seed, number));
-    let (mut opening, refused) = opening::next(&mut rng, tt);
-    let played = game::play(&mut opening.board, NODES, tt);
-    Record::new(number, &opening, played, refused)
-}
-
-/// Everything that shaped the games.
-#[must_use]
-pub fn provenance(seed: u64, games: u64) -> String {
-    format!(
-        "# cadence datagen {VERSION} self-play seed {seed} games {games} nodes {NODES} \
-         hash {HASH_MB} plies {} window {} screen {}",
-        opening::RANDOM_PLIES,
-        opening::WINDOW,
-        opening::SCREEN_NODES
-    )
 }
 
 #[cfg(test)]

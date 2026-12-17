@@ -233,7 +233,7 @@ Engine commands, from `cadence`:
 | `cadence bench` | The fixed benchmark whose node count must match `bench.txt`. |
 | `cadence perft` | Counting the legal move tree, to check move generation. |
 | `cadence spsa` | Printing the input an SPSA tuner needs, for a build made with `make TUNE=1`. |
-| `cadence datagen` | Playing self-play games and cutting them into training positions. |
+| `cadence datagen` | Playing self-play games into packed datasets and checking them, in a build with the `packed-datagen` feature. |
 
 Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the workspace):
 
@@ -251,16 +251,32 @@ Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` 
 
 Run any of them with `--help` for its options.
 
-### Git hooks
+## Get involved
 
-```sh
-cargo xtask install-hooks
-```
+Cadence is developed in the open, and reports from people running it are among the most useful help
+it gets.
 
-Run it once in each clone, since Git does not copy hooks: `pre-commit` runs
-the boundary and punctuation checks, and `commit-msg` checks the message. The
-hooks only find problems sooner, because CI runs every check, the messages
-included.
+- **Report a bug.** Open an issue with the
+  [bug report form](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml). Say:
+  - which version you ran: `uci` prints `id name Cadence` and the version;
+  - which release file, or which commit you built;
+  - your system, processor and GUI;
+  - the UCI commands that show the problem, if you have them.
+- **Try it in your GUI or on your hardware.** The
+  [GUI report](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) and
+  [hardware report](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml)
+  forms record what works where. A hardware report is `cadence bench` on your machine: its node count
+  should match `bench.txt` for that version, and its speed shows how Cadence runs on processors the
+  project does not have.
+- **Suggest an idea.** The
+  [idea form](https://github.com/grounzero/cadence/issues/new?template=idea.yml) takes ideas for the
+  search, the evaluation or anything else, in your own words. If you saw it in another engine, say
+  which and where, but please do not paste code. Ideas are studied and then written independently.
+- **Send a pull request.** Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
+  anything larger than a small fix.
+
+To report a security problem, please use **Report a vulnerability** on the repository's Security tab,
+which reaches the maintainer privately, rather than a public issue.
 
 ## Acknowledgements
 

@@ -5,8 +5,8 @@
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move};
 
+use super::Search;
 use super::node::Searched;
-use super::{NODE_PUBLISH_INTERVAL, Search};
 use crate::conthist::{self, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::history;
@@ -41,29 +41,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.heuristics.frames.iter().any(Option::is_some),
             self.heuristics.evals.iter().any(Option::is_some),
         ]
-    }
-
-    /// The same for the first iterations only, as the rule read them when the last of these
-    /// completed.
-    pub(super) fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
-        if self.run.root_count == 1 {
-            return 1000;
-        }
-        let tail = &roots[roots.len().saturating_sub(crate::time::DROP_WINDOW + 1)..];
-        let mut scores: [Score; crate::time::DROP_WINDOW + 1] = [0; crate::time::DROP_WINDOW + 1];
-        for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
-            *slot = s;
-        }
-        crate::time::drop_scale(&scores[..tail.len()])
-    }
-
-    #[inline]
-    pub(super) fn visit(&mut self, ply: usize) {
-        self.run.nodes += 1;
-        self.run.seldepth = self.run.seldepth.max(ply);
-        if self.run.nodes & (NODE_PUBLISH_INTERVAL - 1) == 0 {
-            self.publish_nodes();
-        }
     }
 
     /// Disqualified: no static reading, a decided score, a noisy or absent best move, or a bound

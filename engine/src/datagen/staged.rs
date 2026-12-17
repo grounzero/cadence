@@ -10,52 +10,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cadence_dataset::durable::{self, Disk, Steps};
 
-/// Refused before anything is created: an output or a stage that is the input, or another output
-/// or stage, would be written or published over it.
-pub(super) fn distinct(paths: &[&Path]) -> Result<(), String> {
-    let resolved = paths
-        .iter()
-        .map(|&p| resolve(p))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (i, a) in resolved.iter().enumerate() {
-        if let Some(j) = resolved[i + 1..].iter().position(|b| same_file(a, b)) {
-            return Err(format!(
-                "{} and {} name one file",
-                paths[i].display(),
-                paths[i + 1 + j].display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Where `path` is or would be: itself resolved where it exists, else its directory resolved and
-/// its name added, so two spellings of one file resolve alike.
-fn resolve(path: &Path) -> Result<PathBuf, String> {
-    let failed = |e: io::Error| format!("{}: {e}", path.display());
-    if path.exists() {
-        return std::fs::canonicalize(path).map_err(failed);
-    }
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    Ok(std::fs::canonicalize(dir).map_err(failed)?.join(name))
-}
-
-/// Spellings differing only in case are one file where the file system ignores case, as macOS and
-/// Windows do by default.
-fn same_file(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-    } else {
-        a == b
-    }
-}
-
 /// Beside `path`, named by this process and a count, so no two stages share a name and an earlier
 /// run's leftover is refused by the creation rather than written over.
 pub(super) fn stage_name(path: &Path) -> Result<PathBuf, String> {
@@ -237,12 +191,10 @@ fn roll_back(undo: Vec<Undo>, steps: &mut dyn Steps, mut error: String) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
+    use std::io::Write;
     use std::path::Path;
 
-    use super::{Staged, publish_with, stage_name};
-    use crate::datagen::command::extract_to;
-    use crate::datagen::generate;
+    use super::{Staged, publish, publish_with, stage_name};
     use cadence_dataset::durable::{Logged, Step};
 
     /// The pair is published whole or not at all: a rename that fails, whichever it is, leaves both
@@ -344,37 +296,23 @@ mod tests {
         std::fs::read_to_string(path).expect("reads")
     }
 
-    /// The report is written before anything is published, so a report that fails leaves neither
-    /// output nor a stage.
+    /// A destination that is a directory is found before either file is published, and no stage is
+    /// left behind, on every platform's rename.
     #[test]
-    fn a_report_that_cannot_be_written_publishes_nothing() {
-        let dir = std::env::temp_dir().join(format!("cadence-report-{}", std::process::id()));
+    fn neither_file_is_published_when_one_destination_is_a_directory() {
+        let dir = std::env::temp_dir().join(format!("cadence-refused-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch directory");
-        let games = dir.join("games.txt");
-        let mut text = Vec::new();
-        generate(9, 2, 1, &mut text, &mut |_| {}).expect("a run into memory");
-        std::fs::write(&games, text).expect("writes");
-        let (train, held) = (dir.join("train.txt"), dir.join("held.txt"));
-        let refused = extract_to(&games, &train, &held, 10, &mut Closed);
-        let left = listed(&dir);
+        let (train, holdout) = (dir.join("train.txt"), dir.join("holdout"));
+        std::fs::write(&train, "train 1").expect("writes");
+        std::fs::create_dir(&holdout).expect("a directory");
+        let stages = vec![staged(&train, "train 2"), staged(&holdout, "holdout 2")];
+        let refused = publish(stages);
+        let (names, kept) = (listed(&dir), read(&train));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            refused.is_err(),
-            "a report nobody could read was taken as written"
-        );
-        assert_eq!(left, ["games.txt"]);
-    }
-
-    struct Closed;
-
-    impl Write for Closed {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
+        let error = refused.expect_err("published over a directory");
+        assert!(error.contains("a directory, not a file"), "{error}");
+        assert_eq!(names, ["holdout", "train.txt"]);
+        assert_eq!(kept, "train 1", "the first file was published");
     }
 }

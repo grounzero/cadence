@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Games played on worker threads and written in number order, for both of datagen's writers.
+//! Games played on worker threads and written in number order, for the packed writer's chunks.
 //! Each game is a function of its number, so the order the workers finish in never reaches a file.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::io;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{AHEAD, HASH_MB, MAX_THREADS, play, provenance};
-use crate::tt::Table;
-use std::io::{self, Write};
-
+use super::HASH_MB;
 use crate::search::search_thread;
 use crate::sync::{lock, unpoisoned};
+use crate::tt::Table;
 
 /// How a run's games are handed out.
 pub(crate) struct Plan {
@@ -240,54 +239,6 @@ impl Dispenser {
     }
 }
 
-/// Records are written in number order; `progress` is called from the writing thread.
-///
-/// # Errors
-///
-/// If `out` cannot be written, a worker cannot be started or its table cannot be allocated.
-pub fn generate(
-    seed: u64,
-    games: u64,
-    threads: usize,
-    out: &mut dyn Write,
-    progress: &mut dyn FnMut(u64),
-) -> io::Result<()> {
-    let line_for = |number: u64, tt: &Table| play(seed, number, tt).line();
-    generate_with(seed, games, threads, AHEAD, out, progress, &line_for)
-}
-
-/// `line_for` makes a game's record line, so a test can hold a game back or make one panic.
-fn generate_with(
-    seed: u64,
-    games: u64,
-    threads: usize,
-    ahead: u64,
-    out: &mut dyn Write,
-    progress: &mut dyn FnMut(u64),
-    line_for: &(dyn Fn(u64, &Table) -> String + Sync),
-) -> io::Result<()> {
-    writeln!(out, "{}", provenance(seed, games))?;
-    let plan = Plan {
-        workers: workers(threads, games),
-        ahead,
-        games,
-        poll: Duration::MAX,
-    };
-    run(
-        &plan,
-        line_for,
-        &mut Lines { out, progress },
-        io::Error::other::<String>,
-    )?;
-    out.flush()
-}
-
-/// The text file's writer: a line a game, and the count so far after each.
-struct Lines<'a> {
-    out: &'a mut dyn Write,
-    progress: &'a mut dyn FnMut(u64),
-}
-
 /// A panic's message, where it carried one.
 pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&str>() {
@@ -311,25 +262,6 @@ pub fn spawn_search<'scope, T: Send + 'scope>(
     search_thread().spawn_scoped(scope, work)
 }
 
-/// Each worker holds a stack and a table before it asks for a game, so none start for no games.
-fn workers(threads: usize, games: u64) -> usize {
-    threads
-        .clamp(1, MAX_THREADS)
-        .min(usize::try_from(games).unwrap_or(usize::MAX))
-}
-
-impl Writer<String, io::Error> for Lines<'_> {
-    fn write(&mut self, number: u64, line: String) -> io::Result<()> {
-        writeln!(self.out, "{line}")?;
-        (self.progress)(number + 1);
-        Ok(())
-    }
-
-    fn poll(&mut self) -> io::Result<bool> {
-        Ok(false)
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -337,64 +269,103 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::spawn_search;
-    use super::{generate_with, workers};
-    use crate::datagen::command::USAGE;
-    use crate::datagen::{HASH_MB, MAX_THREADS, play, provenance};
+    use cadence_core::position::Board;
+
+    use super::{Plan, Writer, run, spawn_search};
+    use crate::datagen::game::play;
+    use crate::datagen::{HASH_MB, NODES};
+    use crate::position::Position;
     use crate::tt::Table;
 
-    /// A game that panics ends the run with an error naming it, at one thread and at three, rather
-    /// than leaving the writer waiting for its record.
+    /// The games in the order they were written, and no write taken once `room` are held.
+    struct Kept {
+        games: Vec<String>,
+        room: usize,
+    }
+
+    impl Writer<String, String> for Kept {
+        fn write(&mut self, _: u64, game: String) -> Result<(), String> {
+            if self.games.len() == self.room {
+                return Err("no room".to_string());
+            }
+            self.games.push(game);
+            Ok(())
+        }
+
+        fn poll(&mut self) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    /// A plan whose writer is never polled.
+    fn plan(workers: usize, ahead: u64, games: u64) -> Plan {
+        Plan {
+            workers,
+            ahead,
+            games,
+            poll: Duration::MAX,
+        }
+    }
+
+    /// How a run of the games `game` makes ended, and what a writer with `room` had taken by then.
+    fn run_with(
+        plan: &Plan,
+        room: usize,
+        game: &(dyn Fn(u64, &Table) -> String + Sync),
+    ) -> (Result<u64, String>, Vec<String>) {
+        let mut kept = Kept {
+            games: Vec::new(),
+            room,
+        };
+        let ended = run(plan, game, &mut kept, |e| e);
+        (ended, kept.games)
+    }
+
+    /// A game that panics ends the run with an error naming it, at one worker and at three, rather
+    /// than leaving the writer waiting for it.
     #[test]
     fn a_panicking_game_ends_the_run_naming_it() {
-        for threads in [1, 3] {
+        for workers in [1, 3] {
             let (tx, rx) = std::sync::mpsc::channel();
             thread::spawn(move || {
-                let line_for = |number: u64, _: &Table| {
+                let game = |number: u64, _: &Table| {
                     assert!(number != 3, "game 3 cannot be played");
                     format!("game {number}")
                 };
-                let mut out = Vec::new();
-                let run = generate_with(1, 8, threads, 4, &mut out, &mut |_| {}, &line_for);
-                let _ = tx.send(run.map_err(|e| e.to_string()));
+                let (ended, _) = run_with(&plan(workers, 4, 8), usize::MAX, &game);
+                let _ = tx.send(ended);
             });
             let ended = rx.recv_timeout(Duration::from_secs(30));
-            let run = ended.unwrap_or_else(|e| panic!("{threads} threads: no end: {e}"));
-            let error = run.expect_err("a run with a panicking game succeeded");
+            let ended = ended.unwrap_or_else(|e| panic!("{workers} workers: no end: {e}"));
+            let error = ended.expect_err("a run with a panicking game succeeded");
             assert!(
                 error.contains("game 3 panicked"),
-                "{threads} threads: {error}"
+                "{workers} workers: {error}"
             );
             assert!(
                 error.contains("cannot be played"),
-                "{threads} threads: {error}"
+                "{workers} workers: {error}"
             );
         }
-        let line_for = |number: u64, _: &Table| format!("game {number}");
-        let mut out = Vec::new();
-        generate_with(1, 8, 3, 4, &mut out, &mut |_| {}, &line_for).expect("the control");
+        let game = |number: u64, _: &Table| format!("game {number}");
+        let (control, _) = run_with(&plan(3, 4, 8), usize::MAX, &game);
+        assert_eq!(control, Ok(8), "the control");
     }
 
     /// The helper gives a search the stack a `go` gives it, and the game is the same game.
     #[test]
     fn a_game_on_a_search_thread_is_the_game_played_here() {
-        let here = play(3, 1, &Table::new(HASH_MB).expect("a table"));
+        let game = || {
+            let start = Board::from_fen(cadence_core::START_FEN).expect("the start");
+            let tt = Table::new(HASH_MB).expect("a table");
+            play(&mut Position::new(start), NODES, &tt)
+        };
+        let here = game();
         let there = thread::scope(|scope| {
-            let spawned =
-                spawn_search(scope, || play(3, 1, &Table::new(HASH_MB).expect("a table")));
+            let spawned = spawn_search(scope, game);
             spawned.expect("spawns").join().expect("joins")
         });
         assert_eq!(there, here);
-    }
-
-    #[test]
-    fn workers_number_at_most_the_games_and_the_maximum() {
-        assert_eq!(workers(100_000, 0), 0, "no games, no workers");
-        assert_eq!(workers(100_000, 1), 1);
-        assert_eq!(workers(100_000, 1_000_000), MAX_THREADS);
-        assert_eq!(workers(0, 10), 1);
-        assert_eq!(workers(4, 10), 4);
-        assert!(USAGE.ends_with(&format!("and to {MAX_THREADS}")), "{USAGE}");
     }
 
     /// Game 0 is held until the others have started every game the window allows, and a while
@@ -405,7 +376,7 @@ mod tests {
         const GAMES: u64 = 64;
         let started = Mutex::new(Vec::new());
         let held = Mutex::new(Vec::new());
-        let line_for = |number: u64, _: &Table| {
+        let game = |number: u64, _: &Table| {
             started.lock().expect("a lock").push(number);
             if number == 0 {
                 let deadline = Instant::now() + Duration::from_secs(30);
@@ -420,9 +391,8 @@ mod tests {
             }
             format!("game {number}")
         };
-        let mut out = Vec::new();
-        let run = generate_with(1, GAMES, 3, AHEAD_HERE, &mut out, &mut |_| {}, &line_for);
-        run.expect("a run into memory");
+        let (ended, written) = run_with(&plan(3, AHEAD_HERE, GAMES), usize::MAX, &game);
+        assert_eq!(ended, Ok(GAMES), "a run into memory");
 
         let mut held = held.into_inner().expect("a lock");
         held.sort_unstable();
@@ -431,19 +401,16 @@ mod tests {
             (0..AHEAD_HERE).collect::<Vec<_>>(),
             "started while held"
         );
-        let lines: Vec<&str> = std::str::from_utf8(&out).expect("utf-8").lines().collect();
         let names: Vec<String> = (0..GAMES).map(|n| format!("game {n}")).collect();
-        assert_eq!(lines[1..], names, "written in number order");
+        assert_eq!(written, names, "written in number order");
     }
 
     /// A writer that fails releases every worker the window holds, so the run ends.
     #[test]
     fn a_failed_write_ends_a_run_whose_workers_are_held() {
-        const GAMES: u64 = 64;
-        let mut room = vec![0_u8; provenance(1, GAMES).len() + "\ngame 0\n".len()];
-        let mut out: &mut [u8] = &mut room;
-        let line_for = |number: u64, _: &Table| format!("game {number}");
-        let run = generate_with(1, GAMES, 3, 2, &mut out, &mut |_| {}, &line_for);
-        assert!(run.is_err(), "the second record did not fit");
+        let game = |number: u64, _: &Table| format!("game {number}");
+        let (ended, written) = run_with(&plan(3, 2, 64), 1, &game);
+        assert_eq!(ended, Err("no room".to_string()));
+        assert_eq!(written, ["game 0"], "written past the failure");
     }
 }

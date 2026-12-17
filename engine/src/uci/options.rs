@@ -92,9 +92,7 @@ impl Session {
             "move overhead" => self.set_move_overhead(&value),
             "clear hash" => {
                 // `ucinewgame`'s table half, under the name a GUI's button sends.
-                self.stop_search();
-                self.tt.clear_with(self.threads);
-                self.clear_learned();
+                self.forget();
             }
             "syzygypath" => self.set_syzygy_path(path),
             "use nnue" => {
@@ -236,9 +234,7 @@ impl Session {
     /// one, as `ucinewgame` does.
     fn evaluator_changed(&mut self, before: Option<[u8; 32]>) {
         if self.evaluator() != before {
-            self.stop_search();
-            self.tt.clear_with(self.threads);
-            self.clear_learned();
+            self.forget();
         }
     }
 

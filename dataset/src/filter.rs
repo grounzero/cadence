@@ -3,6 +3,7 @@
 //! The positions every reader of a game leaves out, and the ply bands it counts them by, so the
 //! writer's extraction and the converter cannot count them differently.
 
+use crate::chunk::NO_SCORE;
 use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
 
 /// Plies of the game proper in one band of the counts.
@@ -33,6 +34,39 @@ pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
 }
 
+/// The longest run among a game's last `window` labels that each show one side ahead by `win` or
+/// more in White's view, a mate past any bound and a move with no score breaking it. `white_first`
+/// says who makes the first of `moves`, each labelled from its mover's side.
+#[must_use]
+pub fn longest_won_run(moves: &[(u16, i16)], white_first: bool, win: i16, window: usize) -> usize {
+    let from = moves.len().saturating_sub(window);
+    let (mut leader, mut run, mut longest) = (None, 0, 0);
+    for (ply, &(_, score)) in moves.iter().enumerate().skip(from) {
+        let for_white = if (ply % 2 == 0) == white_first {
+            i32::from(score)
+        } else {
+            -i32::from(score)
+        };
+        let ahead = if score == NO_SCORE {
+            None
+        } else if for_white >= i32::from(win) {
+            Some(true)
+        } else if for_white <= -i32::from(win) {
+            Some(false)
+        } else {
+            None
+        };
+        run = if ahead.is_some() && ahead == leader {
+            run + 1
+        } else {
+            usize::from(ahead.is_some())
+        };
+        leader = ahead;
+        longest = longest.max(run);
+    }
+    longest
+}
+
 /// Why the position before the move at `ply` is left out, `None` where it may train. `score` is
 /// the one a mate is read from, `None` where the move was not searched.
 #[must_use]
@@ -54,7 +88,8 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::{Dropped, PLY_BANDS, dropped, is_mate, ply_band};
+    use super::{Dropped, PLY_BANDS, dropped, is_mate, longest_won_run, ply_band};
+    use crate::chunk::NO_SCORE;
     use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
 
     #[test]
@@ -75,6 +110,29 @@ mod tests {
         );
         assert_eq!(dropped(FIRST_PLY, false, false, Some(bound - 1)), None);
         assert!(is_mate(bound) && is_mate(-bound) && !is_mate(1 - bound));
+    }
+
+    /// Each label is its mover's, so a side ahead reads with alternating signs: White moves at even
+    /// plies when it moves first.
+    #[test]
+    fn a_won_run_is_the_longest_stretch_of_one_side_ahead_in_the_window() {
+        let run = |scores: &[i16], white_first: bool, window: usize| {
+            let moves: Vec<(u16, i16)> = scores.iter().map(|&s| (0, s)).collect();
+            longest_won_run(&moves, white_first, 1_000, window)
+        };
+        assert_eq!(run(&[0, 0, 1_000, -1_200, 1_500, -1_000], true, 6), 4);
+        assert_eq!(run(&[0, 0, 1_000, -1_200, 1_500, -1_000], false, 6), 4);
+        assert_eq!(run(&[1_500, -1_500, 1_500, 0, 0, 0], true, 6), 3);
+        assert_eq!(run(&[1_500, -1_500, 1_500, 0, 0, 0], true, 3), 0);
+        assert_eq!(run(&[1_500, -1_500, -1_500, 1_500, -1_500], true, 5), 3);
+        assert_eq!(run(&[1_500; 6], true, 6), 1);
+        assert_eq!(
+            run(&[1_500, -1_500, NO_SCORE, -1_500, 1_500, -1_500], true, 6),
+            3
+        );
+        assert_eq!(run(&[999, -1_000], true, 100), 1);
+        assert_eq!(run(&[MATE_BOUND, -MATE_BOUND], true, 100), 2);
+        assert_eq!(run(&[], true, 100), 0);
     }
 
     #[test]

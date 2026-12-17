@@ -12,7 +12,10 @@ use cadence_core::{
 use super::Call;
 use super::depth::{extension, iir_reduction, line_plies, losing_capture, move_history, reduction};
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
-use super::{Expected, Heuristics, Search, Via, bound_for, order_first, remember_killer};
+use super::{
+    Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
+    remember_killer,
+};
 use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::picker::{Picker, Tables};
@@ -198,7 +201,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = extension(board.in_check(), ply + 1, self.root_depth);
+            let ext = extension(board, board.in_check(), ply + 1, self.root_depth);
             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
             if self.run.aborted {
@@ -263,7 +266,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.make(board, ply, m);
                 // Free after `make_move`, and also the reduction's check exemption.
                 let gives_check = board.in_check();
-                let ext = extension(gives_check, ply + 1, self.root_depth);
+                let ext = extension(board, gives_check, ply + 1, self.root_depth);
                 let child = depth - 1 + ext;
                 // The first move gets the node's own window; every later one is asked the
                 // null-window question first.
@@ -354,6 +357,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply]);
         (killers, picker, contexts)
+    }
+
+    /// Counts the node, in both searches, and publishes the count on its interval.
+    #[inline]
+    pub(super) fn visit(&mut self, ply: usize) {
+        self.run.nodes += 1;
+        self.run.seldepth = self.run.seldepth.max(ply);
+        if self.run.nodes & (NODE_PUBLISH_INTERVAL - 1) == 0 {
+            self.publish_nodes();
+        }
     }
 
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
