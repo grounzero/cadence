@@ -27,7 +27,7 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K]
            [--mate-score N] [--values DIR [--values-scale PERMILLE]
            [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
-           [--proven DIR --proven-score N]
+           [--proven DIR] [--researched DIR] [--proven-score N]
            [--binpack FILE [--binpack FILE]... --binpack-take N|matched]
            [--threads N] [--copy-shards N]
 
@@ -118,6 +118,15 @@ outcome, is refused.
       read each chunk's proven results from DIR
   --proven-score N
       the score a proven win is held at, 1 to one under the decided scores
+
+A conversion may also read the re-searched scores from the files `cadence
+datagen values --what researched` writes, each the label of the scored position
+it holds with the game's own result. A re-searched score that found a mate or a
+table's result is kept as a proven result with --proven-score, and is dropped as
+a mate is without it.
+
+  --researched DIR
+      read each chunk's re-searched scores from DIR
 
 A conversion may also read positions from binpack files after its games, each
 position through the same base filters and kept beside them in one shuffled

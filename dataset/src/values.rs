@@ -21,6 +21,18 @@ pub const PROVEN: u8 = 1;
 /// A position the tables do not settle, as a `PROVEN` value.
 pub const UNPROVEN: i16 = i16::MIN;
 
+/// Datagen's search again, the tables probed in it, at a kept position of 6 to 9 pieces: its score
+/// from the mover's side, `DECIDED_WIN` or `DECIDED_LOSS` where it found a mate or a table's
+/// result, and `UNSEARCHED` where it did not search.
+pub const RESEARCHED: u8 = 2;
+
+/// A position the re-search left alone, as a `RESEARCHED` value.
+pub const UNSEARCHED: i16 = i16::MIN;
+
+/// A mate or a table's result the re-search found for the mover, and against it.
+pub const DECIDED_WIN: i16 = i16::MAX;
+pub const DECIDED_LOSS: i16 = -i16::MAX;
+
 /// The values file of a chunk file, by name.
 #[must_use]
 pub fn values_name(chunk: &str) -> String {

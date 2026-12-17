@@ -5,6 +5,7 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal, parse_uci};
+use cadence_engine::datagen::game::{Switches, research};
 use cadence_engine::score::{is_decisive, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
@@ -266,6 +267,40 @@ fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
     assert_eq!(proven("8/8/8/8/8/8/2B5/K1k5 w - - 57 80"), Some(Wdl::Draw));
     let _ = std::fs::remove_dir_all(wdl);
     let _ = std::fs::remove_dir_all(only);
+}
+
+/// Datagen's search again reads the tables after a capture inside it, so the bishop's capture
+/// scores as the won ending it reaches, and it leaves a position its marks pass over unsearched.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_re_search_reads_the_tables_where_its_marks_ask() {
+    let only = scratch(
+        "research",
+        &["KBvK.rtbw", "KRvK.rtbw", "KRvKB.rtbw", "KQvK.rtbw"],
+    );
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1";
+    let mut b = board(fen);
+    let mut moves = Vec::new();
+    for spelled in ["e2b2", "g1f1"] {
+        let m = parse_uci(&generate_legal(&b), spelled).expect("legal");
+        b.play(m);
+        moves.push(m);
+    }
+    let tt = table();
+    let at = (5_000, Switches::default());
+    let mut found = Vec::new();
+    for marks in [[true, true], [false, true]] {
+        let line = (moves.as_slice(), marks.as_slice());
+        let mut position = support::position(fen);
+        found.push(research(&mut position, line, at, &tt, &tables));
+    }
+    let _ = std::fs::remove_dir_all(only);
+    let [won, behind] = [found[0][0], found[0][1]].map(|s| s.expect("searched"));
+    assert!(won > 0 && is_decisive(won), "{won}");
+    assert!(behind < 0, "{behind}");
+    assert_eq!(found[1][0], None);
+    assert!(found[1][1].is_some_and(|s| s < 0), "{:?}", found[1]);
 }
 
 /// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on

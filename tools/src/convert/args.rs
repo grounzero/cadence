@@ -18,14 +18,14 @@ pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
-     [--disagreement-copy N]] [--proven DIR --proven-score N] \
+     [--disagreement-copy N]] [--proven DIR] [--researched DIR] [--proven-score N] \
      [--binpack FILE [--binpack FILE]... --binpack-take N|matched] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
 
 const BINPACK_ALONE: &str = "--binpack refuses --adjudicate, --swing-cap, --piece-keep, \
-     --contradiction-skip, --values, --proven and --copy-shards above 1";
+     --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
 
 /// A request that asks for nothing yet: no input, no output, and every filter off.
 fn blank() -> Request {
@@ -51,6 +51,7 @@ fn blank() -> Request {
         disagreement_copy: None,
         proven: None,
         proven_score: None,
+        researched: None,
         binpacks: Vec::new(),
         binpack_take: None,
         threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
@@ -101,8 +102,12 @@ fn parse_take(value: &str) -> Option<Take> {
 /// held at, and binpacks with the count of their positions kept and none of the filters that read
 /// a whole game, values beside it, or a cap decided in shards.
 fn paired(request: &Request) -> Result<(), String> {
-    if request.proven.is_some() != request.proven_score.is_some() {
-        return Err("--proven and --proven-score go together".to_string());
+    if request.proven.is_some() && request.proven_score.is_none() {
+        return Err("--proven goes with --proven-score".to_string());
+    }
+    let decided = request.proven.is_some() || request.researched.is_some();
+    if request.proven_score.is_some() && !decided {
+        return Err("--proven-score goes with --proven or --researched".to_string());
     }
     if request.binpacks.is_empty() != request.binpack_take.is_none() {
         return Err("--binpack and --binpack-take go together".to_string());
@@ -113,6 +118,7 @@ fn paired(request: &Request) -> Result<(), String> {
         || request.contradiction_skip.is_some()
         || request.values.is_some()
         || request.proven.is_some()
+        || request.researched.is_some()
         || request.copy_shards > 1;
     if !request.binpacks.is_empty() && whole_games {
         return Err(BINPACK_ALONE.to_string());
@@ -189,6 +195,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
             },
             "--proven" => request.proven = Some(PathBuf::from(value)),
             "--proven-score" => request.proven_score = Some(below_decided(arg, value)?),
+            "--researched" => request.researched = Some(PathBuf::from(value)),
             "--binpack" => request.binpacks.push(PathBuf::from(value)),
             "--binpack-take" => request.binpack_take = Some(parse_take(value).ok_or_else(bad)?),
             "--threads" => request.threads = count(arg, value, usize::MAX)?,
@@ -384,8 +391,12 @@ mod tests {
         let plain = ask(&[]).expect("neither");
         assert_eq!((plain.proven, plain.proven_score), (None, None));
         for alone in [["--proven", "p"], ["--proven-score", "1500"]] {
-            assert!(ask(&alone).is_err_and(|e| e.contains("go together")));
+            assert!(ask(&alone).is_err_and(|e| e.contains("goes with --pro")));
         }
+        let researched = ask(&["--researched", "r", "--proven-score", "1500"]);
+        assert_eq!(researched.map(|r| r.proven_score), Ok(Some(1_500)));
+        let researched = ask(&["--researched", "r"]).expect("alone");
+        assert_eq!(researched.researched, Some("r".into()));
         let top = (DECIDED_BOUND - 1).to_string();
         let past = DECIDED_BOUND.to_string();
         let flags = ["--proven", "p", "--proven-score", top.as_str()];
@@ -425,6 +436,7 @@ mod tests {
         for other in [
             ["--swing-cap", "900"],
             ["--values", "v"],
+            ["--researched", "r"],
             ["--copy-shards", "2"],
         ] {
             let mut args = vec!["--binpack", "b", "--binpack-take", "7"];

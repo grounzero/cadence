@@ -10,27 +10,46 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_dataset::chunk::{Chunk, GameRecord, decode_move};
+use cadence_core::{Move, generate_legal};
+use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, decode_move};
 use cadence_dataset::durable::{self, Disk};
-use cadence_dataset::sha256::sha256;
-use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
+use cadence_dataset::filter::dropped;
+use cadence_dataset::sha256::{hex, sha256};
+use cadence_dataset::values::{
+    DECIDED_LOSS, DECIDED_WIN, HANDCRAFTED, PROVEN, RESEARCHED, UNPROVEN, UNSEARCHED, Values,
+    values_name,
+};
+use cadence_nnue::AnyNetwork;
 
-use super::verify::chunk_paths;
-use super::{Failure, MAX_THREADS, number, panic_text, split};
+use super::game::{self, Switches};
+use super::packed::{shipped_net, shipped_net_sha256};
+use super::verify::{built_here, chunk_paths};
+use super::{Failure, HASH_MB, MAX_THREADS, number, panic_text, split};
 use crate::eval;
+use crate::position::Position;
+use crate::score::{self, Score};
+use crate::search::search_thread;
 use crate::sync::unpoisoned;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables, Wdl};
+use crate::tt::Table;
 
 /// A chunk's outcome: the note of a publish whose directory sync failed, or why it was refused.
 type Written = Result<Option<String>, String>;
 
-/// The kind of value a file holds, and the tables a proven result is read from.
+/// The fewest and most pieces of a position the re-search takes.
+const FEWEST: u32 = 6;
+const MOST: u32 = 9;
+
+const WHAT: &str = "--what takes handcrafted, proven or researched";
+
+/// The kind of value a file holds, the tables a proven result or a re-search reads, and the net a
+/// re-search searches with.
 #[derive(Clone, Copy)]
 pub enum What<'a> {
     Handcrafted,
     Proven(&'a Tables),
+    Researched(&'a Tables, Option<&'a AnyNetwork>),
 }
 
 impl What<'_> {
@@ -38,6 +57,7 @@ impl What<'_> {
         match self {
             What::Handcrafted => HANDCRAFTED,
             What::Proven(_) => PROVEN,
+            What::Researched(..) => RESEARCHED,
         }
     }
 }
@@ -96,18 +116,96 @@ fn proven_by(
     })
 }
 
-/// The values file's bytes for a chunk file's bytes.
+/// Whether a position is one to search again: 6 to 9 pieces, and kept by the base filter.
+fn to_search(ply: usize, pieces: u32, in_check: bool, noisy: bool, score: i16) -> bool {
+    let stored = (score != NO_SCORE).then_some(i32::from(score));
+    (FEWEST..=MOST).contains(&pieces) && dropped(ply, in_check, noisy, stored).is_none()
+}
+
+/// The moves of `record`, and for each whether the position it was played from is one to search
+/// again.
+fn chosen(record: &GameRecord) -> Result<(Vec<Move>, Vec<bool>), String> {
+    let mut board = record.start()?;
+    let (mut moves, mut wanted) = (Vec::new(), Vec::new());
+    for (ply, &(bits, score)) in record.moves.iter().enumerate() {
+        let m = decode_move(&generate_legal(&board), bits)
+            .ok_or_else(|| format!("move {bits:#06x} is not legal"))?;
+        let pieces = board.occupied().count();
+        let again = to_search(ply, pieces, board.in_check(), m.is_noisy(), score);
+        wanted.push(again);
+        moves.push(m);
+        board.play(m);
+    }
+    Ok((moves, wanted))
+}
+
+/// A re-search's score as its values file holds it.
+fn stored(score: Option<Score>) -> i16 {
+    match score {
+        None => UNSEARCHED,
+        Some(s) if score::is_decisive(s) && s > score::DRAW => DECIDED_WIN,
+        Some(s) if score::is_decisive(s) => DECIDED_LOSS,
+        Some(s) => i16::try_from(score::value(s)).unwrap_or(UNSEARCHED),
+    }
+}
+
+/// Datagen's search again, `tables` probed in it, at every position a move of `record` was played
+/// from that has 6 to 9 pieces and passes the base filter, at `nodes` with the chunk's switches.
+///
+/// # Errors
+///
+/// A start, a random ply or a move the rules do not allow.
+pub fn researched(
+    record: &GameRecord,
+    (tables, net): (&Tables, Option<&AnyNetwork>),
+    (nodes, switches): (u64, Switches),
+    tt: &Table,
+) -> Result<Vec<i16>, String> {
+    let (moves, wanted) = chosen(record)?;
+    let mut position = Position::scored_by(record.start()?, net.cloned());
+    let lines = (moves.as_slice(), wanted.as_slice());
+    let found = game::research(&mut position, lines, (nodes, switches), tt, tables);
+    Ok(found.into_iter().map(stored).collect())
+}
+
+/// A chunk this build made, by `datagen verify`'s reading of its header, with this build's own net,
+/// since a search with any other would not be the chunk's search again.
+fn researchable(header: &Header) -> Result<(), String> {
+    let shipped = shipped_net_sha256();
+    built_here(header, shipped)?;
+    if header.net_sha256 == shipped {
+        return Ok(());
+    }
+    let (named, ships) = (hex(&header.net_sha256), hex(&shipped));
+    Err(format!(
+        "the chunk's network is {named} and this build's {ships}"
+    ))
+}
+
+/// The values file's bytes for a chunk file's bytes; `tt` is the table a re-search searches with.
 ///
 /// # Errors
 ///
 /// A chunk that does not read, or a game that does not replay.
-pub fn encoded(chunk: &[u8], what: What) -> Result<Vec<u8>, String> {
+pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, String> {
     let read = Chunk::read(chunk)?;
+    if matches!(what, What::Researched(..)) {
+        researchable(&read.header)?;
+    }
+    let switches = Switches {
+        stand_pat_fail_soft: read.header.stand_pat_fail_soft == 1,
+        table_margins: read.header.table_margins == 1,
+    };
+    let nodes = u64::from(read.header.nodes);
     let mut games = Vec::with_capacity(read.records.len());
     for record in &read.records {
         let values = match what {
             What::Handcrafted => handcrafted(record),
             What::Proven(tables) => proven(record, tables),
+            What::Researched(tables, net) => {
+                let tt = tt.ok_or("no table for the re-search")?;
+                researched(record, (tables, net), (nodes, switches), tt)
+            }
         };
         match values {
             Ok(values) => games.push(values),
@@ -128,10 +226,10 @@ pub fn encoded(chunk: &[u8], what: What) -> Result<Vec<u8>, String> {
 /// # Errors
 ///
 /// A chunk that cannot be read or does not replay, or a file that cannot be written.
-pub fn write(chunk: &Path, dir: &Path, what: What) -> Written {
+pub fn write(chunk: &Path, dir: &Path, what: What, tt: Option<&Table>) -> Written {
     let shown = chunk.display();
     let bytes = fs::read(chunk).map_err(|e| format!("{shown}: {e}"))?;
-    let out = encoded(&bytes, what).map_err(|e| format!("{shown}: {e}"))?;
+    let out = encoded(&bytes, what, tt).map_err(|e| format!("{shown}: {e}"))?;
     let Some(name) = chunk.file_name().and_then(|n| n.to_str()) else {
         return Err(format!("{shown}: a name that is not text"));
     };
@@ -155,12 +253,15 @@ fn fill(
     out: &Path,
     what: What,
 ) {
+    // A re-search needs a table of its own on each thread; the other kinds search nothing.
+    let searches = matches!(what, What::Researched(..));
+    let table = searches.then(|| Table::new(HASH_MB)).flatten();
     loop {
         let i = usize::try_from(next.fetch_add(1, Ordering::Relaxed)).unwrap_or(usize::MAX);
         let Some(path) = chunks.get(i) else {
             return;
         };
-        let written = write(path, out, what);
+        let written = write(path, out, what, table.as_ref());
         unpoisoned(done.lock())[i] = Some(written);
     }
 }
@@ -186,7 +287,9 @@ fn write_all(
         let mut handles = Vec::new();
         for _ in 0..threads.clamp(1, MAX_THREADS).min(chunks.len()) {
             let (next, done, chunks) = (&next, &done, &chunks);
-            handles.push(scope.spawn(move || fill(next, done, chunks, out, what)));
+            let work = move || fill(next, done, chunks, out, what);
+            let spawned = search_thread().spawn_scoped(scope, work);
+            handles.push(spawned.map_err(|e| format!("a thread: {e}"))?);
         }
         for handle in handles {
             handle.join().map_err(|p| panic_text(p.as_ref()))?;
@@ -230,12 +333,12 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
     }
     let proving = match what {
         Some("handcrafted") => false,
-        Some("proven") => true,
-        _ => return Err(Failure::Usage("--what takes handcrafted or proven".into())),
+        Some("proven" | "researched") => true,
+        _ => return Err(Failure::Usage(WHAT.into())),
     };
     if proving != syzygy.is_some() {
         return Err(Failure::Usage(
-            "--syzygy DIR goes with --what proven and with nothing else".to_string(),
+            "--syzygy DIR goes with --what proven or researched and nothing else".to_string(),
         ));
     }
     let Some(out) = out else {
@@ -245,7 +348,15 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
         return Err(Failure::Usage("name a chunk or a directory".to_string()));
     }
     let tables = syzygy.map(loaded).transpose().map_err(Failure::Usage)?;
-    let what = tables.as_ref().map_or(What::Handcrafted, What::Proven);
+    let net = match what {
+        Some("researched") => shipped_net().map_err(Failure::Work)?,
+        _ => None,
+    };
+    let what = match (what, tables.as_ref()) {
+        (Some("researched"), Some(tables)) => What::Researched(tables, net.as_ref()),
+        (_, Some(tables)) => What::Proven(tables),
+        _ => What::Handcrafted,
+    };
     let notes = write_all(&paths, &out, threads, what);
     let mut stdout = io::stdout().lock();
     for note in notes.as_deref().unwrap_or_default() {
@@ -265,6 +376,14 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
             "  not examined: the table files against their published checksums"
         );
     }
+    if matches!(what, What::Researched(..)) {
+        let net = hex(&shipped_net_sha256());
+        let _ = writeln!(
+            stdout,
+            "re-searched positions of {FEWEST} to {MOST} pieces with the shipped net {net}, at \
+             each chunk's own node count and switches"
+        );
+    }
     let _ = writeln!(
         stdout,
         "  not examined: each game's ending and its regeneration (datagen verify's)"
@@ -277,11 +396,14 @@ mod tests {
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::position::Board;
     use cadence_core::{generate_legal, parse_uci};
-    use cadence_dataset::chunk::{GameRecord, KIND_STANDARD, STANDARD_ARRAY, encode_move};
-    use cadence_dataset::values::UNPROVEN;
+    use cadence_dataset::chunk::{
+        GameRecord, KIND_STANDARD, NO_SCORE, STANDARD_ARRAY, encode_move,
+    };
+    use cadence_dataset::values::{DECIDED_LOSS, DECIDED_WIN, UNPROVEN, UNSEARCHED};
 
-    use super::{handcrafted, proven_by};
+    use super::{handcrafted, proven_by, stored, to_search};
     use crate::eval;
+    use crate::score::{mate_in, mated_in, tb_loss_in, tb_win_in};
     use crate::syzygy::Wdl;
 
     /// A standard start and four moves, with the key and the evaluation of the position each move
@@ -336,5 +458,39 @@ mod tests {
         );
         record.moves[1].0 = record.moves[0].0;
         assert!(proven_by(&record, by_position).is_err());
+    }
+
+    /// A position of 6 to 9 pieces that the base filter keeps is searched again, and no other.
+    #[test]
+    fn only_kept_positions_of_six_to_nine_pieces_are_searched_again() {
+        assert!(to_search(20, 6, false, false, 35));
+        assert!(to_search(20, 9, false, false, -120));
+        for (ply, pieces, check, noisy, score) in [
+            (20, 5, false, false, 35),
+            (20, 10, false, false, 35),
+            (3, 7, false, false, 35),
+            (20, 7, true, false, 35),
+            (20, 7, false, true, 35),
+            (20, 7, false, false, NO_SCORE),
+            (20, 7, false, false, 31_750),
+        ] {
+            assert!(
+                !to_search(ply, pieces, check, noisy, score),
+                "{ply} {pieces} {score}"
+            );
+        }
+    }
+
+    /// A score is kept as it is, a mate or a table's result as the side it decides for, and a
+    /// search that finished no depth as unsearched.
+    #[test]
+    fn a_re_searched_score_is_stored_by_what_it_decides() {
+        assert_eq!(stored(None), UNSEARCHED);
+        assert_eq!(stored(Some(150)), 150);
+        assert_eq!(stored(Some(-80)), -80);
+        assert_eq!(stored(Some(tb_win_in(3))), DECIDED_WIN);
+        assert_eq!(stored(Some(mate_in(5))), DECIDED_WIN);
+        assert_eq!(stored(Some(tb_loss_in(3))), DECIDED_LOSS);
+        assert_eq!(stored(Some(mated_in(4))), DECIDED_LOSS);
     }
 }

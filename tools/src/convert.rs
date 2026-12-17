@@ -23,7 +23,7 @@ use cadence_core::rng::{Rng, splitmix64};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::stamp;
-use cadence_dataset::values::{HANDCRAFTED, PROVEN};
+use cadence_dataset::values::{HANDCRAFTED, PROVEN, RESEARCHED};
 
 use self::args::{USAGE, request_from};
 use self::counts::{
@@ -97,6 +97,9 @@ pub struct Request {
     /// target, a win's score held at `proven_score` and a draw's at zero.
     pub proven: Option<PathBuf>,
     pub proven_score: Option<i16>,
+    /// A directory of re-searched scores, one file a chunk, each a kept position's label, and a
+    /// decided one a proven result where `proven_score` is given.
+    pub researched: Option<PathBuf>,
     /// Binpack files whose positions are read after the games, and how many of them are kept.
     pub binpacks: Vec<PathBuf>,
     pub binpack_take: Option<Take>,
@@ -287,6 +290,7 @@ fn in_batches(
     let mut sources = Sources {
         values: Source::new(request.values.as_deref(), HANDCRAFTED),
         proven: Source::new(request.proven.as_deref(), PROVEN),
+        researched: Source::new(request.researched.as_deref(), RESEARCHED),
     };
     let full = request.threads.max(1) * BATCH_GAMES;
     let mut batch = Vec::with_capacity(full);
@@ -354,6 +358,7 @@ fn beside<'a>(sources: &mut Sources, binpacks: &'a [binpack::Read]) -> Beside<'a
     Beside {
         values: sources.values.as_mut().map(Source::digest),
         proven: sources.proven.as_mut().map(Source::digest),
+        researched: sources.researched.as_mut().map(Source::digest),
         binpacks,
     }
 }
@@ -569,6 +574,7 @@ mod tests {
             disagreement_copy: None,
             proven: None,
             proven_score: None,
+            researched: None,
             binpacks: Vec::new(),
             binpack_take: None,
             threads: 2,

@@ -21,6 +21,11 @@ result.
 
 ### Added
 
+- Datagen and tools: `cadence datagen values --what researched --syzygy DIR`
+  searches each kept position of 6 to 9 pieces again at the chunk's node count,
+  the tables probed in the search, and `cadence-tools convert --researched DIR`
+  takes that score as the position's label, a mate or table result found being
+  kept as a proven result with `--proven-score`.
 - Tools: `cadence-tools convert --binpack FILE --binpack-take N|matched` reads
   positions from binpack files after a conversion's games, through the same base
   filters, into one shuffled unit. Each score is read as an expected-score

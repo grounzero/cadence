@@ -9,9 +9,10 @@ use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_core::rng::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
+use cadence_dataset::constants::MATE_BOUND;
 use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};
 use cadence_dataset::trainer::{self, DRAW, LOSS, RECORD_LEN, WIN};
-use cadence_dataset::values::UNPROVEN;
+use cadence_dataset::values::{DECIDED_LOSS, DECIDED_WIN, UNPROVEN, UNSEARCHED};
 
 use super::counts::{Counts, Game, Kept, KeySet, PIECE_ROWS, bucket};
 use super::values::{TOP, apart, kept_at, twice};
@@ -45,6 +46,8 @@ pub(super) struct Candidate {
     pub(super) gap: Option<u16>,
     /// Its game's own result for the mover, where the tables' proven result replaced it.
     pub(super) relabelled: Option<u8>,
+    /// Whether a re-searched score labels it, and if so whether that score decided its result.
+    pub(super) researched: Option<bool>,
 }
 
 /// Writes a passed position's record to its split and counts it, unless it repeats one under
@@ -90,6 +93,10 @@ pub(super) fn keep(
             counts.proven[usize::from(p.result)] += 1;
             counts.proven_changed += u64::from(own != p.result);
             counts.proven_mates += u64::from(p.mated);
+        }
+        if let Some(decided) = p.researched {
+            counts.researched[0] += 1;
+            counts.researched[1] += u64::from(decided);
         }
         if let Some(gap) = p.gap {
             counts.gaps[usize::from(gap).min(TOP)] += 1;
@@ -143,6 +150,53 @@ pub(super) fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, ba
     }
 }
 
+/// A position's label and result once the files beside its game are read, and which of them set it.
+struct Target {
+    label: i16,
+    mover: u8,
+    proved: bool,
+    /// Whether a re-searched score set it, and if so whether that score decided its result.
+    searched: Option<bool>,
+}
+
+/// The label and result a position takes from `own`, the game's: a proven result's where the
+/// tables settle a scored position, else a re-searched score's where one was found.
+fn target(request: &Request, game: &Game, ply: usize, score: i16, own: (i16, u8)) -> Target {
+    let ((label, own), scored) = (own, score != NO_SCORE);
+    // A result the tables prove is a scored position's target, its score held to match.
+    let proof = game.proven.as_ref().map_or(UNPROVEN, |list| list[ply]);
+    let proved = scored && proof != UNPROVEN;
+    let won = request.proven_score.unwrap_or(0);
+    let (label, mover) = match proof {
+        _ if !proved => (label, own),
+        1 => (won, WIN),
+        -1 => (-won, LOSS),
+        _ => (0, DRAW),
+    };
+    // A decided re-searched score is a proven result where a score is given for it, and is
+    // dropped as a mate is where not.
+    let again = game
+        .researched
+        .as_ref()
+        .map_or(UNSEARCHED, |list| list[ply]);
+    let searched = scored && !proved && again != UNSEARCHED;
+    let decided = matches!(again, DECIDED_WIN | DECIDED_LOSS);
+    let (label, mover) = match (again, request.proven_score) {
+        _ if !searched => (label, mover),
+        (DECIDED_WIN, Some(n)) => (n, WIN),
+        (DECIDED_LOSS, Some(n)) => (-n, LOSS),
+        _ if decided => (MATE_BOUND * again.signum(), mover),
+        (value, _) => (value, mover),
+    };
+    let searched = searched.then_some(decided);
+    Target {
+        label,
+        mover,
+        proved,
+        searched,
+    }
+}
+
 /// The positions of one game's moves that pass every filter, each before its move is played, in
 /// order; nothing here reads another game, so games are read on several threads at once.
 pub(super) fn candidates(
@@ -174,16 +228,8 @@ pub(super) fn candidates(
             record.outcome,
             board.side_to_move() == cadence_core::Colour::White,
         );
-        // A result the tables prove is a scored position's target, its score held to match.
-        let proof = game.proven.as_ref().map_or(UNPROVEN, |list| list[ply]);
-        let proved = score != NO_SCORE && proof != UNPROVEN;
-        let won = request.proven_score.unwrap_or(0);
-        let (label, mover) = match proof {
-            _ if !proved => (label, own),
-            1 => (won, WIN),
-            -1 => (-won, LOSS),
-            _ => (0, DRAW),
-        };
+        let to = target(request, game, ply, score, (label, own));
+        let (label, mover) = (to.label, to.mover);
         let gap = game
             .values
             .as_ref()
@@ -240,7 +286,8 @@ pub(super) fn candidates(
                 band,
                 pieces,
                 gap,
-                relabelled: proved.then_some(own),
+                relabelled: to.proved.then_some(own),
+                researched: to.searched,
             });
         }
         // A score past the swing cap decides the game, and the positions after it are dropped.
