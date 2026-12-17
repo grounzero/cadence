@@ -177,7 +177,9 @@ fn researchable(header: &Header) -> Result<(), String> {
         return Ok(());
     }
     let (named, ships) = (hex(&header.net_sha256), hex(&shipped));
-    Err(format!("the chunk's network is {named} and this build's {ships}"))
+    Err(format!(
+        "the chunk's network is {named} and this build's {ships}"
+    ))
 }
 
 /// The values file's bytes for a chunk file's bytes; `tt` is the table a re-search searches with.
@@ -394,7 +396,9 @@ mod tests {
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::position::Board;
     use cadence_core::{generate_legal, parse_uci};
-    use cadence_dataset::chunk::{GameRecord, KIND_STANDARD, NO_SCORE, STANDARD_ARRAY, encode_move};
+    use cadence_dataset::chunk::{
+        GameRecord, KIND_STANDARD, NO_SCORE, STANDARD_ARRAY, encode_move,
+    };
     use cadence_dataset::values::{DECIDED_LOSS, DECIDED_WIN, UNPROVEN, UNSEARCHED};
 
     use super::{handcrafted, proven_by, stored, to_search};

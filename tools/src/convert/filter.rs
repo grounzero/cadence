@@ -175,7 +175,10 @@ fn target(request: &Request, game: &Game, ply: usize, score: i16, own: (i16, u8)
     };
     // A decided re-searched score is a proven result where a score is given for it, and is
     // dropped as a mate is where not.
-    let again = game.researched.as_ref().map_or(UNSEARCHED, |list| list[ply]);
+    let again = game
+        .researched
+        .as_ref()
+        .map_or(UNSEARCHED, |list| list[ply]);
     let searched = scored && !proved && again != UNSEARCHED;
     let decided = matches!(again, DECIDED_WIN | DECIDED_LOSS);
     let (label, mover) = match (again, request.proven_score) {
