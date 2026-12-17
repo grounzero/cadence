@@ -14,7 +14,8 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, PonderHit};
 use cadence_engine::time::{
-    Budget, another_iteration_fits, drop_scale, hit_budget, soft_for_drop, soft_for_run,
+    Budget, another_iteration_fits, drop_scale, hit_budget, prediction_budget, soft_for_drop,
+    soft_for_run,
 };
 use cadence_engine::tt::Table;
 
@@ -152,8 +153,9 @@ fn fresh(
     };
     let goes_on = |k: usize| {
         let soft = soft_for_run(clocked, b, runs[k - 1]);
-        let soft = soft_for_drop(clocked, b, soft, scales[k - 1]) + offset;
-        ladder[k - 1] < soft && another_iteration_fits(&ladder[..k], moved)
+        let soft = soft_for_drop(clocked, b, soft, scales[k - 1]);
+        let predicted_against = prediction_budget(b, soft).moved(offset);
+        ladder[k - 1] < soft + offset && another_iteration_fits(&ladder[..k], predicted_against)
     };
     let pondered = ladder.iter().take_while(|&&t| t <= offset).count();
     for k in 1..=pondered {

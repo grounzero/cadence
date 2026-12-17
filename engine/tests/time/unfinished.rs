@@ -6,7 +6,8 @@ use super::{ladder, limits};
 use cadence_core::Colour;
 use cadence_engine::search::Limits;
 use cadence_engine::time::{
-    Budget, MOVE_OVERHEAD_MS, another_iteration_fits, budget, soft_for_run, starts_another,
+    Budget, MOVE_OVERHEAD_MS, another_iteration_fits, budget, prediction_budget, soft_for_run,
+    starts_another,
 };
 
 /// Sudden death: `budget` takes a twenty-fifth of what is left after the overhead.
@@ -193,7 +194,7 @@ fn the_rule_is_inert_where_nothing_is_saved_by_stopping() {
 }
 
 /// A search that never pondered passes no offset, so it decides as the soft budget and the
-/// prediction did before a hit could move them; a hit's offset moves both deadlines and nothing else.
+/// prediction did before a hit could move them; a hit's offset moves the deadlines and nothing else.
 #[test]
 fn a_search_without_a_hit_decides_as_before() {
     let ladders: [&[u64]; 5] = [
@@ -214,8 +215,10 @@ fn a_search_without_a_hit_decides_as_before() {
             for k in 1..=ladder.len() {
                 let completed = &ladder[..k];
                 for run in [1, 2, 4, 9] {
-                    let before = completed[k - 1] < soft_for_run(&l, b, run)
-                        && another_iteration_fits(completed, b);
+                    let soft = soft_for_run(&l, b, run);
+                    let predicted_against = prediction_budget(b, soft);
+                    let before = completed[k - 1] < soft
+                        && another_iteration_fits(completed, predicted_against);
                     assert_eq!(
                         starts_another(&l, b, completed, run, 1000, 0),
                         before,
@@ -223,8 +226,8 @@ fn a_search_without_a_hit_decides_as_before() {
                     );
                     assert_eq!(
                         starts_another(&l, b, completed, run, 1000, 500),
-                        completed[k - 1] < soft_for_run(&l, b, run) + 500
-                            && another_iteration_fits(completed, b.moved(500)),
+                        completed[k - 1] < soft + 500
+                            && another_iteration_fits(completed, predicted_against.moved(500)),
                         "`{spec}` over {completed:?} at run {run}, 500 ms pondered"
                     );
                 }
