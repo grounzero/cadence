@@ -32,6 +32,8 @@ pub(super) struct Game {
     pub(super) record: GameRecord,
     /// One value a move, where the conversion was given values.
     pub(super) values: Option<Vec<i16>>,
+    /// The tables' proven result a move, where the conversion was given them.
+    pub(super) proven: Option<Vec<i16>>,
 }
 
 /// Counts for one dataset and one start kind.
@@ -76,6 +78,11 @@ pub(super) struct Counts {
     pub(super) second_copies: u64,
     /// The kept records by their disagreement in thousandths, where they came with values.
     pub(super) gaps: Vec<u64>,
+    /// The kept records labelled by the tables' proven result, by result as `results` counts them,
+    /// with those whose game ended otherwise and those whose own score was a mate.
+    pub(super) proven: [u64; 3],
+    pub(super) proven_changed: u64,
+    pub(super) proven_mates: u64,
 }
 
 impl Counts {
@@ -129,6 +136,9 @@ impl Counts {
             agreed,
             second_copies,
             gaps,
+            proven,
+            proven_changed,
+            proven_mates,
         } = other;
         for (sum, n) in [
             (&mut self.games, games),
@@ -154,6 +164,8 @@ impl Counts {
             (&mut self.mates_kept, mates_kept),
             (&mut self.agreed, agreed),
             (&mut self.second_copies, second_copies),
+            (&mut self.proven_changed, proven_changed),
+            (&mut self.proven_mates, proven_mates),
         ] {
             *sum += n;
         }
@@ -177,6 +189,9 @@ impl Counts {
             }
         }
         for (sum, n) in self.rule_held.iter_mut().zip(rule_held) {
+            *sum += n;
+        }
+        for (sum, n) in self.proven.iter_mut().zip(proven) {
             *sum += n;
         }
     }

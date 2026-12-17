@@ -14,6 +14,13 @@ pub const HEADER_LEN: usize = 40;
 /// The handcrafted evaluation of the position a move was played from, from the mover's side.
 pub const HANDCRAFTED: u8 = 0;
 
+/// The tables' proven result for the mover under its fifty-move counter: 1 a win, 0 a draw and -1
+/// a loss, or `UNPROVEN` where the tables do not settle it.
+pub const PROVEN: u8 = 1;
+
+/// A position the tables do not settle, as a `PROVEN` value.
+pub const UNPROVEN: i16 = i16::MIN;
+
 /// The values file of a chunk file, by name.
 #[must_use]
 pub fn values_name(chunk: &str) -> String {

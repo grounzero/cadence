@@ -15,7 +15,7 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, en
 use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
-use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
+use cadence_dataset::values::{HANDCRAFTED, PROVEN, UNPROVEN, Values, values_name};
 
 /// One fault planted in a dataset directory.
 type Fault = fn(&Path);
@@ -1212,9 +1212,20 @@ fn a_mate_score_is_kept_at_the_ceiling_it_is_given() {
     assert!(text.contains(" mate 0 "), "{text}");
 }
 
-/// A values file for each chunk in `dir`, named as `datagen values` names them, each move's value
-/// what `value` gives its stored score.
+/// A handcrafted values file for each chunk in `dir`, as `values_of` writes one.
 fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i16) -> i16) {
+    values_of(dir, run_seed, chunks, HANDCRAFTED, value);
+}
+
+/// A values file of `what` for each chunk in `dir`, named as `datagen values` names them, each
+/// move's value what `value` gives its stored score.
+fn values_of(
+    dir: &Path,
+    run_seed: u64,
+    chunks: &[Vec<GameRecord>],
+    what: u8,
+    value: fn(i16) -> i16,
+) {
     std::fs::create_dir_all(dir).expect("a values directory");
     for (i, records) in chunks.iter().enumerate() {
         let index = u32::try_from(i).expect("an index");
@@ -1224,7 +1235,7 @@ fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i
             .map(|r| r.moves.iter().map(|&(_, score)| value(score)).collect())
             .collect();
         let values = Values {
-            what: HANDCRAFTED,
+            what,
             chunk: sha256(&bytes),
             games,
         };
@@ -1450,6 +1461,118 @@ fn a_values_file_that_is_not_its_chunks_is_refused() {
             "--values",
             held.to_str().expect("a path"),
         ];
+        let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{i}")), &flags);
+        outcomes.push((ok, text, units.len(), *why));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for (ok, text, units, why) in outcomes {
+        assert!(!ok && text.contains(why), "{why}: {text}");
+        assert_eq!(units, 0, "{why}: a unit was published");
+    }
+}
+
+/// A proof for each kind of stored score: a mate a win, an exact zero a draw, a score under -200 a
+/// loss, a position with no score a win it cannot take, and every other unproven.
+fn proof_of(score: i16) -> i16 {
+    match score {
+        0 => 0,
+        s if s == NO_SCORE || s >= MATE_BOUND => 1,
+        s if s < -200 => -1,
+        _ => UNPROVEN,
+    }
+}
+
+/// The records whose scores `proof_of` leaves unproven, sorted.
+fn unproven(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let kept = records
+        .iter()
+        .filter(|r| matches!(label(r).0, -200..=-1 | 1..=299));
+    sorted(kept.cloned().collect())
+}
+
+/// How many of `records` hold a score `wanted` takes.
+fn scored(records: &[Vec<u8>], wanted: impl Fn(i16) -> bool) -> usize {
+    records.iter().filter(|r| wanted(label(r).0)).count()
+}
+
+/// A proven result replaces both labels of a scored position, a win's score held at the ceiling
+/// given, and keeps a mate the base filter drops; an unproven or unscored position is as it was.
+#[test]
+fn a_proven_result_is_the_target_of_the_position_it_settles() {
+    let dir = scratch("proven");
+    let chunks = [games(35, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 35, &chunks);
+    let held = dir.join("held");
+    values_of(&held, 35, &chunks, PROVEN, proof_of);
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--proven",
+        held.to_str().expect("a path"),
+        "--proven-score",
+        "1500",
+    ];
+    let (ok, text, units) = convert(&[&manifest], &dir.join("out"), &flags);
+    assert!(ok, "{text}");
+    let after = all_records(&units[0]);
+    let filters = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+    let _ = std::fs::remove_dir_all(&dir);
+    let wins = scored(&after, |s| s == 1_500);
+    let losses = scored(&after, |s| s == -1_500);
+    let draws = scored(&after, |s| s == 0);
+    assert!(wins > 0 && losses > 0 && draws > 0, "{wins} {losses} {draws}");
+    assert_eq!(after.len(), before.len() + wins, "the mates kept");
+    assert_eq!(losses, scored(&before, |s| s < -200));
+    assert_eq!(draws, scored(&before, |s| s == 0));
+    for record in &after {
+        let (score, result) = label(record);
+        match score {
+            1_500 => assert_eq!(result, WIN),
+            -1_500 => assert_eq!(result, LOSS),
+            0 => assert_eq!(result, DRAW),
+            _ => {}
+        }
+    }
+    assert_eq!(unproven(&after), unproven(&before));
+    let row = format!("labelled by the tables: wins {wins} draws {draws} losses {losses}, ");
+    assert!(text.contains(&row), "{row}\n{text}");
+    assert!(
+        text.contains(&format!(", mates among them {wins}\n")),
+        "{text}"
+    );
+    assert!(!plain.contains("labelled by the tables"), "{plain}");
+    assert!(filters.contains("proven results "), "{filters}");
+    assert!(filters.contains(" a win's score 1500"), "{filters}");
+}
+
+/// A proven result that names no outcome, or a file of the other kind under either flag, is
+/// refused by name, and nothing is published.
+#[test]
+fn a_proof_that_is_not_one_is_refused() {
+    let dir = scratch("proven-refused");
+    let chunks = [games(36, 12, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 36, &chunks);
+    let odd = dir.join("odd");
+    values_of(&odd, 36, &chunks, PROVEN, |_| 7);
+    let handcrafted = dir.join("handcrafted");
+    values_of(&handcrafted, 36, &chunks, HANDCRAFTED, |_| 0);
+    let proven = dir.join("proven");
+    values_of(&proven, 36, &chunks, PROVEN, |_| 0);
+    let cases = [
+        ("--proven", odd, "7 is not a proven result"),
+        ("--proven", handcrafted, "not the tables' proven"),
+        ("--values", proven, "not the handcrafted"),
+    ];
+    let mut outcomes = Vec::new();
+    for (i, (flag, held, why)) in cases.iter().enumerate() {
+        let held = held.to_str().expect("a path");
+        let mut flags = vec!["--shuffle-seed", "5", *flag, held];
+        if *flag == "--proven" {
+            flags.extend(["--proven-score", "1500"]);
+        }
         let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{i}")), &flags);
         outcomes.push((ok, text, units.len(), *why));
     }

@@ -174,6 +174,15 @@ fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) 
     if request.disagreement_copy.is_some() {
         let _ = writeln!(text, "  {name} second copies {}", c.second_copies);
     }
+    if request.proven.is_some() {
+        let [loss, draw, win] = c.proven;
+        let (changed, mates) = (c.proven_changed, c.proven_mates);
+        let _ = writeln!(
+            text,
+            "  {name} labelled by the tables: wins {win} draws {draw} losses {loss}, against the \
+             game's result {changed}, mates among them {mates}"
+        );
+    }
 }
 
 /// The kept positions by the output bucket their piece count picks and by the mover's result, what
@@ -283,7 +292,7 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// The filters a unit was made with, in the order they are applied, then what its report sampled.
-fn filters(request: &Request, values: Option<&str>) -> String {
+fn filters(request: &Request, (values, proven): (Option<&str>, Option<&str>)) -> String {
     let mut filters =
         format!("plies {FIRST_PLY}-{LAST_PLY}, not in check, not noisy, not no-score, not mate");
     if let Some(cap) = request.score_cap {
@@ -341,6 +350,14 @@ fn filters(request: &Request, values: Option<&str>) -> String {
             request.values_scale
         );
     }
+    if let Some(digest) = proven {
+        let won = request.proven_score.unwrap_or(0);
+        let _ = write!(
+            filters,
+            ", the tables' proven results {digest} as the targets they settle, mates among them, \
+             a win's score {won}"
+        );
+    }
     if request.report_sample > 1 {
         let _ = write!(
             filters,
@@ -359,7 +376,7 @@ pub(super) fn manifest(
     (train_len, holdout_len): (u64, u64),
     (train_sha, holdout_sha): (&[u8; 32], &[u8; 32]),
     report: &str,
-    values: Option<&str>,
+    digests: (Option<&str>, Option<&str>),
 ) -> String {
     let mut text = String::new();
     let _ = writeln!(
@@ -382,7 +399,7 @@ pub(super) fn manifest(
         .standard_share
         .map_or_else(|| "as generated".to_string(), |s| s.to_string());
     let _ = writeln!(text, "standard-share\t{share}");
-    let filters = filters(request, values);
+    let filters = filters(request, digests);
     let _ = writeln!(text, "filters\t{filters}");
     for (set, kinds) in sets.iter().zip(counts) {
         let _ = writeln!(text, "source\t{}\t{}", set.manifest.display(), set.sha256);

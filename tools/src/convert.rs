@@ -22,6 +22,7 @@ use cadence_core::rng::{Rng, splitmix64};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::stamp;
+use cadence_dataset::values::{HANDCRAFTED, PROVEN};
 
 use self::args::{USAGE, request_from};
 use self::counts::{
@@ -32,7 +33,7 @@ use self::dataset::{Dataset, check_listing, read_manifest};
 use self::filter::{Candidate, VISIT_SALT, candidates, copies_of, keep};
 use self::plan::{GamePlan, for_each_game, plan_games};
 use self::report::{manifest, report, write_synced};
-use self::values::Source;
+use self::values::{Source, Sources};
 
 /// The unit published, and the line reporting it when the sync after its rename failed.
 #[derive(Debug)]
@@ -84,6 +85,10 @@ pub struct Request {
     pub disagreement_keep: Option<(u8, u16)>,
     /// A second training copy of a position this many thousandths apart or more.
     pub disagreement_copy: Option<u16>,
+    /// A directory of the tables' proven results, one file a chunk, each taken as its position's
+    /// target, a win's score held at `proven_score` and a draw's at zero.
+    pub proven: Option<PathBuf>,
+    pub proven_score: Option<i16>,
     /// Games read at once, each on its own thread; the records and their order are the same at any
     /// count.
     pub threads: usize,
@@ -176,15 +181,15 @@ pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, St
     converted
 }
 
-/// Every chosen game's positions through the filters and kept, in batches; the values source is
-/// returned for the manifest's digest of it.
+/// Every chosen game's positions through the filters and kept, in batches; the values sources are
+/// returned for the manifest's digests of them.
 fn visit(
     request: &Request,
     sets: &[Dataset],
     plan: &GamePlan,
     counts: &mut [[Counts; 2]],
     kept: &mut Kept,
-) -> Result<Option<Source>, String> {
+) -> Result<Sources, String> {
     let mut seen = KeySet::new();
     in_batches(request, sets, plan, |games| {
         let (read, found) = read_batch(request, games, counts.len())?;
@@ -244,22 +249,25 @@ fn decide(
 }
 
 /// Every chosen game met in order and handed to `flush` in batches, each emptied after; the
-/// values source is returned for the manifest's digest of it.
+/// values sources are returned for the manifest's digests of them.
 fn in_batches(
     request: &Request,
     sets: &[Dataset],
     plan: &GamePlan,
     mut flush: impl FnMut(&[Game]) -> Result<(), String>,
-) -> Result<Option<Source>, String> {
+) -> Result<Sources, String> {
     // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
     // than the datasets' own, which would favour whichever was listed first.
     let order = request
         .max_copies
         .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
-    let mut source = request.values.clone().map(Source::new);
+    let mut sources = Sources {
+        values: Source::new(request.values.as_deref(), HANDCRAFTED),
+        proven: Source::new(request.proven.as_deref(), PROVEN),
+    };
     let full = request.threads.max(1) * BATCH_GAMES;
     let mut batch = Vec::with_capacity(full);
-    for_each_game(sets, plan, order, source.as_mut(), |game| {
+    for_each_game(sets, plan, order, &mut sources, |game| {
         batch.push(game);
         if batch.len() < full {
             return Ok(());
@@ -269,7 +277,7 @@ fn in_batches(
         flushed
     })?;
     flush(&batch)?;
-    Ok(source)
+    Ok(sources)
 }
 
 type Found = Vec<Result<Vec<Candidate>, String>>;
@@ -336,7 +344,7 @@ fn convert_into(
         None => Cap::Counted(CopyCounts::new()),
     };
     let mut kept = Kept::new(&buckets, request.shuffle_seed, counter)?;
-    let mut source = visit(request, sets, plan, &mut counts, &mut kept)?;
+    let mut sources = visit(request, sets, plan, &mut counts, &mut kept)?;
     if let Cap::Decided(shards) = &kept.copies
         && !shards.iter().all(Decisions::spent)
     {
@@ -394,6 +402,8 @@ fn convert_into(
     let holdout_sha = holdout.drain(&staging.join("holdout.bin"), &mut rng)?;
     fs::remove_dir(&buckets).map_err(|e| format!("{}: {e}", buckets.display()))?;
     write_synced(&staging.join("report.txt"), report.as_bytes())?;
+    let values = sources.values.as_mut().map(Source::digest);
+    let proven = sources.proven.as_mut().map(Source::digest);
     let manifest = manifest(
         request,
         sets,
@@ -401,7 +411,7 @@ fn convert_into(
         (train_len, holdout_len),
         (&train_sha, &holdout_sha),
         &report,
-        source.as_mut().map(Source::digest).as_deref(),
+        (values.as_deref(), proven.as_deref()),
     );
     write_synced(&staging.join("MANIFEST.tsv"), manifest.as_bytes())?;
     let hashed = [
@@ -525,6 +535,8 @@ mod tests {
             values_scale: 1_000,
             disagreement_keep: None,
             disagreement_copy: None,
+            proven: None,
+            proven_score: None,
             threads: 2,
             copy_shards: 1,
         }

@@ -27,7 +27,7 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K]
            [--mate-score N] [--values DIR [--values-scale PERMILLE]
            [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
-           [--threads N] [--copy-shards N]
+           [--proven DIR --proven-score N] [--threads N] [--copy-shards N]
 
 Turns datasets of packed chunks into the trainer's position records, split by
 game and shuffled, and publishes them under DIR as one directory named by its
@@ -103,7 +103,19 @@ refused.
       in a straight line to every position at FULL thousandths or more
   --disagreement-copy N
       write a second training copy of a position that disagrees by N
-      thousandths or more, counted and capped as any other copy";
+      thousandths or more, counted and capped as any other copy
+
+A conversion may also read the tables' proven results, from the files `cadence
+datagen values --what proven` writes, and take each as the target of the scored
+position it settles: its result becomes the record's, and its score is held at
+N for a win, -N for a loss and 0 for a draw. A mate-scored position it settles
+is kept. A file of the other kind, or one holding a value that names no
+outcome, is refused.
+
+  --proven DIR
+      read each chunk's proven results from DIR
+  --proven-score N
+      the score a proven win is held at, 1 to one under the mate bound";
 
 const FORWARD: &str = "\
 usage: cadence-tools forward --net FILE [--raw FILE [--against FILE]

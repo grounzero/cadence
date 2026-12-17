@@ -21,6 +21,12 @@ result.
 
 ### Added
 
+- Datagen and tools: `cadence datagen values --what proven --syzygy DIR` writes,
+  for each stored move, the result the Syzygy tables prove for the side to move
+  under its fifty-move counter, and `cadence-tools convert --proven DIR
+  --proven-score N` takes that result as the position's training target, its
+  score held at N for a win, -N for a loss and 0 for a draw. A mate-scored
+  position the tables settle is kept rather than dropped.
 - Datagen: `--margins table` has reverse futility and futility pruning read the
   table's score where its bound beats the static evaluation. It is off by
   default, recorded in each chunk's header, and taken by `datagen walk` too.
