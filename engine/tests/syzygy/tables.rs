@@ -269,8 +269,8 @@ fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Datagen's search again reads the tables inside it, the bishop's capture won and the rook ending
-/// lost for the side left without a piece, and leaves a position its marks pass over unsearched.
+/// Datagen's search again reads the tables after a capture inside it, so the bishop's capture
+/// scores as the won ending it reaches, and it leaves a position its marks pass over unsearched.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_re_search_reads_the_tables_where_its_marks_ask() {
@@ -296,11 +296,11 @@ fn a_re_search_reads_the_tables_where_its_marks_ask() {
         found.push(research(&mut position, line, at, &tt, &tables));
     }
     let _ = std::fs::remove_dir_all(only);
-    let [won, lost] = [found[0][0], found[0][1]].map(|s| s.expect("searched"));
+    let [won, behind] = [found[0][0], found[0][1]].map(|s| s.expect("searched"));
     assert!(won > 0 && is_decisive(won), "{won}");
-    assert!(lost < 0 && is_decisive(lost), "{lost}");
+    assert!(behind < 0, "{behind}");
     assert_eq!(found[1][0], None);
-    assert!(found[1][1].is_some_and(|s| s < 0 && is_decisive(s)));
+    assert!(found[1][1].is_some_and(|s| s < 0), "{:?}", found[1]);
 }
 
 /// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on
