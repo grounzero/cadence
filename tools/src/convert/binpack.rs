@@ -265,7 +265,7 @@ fn decode(request: &Request, block: &[u8]) -> Decoded {
             counts.games += 1;
             this_chain.clear();
             let draw = splitmix64(request.shuffle_seed ^ HOLD_SALT ^ p.board.key()).0;
-            held = request.every > 0 && draw % u64::from(request.every) == 0;
+            held = request.every > 0 && draw.is_multiple_of(u64::from(request.every));
         }
         if let Some(c) = candidate(request, p, held, &mut this_chain, &mut counts) {
             found.push(c);

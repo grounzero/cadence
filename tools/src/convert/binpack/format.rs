@@ -315,7 +315,7 @@ fn passed_after(board: &Board, played: Move) -> Option<Square> {
         return None;
     }
     let (from, to) = (played.from_sq().index(), played.to_sq().index());
-    let passed = Square::new(u8::try_from((from + to) / 2).ok()?);
+    let passed = Square::new(u8::try_from(from.midpoint(to)).ok()?);
     let us = board.side_to_move();
     let them = us.flip();
     let king = board.king_square(us);
@@ -342,7 +342,7 @@ fn width(choices: u32) -> u32 {
     if choices <= 1 {
         0
     } else {
-        u32::BITS - (choices - 1).leading_zeros()
+        (choices - 1).bit_width()
     }
 }
 

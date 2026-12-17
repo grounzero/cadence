@@ -349,6 +349,15 @@ fn read_batch(
     Ok((total, all))
 }
 
+/// What a unit read beside its games, for its report and manifest.
+fn beside<'a>(sources: &mut Sources, binpacks: &'a [binpack::Read]) -> Beside<'a> {
+    Beside {
+        values: sources.values.as_mut().map(Source::digest),
+        proven: sources.proven.as_mut().map(Source::digest),
+        binpacks,
+    }
+}
+
 /// The two passes over the positions, into `staging`, and the unit published from it: each file
 /// synced and the manifest last, then the directory synced, renamed whole to its version id and
 /// its parent synced, so a failure before the rename publishes nothing.
@@ -404,11 +413,7 @@ fn convert_into(
             copies: copies(train),
         }
     });
-    let beside = Beside {
-        values: sources.values.as_mut().map(Source::digest),
-        proven: sources.proven.as_mut().map(Source::digest),
-        binpacks: &binpacks,
-    };
+    let beside = beside(&mut sources, &binpacks);
     let report = report(sets, &counts, plan, overlap, &by_input, request, &beside);
     let Kept {
         train,
