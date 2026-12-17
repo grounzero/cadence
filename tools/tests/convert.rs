@@ -1628,7 +1628,7 @@ fn binpack_positions_are_kept_beside_the_games() {
         let line = "chains 1 positions 2";
         assert!(text.contains("binpack ") && text.contains(line), "{text}");
         assert!(
-            text.contains("leaning to a decided result 2 and against it 0"),
+            text.contains("leaning to a decided result 2 and against it 0, past the full scale 0"),
             "{text}"
         );
         assert!(written.contains("\nbinpack\t"), "{written}");

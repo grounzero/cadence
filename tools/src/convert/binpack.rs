@@ -48,9 +48,10 @@ pub(super) struct Read {
     positions: u64,
     /// Whether reading ended because the count asked for was kept, before the file's end.
     stopped: bool,
-    /// Scored positions of decided games whose score leans to their result, and against it: a
-    /// score read with the wrong sign or from the wrong side shows as the second.
-    leaning: [u64; 2],
+    /// Scored positions of decided games whose score leans to their result, those whose score
+    /// leans against it, and scores past the full scale: a score read with the wrong sign or from
+    /// the wrong side shows as the second, and one on another scale as the third.
+    leaning: [u64; 3],
 }
 
 impl Read {
@@ -63,7 +64,8 @@ impl Read {
         };
         format!(
             "binpack {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
-             positions {}, {end}; scores leaning to a decided result {} and against it {}",
+             positions {}, {end}; scores leaning to a decided result {} and against it {}, \
+             past the full scale {}",
             self.path.display(),
             self.sha256,
             self.bytes,
@@ -71,7 +73,8 @@ impl Read {
             self.chains,
             self.positions,
             self.leaning[0],
-            self.leaning[1]
+            self.leaning[1],
+            self.leaning[2]
         )
     }
 
@@ -165,7 +168,7 @@ fn read_file(
         chains: 0,
         positions: 0,
         stopped: false,
-        leaning: [0; 2],
+        leaning: [0; 3],
     };
     let full = request.threads.max(1) * BLOCKS_PER_THREAD;
     let mut ended = false;
@@ -193,8 +196,9 @@ fn read_file(
             counts.add(&local);
             read.chains += local.games;
             read.positions += local.visited;
-            read.leaning[0] += leaning[0];
-            read.leaning[1] += leaning[1];
+            for (sum, n) in read.leaning.iter_mut().zip(leaning) {
+                *sum += n;
+            }
             for candidate in &found {
                 if counts.train + counts.holdout >= want {
                     read.stopped = true;
@@ -212,9 +216,9 @@ fn read_file(
     Ok(read)
 }
 
-/// A block's counts, its candidates in order, and its scores leaning to a decided result and
-/// against it.
-type Found = (Counts, Vec<Candidate>, [u64; 2]);
+/// A block's counts, its candidates in order, and its scores leaning to a decided result, against
+/// it, and past the full scale.
+type Found = (Counts, Vec<Candidate>, [u64; 3]);
 type Decoded = Result<Found, String>;
 
 /// Each block's candidates and counts, decoded on up to `--threads` threads and returned in the
@@ -249,12 +253,14 @@ fn decode_all(request: &Request, blocks: &[Vec<u8>]) -> Vec<Decoded> {
 /// One block's positions through the base filters, with the counts their reading made.
 fn decode(request: &Request, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
-    let (mut found, mut leaning) = (Vec::new(), [0; 2]);
+    let (mut found, mut leaning) = (Vec::new(), [0; 3]);
     let (mut held, mut this_chain) = (false, BTreeSet::new());
     format::walk(block, &mut |p: &Position| {
-        if p.score != format::NO_SCORE && p.score != 0 && p.result != 0 {
+        let scored = p.score != format::NO_SCORE;
+        if scored && p.score != 0 && p.result != 0 {
             leaning[usize::from((p.score > 0) != (p.result > 0))] += 1;
         }
+        leaning[2] += u64::from(scored && p.score.unsigned_abs() > FULL.unsigned_abs());
         if p.first {
             counts.games += 1;
             this_chain.clear();
