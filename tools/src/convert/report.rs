@@ -15,10 +15,10 @@ use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
-use super::dataset::Dataset;
-use super::plan::GamePlan;
 use super::Take;
 use super::binpack::{READ_AS, Read};
+use super::dataset::Dataset;
+use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
 
 /// What a unit read beside its games: the digests of its values files and the binpacks it read.
@@ -54,14 +54,7 @@ fn kind_lines(
         text,
         "  {name} outside-plies-{FIRST_PLY}-{LAST_PLY} {} in-check {} noisy {} no-score {} mate {} \
          score-cap {} swing-cap {} repeated-dropped {}",
-        c.outside,
-        c.in_check,
-        c.noisy,
-        c.no_score,
-        c.mate,
-        c.capped,
-        c.swung,
-        c.repeated_dropped
+        c.outside, c.in_check, c.noisy, c.no_score, c.mate, c.capped, c.swung, c.repeated_dropped
     );
     let _ = writeln!(
         text,

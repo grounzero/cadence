@@ -394,10 +394,7 @@ mod tests {
             request_from(&args)
         };
         let flags = ["--binpack", "b", "--binpack-take", "matched"];
-        assert_eq!(
-            ask(&flags).map(|r| r.binpack_take),
-            Ok(Some(Take::Matched))
-        );
+        assert_eq!(ask(&flags).map(|r| r.binpack_take), Ok(Some(Take::Matched)));
         let flags = ["--binpack", "b", "--binpack", "c", "--binpack-take", "7"];
         let both = ask(&flags).expect("two files");
         assert_eq!(both.binpacks.len(), 2);
@@ -416,7 +413,10 @@ mod tests {
         ] {
             let mut args = vec!["--binpack", "b", "--binpack-take", "7"];
             args.extend_from_slice(&other);
-            assert!(ask(&args).is_err_and(|e| e.contains("--binpack refuses")), "{other:?}");
+            assert!(
+                ask(&args).is_err_and(|e| e.contains("--binpack refuses")),
+                "{other:?}"
+            );
         }
     }
 }

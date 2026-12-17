@@ -547,7 +547,17 @@ mod tests {
         let pairs = [(0, 0), (1, -1), (2, 1), (3, -2), (4, 2)];
         assert!(pairs.iter().all(|&(u, v)| unmap(u) == v));
         assert_eq!(unmap(u16::MAX), i16::MIN);
-        let widths = [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2), (5, 3), (16, 4), (17, 5), (32, 5)];
+        let widths = [
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (3, 2),
+            (4, 2),
+            (5, 3),
+            (16, 4),
+            (17, 5),
+            (32, 5),
+        ];
         assert!(widths.iter().all(|&(n, w)| width(n) == w));
         let sum = NO_SCORE.wrapping_add(NO_SCORE);
         let stored = if sum >= 0 {

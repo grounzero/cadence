@@ -1608,7 +1608,14 @@ fn binpack_positions_are_kept_beside_the_games() {
     let before = all_records(&units[0]);
     let mut outcomes = Vec::new();
     for take in ["2", "1"] {
-        let flags = ["--shuffle-seed", "5", "--binpack", file, "--binpack-take", take];
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--binpack",
+            file,
+            "--binpack-take",
+            take,
+        ];
         let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{take}")), &flags);
         assert!(ok, "{text}");
         let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
@@ -1633,7 +1640,10 @@ fn binpack_positions_are_kept_beside_the_games() {
         );
         assert!(written.contains("\nbinpack\t"), "{written}");
         assert!(written.contains("\nkept\tbinpack\tstandard\t"), "{written}");
-        assert!(written.contains(", binpack positions kept up to "), "{written}");
+        assert!(
+            written.contains(", binpack positions kept up to "),
+            "{written}"
+        );
     }
 }
 
@@ -1647,11 +1657,21 @@ fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
     bytes.extend_from_slice(&EXAMPLE_BINPACK[..20]);
     std::fs::write(&packed, bytes).expect("writes");
     let file = packed.to_str().expect("a path");
-    let flags = ["--shuffle-seed", "5", "--binpack", file, "--binpack-take", "9"];
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--binpack",
+        file,
+        "--binpack-take",
+        "9",
+    ];
     let (ok, text, _) = convert(&[&manifest], &dir.join("out"), &flags);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ok, "{text}");
-    assert!(text.contains(" bytes 44 cut-block-bytes-unread 20 "), "{text}");
+    assert!(
+        text.contains(" bytes 44 cut-block-bytes-unread 20 "),
+        "{text}"
+    );
 }
 
 /// A conversion read on one thread and on several writes the same bytes and the same report, with
