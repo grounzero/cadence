@@ -121,6 +121,35 @@ if [ "$MODE" = engine ]; then
         rc=1
     fi
 fi
+# A public message does not speak as its authors, since a reader takes the word for whoever wrote
+# it. A word alone inside double quotes or backquotes names the word, and `US` is a country.
+if [ "$MODE" = engine ]; then
+    VOICE=$(printf '%s\n' "$CLEAN" | awk -v q="'" '
+        {
+            rest = $0
+            while (match(rest, "[A-Za-z0-9_]+(" q "[A-Za-z]+)?")) {
+                token = substr(rest, RSTART, RLENGTH)
+                before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
+                after = substr(rest, RSTART + RLENGTH, 1)
+                rest = substr(rest, RSTART + RLENGTH)
+                stem = token
+                sub(q ".*", "", stem)
+                low = tolower(stem)
+                named = low == "we" || low == "us" || low == "our"
+                named = named || low == "ours" || low == "ourselves"
+                named = named || tolower(token) == "let" q "s"
+                quoted = (before == "\"" || before == "`") && after == before
+                if (named && stem != "US" && !quoted) { print NR ": " $0; exit }
+            }
+        }')
+    if [ -n "$VOICE" ]; then
+        echo "commit message: the first-person plural on line $VOICE" >&2
+        echo "            Name who acts (the project, the maintainer, Cadence) or write the" >&2
+        echo "            sentence without a person. To name the word itself, quote it alone." >&2
+        rc=1
+    fi
+fi
+
 # A body sent without its subject reaches this hook with the body's first
 # paragraph as the subject, so the subject is refused unless it is one line.
 SUBJECT_LINES=$(printf '%s\n' "$CLEAN" | awk 'NF == 0 { exit } { n++ } END { print n + 0 }')
