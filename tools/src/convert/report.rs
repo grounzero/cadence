@@ -11,18 +11,91 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use cadence_dataset::constants::{FIRST_PLY, LAST_PLY};
+use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
+use super::Take;
+use super::binpack::{READ_AS, Read};
 use super::dataset::Dataset;
 use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
 
+/// What a unit read beside its games: the digests of its values files and the binpacks it read.
+pub(super) struct Beside<'a> {
+    pub(super) values: Option<String>,
+    pub(super) proven: Option<String>,
+    pub(super) binpacks: &'a [Read],
+}
+
+/// One start kind's figures, each line opening with `name`; `s` scales the figures read from a
+/// sample, which `note` names.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a position count is far below 2^52"
 )]
+fn kind_lines(
+    text: &mut String,
+    name: &str,
+    c: &Counts,
+    request: &Request,
+    (s, note): (usize, &str),
+) {
+    let _ = writeln!(
+        text,
+        "  {name} games {} visited {} kept {} train {} holdout {}",
+        c.games,
+        c.visited,
+        c.train + c.holdout,
+        c.train,
+        c.holdout
+    );
+    let _ = writeln!(
+        text,
+        "  {name} outside-plies-{FIRST_PLY}-{LAST_PLY} {} in-check {} noisy {} no-score {} mate {} \
+         score-cap {} swing-cap {} repeated-dropped {}",
+        c.outside, c.in_check, c.noisy, c.no_score, c.mate, c.capped, c.swung, c.repeated_dropped
+    );
+    let _ = writeln!(
+        text,
+        "  {name} repeated positions within-game {} across-games {}{note}",
+        c.within_game,
+        c.across_games * s as u64
+    );
+    if let Some(cap) = request.max_copies {
+        let _ = writeln!(
+            text,
+            "  {name} training positions past {cap} copies of their network input, dropped: {}",
+            c.past_copies
+        );
+    }
+    for (label, bands) in [
+        ("kept", &c.plies),
+        ("exact-zero", &c.zeros),
+        ("no-score", &c.unscored),
+    ] {
+        let row: Vec<String> = bands.iter().map(u64::to_string).collect();
+        let _ = writeln!(
+            text,
+            "  {name} {label} by ply band of {PLY_BAND}: {}",
+            row.join(" ")
+        );
+    }
+    by_pieces(text, name, c);
+    chosen_filters(text, name, c, request);
+    let total: u64 = c.scores.iter().sum();
+    let row: Vec<String> = c
+        .scores
+        .iter()
+        .map(|&n| format!("{n} ({:.1}%)", 100.0 * n as f64 / total.max(1) as f64))
+        .collect();
+    let _ = writeln!(
+        text,
+        "  {name} score by {BUCKET} from -{SPAN} to {SPAN}, tails at each end: {}",
+        row.join(" ")
+    );
+}
+
 pub(super) fn report(
     sets: &[Dataset],
     counts: &[[Counts; 2]],
@@ -30,6 +103,7 @@ pub(super) fn report(
     overlap: usize,
     by_input: &[ByInput; 2],
     request: &Request,
+    beside: &Beside,
 ) -> String {
     let mut text = String::new();
     let n = request.report_sample;
@@ -49,67 +123,14 @@ pub(super) fn report(
     for (set, kinds) in sets.iter().zip(counts) {
         let _ = writeln!(text, "dataset {}", set.manifest.display());
         for (name, c) in ["uniform", "standard"].iter().zip(kinds) {
-            let _ = writeln!(
-                text,
-                "  {name} games {} visited {} kept {} train {} holdout {}",
-                c.games,
-                c.visited,
-                c.train + c.holdout,
-                c.train,
-                c.holdout
-            );
-            let _ = writeln!(
-                text,
-                "  {name} outside-plies-{FIRST_PLY}-{LAST_PLY} {} in-check {} noisy {} no-score {} mate {} \
-                 score-cap {} swing-cap {} repeated-dropped {}",
-                c.outside,
-                c.in_check,
-                c.noisy,
-                c.no_score,
-                c.mate,
-                c.capped,
-                c.swung,
-                c.repeated_dropped
-            );
-            let _ = writeln!(
-                text,
-                "  {name} repeated positions within-game {} across-games {}{note}",
-                c.within_game,
-                c.across_games * s as u64
-            );
-            if let Some(cap) = request.max_copies {
-                let _ = writeln!(
-                    text,
-                    "  {name} training positions past {cap} copies of their network input, dropped: {}",
-                    c.past_copies
-                );
-            }
-            for (label, bands) in [
-                ("kept", &c.plies),
-                ("exact-zero", &c.zeros),
-                ("no-score", &c.unscored),
-            ] {
-                let row: Vec<String> = bands.iter().map(u64::to_string).collect();
-                let _ = writeln!(
-                    text,
-                    "  {name} {label} by ply band of {PLY_BAND}: {}",
-                    row.join(" ")
-                );
-            }
-            by_pieces(&mut text, name, c);
-            chosen_filters(&mut text, name, c, request);
-            let total: u64 = c.scores.iter().sum();
-            let row: Vec<String> = c
-                .scores
-                .iter()
-                .map(|&n| format!("{n} ({:.1}%)", 100.0 * n as f64 / total.max(1) as f64))
-                .collect();
-            let _ = writeln!(
-                text,
-                "  {name} score by {BUCKET} from -{SPAN} to {SPAN}, tails at each end: {}",
-                row.join(" ")
-            );
+            kind_lines(&mut text, name, c, request, (s, &note));
         }
+    }
+    for read in beside.binpacks {
+        let _ = writeln!(text, "{}", read.line());
+    }
+    if let Some([_, c]) = counts.get(sets.len()) {
+        kind_lines(&mut text, "binpack", c, request, (s, &note));
     }
     if request.max_copies.is_some() {
         let _ = writeln!(
@@ -292,7 +313,8 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// The filters a unit was made with, in the order they are applied, then what its report sampled.
-fn filters(request: &Request, (values, proven): (Option<&str>, Option<&str>)) -> String {
+fn filters(request: &Request, beside: &Beside) -> String {
+    let (values, proven) = (beside.values.as_deref(), beside.proven.as_deref());
     let mut filters =
         format!("plies {FIRST_PLY}-{LAST_PLY}, not in check, not noisy, not no-score, not mate");
     if let Some(cap) = request.score_cap {
@@ -358,6 +380,17 @@ fn filters(request: &Request, (values, proven): (Option<&str>, Option<&str>)) ->
              a win's score {won}"
         );
     }
+    if let Some(take) = request.binpack_take {
+        let kept = match take {
+            Take::Count(n) => n.to_string(),
+            Take::Matched => "as many as the games gave".to_string(),
+        };
+        let _ = write!(
+            filters,
+            ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
+             shifted by {RANDOM_PLIES} plies"
+        );
+    }
     if request.report_sample > 1 {
         let _ = write!(
             filters,
@@ -376,7 +409,7 @@ pub(super) fn manifest(
     (train_len, holdout_len): (u64, u64),
     (train_sha, holdout_sha): (&[u8; 32], &[u8; 32]),
     report: &str,
-    digests: (Option<&str>, Option<&str>),
+    beside: &Beside,
 ) -> String {
     let mut text = String::new();
     let _ = writeln!(
@@ -399,7 +432,7 @@ pub(super) fn manifest(
         .standard_share
         .map_or_else(|| "as generated".to_string(), |s| s.to_string());
     let _ = writeln!(text, "standard-share\t{share}");
-    let filters = filters(request, digests);
+    let filters = filters(request, beside);
     let _ = writeln!(text, "filters\t{filters}");
     for (set, kinds) in sets.iter().zip(counts) {
         let _ = writeln!(text, "source\t{}\t{}", set.manifest.display(), set.sha256);
@@ -412,6 +445,13 @@ pub(super) fn manifest(
                 c.holdout
             );
         }
+    }
+    for read in beside.binpacks {
+        let _ = writeln!(text, "{}", read.manifest_line());
+    }
+    if let Some([_, c]) = counts.get(sets.len()) {
+        let (train, holdout) = (c.train, c.holdout);
+        let _ = writeln!(text, "kept\tbinpack\tstandard\t{train}\t{holdout}");
     }
     let _ = writeln!(text, "file\ttrain.bin\t{}\t{}", hex(train_sha), train_len);
     let _ = writeln!(

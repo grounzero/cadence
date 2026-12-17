@@ -121,7 +121,7 @@ pub(super) fn copies_of(request: &Request, p: &Candidate) -> u8 {
 }
 
 /// A position the base filter left out, counted by its reason and by where it fell.
-fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) {
+pub(super) fn count_dropped(counts: &mut Counts, why: Dropped, pieces: usize, band: usize) {
     match why {
         Dropped::Outside => counts.outside += 1,
         Dropped::InCheck => {
@@ -358,7 +358,7 @@ pub(super) fn logistic(x: f64) -> f64 {
 
 /// The network's input, its 768 piece-square features and the side to move, hashed: the record's
 /// first 24 bytes are the pieces as the mover sees them, so the mover completes it.
-fn input_key(record: &[u8; RECORD_LEN], white_to_move: bool) -> u64 {
+pub(super) fn input_key(record: &[u8; RECORD_LEN], white_to_move: bool) -> u64 {
     let word = |i: usize| {
         let mut w = [0; 8];
         w.copy_from_slice(&record[i..i + 8]);
@@ -370,7 +370,7 @@ fn input_key(record: &[u8; RECORD_LEN], white_to_move: bool) -> u64 {
 
 /// The cap's key: the network's input without the side to move, which the input's perspective
 /// already holds, so a position and its colour-flipped mirror share one count.
-fn copy_key(record: &[u8; RECORD_LEN]) -> u64 {
+pub(super) fn copy_key(record: &[u8; RECORD_LEN]) -> u64 {
     let word = |i: usize| {
         let mut w = [0; 8];
         w.copy_from_slice(&record[i..i + 8]);

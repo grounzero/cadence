@@ -21,6 +21,10 @@ result.
 
 ### Added
 
+- Tools: `cadence-tools convert --binpack FILE --binpack-take N|matched` reads
+  positions from binpack files after a conversion's games, through the same base
+  filters, into one shuffled unit. Each score is read as an expected-score
+  difference and kept as the score of the same win chance at the trainer's scale.
 - Datagen and tools: `cadence datagen values --what proven --syzygy DIR` writes,
   for each stored move, the result the Syzygy tables prove for the side to move
   under its fifty-move counter, and `cadence-tools convert --proven DIR

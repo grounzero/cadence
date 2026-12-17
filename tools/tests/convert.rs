@@ -1586,6 +1586,98 @@ fn a_proof_that_is_not_one_is_refused() {
     }
 }
 
+/// The binpack format note's worked example, the start then e2 to e4 scored 30 in a game White won
+/// and e7 to e5 scored -25, its ply set to 20 so both positions fall inside the window.
+const EXAMPLE_BINPACK: [u8; 44] = [
+    0x42, 0x49, 0x4E, 0x50, 0x24, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+    0x2D, 0x84, 0x4A, 0xD2, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x3E, 0x95, 0x5B, 0xE3,
+    0x0C, 0x70, 0x00, 0x3C, 0x80, 0x14, 0x00, 0x00, 0x00, 0x01, 0x42, 0x80,
+];
+
+/// A binpack's positions join the games' in one unit, each labelled by its value and result, as
+/// many as the count asks and the first of them first; the report and manifest name the file.
+#[test]
+fn binpack_positions_are_kept_beside_the_games() {
+    let dir = scratch("binpack");
+    let manifest = dataset(&dir.join("data"), 37, &[games(37, 12, |_| 0)]);
+    let packed = dir.join("example.binpack");
+    std::fs::write(&packed, EXAMPLE_BINPACK).expect("writes");
+    let file = packed.to_str().expect("a path");
+    let (ok, plain, units) = convert(&[&manifest], &dir.join("plain"), &["--shuffle-seed", "5"]);
+    assert!(ok, "{plain}");
+    let before = all_records(&units[0]);
+    let mut outcomes = Vec::new();
+    for take in ["2", "1"] {
+        let flags = [
+            "--shuffle-seed",
+            "5",
+            "--binpack",
+            file,
+            "--binpack-take",
+            take,
+        ];
+        let (ok, text, units) = convert(&[&manifest], &dir.join(format!("out-{take}")), &flags);
+        assert!(ok, "{text}");
+        let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+        outcomes.push((text, written, all_records(&units[0])));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 11";
+    let after = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 11";
+    let record = |fen: &str, score: i16, result: u8| {
+        encode(&Board::from_fen(fen).expect("a position"), score, result).to_vec()
+    };
+    let added = [record(start, 1, WIN), record(after, -1, LOSS)];
+    for ((text, written, records), n) in outcomes.into_iter().zip([2, 1]) {
+        let mut expected = before.clone();
+        expected.extend_from_slice(&added[..n]);
+        assert_eq!(sorted(records), sorted(expected), "{n}");
+        let line = "chains 1 positions 2";
+        assert!(text.contains("binpack ") && text.contains(line), "{text}");
+        assert!(
+            text.contains("leaning to a decided result 2 and against it 0, past the full scale 0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("opposite sign or zero 1 and of the same sign 0; positions holding"),
+            "{text}"
+        );
+        assert!(written.contains("\nbinpack\t"), "{written}");
+        assert!(written.contains("\nkept\tbinpack\tstandard\t"), "{written}");
+        assert!(
+            written.contains(", binpack positions kept up to "),
+            "{written}"
+        );
+    }
+}
+
+/// A binpack cut short at its end is read to its last whole block, and the bytes left are counted.
+#[test]
+fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
+    let dir = scratch("binpack-cut");
+    let manifest = dataset(&dir.join("data"), 38, &[games(38, 12, |_| 0)]);
+    let packed = dir.join("cut.binpack");
+    let mut bytes = EXAMPLE_BINPACK.to_vec();
+    bytes.extend_from_slice(&EXAMPLE_BINPACK[..20]);
+    std::fs::write(&packed, bytes).expect("writes");
+    let file = packed.to_str().expect("a path");
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--binpack",
+        file,
+        "--binpack-take",
+        "9",
+    ];
+    let (ok, text, _) = convert(&[&manifest], &dir.join("out"), &flags);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(" bytes 44 cut-block-bytes-unread 20 "),
+        "{text}"
+    );
+}
+
 /// A conversion read on one thread and on several writes the same bytes and the same report, with
 /// every filter whose choices depend on the order of the games turned on.
 #[test]
