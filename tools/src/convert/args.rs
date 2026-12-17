@@ -72,6 +72,14 @@ fn sharded(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
+/// The tables' proven results are read only with the score a proven win is held at.
+fn proven_paired(request: &Request) -> Result<(), String> {
+    if request.proven.is_some() != request.proven_score.is_some() {
+        return Err("--proven and --proven-score go together".to_string());
+    }
+    Ok(())
+}
+
 pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     let mut request = blank();
     let (mut out, mut seed, mut share) = (None, None, None);
@@ -163,9 +171,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     request.values_scale = scale.unwrap_or(1_000);
     request.disagreement_keep = keep;
     request.disagreement_copy = copy;
-    if request.proven.is_some() != request.proven_score.is_some() {
-        return Err("--proven and --proven-score go together".to_string());
-    }
+    proven_paired(&request)?;
     sharded(&request)?;
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());

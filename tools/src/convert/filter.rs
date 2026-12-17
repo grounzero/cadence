@@ -43,9 +43,8 @@ pub(super) struct Candidate {
     pub(super) pieces: usize,
     /// How far its score's win chance lies from its value's, where its game came with values.
     pub(super) gap: Option<u16>,
-    /// Whether its labels are the tables' proven result, and whether that is not its game's.
-    pub(super) proved: bool,
-    pub(super) changed: bool,
+    /// Its game's own result for the mover, where the tables' proven result replaced it.
+    pub(super) relabelled: Option<u8>,
 }
 
 /// Writes a passed position's record to its split and counts it, unless it repeats one under
@@ -87,9 +86,9 @@ pub(super) fn keep(
         counts.results[p.pieces][usize::from(p.result)] += 1;
         counts.magnitudes[p.pieces] += u64::from(p.score.unsigned_abs());
         counts.second_copies += u64::from(copy > 0);
-        if p.proved {
+        if let Some(own) = p.relabelled {
             counts.proven[usize::from(p.result)] += 1;
-            counts.proven_changed += u64::from(p.changed);
+            counts.proven_changed += u64::from(own != p.result);
             counts.proven_mates += u64::from(p.mated);
         }
         if let Some(gap) = p.gap {
@@ -241,8 +240,7 @@ pub(super) fn candidates(
                 band,
                 pieces,
                 gap,
-                proved,
-                changed: mover != own,
+                relabelled: proved.then_some(own),
             });
         }
         // A score past the swing cap decides the game, and the positions after it are dropped.
