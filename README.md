@@ -172,26 +172,14 @@ prints each one's current default and range.
 
 ## How it is tested
 
-Every strength change is played against the current
-version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually for
-thousands of games, until it is clear whether it helps. A change is kept if it
-wins its test; a correctness fix can be kept on evidence that it costs no
-strength. Every SPRT, passed or failed, is in
-[docs/testing/sprt-log.csv](docs/testing/sprt-log.csv). Each result is
-measured against the previous version, so the gains do not add up to a
-rating; the [strength page](docs/calibration/strength.md) has the ratings.
+Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](https://github.com/grounzero/cadence/blob/main/docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](https://github.com/grounzero/cadence/blob/main/docs/calibration/strength.md).
 
 You can also check:
 
-- **The benchmark.** `cadence bench` searches fixed positions the same way
-  every time, so its node count changes only when the engine's thinking
-  does. CI checks it against `bench.txt`.
-- **Move generation**, against a published set of positions with known
-  answers: the [perft corpus](docs/testing/perft.md).
+* **Benchmark**: `cadence bench` gives a fixed node count that changes only when the engine's thinking does. CI checks it against `bench.txt`.
+* **Move generation**: verified against the [perft corpus](https://github.com/grounzero/cadence/blob/main/docs/testing/perft.md), a published set of positions with known answers.
 
-Testing currently runs on the project's own machines. Their worker setup is
-in `openbench/`; run `python3 openbench/setup-worker.py --help` for its
-options.
+Tests run on the project's own machines. For worker setup, run `python3 openbench/setup-worker.py --help`.
 
 ## For developers
 
