@@ -172,26 +172,14 @@ prints each one's current default and range.
 
 ## How it is tested
 
-Every strength change is played against the current
-version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually for
-thousands of games, until it is clear whether it helps. A change is kept if it
-wins its test; a correctness fix can be kept on evidence that it costs no
-strength. Every SPRT, passed or failed, is in
-[docs/testing/sprt-log.csv](docs/testing/sprt-log.csv). Each result is
-measured against the previous version, so the gains do not add up to a
-rating; the [strength page](docs/calibration/strength.md) has the ratings.
+Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
 
 You can also check:
 
-- **The benchmark.** `cadence bench` searches fixed positions the same way
-  every time, so its node count changes only when the engine's thinking
-  does. CI checks it against `bench.txt`.
-- **Move generation**, against a published set of positions with known
-  answers: the [perft corpus](docs/testing/perft.md).
+* **Benchmark**: `cadence bench` gives a fixed node count that changes only when the engine's thinking does. CI checks it against `bench.txt`.
+* **Move generation**: verified against the [perft corpus](docs/testing/perft.md), a published set of positions with known answers.
 
-Testing currently runs on the project's own machines. Their worker setup is
-in `openbench/`; run `python3 openbench/setup-worker.py --help` for its
-options.
+Tests run on the project's own machines. For worker setup, run `python3 openbench/setup-worker.py --help`.
 
 ## For developers
 
@@ -246,30 +234,14 @@ Run any of them with `--help` for its options.
 
 ## Get involved
 
-Cadence is developed in the open, and reports from people running it are among the most useful help
-it gets.
+Cadence is developed in the open, and reports from people running it are a great help.
 
-- **Report a bug.** Open an issue with the
-  [bug report form](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml). Say:
-  - which version you ran: `uci` prints `id name Cadence` and the version;
-  - which release file, or which commit you built;
-  - your system, processor and GUI;
-  - the UCI commands that show the problem, if you have them.
-- **Try it in your GUI or on your hardware.** The
-  [GUI report](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) and
-  [hardware report](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml)
-  forms record what works where. A hardware report is `cadence bench` on your machine: its node count
-  should match `bench.txt` for that version, and its speed shows how Cadence runs on processors the
-  project does not have.
-- **Suggest an idea.** The
-  [idea form](https://github.com/grounzero/cadence/issues/new?template=idea.yml) takes ideas for the
-  search, the evaluation or anything else, in your own words. If you saw it in another engine, say
-  which and where, but please do not paste code. Ideas are studied and then written independently.
-- **Send a pull request.** Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
-  anything larger than a small fix.
+* **[Report a bug](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml)**: include the version (shown by `uci`) or commit, your system, processor and GUI, and the UCI commands that show the problem if you have them.
+* **Report what works**: use the [GUI](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) or [hardware](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml) form. For hardware, run `cadence bench` and check that the node count matches `bench.txt` for that version.
+* **[Suggest an idea](https://github.com/grounzero/cadence/issues/new?template=idea.yml)**: if it comes from another engine, say which and where, but please don't paste code. Ideas are implemented independently.
+* **Send a pull request**: read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before anything larger than a small fix.
 
-To report a security problem, please use **Report a vulnerability** on the repository's Security tab,
-which reaches the maintainer privately, rather than a public issue.
+Report security problems privately through **Report a vulnerability** on the Security tab, not in a public issue.
 
 ## Acknowledgements
 
