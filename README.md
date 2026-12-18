@@ -5,14 +5,7 @@
 [![Latest release](https://img.shields.io/github/v/release/grounzero/cadence?label=latest%20release)](https://github.com/grounzero/cadence/releases/latest)
 [![Pre-release](https://img.shields.io/github/v/release/grounzero/cadence?include_prereleases&label=pre-release)](https://github.com/grounzero/cadence/releases)
 
-Cadence is a chess engine written in Rust. It plays standard chess, Chess960
-and double Chess960 (DFRC), using an alpha-beta search and a neural network
-(NNUE) trained only on its own games. The handcrafted evaluation it started
-with is still available as an option.
-
-Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros). The bot
-also chats: a small language model answers messages and remarks on its
-thinking, with no say in its moves.
+Cadence is a Rust chess engine that plays standard chess, Chess960 and double Chess960 (DFRC). Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros), where it also chats about its games.
 
 ## Strength
 
