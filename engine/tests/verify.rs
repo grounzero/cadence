@@ -158,12 +158,17 @@ fn the_summary_counts_each_game_s_positions_after_its_random_plies() {
 }
 
 /// A run playing the build's net names it in the header and regenerates byte for byte with it, and
-/// its games are not the handcrafted evaluation's.
+/// its games are not the handcrafted evaluation's. A build whose net may not generate data refuses
+/// it instead.
 #[test]
 fn a_chunk_played_by_the_shipped_net_names_it_and_regenerates_with_it() {
-    let net = packed::shipped_net()
-        .expect("the shipped net loads")
-        .expect("the build ships a net");
+    let net = match packed::shipped_net() {
+        Ok(net) => net.expect("the build ships a net"),
+        Err(why) => {
+            assert!(why.contains("may not generate data"), "{why}");
+            return;
+        }
+    };
     let dir = scratch("net");
     let path = written_by(&dir, SEED, Some(&net));
     let bytes = std::fs::read(&path).expect("the chunk");
@@ -413,13 +418,20 @@ fn verify_cli(args: &[&str]) -> (bool, String) {
 }
 
 /// The manifest lists exactly the directory's chunks, and is written only when every chunk in it
-/// passed and no `.tmp` waits beside them.
+/// passed and no `.tmp` waits beside them. A build whose net may not generate data verifies nothing
+/// and writes no manifest.
 #[test]
 fn the_manifest_is_written_last_and_only_whole() {
     let dir = scratch("manifest");
     let path = written(&dir, SEED);
     let d = dir.to_str().expect("a path");
     let (ok, stdout) = verify_cli(&[d, "--manifest"]);
+    if packed::shipped_net().is_err() {
+        let left = dir.join("MANIFEST.tsv").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ok && !left, "{stdout}");
+        return;
+    }
     let manifest = std::fs::read_to_string(dir.join("MANIFEST.tsv"));
     std::fs::remove_file(dir.join("MANIFEST.tsv")).expect("removes");
     std::fs::write(dir.join("x.cdg.tmp"), "").expect("writes");

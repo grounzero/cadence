@@ -27,6 +27,7 @@ use cadence_engine::datagen::packed::{
 use cadence_engine::datagen::{HASH_MB, game};
 use cadence_engine::tt::Table;
 use cadence_engine::version::VERSION;
+use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0x5eed;
 
@@ -531,12 +532,14 @@ fn start_and_moves(
 }
 
 /// Walked from its start at datagen's node count, a recorded game gives exactly the move and score
-/// the record holds at every position, under each setting of datagen's switches.
+/// the record holds at every position, under each setting of datagen's switches. The net is a
+/// generated self-play one, since the net a build ships may be barred from generating data.
 #[test]
 fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
     use cadence_dataset::chunk::{NO_SCORE, encode_move};
     use cadence_engine::position::Position;
-    let net = packed::shipped_net().expect("the shipped net may generate");
+    let bytes = Network::<WIDE>::generate(13, Provenance::SelfPlay).to_bytes();
+    let net = AnyNetwork::for_datagen(&bytes).expect("a self-play net may generate data");
     let tt = Table::new(HASH_MB).expect("a datagen table");
     for (index, stand_pat_fail_soft, table_margins) in [
         (0, false, false),
@@ -548,12 +551,9 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             stand_pat_fail_soft,
             table_margins,
         };
-        let record = packed::play(SEED, index, 50, switches, &tt, net.as_ref());
+        let record = packed::play(SEED, index, 50, switches, &tt, Some(&net));
         let (board, moves) = start_and_moves(&record);
-        let mut position = match &net {
-            Some(net) => Position::with_net(board, net.clone()),
-            None => Position::new(board),
-        };
+        let mut position = Position::with_net(board, net.clone());
         let walked = game::walk(
             &mut position,
             &moves,
