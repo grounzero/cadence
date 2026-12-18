@@ -172,12 +172,12 @@ prints each one's current default and range.
 
 ## How it is tested
 
-Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](https://github.com/grounzero/cadence/blob/main/docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](https://github.com/grounzero/cadence/blob/main/docs/calibration/strength.md).
+Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
 
 You can also check:
 
 * **Benchmark**: `cadence bench` gives a fixed node count that changes only when the engine's thinking does. CI checks it against `bench.txt`.
-* **Move generation**: verified against the [perft corpus](https://github.com/grounzero/cadence/blob/main/docs/testing/perft.md), a published set of positions with known answers.
+* **Move generation**: verified against the [perft corpus](docs/testing/perft.md), a published set of positions with known answers.
 
 Tests run on the project's own machines. For worker setup, run `python3 openbench/setup-worker.py --help`.
 
@@ -239,7 +239,7 @@ Cadence is developed in the open, and reports from people running it are a great
 * **[Report a bug](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml)**: include the version (shown by `uci`) or commit, your system, processor and GUI, and the UCI commands that show the problem if you have them.
 * **Report what works**: use the [GUI](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) or [hardware](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml) form. For hardware, run `cadence bench` and check that the node count matches `bench.txt` for that version.
 * **[Suggest an idea](https://github.com/grounzero/cadence/issues/new?template=idea.yml)**: if it comes from another engine, say which and where, but please don't paste code. Ideas are implemented independently.
-* **Send a pull request**: read [CONTRIBUTING.md](https://github.com/grounzero/cadence/blob/main/CONTRIBUTING.md) first, and open an issue before anything larger than a small fix.
+* **Send a pull request**: read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before anything larger than a small fix.
 
 Report security problems privately through **Report a vulnerability** on the Security tab, not in a public issue.
 
