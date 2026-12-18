@@ -37,30 +37,24 @@ cargo xtask check-changelog
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) has the full set.
 
-## What the checks expect
+## Style
 
-- **Every `.rs` file** starts with `// SPDX-License-Identifier: GPL-3.0-or-later` as its first line.
-- **ASCII punctuation** in code, comments and Markdown: no em or en dashes, curly quotes or ellipsis
-  characters.
-- **Comments are at most two sentences.** Say the one thing the code cannot.
-- **No planning references** in code, comments, test names or messages, such as task or step numbers.
-  Write the condition instead ("revisit when the table is resized").
-- **No first-person plural for the authors** in Markdown or commit messages: no "we", "us" or
-  "our". Name who acts (the project, the maintainer, Cadence). Code is not read for this, where the
-  word names the side to move.
-- **No `unsafe`** in `core`, `engine` or `nnue`; they forbid it.
-- **No new Markdown files.** The repository's Markdown files are a fixed list, and the boundary check
-  refuses any other.
-- **The bench.** A change that alters the search must change the node count on purpose. Its commit
-  updates `bench.txt` to the new count, and its message ends with a line `Bench: <n>` giving that
-  count. It also updates the lines of `bench-groups.txt` for the groups of positions it moved, and
-  leaves the other lines as they are. Any other change leaves the counts alone.
-- **Commit messages**:
-  - a one-line subject saying what changed;
-  - a line or two of body if needed;
-  - no trailers other than `Bench:`. That rules out `Signed-off-by`, `Co-authored-by` and tool
-    footers;
-  - no links.
+The hooks and CI enforce the house style (licence headers, ASCII punctuation, no `unsafe` outside
+its crate, the fixed list of Markdown files) and say what to fix when they refuse something. Three
+things to know before you start:
+
+- **Commit messages:** a one-line subject saying what changed, a line or two of body if needed, no
+  links, and no trailers other than `Bench:`. Without the hooks, CI refuses a message only after
+  it is pushed.
+- **Comments are at most two sentences,** saying the one thing the code cannot. No check reads this.
+- **No planning references** such as task or step numbers in code, tests or messages. Write the
+  condition instead ("revisit when the table is resized").
+
+## The bench
+
+A change that alters the search must change the node count on purpose. Its commit updates
+`bench.txt` to the new count and the lines of `bench-groups.txt` for the groups it moved, and its
+message ends with a line `Bench: <n>`. Any other change leaves the counts alone.
 
 ## How a change is judged
 
