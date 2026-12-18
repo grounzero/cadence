@@ -11,8 +11,8 @@ mod header;
 
 pub use any::AnyNetwork;
 pub use error::LoadError;
-pub use header::Provenance;
 use header::{INPUTS_AT, Origin, read_header, write_header};
+pub use header::{LEELA_MIX, Provenance};
 
 /// Units a perspective at the narrow width, which every width-generic type here takes unless told
 /// otherwise. The shipped net may be wider, so a caller that loads it takes `AnyNetwork`.
@@ -147,11 +147,11 @@ impl Network {
         Network::load_for_datagen(bytes)
     }
 
-    /// The loader for the net a build ships: `None` for no bytes, else `for_datagen`'s answer,
-    /// because only a self-play net is ever shipped.
+    /// The loader for the net a build ships: `None` for no bytes, else a self-play net or one
+    /// naming `LEELA_MIX`, which play and the bench take and datagen does not.
     #[must_use]
     pub fn shipped(bytes: &[u8]) -> Option<Result<Network, LoadError>> {
-        (!bytes.is_empty()).then(|| Network::for_datagen(bytes))
+        (!bytes.is_empty()).then(|| Network::load_shipped(bytes))
     }
 
     /// A net from seeded weights small enough to load, for tests and timing.
@@ -262,6 +262,18 @@ impl<const H: usize> Network<H> {
             Provenance::SelfPlay => Ok(net),
             Provenance::Canary => Err(LoadError::Canary),
             Provenance::External(name) => Err(LoadError::NotSelfPlay(name.clone())),
+        }
+    }
+
+    /// `shipped`'s answer at width `H`.
+    fn load_shipped(bytes: &[u8]) -> Result<Network<H>, LoadError> {
+        let net = Network::<H>::load(bytes)?;
+        match &net.origin.provenance {
+            Provenance::Canary => Err(LoadError::Canary),
+            Provenance::External(name) if name != LEELA_MIX => {
+                Err(LoadError::NotShipped(name.clone()))
+            }
+            Provenance::SelfPlay | Provenance::External(_) => Ok(net),
         }
     }
 
