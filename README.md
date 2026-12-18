@@ -30,59 +30,33 @@ Cadence has no board of its own: you play it inside a free chess GUI such as
 
 ### Download
 
-Download the file for your system from the
-[latest release](https://github.com/grounzero/cadence/releases/latest).
-Each is named `cadence-<version>-` followed by the ending below.
+Get the file for your system from the [latest release](https://github.com/grounzero/cadence/releases/latest), then add it to your GUI as a new engine. Files are named `cadence-<version>-<build>`:
 
-- **Windows**: the file ending `windows-x86-64-avx2.exe`, or
-  `windows-x86-64-generic.exe` if it won't start (older processors), or
-  `windows-x86-64-avx512.exe` on a processor with AVX-512. The file isn't
-  signed, so Windows SmartScreen may stop it the first time: click "More
-  info", then "Run anyway".
-- **macOS**: the file ending `macos-arm64` (Apple silicon) or
-  `macos-x86-64` (Intel). Make it executable and clear its quarantine flag
-  before running it:
+| System | Build |
+| --- | --- |
+| Windows | `windows-x86-64-avx2.exe` |
+| macOS, Apple silicon | `macos-arm64` |
+| macOS, Intel (needs AVX2) | `macos-x86-64` |
+| Linux (glibc 2.34+) | `linux-x86-64-avx2` |
+| Linux, 64-bit ARM (glibc 2.34+) | `linux-aarch64` |
+| Android or musl Linux, 64-bit ARM | `linux-aarch64-musl` |
 
-  ```sh
-  chmod +x cadence-<version>-macos-arm64
-  xattr -d com.apple.quarantine cadence-<version>-macos-arm64
-  ```
+On x86-64 Windows and Linux, use the `avx512` build if your processor supports it, or `generic` if `avx2` won't start.
 
-  For the Intel file:
+**Windows**: the file isn't signed, so if SmartScreen stops it, click "More info", then "Run anyway".
 
-  ```sh
-  chmod +x cadence-<version>-macos-x86-64
-  xattr -d com.apple.quarantine cadence-<version>-macos-x86-64
-  ```
+**macOS and Linux**: make the file executable. On macOS, also clear its quarantine flag:
 
-  The Intel build needs a processor with AVX2.
-- **Linux**: the file ending `linux-x86-64-avx2`, or `linux-x86-64-generic`
-  if it won't start (older processors), or `linux-x86-64-avx512` on a
-  processor with AVX-512, or `linux-aarch64` for 64-bit ARM.
-  On Android or musl Linux on 64-bit ARM, use `linux-aarch64-musl`.
-  The Linux builds need glibc 2.34 or later. Make the file executable:
-
-  ```sh
-  chmod +x cadence-<version>-linux-x86-64-avx2
-  ```
-
-Then add the file to your GUI as a new engine.
+```sh
+chmod +x cadence-<version>-<build>
+xattr -d com.apple.quarantine cadence-<version>-<build>   # macOS only
+```
 
 ### Install with a script
 
-Under WSL the script installs a Linux binary, which a Windows GUI can't load;
-for a Windows GUI, use the PowerShell script.
+The script picks the right build, verifies it, and can update or uninstall it later. It installs to `~/.local/bin`, or `%LOCALAPPDATA%\Cadence` on Windows. For a Windows GUI, use the PowerShell script, not WSL, which installs a Linux binary.
 
-The install script picks the right build for your system, checks its
-checksum and bench, and can update or uninstall it later.
-
-It installs to `~/.local/bin` (`%LOCALAPPDATA%\Cadence` on Windows). If a
-download does not match the release's checksum, attestation or bench, it
-stops and builds nothing in its place. It builds from source only with
-`--source`, or where the release has no binary for your system, such as
-Windows on ARM64. It asks before anything big: building, installing Rust,
-changing your PATH or downloading tablebases. If a run fails, attach the
-log it names to a GitHub issue.
+If a download fails its checksum, attestation or bench check, the script stops. It builds from source only with `--source`, or where there is no binary for your system (such as Windows on ARM64). It asks before building, installing Rust, changing your PATH or downloading tablebases. If a run fails, attach the log it names to a GitHub issue.
 
 #### Windows (PowerShell)
 
