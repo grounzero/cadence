@@ -4,6 +4,6 @@
    3101136    6276309  openings
     916822    1903557  middlegames
      96435     215503  in check
-    646236    1557784  endings
+    645510    1557544  endings
     841837    2574196  DFRC start arrays
     784260    2604058  DFRC middlegames, reached by play from the arrays
