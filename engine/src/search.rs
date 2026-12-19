@@ -39,8 +39,8 @@ mod stop;
 use counters::Stats;
 pub use depth::{
     EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
-    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
-    pv_reduction, reduced_depth, reduction,
+    history_reduction, iir_reduction, line_plies, lmr_reduction, losing_capture, move_history,
+    null_reduction, pv_reduction, reduced_depth, reduction,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
@@ -243,6 +243,12 @@ pub struct Search<'a, S: Settings = Play> {
     /// Every call into the main search since a gate asked for the record, in a debug build only.
     #[cfg(debug_assertions)]
     calls: Option<Vec<Call>>,
+    /// The highest half-move clock the current path's node at each ply has seen below it, a
+    /// quiescence node counting one more; never lower at a ply than at the ply below it.
+    reach: [u8; MAX_PLY],
+    /// Where each ply's current call sits in `calls`, so its store is written against it.
+    #[cfg(debug_assertions)]
+    traced: [usize; MAX_PLY],
     /// How the next call's kind was derived, which that call's entry takes.
     #[cfg(debug_assertions)]
     asked: Option<(Expected, Via)>,
@@ -500,6 +506,9 @@ impl<'a, S: Settings> Search<'a, S> {
             moved: [Move::NULL; MAX_PLY],
             #[cfg(debug_assertions)]
             calls: None,
+            reach: [0; MAX_PLY],
+            #[cfg(debug_assertions)]
+            traced: [0; MAX_PLY],
             #[cfg(debug_assertions)]
             asked: None,
             stats: Stats::default(),

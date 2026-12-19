@@ -82,6 +82,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
         debug_assert!(!self.run.aborted, "a store after the stop");
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
+        // The node storing is the latest call at its ply, which a gate reads the depth back from.
+        #[cfg(debug_assertions)]
+        if let Some(calls) = &mut self.calls
+            && let Some(call) = self.traced.get(ply).and_then(|&i| calls.get_mut(i))
+        {
+            call.stored = Some(stored_depth);
+        }
         // At depth 0 the entry keeps only its move, so its score is one no probe cuts on.
         let (score, stored_bound) = if stored_depth == 0 {
             (MOVE_ONLY, Bound::Lower)
@@ -116,7 +123,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             Bound::Upper
         };
-        let score = if board.halfmove_clock() >= CUTOFF_CLOCK {
+        // A probe below `CUTOFF_CLOCK` trusts a line to grow the clock no further than the draw.
+        let reach = self.reach.get(ply).copied().unwrap_or(u8::MAX);
+        let short = reach.saturating_sub(board.halfmove_clock()) <= 100 - CUTOFF_CLOCK;
+        let score = if board.halfmove_clock() >= CUTOFF_CLOCK || !short {
             MOVE_ONLY
         } else {
             score::to_tt(best, ply)

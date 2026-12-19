@@ -43,6 +43,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
+    /// The node's clock at its ply, raised into each node above that stood lower, stopping at the
+    /// first that did not, since the path's reach never falls toward the root.
+    #[inline]
+    pub(super) fn raise_reach(&mut self, ply: usize, clock: u8) {
+        let Some(slot) = self.reach.get_mut(ply) else {
+            return;
+        };
+        *slot = clock;
+        for above in self.reach[..ply].iter_mut().rev() {
+            if *above >= clock {
+                break;
+            }
+            *above = clock;
+        }
+    }
+
     /// Disqualified: no static reading, a decided score, a noisy or absent best move, or a bound
     /// pointing against the difference.
     #[allow(
