@@ -26,7 +26,7 @@ use cadence_engine::datagen::packed::{
 };
 use cadence_engine::datagen::{HASH_MB, game};
 use cadence_engine::tt::Table;
-use cadence_engine::version::VERSION;
+use cadence_engine::version::{COMMIT_FULL, MODIFIED, VERSION};
 use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
@@ -507,7 +507,8 @@ fn the_command_line_needs_a_run_seed() {
 }
 
 /// A named net not trained on self-play is refused by each command that plays one, naming the file
-/// and what the net was trained on, before anything is written.
+/// and what the net was trained on, before anything is written. A binary built from a modified tree
+/// or an unknown commit refuses `run` for that first, as it refuses every run.
 #[test]
 fn each_command_refuses_a_named_net_not_trained_on_self_play() {
     let dir = scratch("named-net");
@@ -552,14 +553,19 @@ fn each_command_refuses_a_named_net_not_trained_on_self_play() {
             .output()
             .expect("runs");
         let err = String::from_utf8_lossy(&ran.stderr).into_owned();
-        refused.push((ran.status.code(), err));
+        refused.push((args[0], ran.status.code(), err));
     }
     let left = out.exists();
     let _ = std::fs::remove_dir_all(&dir);
     let want = format!("--net {net}: trained on {LEELA_MIX}, not self-play");
-    for (code, err) in refused {
-        assert_eq!(code, Some(2), "{err}");
-        assert!(err.contains(&want), "{err}");
+    let build = build_refusal(COMMIT_FULL, MODIFIED);
+    for (command, code, err) in refused {
+        let said = match (command, build) {
+            ("run", Some(why)) => why.to_string(),
+            _ => want.clone(),
+        };
+        assert_eq!(code, Some(2), "{command}: {err}");
+        assert!(err.contains(&said), "{command}: {err}");
     }
     assert!(!left, "written under a refused net");
 }

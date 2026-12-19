@@ -27,6 +27,8 @@ use crate::help;
 use crate::sync::unpoisoned;
 #[cfg(feature = "packed-datagen")]
 use crate::tt::Table;
+#[cfg(feature = "packed-datagen")]
+use crate::version;
 
 /// What a build without the packed writer answers `run` and `repair` with.
 pub const WITHOUT_PACKED: &str =
@@ -66,11 +68,11 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(feature = "packed-datagen")]
 fn run_from_args(args: &[String]) -> Result<(), Failure> {
     let settings = packed::settings_from_args(args).map_err(Failure::Usage)?;
-    let played = played_by(settings.net.as_deref()).map_err(Failure::Work)?;
-    let build = packed::Build::this(played.sha256);
-    if let Some(why) = packed::build_refusal(&build.commit_full, build.modified) {
+    if let Some(why) = packed::build_refusal(version::COMMIT_FULL, version::MODIFIED) {
         return Err(Failure::Work(why.to_string()));
     }
+    let played = played_by(settings.net.as_deref()).map_err(Failure::Work)?;
+    let build = packed::Build::this(played.sha256);
     std::fs::create_dir_all(&settings.dir)
         .map_err(|e| Failure::Work(format!("{}: {e}", settings.dir.display())))?;
     let (switches, net) = (settings.switches, played.net.as_ref());
