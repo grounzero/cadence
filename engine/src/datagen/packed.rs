@@ -12,9 +12,7 @@ use cadence_core::rng::Rng;
 use cadence_dataset::chunk::{
     GameRecord, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, SCORE_LIMIT, encode_move,
 };
-use cadence_dataset::sha256::sha256;
 use cadence_nnue::AnyNetwork;
-use cadence_nnue::net::EMBEDDED;
 
 use super::game::{self, Switches};
 use super::opening::{self, Probe};
@@ -54,26 +52,6 @@ pub fn play(
 ) -> GameRecord {
     let probe = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
     play_with(chunk_seed, index, share, switches, tt, &probe, net)
-}
-
-/// The net a build ships, of either width, which every game of its runs plays with: `None` where
-/// it ships none.
-///
-/// # Errors
-///
-/// A shipped net the loader refuses for generating data, a canary's or another dataset's.
-pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
-    super::net_in(EMBEDDED)
-}
-
-/// The SHA-256 of the net a build ships, and zero where it ships none, as a header names it.
-#[must_use]
-pub fn shipped_net_sha256() -> [u8; 32] {
-    if EMBEDDED.is_empty() {
-        [0; 32]
-    } else {
-        sha256(EMBEDDED)
-    }
 }
 
 /// `probe` screens a start, so a test can refuse some. The switches reach the game's searches and

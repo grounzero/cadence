@@ -3,24 +3,26 @@
 //! The `walk` subcommand: datagen's search along a line, move by move.
 
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::PathBuf;
 
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
-use cadence_nnue::net::EMBEDDED;
 
 use super::command::Failure;
 use super::game::Switches;
-use super::{HASH_MB, NODES, game};
+use super::{HASH_MB, NODES, game, played_by};
 use crate::position::Position;
 use crate::score;
 use crate::search::search_thread;
 use crate::tt::Table;
 
-/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default.
+/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default, or
+/// the file `--net` names.
 struct WalkArgs {
     nodes: u64,
     switches: Switches,
     handcrafted: bool,
+    net: Option<PathBuf>,
 }
 
 fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
@@ -28,6 +30,7 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
         nodes: NODES,
         switches: Switches::default(),
         handcrafted: false,
+        net: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -44,8 +47,12 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
                 out.switches.set(flag, it.next().map(String::as_str))?;
             }
             "--handcrafted" => out.handcrafted = true,
+            "--net" => out.net = Some(PathBuf::from(it.next().ok_or("--net needs a file")?)),
             other => return Err(format!("{other} is not a walk option")),
         }
+    }
+    if out.handcrafted && out.net.is_some() {
+        return Err("--handcrafted plays no net, so it takes no --net".to_string());
     }
     Ok(out)
 }
@@ -68,7 +75,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
     let net = if args.handcrafted {
         None
     } else {
-        super::net_in(EMBEDDED).map_err(Failure::Work)?
+        played_by(args.net.as_deref()).map_err(Failure::Work)?.net
     };
     let tt = Table::new(HASH_MB)
         .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;

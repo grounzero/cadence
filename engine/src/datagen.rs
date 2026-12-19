@@ -18,8 +18,13 @@ pub mod values;
 pub mod verify;
 mod walk;
 
+use std::fs;
+use std::path::Path;
+
 use cadence_core::rng::splitmix64;
+use cadence_dataset::sha256::sha256;
 use cadence_nnue::AnyNetwork;
+use cadence_nnue::net::EMBEDDED;
 
 use crate::score;
 
@@ -66,6 +71,52 @@ pub fn net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
         .then(|| AnyNetwork::for_datagen(bytes))
         .transpose()
         .map_err(|e| format!("the shipped net may not generate data: {e}"))
+}
+
+/// The net a datagen command plays with, `None` for the handcrafted evaluation, and the SHA-256 of
+/// its file, zero for none, as a chunk's header names it.
+#[derive(Clone)]
+pub struct Played {
+    pub net: Option<AnyNetwork>,
+    pub sha256: [u8; 32],
+}
+
+impl Played {
+    #[must_use]
+    pub const fn handcrafted() -> Played {
+        Played {
+            net: None,
+            sha256: [0; 32],
+        }
+    }
+}
+
+/// The net in the file `path` names, else the one the build ships, each loaded as [`net_in`] loads
+/// one, so a net not trained on self-play is refused either way.
+///
+/// # Errors
+///
+/// A file that does not read, or a net the datagen loader refuses, naming the file and its reason.
+pub fn played_by(path: Option<&Path>) -> Result<Played, String> {
+    let Some(path) = path else {
+        let net = net_in(EMBEDDED)?;
+        let digest = if net.is_some() {
+            sha256(EMBEDDED)
+        } else {
+            [0; 32]
+        };
+        return Ok(Played {
+            net,
+            sha256: digest,
+        });
+    };
+    let named = |e: String| format!("--net {}: {e}", path.display());
+    let bytes = fs::read(path).map_err(|e| named(e.to_string()))?;
+    let net = AnyNetwork::for_datagen(&bytes).map_err(|e| named(e.to_string()))?;
+    Ok(Played {
+        net: Some(net),
+        sha256: sha256(&bytes),
+    })
 }
 
 /// Hashed twice, so runs with different seeds share a game only by a 64-bit coincidence.

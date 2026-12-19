@@ -19,6 +19,13 @@ result.
 
 ## [Unreleased]
 
+### Added
+
+- Datagen: `cadence datagen run`, `verify`, `values` and `walk` take
+  `--net FILE`, a network file to play with in place of the built-in one.
+  Either is refused unless its header says self-play, and each chunk's header
+  names the file's SHA-256.
+
 ### Changed
 
 - Datagen and tools: the dataset filter drops a position scored as a table's
