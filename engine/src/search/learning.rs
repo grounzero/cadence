@@ -71,9 +71,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Upper => best < eval,
         };
         if usable {
-            self.heuristics
-                .corrhist
-                .update(&self.tunables, keys, side, best - eval, depth);
+            self.heuristics.corrhist.update(
+                &self.tunables,
+                keys,
+                side,
+                score::gap(best, eval),
+                depth,
+            );
             self.stats.corrhist_updates.add_one();
         }
     }
