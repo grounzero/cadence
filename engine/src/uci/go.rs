@@ -254,6 +254,14 @@ impl Session {
         }
     }
 
+    /// Stops the search and empties the table and the histories, whose entries are scores for
+    /// another game's positions or another evaluator's. Every site that empties both does it here.
+    pub(super) fn forget(&mut self) {
+        self.stop_search();
+        self.tt.clear_with(self.threads);
+        self.clear_learned();
+    }
+
     /// After `stop_search`, which has the search's histories back.
     pub(super) fn clear_learned(&mut self) {
         for learned in &mut self.learned {

@@ -12,8 +12,6 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("bench"), _) => Some(BENCH),
         (Some("perft"), _) => Some(PERFT),
         (Some("spsa"), _) => Some(SPSA),
-        (Some("datagen"), Some("play")) => Some(DATAGEN_PLAY),
-        (Some("datagen"), Some("extract")) => Some(DATAGEN_EXTRACT),
         (Some("datagen"), Some("run")) => Some(DATAGEN_RUN),
         (Some("datagen"), Some("repair")) => Some(DATAGEN_REPAIR),
         (Some("datagen"), Some("values")) => Some(DATAGEN_VALUES),
@@ -22,6 +20,21 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("datagen"), _) => Some(DATAGEN),
         _ => None,
     }
+}
+
+/// What a `datagen` command line that does not parse is answered with: each subcommand's usage,
+/// which is the first paragraph of its help, so the two cannot differ.
+#[must_use]
+pub fn datagen_usage() -> String {
+    let commands = [
+        DATAGEN_RUN,
+        DATAGEN_REPAIR,
+        DATAGEN_VALUES,
+        DATAGEN_VERIFY,
+        DATAGEN_WALK,
+    ];
+    let usages = commands.map(|help| help.split("\n\n").next().unwrap_or(help));
+    usages.join("\n")
 }
 
 const BENCH: &str = "\
@@ -47,24 +60,11 @@ Prints an SPSA tuner's input block: one line for each search constant a tune
 may move, with its default, range and step.";
 
 const DATAGEN: &str = "\
-usage: cadence datagen <play | extract | run | repair | values | verify | walk> ...
+usage: cadence datagen <run | repair | values | verify | walk> ...
 
-Self-play games and their positions. Run `cadence datagen <command> --help` for
+Self-play games in packed chunks. Run `cadence datagen <command> --help` for
 each command. run, repair, values and verify are built only with the
 packed-datagen feature.";
-
-const DATAGEN_PLAY: &str = "\
-usage: cadence datagen play --games N --seed S [--threads N] [--out PATH]
-
-Plays games against itself and writes them to PATH. The same seed and game
-count give the same file at any thread count. --threads is cut to the number of
-games and to 256.";
-
-const DATAGEN_EXTRACT: &str = "\
-usage: cadence datagen extract <games> --train PATH --holdout PATH [--every N]
-
-Cuts a games file into positions, sending every Nth game to the holdout set. It
-refuses an input with repeated seeds or games, or an edited header.";
 
 const DATAGEN_RUN: &str = "\
 usage: cadence datagen run --out DIR --run-seed HEX|fresh [--threads N]
@@ -98,7 +98,8 @@ Closes a chunk a killed run left behind, keeping its whole records. Built only
 with the packed-datagen feature.";
 
 const DATAGEN_VALUES: &str = "\
-usage: cadence datagen values PATH... --what handcrafted --out DIR [--threads N]
+usage: cadence datagen values PATH... --what handcrafted|proven|researched
+                              [--syzygy DIR] --out DIR [--threads N]
 
 Writes one value for every stored move of each chunk into DIR, in a file named
 for the chunk and tied to it by the chunk's SHA-256, which the converter reads
@@ -107,6 +108,15 @@ packed-datagen feature.
 
   --what handcrafted   the handcrafted evaluation of the position each move was
                        played from, from the mover's side
+  --what proven        the result the tables prove for the mover there under
+                       its fifty-move counter: 1 a win, 0 a draw, -1 a loss,
+                       or none where they do not settle it
+  --what researched    datagen's search again, the tables probed in it, at each
+                       kept position of 6 to 9 pieces, at the chunk's own node
+                       count and switches with the shipped net: the mover's
+                       score, a mate or table result found, or none
+  --syzygy DIR         the tables --what proven or researched reads, as
+                       SyzygyPath takes them
   --out DIR            where the files go, made if it is not there
   --threads N          threads to use";
 
@@ -142,7 +152,7 @@ taking its rook, and the score `none` where no depth finished.
 
 #[cfg(test)]
 mod tests {
-    use super::text;
+    use super::{datagen_usage, text};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
@@ -155,8 +165,6 @@ mod tests {
             "perft",
             "spsa",
             "datagen",
-            "datagen play",
-            "datagen extract",
             "datagen run",
             "datagen repair",
             "datagen values",
@@ -171,5 +179,18 @@ mod tests {
         }
         assert_eq!(text(&words("unknown")), None);
         assert_eq!(text(&[]), None);
+    }
+
+    #[test]
+    fn the_datagen_usage_is_each_subcommand_s_own() {
+        let usage = datagen_usage();
+        let commands = ["run", "repair", "values", "verify", "walk"];
+        for command in commands {
+            let help = text(&words(&format!("datagen {command}"))).expect("its help");
+            let own = help.split("\n\n").next().expect("a first paragraph");
+            assert!(own.starts_with("usage: cadence datagen "), "{command}");
+            assert!(usage.contains(own), "{command}");
+        }
+        assert_eq!(usage.matches("usage: ").count(), commands.len());
     }
 }

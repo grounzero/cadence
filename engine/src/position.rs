@@ -43,7 +43,7 @@ pub struct Position {
 ///
 /// # Errors
 ///
-/// A net the loader refuses, a canary's or another dataset's.
+/// A net the loader refuses, a canary's or an outside dataset's other than `LEELA_MIX`.
 pub fn shipped_net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
     AnyNetwork::shipped(bytes)
         .transpose()

@@ -17,6 +17,7 @@ use crate::position::Position;
 use crate::score::{ABORTED, Score};
 use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
+pub use crate::time::Limits;
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
 use crate::tune::{Tunable, Tunables};
@@ -37,15 +38,14 @@ mod stop;
 
 use counters::Stats;
 pub use depth::{
-    REDUCTION_INDEX, cut_node_reduction, extension, history_reduction, iir_reduction, line_plies,
-    lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction, reduced_depth,
-    reduction,
+    EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
+    history_reduction, iir_reduction, line_plies, lmr_reduction, losing_capture, move_history,
+    null_reduction, pv_reduction, reduced_depth, reduction,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
-pub use limits::Limits;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
     lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
@@ -176,7 +176,7 @@ pub(crate) mod sealed {
     }
 
     /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
-    /// iteration's head, and a fail low clears the fail high before it.
+    /// iteration's head, and a fail low or a later search of its move clears the fail high.
     #[derive(Default)]
     pub struct Evidence {
         /// A move that failed high in an earlier window of the iteration, its bound and its line.

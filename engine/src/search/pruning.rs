@@ -208,21 +208,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::tune::PARAMS;
-
-    fn tunables() -> Tunables {
-        let mut tunables = Tunables::DEFAULT;
-        for param in PARAMS {
-            param.set(&mut tunables, kani::any());
-        }
-        tunables
-    }
 
     /// No margin rule fires on a decided bound or in check, and none overflows near a mate.
     #[kani::proof]
     #[kani::unwind(22)]
     fn no_margin_fires_on_a_decided_bound() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (eval, depth): (Option<Score>, u32) = (kani::any(), kani::any());
         let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
         let scores = -score::INFINITE..=score::INFINITE;
@@ -244,7 +235,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(22)]
     fn late_move_pruning_keeps_its_exemptions() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (in_check, pv) = (kani::any(), kani::any());
         let (depth, moves): (u32, usize) = (kani::any(), kani::any());
         let alpha: Score = kani::any();

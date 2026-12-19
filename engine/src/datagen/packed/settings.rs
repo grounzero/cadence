@@ -84,20 +84,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
                 share = u8::try_from(number(name, value)?).map_err(|_| "bad --standard-share")?;
             }
             "--host" => host = Some(value.clone()),
-            "--stand-pat" => {
-                switches.stand_pat_fail_soft = match value.as_str() {
-                    "fail-hard" => false,
-                    "fail-soft" => true,
-                    _ => return Err(format!("bad --stand-pat `{value}`: fail-hard or fail-soft")),
-                };
-            }
-            "--margins" => {
-                switches.table_margins = match value.as_str() {
-                    "static" => false,
-                    "table" => true,
-                    _ => return Err(format!("bad --margins `{value}`: static or table")),
-                };
-            }
+            flag @ ("--stand-pat" | "--margins") => switches.set(flag, Some(value.as_str()))?,
             other => return Err(format!("unknown flag {other}")),
         }
     }

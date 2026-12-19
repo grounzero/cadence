@@ -66,6 +66,36 @@ fn every_search_thread_is_given_the_primary_s_limits_and_tunables() {
     }
 }
 
+/// The one-thread path sets its search up as a group's primary is set up: the same options,
+/// position and `go` give thread 0 the same report with one thread and with four.
+#[test]
+fn one_thread_s_search_is_given_what_a_group_s_primary_is() {
+    let given = |threads: &str| {
+        let (_, lines) = Engine::go_within(
+            &[
+                threads,
+                "setoption name reverse_futility_margin value 299",
+                "position startpos moves e2e4",
+            ],
+            "go depth 3 searchmoves e7e5 g8f6",
+            std::time::Duration::from_secs(20),
+        );
+        let found: Vec<String> = lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("info string search thread 0 given "))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(found.len(), 1, "{lines:?}");
+        found[0].clone()
+    };
+    let one = given("setoption name Threads value 1");
+    assert!(
+        one.contains("depth: Some(3)") && one.contains("299") && !one.contains("filter []"),
+        "the report does not show the go, the option and the moves named: {one}"
+    );
+    assert_eq!(one, given("setoption name Threads value 4"));
+}
+
 #[test]
 fn multicore_infinite_search_stops_cleanly() {
     let out = talk(

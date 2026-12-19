@@ -12,7 +12,7 @@ use cadence_dataset::chunk::{Chunk, GameRecord, Header, game_key};
 use super::counts::Game;
 use super::dataset::{Dataset, check_provenance};
 use super::shuffle::shuffle;
-use super::values::Source;
+use super::values::Sources;
 
 /// A kind's games may repeat an earlier game from another seed up to one in this many, where chance
 /// gives standard starts about one in sixty thousand at two million games, rising with the count.
@@ -116,12 +116,13 @@ pub(super) fn plan_games(
 
 /// The chosen games, each chunk read again so one chunk's games are in memory at a time; with
 /// `order`, the chunks and each chunk's games are visited in that seed's shuffle, not as read.
-/// With `values`, each chunk's values file is read beside it and every game carries its own.
+/// Each chunk's values files, of each kind `sources` reads, are read beside it and every game
+/// carries its own.
 pub(super) fn for_each_game(
     sets: &[Dataset],
     plan: &GamePlan,
     order: Option<u64>,
-    mut values: Option<&mut Source>,
+    sources: &mut Sources,
     mut each: impl FnMut(Game) -> Result<(), String>,
 ) -> Result<(), String> {
     let changed = || "a chunk changed between its two reads".to_string();
@@ -150,7 +151,15 @@ pub(super) fn for_each_game(
         if records.len() != end - start {
             return Err(format!("{name} changed between its two reads"));
         }
-        let mut lists = match values.as_deref_mut() {
+        let mut lists = match sources.values.as_mut() {
+            Some(source) => Some(source.of(name, sha, &records)?),
+            None => None,
+        };
+        let mut proven = match sources.proven.as_mut() {
+            Some(source) => Some(source.of(name, sha, &records)?),
+            None => None,
+        };
+        let mut researched = match sources.researched.as_mut() {
             Some(source) => Some(source.of(name, sha, &records)?),
             None => None,
         };
@@ -170,6 +179,8 @@ pub(super) fn for_each_game(
                     chunk: name.clone(),
                     number: game_number(&header, record.index),
                     values: lists.as_mut().map(|all| std::mem::take(&mut all[i])),
+                    proven: proven.as_mut().map(|all| std::mem::take(&mut all[i])),
+                    researched: researched.as_mut().map(|all| std::mem::take(&mut all[i])),
                     record,
                 })?;
             }

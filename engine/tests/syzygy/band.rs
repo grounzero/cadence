@@ -2,6 +2,7 @@
 
 //! The two options, an unreadable path, and the score band no search rule may read as a mate.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::MAX_PLY;
@@ -123,19 +124,30 @@ fn no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table() {
     let _ = std::fs::remove_dir_all(only);
 }
 
+/// Every Rust file under `dir`, its subdirectories included, as its path and text.
+fn sources(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
+    for entry in std::fs::read_dir(dir).expect("a source directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            found.push((path, text));
+        }
+    }
+}
+
 /// The rules that keep a margin or a learner off the decided scale read `is_decisive`; `is_mate`
-/// is left to spelling a mate, `go mate` and datagen.
+/// is left to spelling a mate, `go mate` and datagen. Every file of the search is read, so a rule
+/// in a new one is held too.
 #[test]
 fn no_search_rule_reads_the_mate_scale_alone() {
-    for (name, source) in [
-        ("search.rs", include_str!("../../src/search.rs")),
-        ("node.rs", include_str!("../../src/search/node.rs")),
-        ("pruning.rs", include_str!("../../src/search/pruning.rs")),
-        ("root.rs", include_str!("../../src/search/root.rs")),
-        ("counters.rs", include_str!("../../src/search/counters.rs")),
-        ("quiesce.rs", include_str!("../../src/search/quiesce.rs")),
-        ("depth.rs", include_str!("../../src/search/depth.rs")),
-    ] {
-        assert!(!source.contains("is_mate("), "{name}");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let text = std::fs::read_to_string(src.join("search.rs")).expect("the search");
+    let mut found = vec![(src.join("search.rs"), text)];
+    sources(&src.join("search"), &mut found);
+    assert!(found.len() >= 20, "only {} files read", found.len());
+    for (path, source) in found {
+        assert!(!source.contains("is_mate("), "{}", path.display());
     }
 }
