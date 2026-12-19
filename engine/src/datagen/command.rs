@@ -5,7 +5,7 @@
 #[cfg(feature = "packed-datagen")]
 use std::io::{self, Write};
 #[cfg(feature = "packed-datagen")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(feature = "packed-datagen")]
 use std::sync::Mutex;
@@ -21,7 +21,7 @@ use cadence_dataset::durable::UNSYNCED;
 use super::staged::{Staged, publish, stage_name};
 use super::walk::walk_from_args;
 #[cfg(feature = "packed-datagen")]
-use super::{HASH_MB, MAX_THREADS, packed, panic_text, spawn_search, values, verify};
+use super::{HASH_MB, MAX_THREADS, packed, panic_text, played_by, spawn_search, values, verify};
 use crate::help;
 #[cfg(feature = "packed-datagen")]
 use crate::sync::unpoisoned;
@@ -66,16 +66,16 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(feature = "packed-datagen")]
 fn run_from_args(args: &[String]) -> Result<(), Failure> {
     let settings = packed::settings_from_args(args).map_err(Failure::Usage)?;
-    let build = packed::Build::this();
+    let played = played_by(settings.net.as_deref()).map_err(Failure::Work)?;
+    let build = packed::Build::this(played.sha256);
     if let Some(why) = packed::build_refusal(&build.commit_full, build.modified) {
         return Err(Failure::Work(why.to_string()));
     }
-    let net = packed::shipped_net().map_err(Failure::Work)?;
     std::fs::create_dir_all(&settings.dir)
         .map_err(|e| Failure::Work(format!("{}: {e}", settings.dir.display())))?;
-    let switches = settings.switches;
+    let (switches, net) = (settings.switches, played.net.as_ref());
     let player = |seed: u64, index: u32, share: u8, tt: &Table| {
-        packed::play(seed, index, share, switches, tt, net.as_ref())
+        packed::play(seed, index, share, switches, tt, net)
     };
     let written = packed::run(&settings, &build, &player);
     if let Ok(written) = &written {
@@ -117,9 +117,10 @@ fn verify_from_args(args: &[String]) -> Result<(), Failure> {
         .cloned()
         .collect();
     let (flags, paths) = split(&rest).map_err(Failure::Usage)?;
-    let (mut every, mut threads) = (None, 1);
+    let (mut every, mut threads, mut net) = (None, 1, None);
     for (name, value) in &flags {
         match name.as_str() {
+            "--net" => net = Some(PathBuf::from(value)),
             "--replay" => {
                 let n = value.strip_prefix("1/").and_then(|n| n.parse::<u32>().ok());
                 every = Some(
@@ -140,7 +141,7 @@ fn verify_from_args(args: &[String]) -> Result<(), Failure> {
     if manifest && (paths.len() != 1 || !Path::new(&paths[0]).is_dir()) {
         return Err(Failure::Usage("--manifest takes one directory".to_string()));
     }
-    let checked = verify_paths(&paths, every, threads);
+    let checked = verify_paths(&paths, every, threads, net.as_deref());
     let mut stdout = io::stdout().lock();
     let mut unexamined = vec![
         "chunks in paths not given (verify reads only the paths it is given)".to_string(),
@@ -185,8 +186,9 @@ fn verify_paths(
     paths: &[String],
     every: Option<u32>,
     threads: usize,
+    net: Option<&Path>,
 ) -> Result<Vec<verify::Summary>, String> {
-    let net = packed::shipped_net()?;
+    let played = played_by(net)?;
     let mut chunks = Vec::new();
     for path in paths {
         chunks.extend(verify::chunk_paths(Path::new(path))?);
@@ -199,7 +201,7 @@ fn verify_paths(
     thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..threads.clamp(1, MAX_THREADS).min(chunks.len()) {
-            let (next, results, chunks, net) = (&next, &results, &chunks, net.as_ref());
+            let (next, results, chunks, played) = (&next, &results, &chunks, &played);
             handles.push(spawn_search(scope, move || {
                 let Some(tt) = Table::new(HASH_MB) else {
                     return Err("a table could not be allocated".to_string());
@@ -210,7 +212,7 @@ fn verify_paths(
                     let Some(path) = chunks.get(i) else {
                         return Ok(());
                     };
-                    let checked = verify::chunk(path, every, &tt, net);
+                    let checked = verify::chunk(path, every, &tt, played);
                     unpoisoned(results.lock())[i] = Some(checked);
                 }
             }));

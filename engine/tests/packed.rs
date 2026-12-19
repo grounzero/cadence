@@ -27,6 +27,7 @@ use cadence_engine::datagen::packed::{
 use cadence_engine::datagen::{HASH_MB, game};
 use cadence_engine::tt::Table;
 use cadence_engine::version::VERSION;
+use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0x5eed;
@@ -46,6 +47,7 @@ fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
         chunk_games,
         standard_share: 50,
         switches: Switches::default(),
+        net: None,
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -502,6 +504,64 @@ fn the_command_line_needs_a_run_seed() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--run-seed is required"), "{err}");
     assert_eq!(left, [] as [&str; 0], "written without a seed");
+}
+
+/// A named net not trained on self-play is refused by each command that plays one, naming the file
+/// and what the net was trained on, before anything is written.
+#[test]
+fn each_command_refuses_a_named_net_not_trained_on_self_play() {
+    let dir = scratch("named-net");
+    let file = dir.join("mix.cdnn");
+    let mix = Provenance::External(LEELA_MIX.to_string());
+    std::fs::write(&file, Network::seeded(3, mix).to_bytes()).expect("writes");
+    let out = dir.join("out");
+    let (net, out_text) = (file.display().to_string(), out.display().to_string());
+    let (net, o) = (net.as_str(), out_text.as_str());
+    let commands = [
+        &[
+            "run",
+            "--out",
+            o,
+            "--run-seed",
+            "1",
+            "--host",
+            "test",
+            "--net",
+            net,
+        ][..],
+        &["verify", o, "--net", net][..],
+        &[
+            "values",
+            o,
+            "--what",
+            "researched",
+            "--syzygy",
+            o,
+            "--out",
+            o,
+            "--net",
+            net,
+        ][..],
+        &["walk", "--net", net][..],
+    ];
+    let mut refused = Vec::new();
+    for args in commands {
+        let ran = Command::new(support::binary())
+            .arg("datagen")
+            .args(args)
+            .output()
+            .expect("runs");
+        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
+        refused.push((ran.status.code(), err));
+    }
+    let left = out.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    let want = format!("--net {net}: trained on {LEELA_MIX}, not self-play");
+    for (code, err) in refused {
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains(&want), "{err}");
+    }
+    assert!(!left, "written under a refused net");
 }
 
 // ---------------------------------------------------------------------------
