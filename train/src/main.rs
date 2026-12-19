@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bullet_lib::game::inputs::{Chess768, ChessBucketsMirrored};
+use bullet_lib::game::outputs::MaterialCount;
 use bullet_lib::nn::optimiser::{AdamW, AdamWParams};
 use bullet_lib::nn::{InitSettings, Shape};
 use bullet_lib::trainer::save::SavedFormat;
@@ -23,7 +24,7 @@ use bullet_lib::value::loader::DirectSequentialDataLoader;
 use cadence_core::features::{KING_BUCKET, KING_BUCKETS, NUM_INPUTS};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_nnue::net::{QA, QB, SCALE};
-use cadence_nnue::{HIDDEN, Inputs, Provenance, WIDE, WIDER};
+use cadence_nnue::{HIDDEN, Inputs, Layout, OUTPUT_BUCKETS, Outputs, Provenance, WIDE, WIDER};
 use cadence_train::data::{BOOK_HEADER, COMMIT_FILE, Check};
 use cadence_train::export::BUCKETED_INPUT_CLIP;
 use cadence_train::schedule;
@@ -64,7 +65,7 @@ const USAGE: &str =
            [--superbatches N] [--batches N] [--result-share F] [--validation-positions N]
            [--hidden 256|512|768] [--lr-schedule cosine|step] [--result-share-end F]
            [--from CHECKPOINT] [--lr-start F] [--inputs plain|mirrored|bucketed]
-           [--threads N] [--verify stamp|full]
+           [--outputs one|pieces] [--threads N] [--verify stamp|full]
        cadence-train validate --checkpoint DIR... --holdout FILE --manifest FILE...
            [--validation-positions N] [--result-share F] [--score-share F] [--verify stamp|full]
        cadence-train export --checkpoint DIR --manifest FILE --provenance NAME --out FILE
@@ -138,26 +139,92 @@ macro_rules! bucketed_recipe {
     }};
 }
 
-/// `$body` with `$trainer` bound to the recipe's trainer under the layout `$inputs` names. Each
-/// layout is its own input type, so the body is written once and compiled for each.
+/// The bucketed recipe with an output layer for each band of pieces, picked by the trainer's
+/// material count as the engine's `output_bucket` picks it. Each layer's weights are saved together,
+/// which the trainer would otherwise interleave by input.
+macro_rules! pieces_recipe {
+    ($hidden:expr) => {{
+        let hidden: usize = $hidden;
+        ValueTrainerBuilder::default()
+            .dual_perspective()
+            .optimiser(AdamW)
+            .inputs(ChessBucketsMirrored::new(KING_BUCKET))
+            .output_buckets(MaterialCount::<OUTPUT_BUCKETS>)
+            .save_format(&[
+                SavedFormat::id("l0w")
+                    .transform(|store, own| {
+                        let all = store.get("l0f").values.f32().repeat(KING_BUCKETS);
+                        own.into_iter().zip(all).map(|(a, b)| a + b).collect()
+                    })
+                    .round()
+                    .quantise::<i16>(QA as i16),
+                SavedFormat::id("l0b").round().quantise::<i16>(QA as i16),
+                SavedFormat::id("l1w")
+                    .transpose()
+                    .round()
+                    .quantise::<i16>(QB as i16),
+                SavedFormat::id("l1b")
+                    .round()
+                    .quantise::<i16>((QA * QB) as i16),
+            ])
+            .loss_fn(|output, target| output.sigmoid().squared_error(target))
+            .build(move |builder, stm_inputs, ntm_inputs, output_buckets| {
+                let shape = Shape::new(hidden, NUM_INPUTS);
+                let shared = builder.new_weights("l0f", shape, InitSettings::Zeroed);
+                let mut l0 = builder.new_affine("l0", KING_BUCKETS * NUM_INPUTS, hidden);
+                l0.weights = l0.weights + shared.repeat(KING_BUCKETS);
+                let l1 = builder.new_affine("l1", 2 * hidden, OUTPUT_BUCKETS);
+                let stm_hidden = l0.forward(stm_inputs).screlu();
+                let ntm_hidden = l0.forward(ntm_inputs).screlu();
+                l1.forward(stm_hidden.concat(ntm_hidden))
+                    .select(output_buckets)
+            })
+    }};
+}
+
+/// `$body` with `$trainer` bound to the recipe's trainer under the layout `$layout` names. Each
+/// layout is its own type, so the body is written once and compiled for each.
 macro_rules! with_recipe {
-    ($inputs:expr, $hidden:expr, |$trainer:ident| $body:expr) => {
-        match $inputs {
-            Inputs::Plain => {
+    ($layout:expr, $hidden:expr, |$trainer:ident| $body:expr) => {
+        match $layout {
+            Layout {
+                inputs: Inputs::Plain,
+                outputs: Outputs::One,
+            } => {
                 let mut $trainer = recipe!($hidden, Chess768);
                 $body
             }
-            Inputs::Mirrored => {
+            Layout {
+                inputs: Inputs::Mirrored,
+                outputs: Outputs::One,
+            } => {
                 let mut $trainer = recipe!($hidden, ChessBucketsMirrored::default());
                 $body
             }
-            Inputs::Bucketed => {
+            Layout {
+                inputs: Inputs::Bucketed,
+                outputs: Outputs::One,
+            } => {
                 let mut $trainer = bucketed_recipe!($hidden);
                 $body
             }
+            Layout {
+                inputs: Inputs::Bucketed,
+                outputs: Outputs::ByPieces,
+            } => {
+                let mut $trainer = pieces_recipe!($hidden);
+                $body
+            }
+            Layout {
+                outputs: Outputs::ByPieces,
+                ..
+            } => return Err(PIECES_ONLY_BUCKETED.to_string()),
         }
     };
 }
+
+/// Output layers by pieces are built over king-bucketed inputs alone.
+const PIECES_ONLY_BUCKETED: &str = "--outputs pieces is built over --inputs bucketed alone";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -236,15 +303,25 @@ fn width_flag(flags: &Flags) -> Result<usize, String> {
     }
 }
 
-/// `--inputs`, plain unless the run names another layout.
-fn inputs_flag(flags: &Flags) -> Result<Inputs, String> {
-    match flags.get("--inputs").map(Vec::as_slice) {
-        None => Ok(Inputs::Plain),
-        Some([name]) => {
-            cadence_train::data::inputs_named(name).map_err(|e| format!("--inputs: {e}\n{USAGE}"))
-        }
-        Some(_) => Err(format!("--inputs is given more than once\n{USAGE}")),
+/// `--inputs`, plain unless the run names another layout, and `--outputs`, one unless it names
+/// another count.
+fn layout_flag(flags: &Flags) -> Result<Layout, String> {
+    let inputs = match flags.get("--inputs").map(Vec::as_slice) {
+        None => Inputs::Plain,
+        Some([name]) => cadence_train::data::inputs_named(name)
+            .map_err(|e| format!("--inputs: {e}\n{USAGE}"))?,
+        Some(_) => return Err(format!("--inputs is given more than once\n{USAGE}")),
+    };
+    let outputs = match flags.get("--outputs").map(Vec::as_slice) {
+        None => Outputs::One,
+        Some([name]) => cadence_train::data::outputs_named(name)
+            .map_err(|e| format!("--outputs: {e}\n{USAGE}"))?,
+        Some(_) => return Err(format!("--outputs is given more than once\n{USAGE}")),
+    };
+    if outputs == Outputs::ByPieces && inputs != Inputs::Bucketed {
+        return Err(format!("{PIECES_ONLY_BUCKETED}\n{USAGE}"));
     }
+    Ok(Layout { inputs, outputs })
 }
 
 /// The optimiser's defaults with every weight held to `clip` either way.
@@ -311,19 +388,19 @@ fn run(flags: &Flags) -> Result<(), String> {
         ));
     }
     let lr_start = first_rate(flags, stepped)?;
-    let inputs = inputs_flag(flags)?;
-    let from = continued(flags, hidden, inputs)?;
+    let layout = layout_flag(flags)?;
+    let from = continued(flags, hidden, layout)?;
     let data: Vec<&str> = flags
         .get("--data")
         .map(|d| d.iter().map(String::as_str).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
     let id = one(flags, "--id")?;
-    record_run(Path::new(out), &verified, share_end, inputs)?;
+    record_run(Path::new(out), &verified, share_end, layout)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let watcher = {
         let (stop, out, id) = (Arc::clone(&stop), PathBuf::from(out), id.to_string());
-        std::thread::spawn(move || watch(&out, &id, hidden, inputs, &stop))
+        std::thread::spawn(move || watch(&out, &id, hidden, layout, &stop))
     };
     println!("loader threads: {threads}");
     let settings = LocalSettings {
@@ -336,7 +413,7 @@ fn run(flags: &Flags) -> Result<(), String> {
     let (sb, share) = (superbatches, (result_share, share_end));
     // The trainer is freed at the end of this, before the checkpoints are read back, each into a
     // trainer of its own.
-    with_recipe!(inputs, hidden, |trainer| {
+    with_recipe!(layout, hidden, |trainer| {
         // The wide net's output layer is clipped tighter, so that its quantised sum loads.
         if let Some(clip) = cadence_train::export::output_clip(hidden) {
             trainer
@@ -344,7 +421,7 @@ fn run(flags: &Flags) -> Result<(), String> {
                 .set_params_for_weight("l1w", clipped(clip));
         }
         // A bucket's columns and the shared ones are clipped alike: a saved weight is their sum.
-        if inputs == Inputs::Bucketed {
+        if layout.inputs == Inputs::Bucketed {
             for weights in ["l0w", "l0f"] {
                 trainer
                     .optimiser
@@ -374,7 +451,7 @@ fn run(flags: &Flags) -> Result<(), String> {
         .collect();
     let dir = Path::new(out);
     let checked =
-        cadence_train::checkpoint::check_all(dir, id, hidden, inputs, &checkpoints, &mut seen)?;
+        cadence_train::checkpoint::check_all(dir, id, hidden, layout, &checkpoints, &mut seen)?;
     println!("checkpoints: {checked} loaded as an export would load them, every one the run saved");
     stage("checkpoints checked", started);
     let validated = validation(&checkpoints, holdout, positions, share_end, share_end);
@@ -383,12 +460,12 @@ fn run(flags: &Flags) -> Result<(), String> {
 }
 
 /// The run's directory made and what the net will name written into it: the commit, the manifests
-/// verified, the result share it ends on and the input layout.
+/// verified, the result share it ends on, the input layout and the output layers.
 fn record_run(
     out: &Path,
     verified: &[&Path],
     share_end: f32,
-    inputs: Inputs,
+    layout: Layout,
 ) -> Result<(), String> {
     if COMMIT.len() != 40 || DIRTY != "0" {
         return Err(format!(
@@ -402,7 +479,8 @@ fn record_run(
     cadence_train::data::record_manifests(out, verified)?;
     // A share that moves is recorded, and scored below, as the share the run ends on.
     cadence_train::data::record_result_share(out, share_end)?;
-    cadence_train::data::record_inputs(out, inputs)
+    cadence_train::data::record_inputs(out, layout.inputs)?;
+    cadence_train::data::record_outputs(out, layout.outputs)
 }
 
 /// The manifests a run's data matched and its holdout, each file checked by `--verify`, and how
@@ -480,23 +558,23 @@ fn first_rate(flags: &Flags, stepped: bool) -> Result<f32, String> {
 }
 
 /// `--from`, a saved checkpoint whose weights and optimiser state the run starts from, which must
-/// be of the width and the input layout the run trains.
-fn continued(flags: &Flags, hidden: usize, inputs: Inputs) -> Result<Option<PathBuf>, String> {
+/// be of the width and the layout the run trains.
+fn continued(flags: &Flags, hidden: usize, layout: Layout) -> Result<Option<PathBuf>, String> {
     let Some(checkpoint) = flags.get("--from").and_then(|v| v.first()) else {
         return Ok(None);
     };
     let checkpoint = PathBuf::from(checkpoint);
     saved(std::slice::from_ref(&checkpoint))?;
-    let trained = cadence_train::data::run_inputs(checkpoint.parent().unwrap_or(Path::new(".")))?;
+    let trained = cadence_train::data::run_layout(checkpoint.parent().unwrap_or(Path::new(".")))?;
     let width = width(&checkpoint, trained)?;
     if width != hidden {
         Err(format!(
             "{} was trained at {width} units and this run is at {hidden}",
             checkpoint.display()
         ))
-    } else if trained != inputs {
+    } else if trained != layout {
         Err(format!(
-            "{} was trained with {trained:?} inputs and this run is with {inputs:?}",
+            "{} was trained with {trained:?} and this run is with {layout:?}",
             checkpoint.display()
         ))
     } else {
@@ -510,12 +588,12 @@ fn watch(
     out: &Path,
     id: &str,
     hidden: usize,
-    inputs: Inputs,
+    layout: Layout,
     stop: &AtomicBool,
 ) -> BTreeSet<PathBuf> {
     let mut seen = BTreeSet::new();
     while !stop.load(Ordering::Relaxed) {
-        let checked = cadence_train::checkpoint::check_saved(out, id, hidden, inputs, &mut seen);
+        let checked = cadence_train::checkpoint::check_saved(out, id, hidden, layout, &mut seen);
         if let Err(e) = checked {
             eprintln!("cadence-train: {e}");
             std::process::exit(1);
@@ -613,8 +691,8 @@ fn validation(
     let mut misread = Vec::new();
     for checkpoint in checkpoints {
         let run = checkpoint.parent().unwrap_or(Path::new("."));
-        let inputs = cadence_train::data::run_inputs(run)?;
-        let (loss, shared) = with_recipe!(inputs, width(checkpoint, inputs)?, |trainer| {
+        let layout = cadence_train::data::run_layout(run)?;
+        let (loss, shared) = with_recipe!(layout, width(checkpoint, layout)?, |trainer| {
             trainer.load_from_checkpoint(&checkpoint.to_string_lossy());
             let loss = examples
                 .iter()
@@ -624,7 +702,7 @@ fn validation(
                 .sum::<f64>()
                 / f64::from(n);
             // The raw file holds a bucket's own columns alone, so the shared ones are read here.
-            let shared = (inputs == Inputs::Bucketed).then(|| {
+            let shared = (layout.inputs == Inputs::Bucketed).then(|| {
                 trainer
                     .optimiser
                     .cpu_weights()
@@ -644,7 +722,7 @@ fn validation(
         let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let held = cadence_train::validate::quantised_check(
             &bytes,
-            inputs,
+            layout,
             &examples,
             result_share,
             scale,
@@ -663,7 +741,7 @@ fn validation(
             misread.push(format!("{}: {e}", checkpoint.display()));
         }
         if let Some(shared) = shared
-            && let Err(e) = write_folded(checkpoint, &bytes, shared.as_deref())
+            && let Err(e) = write_folded(checkpoint, &bytes, shared.as_deref(), layout.outputs)
         {
             misread.push(format!("{}: {e}", checkpoint.display()));
         }
@@ -674,14 +752,19 @@ fn validation(
     Ok(())
 }
 
-/// Beside a bucketed checkpoint's raw file, its weights with the shared columns added, which is
-/// what the forward check reads as that net's unquantised weights.
-fn write_folded(checkpoint: &Path, quantised: &[u8], shared: Option<&[f32]>) -> Result<(), String> {
+/// Beside a bucketed checkpoint's raw file, its weights with the shared columns added and its
+/// output layers in the engine's order, which is what the forward check reads as unquantised.
+fn write_folded(
+    checkpoint: &Path,
+    quantised: &[u8],
+    shared: Option<&[f32]>,
+    outputs: Outputs,
+) -> Result<(), String> {
     let shared = shared.ok_or("the shared columns could not be read back from the device")?;
     let path = checkpoint.join("raw.bin");
     let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let folded =
-        cadence_train::export::fold_shared(quantised, &raw, shared).map_err(|e| e.to_string())?;
+    let folded = cadence_train::export::fold_shared_with(quantised, &raw, shared, outputs)
+        .map_err(|e| e.to_string())?;
     let out = checkpoint.join(cadence_train::export::FOLDED);
     std::fs::write(&out, folded).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
@@ -721,10 +804,10 @@ fn export(flags: &Flags) -> Result<(), String> {
         None => None,
     };
     let run = checkpoint.parent().unwrap_or(Path::new("."));
-    let inputs = cadence_train::data::run_inputs(run)?;
+    let layout = cadence_train::data::run_layout(run)?;
     if let Some(factor) = factor {
         let raw = read(&checkpoint.join("raw.bin"))?;
-        let folded = cadence_train::export::fold(&quantised, &raw, inputs, factor);
+        let folded = cadence_train::export::fold(&quantised, &raw, layout, factor);
         quantised = folded.map_err(|e| e.to_string())?;
     }
     let commit_file = run.join(COMMIT_FILE);
@@ -733,11 +816,12 @@ fn export(flags: &Flags) -> Result<(), String> {
         .to_string();
     let manifest = read(Path::new(manifest_path))?;
     cadence_train::data::verify_export(run, &manifest)?;
-    let net = cadence_train::export::export(&quantised, inputs, provenance, &trainer, &manifest)
+    let net = cadence_train::export::export(&quantised, layout, provenance, &trainer, &manifest)
         .map_err(|e| e.to_string())?;
     std::fs::write(&out, net.to_bytes()).map_err(|e| format!("{}: {e}", out.display()))?;
+    let Layout { inputs, outputs } = layout;
     println!(
-        "{}: {inputs:?} inputs, provenance {}, trainer {}, manifest {}",
+        "{}: {inputs:?} inputs, {outputs:?} output, provenance {}, trainer {}, manifest {}",
         out.display(),
         net.provenance(),
         net.trainer(),
@@ -928,18 +1012,18 @@ fn book(flags: &Flags) -> Result<(), String> {
     Ok(())
 }
 
-/// The width a saved checkpoint was trained at, from its quantised file's length.
-fn width(checkpoint: &Path, inputs: Inputs) -> Result<usize, String> {
+/// The width a saved checkpoint was trained at, from its quantised file's length under `layout`.
+fn width(checkpoint: &Path, layout: Layout) -> Result<usize, String> {
     let file = checkpoint.join("quantised.bin");
     let len = std::fs::metadata(&file)
         .map_err(|e| format!("{}: {e}", file.display()))?
         .len();
     usize::try_from(len)
         .ok()
-        .and_then(|len| cadence_train::export::width_of(len, inputs))
+        .and_then(|len| cadence_train::export::width_of(len, layout))
         .ok_or_else(|| {
             format!(
-                "{}: {len} bytes, a checkpoint of neither width under {inputs:?} inputs",
+                "{}: {len} bytes, a checkpoint of no width under {layout:?}",
                 file.display()
             )
         })
@@ -964,9 +1048,9 @@ fn eval(flags: &Flags) -> Result<(), String> {
         .filter(|fen| !fen.is_empty())
         .collect();
     let run = Path::new(checkpoint).parent().unwrap_or(Path::new("."));
-    let inputs = cadence_train::data::run_inputs(run)?;
+    let layout = cadence_train::data::run_layout(run)?;
     let scale = f32::from(i16::try_from(SCALE).unwrap_or(i16::MAX));
-    with_recipe!(inputs, width(Path::new(checkpoint), inputs)?, |trainer| {
+    with_recipe!(layout, width(Path::new(checkpoint), layout)?, |trainer| {
         trainer.load_from_checkpoint(checkpoint);
         for fen in positions {
             println!("{:.4}\t{fen}", trainer.eval(fen) * scale);
@@ -985,6 +1069,38 @@ mod tests {
     fn the_bucketed_recipe_builds_at_every_width() {
         for hidden in [HIDDEN, WIDE, WIDER] {
             drop(bucketed_recipe!(hidden));
+        }
+    }
+
+    /// The output layers by pieces build over the bucketed inputs at each width, as that recipe
+    /// does.
+    #[test]
+    fn the_recipe_of_output_layers_by_pieces_builds_at_every_width() {
+        for hidden in [HIDDEN, WIDE, WIDER] {
+            drop(pieces_recipe!(hidden));
+        }
+    }
+
+    /// Output layers by pieces are refused over any inputs but the bucketed, before a run starts.
+    #[test]
+    fn output_layers_by_pieces_need_bucketed_inputs() {
+        let flags = |inputs: &str| {
+            let mut flags = Flags::new();
+            flags.insert("--inputs".to_string(), vec![inputs.to_string()]);
+            flags.insert("--outputs".to_string(), vec!["pieces".to_string()]);
+            flags
+        };
+        let bucketed = layout_flag(&flags("bucketed"));
+        assert_eq!(
+            bucketed,
+            Ok(Layout {
+                inputs: Inputs::Bucketed,
+                outputs: Outputs::ByPieces,
+            })
+        );
+        for inputs in ["plain", "mirrored"] {
+            let refused = layout_flag(&flags(inputs)).expect_err(inputs);
+            assert!(refused.contains(PIECES_ONLY_BUCKETED), "{refused}");
         }
     }
 }

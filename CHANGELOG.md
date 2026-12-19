@@ -25,6 +25,11 @@ result.
   `--net FILE`, a network file to play with in place of the built-in one.
   Either is refused unless its header says self-play, and each chunk's header
   names the file's SHA-256.
+- Evaluation and training: a network may hold eight output layers, one for
+  each band of four pieces on the board, named in its header; the engine reads
+  the layer the board's pieces pick, and `cadence-train run --outputs pieces`
+  trains one over king-bucketed inputs. A network with one output layer reads
+  as before.
 
 ### Changed
 

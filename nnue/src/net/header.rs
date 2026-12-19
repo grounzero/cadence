@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use super::{HEADER_LEN, Inputs, LoadError, QA, QB, SCALE};
+use super::{HEADER_LEN, Inputs, LoadError, Outputs, QA, QB, SCALE};
 
 pub(super) const MAGIC: [u8; 4] = *b"CDNN";
 
@@ -35,7 +35,11 @@ const PROVENANCE_LEN_AT: usize = 11;
 /// anything but zero here, so a mirrored net never loads as a plain one.
 pub(super) const INPUTS_AT: usize = 18;
 
-const RESERVED: core::ops::Range<usize> = 19..24;
+/// The byte naming the output layers, reserved and zero before it was read, so every earlier file
+/// names one.
+pub(super) const OUTPUTS_AT: usize = 19;
+
+const RESERVED: core::ops::Range<usize> = 20..24;
 
 /// The trainer crate's commit, 40 lowercase hexadecimal digits.
 const TRAINER: core::ops::Range<usize> = 24..64;
@@ -77,6 +81,7 @@ impl fmt::Display for Provenance {
 /// What the header names beside the architecture.
 pub(super) struct Origin {
     pub(super) inputs: Inputs,
+    pub(super) outputs: Outputs,
     pub(super) provenance: Provenance,
     pub(super) trainer: [u8; 40],
     pub(super) manifest: [u8; 32],
@@ -92,6 +97,7 @@ pub(super) fn write_header(origin: &Origin, hidden: usize) -> [u8; HEADER_LEN] {
     }
     out[ACTIVATION_AT] = SCRELU;
     out[INPUTS_AT] = origin.inputs.byte();
+    out[OUTPUTS_AT] = origin.outputs.byte();
     let name = origin.provenance.to_string();
     out[PROVENANCE_LEN_AT] = u8::try_from(name.len()).unwrap_or(0);
     out[TRAINER].copy_from_slice(&origin.trainer);
@@ -138,6 +144,8 @@ pub(super) fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin,
         });
     }
     let inputs = Inputs::named(layout).ok_or(LoadError::Inputs(layout))?;
+    let byte = h[OUTPUTS_AT];
+    let outputs = Outputs::named(byte).ok_or(LoadError::Outputs(byte))?;
     if h[RESERVED].iter().any(|&b| b != 0) {
         return Err(LoadError::Reserved);
     }
@@ -170,6 +178,7 @@ pub(super) fn read_header(h: &[u8; HEADER_LEN], hidden: usize) -> Result<Origin,
     };
     Ok(Origin {
         inputs,
+        outputs,
         provenance,
         trainer,
         manifest,
