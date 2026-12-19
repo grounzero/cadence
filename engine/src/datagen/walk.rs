@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufWriter, Write};
 
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
+use cadence_nnue::net::EMBEDDED;
 
 use super::command::Failure;
 use super::game::Switches;
@@ -66,8 +67,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
     let net = if args.handcrafted {
         None
     } else {
-        crate::position::shipped_net()
-            .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
+        super::net_in(EMBEDDED).map_err(Failure::Work)?
     };
     let tt = Table::new(HASH_MB)
         .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;

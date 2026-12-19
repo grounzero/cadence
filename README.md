@@ -5,21 +5,14 @@
 [![Latest release](https://img.shields.io/github/v/release/grounzero/cadence?label=latest%20release)](https://github.com/grounzero/cadence/releases/latest)
 [![Pre-release](https://img.shields.io/github/v/release/grounzero/cadence?include_prereleases&label=pre-release)](https://github.com/grounzero/cadence/releases)
 
-Cadence is a chess engine written in Rust. It plays standard chess, Chess960
-and double Chess960 (DFRC), using an alpha-beta search and a neural network
-(NNUE) trained only on its own games. The handcrafted evaluation it started
-with is still available as an option.
-
-Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros). The bot
-also chats: a small language model answers messages and remarks on its
-thinking, with no say in its moves.
+Cadence is a Rust chess engine that plays standard chess, Chess960 and double Chess960 (DFRC). Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros), where it also chats about its games.
 
 ## Strength
 
 | Version | Estimate (own gauntlet) | CCRL Blitz | CCRL 40/15 | Released |
 | --- | --- | --- | --- | --- |
-| [0.7.0](https://github.com/grounzero/cadence/releases/tag/0.7.0) | 3418 ± 9 | - | - | 2026-11-25 |
-| [0.6.0](https://github.com/grounzero/cadence/releases/tag/0.6.0) | - | [2801 ± 23](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit) | - | 2026-11-14 |
+| [0.7.0](https://github.com/grounzero/cadence/releases/tag/0.7.0) | 3418 ± 9 | - | [3324 ± 41](https://computerchess.org.uk/4040/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.7.1%2064-bit) | 2026-11-25 |
+| [0.6.0](https://github.com/grounzero/cadence/releases/tag/0.6.0) | - | [2815 ± 17](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit) | - | 2026-11-14 |
 | [0.6.0-rc.3](https://github.com/grounzero/cadence/releases/tag/0.6.0-rc.3) | 2796 ± 9 | - | - | - |
 | [0.4.8](https://github.com/grounzero/cadence/tree/0.4.8) | 2289 ± 14 | - | - | 2026-09-04 |
 
@@ -37,59 +30,33 @@ Cadence has no board of its own: you play it inside a free chess GUI such as
 
 ### Download
 
-Download the file for your system from the
-[latest release](https://github.com/grounzero/cadence/releases/latest).
-Each is named `cadence-<version>-` followed by the ending below.
+Get the file for your system from the [latest release](https://github.com/grounzero/cadence/releases/latest), then add it to your GUI as a new engine. Files are named `cadence-<version>-<build>`:
 
-- **Windows**: the file ending `windows-x86-64-avx2.exe`, or
-  `windows-x86-64-generic.exe` if it won't start (older processors), or
-  `windows-x86-64-avx512.exe` on a processor with AVX-512. The file isn't
-  signed, so Windows SmartScreen may stop it the first time: click "More
-  info", then "Run anyway".
-- **macOS**: the file ending `macos-arm64` (Apple silicon) or
-  `macos-x86-64` (Intel). Make it executable and clear its quarantine flag
-  before running it:
+| System | Build |
+| --- | --- |
+| Windows | `windows-x86-64-avx2.exe` |
+| macOS, Apple silicon | `macos-arm64` |
+| macOS, Intel (needs AVX2) | `macos-x86-64` |
+| Linux (glibc 2.34+) | `linux-x86-64-avx2` |
+| Linux, 64-bit ARM (glibc 2.34+) | `linux-aarch64` |
+| Android or musl Linux, 64-bit ARM | `linux-aarch64-musl` |
 
-  ```sh
-  chmod +x cadence-<version>-macos-arm64
-  xattr -d com.apple.quarantine cadence-<version>-macos-arm64
-  ```
+On x86-64 Windows and Linux, use the `avx512` build if your processor supports it, or `generic` if `avx2` won't start.
 
-  For the Intel file:
+**Windows**: the file isn't signed, so if SmartScreen stops it, click "More info", then "Run anyway".
 
-  ```sh
-  chmod +x cadence-<version>-macos-x86-64
-  xattr -d com.apple.quarantine cadence-<version>-macos-x86-64
-  ```
+**macOS and Linux**: make the file executable. On macOS, also clear its quarantine flag:
 
-  The Intel build needs a processor with AVX2.
-- **Linux**: the file ending `linux-x86-64-avx2`, or `linux-x86-64-generic`
-  if it won't start (older processors), or `linux-x86-64-avx512` on a
-  processor with AVX-512, or `linux-aarch64` for 64-bit ARM.
-  On Android or musl Linux on 64-bit ARM, use `linux-aarch64-musl`.
-  The Linux builds need glibc 2.34 or later. Make the file executable:
-
-  ```sh
-  chmod +x cadence-<version>-linux-x86-64-avx2
-  ```
-
-Then add the file to your GUI as a new engine.
+```sh
+chmod +x cadence-<version>-<build>
+xattr -d com.apple.quarantine cadence-<version>-<build>   # macOS only
+```
 
 ### Install with a script
 
-Under WSL the script installs a Linux binary, which a Windows GUI can't load;
-for a Windows GUI, use the PowerShell script.
+The script picks the right build, verifies it, and can update or uninstall it later. It installs to `~/.local/bin`, or `%LOCALAPPDATA%\Cadence` on Windows. For a Windows GUI, use the PowerShell script, not WSL, which installs a Linux binary.
 
-The install script picks the right build for your system, checks its
-checksum and bench, and can update or uninstall it later.
-
-It installs to `~/.local/bin` (`%LOCALAPPDATA%\Cadence` on Windows). If a
-download does not match the release's checksum, attestation or bench, it
-stops and builds nothing in its place. It builds from source only with
-`--source`, or where the release has no binary for your system, such as
-Windows on ARM64. It asks before anything big: building, installing Rust,
-changing your PATH or downloading tablebases. If a run fails, attach the
-log it names to a GitHub issue.
+If a download fails its checksum, attestation or bench check, the script stops. It builds from source only with `--source`, or where there is no binary for your system (such as Windows on ARM64). It asks before building, installing Rust, changing your PATH or downloading tablebases. If a run fails, attach the log it names to a GitHub issue.
 
 #### Windows (PowerShell)
 
@@ -154,7 +121,7 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 | `SyzygyPath` | empty | Folders of Syzygy tablebase files, separated by `:` (`;` on Windows). Empty means no tablebases. |
 | `SyzygyProbeLimit` | 7 | The most pieces a position can have for the search to look it up (0 to 7). |
 | `Use NNUE` | on | Score positions with a network instead of the handcrafted evaluation: the one `EvalFile` loaded, or else the one built into the engine. Off plays with the handcrafted evaluation. |
-| `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256 or 512 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
+| `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256, 512 or 768 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
 
 The engine holds at most 128 table files open at once, closing the one read
@@ -179,26 +146,14 @@ prints each one's current default and range.
 
 ## How it is tested
 
-Every strength change is played against the current
-version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually for
-thousands of games, until it is clear whether it helps. A change is kept if it
-wins its test; a correctness fix can be kept on evidence that it costs no
-strength. Every SPRT, passed or failed, is in
-[docs/testing/sprt-log.csv](docs/testing/sprt-log.csv). Each result is
-measured against the previous version, so the gains do not add up to a
-rating; the [strength page](docs/calibration/strength.md) has the ratings.
+Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
 
 You can also check:
 
-- **The benchmark.** `cadence bench` searches fixed positions the same way
-  every time, so its node count changes only when the engine's thinking
-  does. CI checks it against `bench.txt`.
-- **Move generation**, against a published set of positions with known
-  answers: the [perft corpus](docs/testing/perft.md).
+* **Benchmark**: `cadence bench` gives a fixed node count that changes only when the engine's thinking does. CI checks it against `bench.txt`.
+* **Move generation**: verified against the [perft corpus](docs/testing/perft.md), a published set of positions with known answers.
 
-Testing currently runs on the project's own machines. Their worker setup is
-in `openbench/`; run `python3 openbench/setup-worker.py --help` for its
-options.
+Tests run on the project's own machines. For worker setup, run `python3 openbench/setup-worker.py --help`.
 
 ## For developers
 
@@ -253,30 +208,14 @@ Run any of them with `--help` for its options.
 
 ## Get involved
 
-Cadence is developed in the open, and reports from people running it are among the most useful help
-it gets.
+Cadence is developed in the open, and reports from people running it are a great help.
 
-- **Report a bug.** Open an issue with the
-  [bug report form](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml). Say:
-  - which version you ran: `uci` prints `id name Cadence` and the version;
-  - which release file, or which commit you built;
-  - your system, processor and GUI;
-  - the UCI commands that show the problem, if you have them.
-- **Try it in your GUI or on your hardware.** The
-  [GUI report](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) and
-  [hardware report](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml)
-  forms record what works where. A hardware report is `cadence bench` on your machine: its node count
-  should match `bench.txt` for that version, and its speed shows how Cadence runs on processors the
-  project does not have.
-- **Suggest an idea.** The
-  [idea form](https://github.com/grounzero/cadence/issues/new?template=idea.yml) takes ideas for the
-  search, the evaluation or anything else, in your own words. If you saw it in another engine, say
-  which and where, but please do not paste code. Ideas are studied and then written independently.
-- **Send a pull request.** Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
-  anything larger than a small fix.
+* **[Report a bug](https://github.com/grounzero/cadence/issues/new?template=bug-report.yml)**: include the version (shown by `uci`) or commit, your system, processor and GUI, and the UCI commands that show the problem if you have them.
+* **Report what works**: use the [GUI](https://github.com/grounzero/cadence/issues/new?template=gui-report.yml) or [hardware](https://github.com/grounzero/cadence/issues/new?template=hardware-report.yml) form. For hardware, run `cadence bench` and check that the node count matches `bench.txt` for that version.
+* **[Suggest an idea](https://github.com/grounzero/cadence/issues/new?template=idea.yml)**: if it comes from another engine, say which and where, but please don't paste code. Ideas are implemented independently.
+* **Send a pull request**: read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before anything larger than a small fix.
 
-To report a security problem, please use **Report a vulnerability** on the repository's Security tab,
-which reaches the maintainer privately, rather than a public issue.
+Report security problems privately through **Report a vulnerability** on the Security tab, not in a public issue.
 
 ## Acknowledgements
 
@@ -288,6 +227,10 @@ which reaches the maintainer privately, rather than a public issue.
 - [Ordo](https://github.com/michiguel/Ordo), which fits the ratings on the
   strength page.
 - [Bullet](https://github.com/jw1912/bullet), which trains the networks.
+- [Leela Chess Zero](https://lczero.org), whose training data, made available
+  under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/),
+  trains part of the built-in network. The positions are converted by
+  `cadence-tools convert`.
 - [shakmaty](https://github.com/niklasf/shakmaty) and
   [shakmaty-syzygy](https://github.com/niklasf/shakmaty/tree/main/shakmaty-syzygy),
   which read the Syzygy endgame tablebases.

@@ -63,8 +63,7 @@ pub fn play(
 ///
 /// A shipped net the loader refuses for generating data, a canary's or another dataset's.
 pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
-    crate::position::shipped_net()
-        .map_err(|e| format!("the shipped net may not generate data: {e}"))
+    super::net_in(EMBEDDED)
 }
 
 /// The SHA-256 of the net a build ships, and zero where it ships none, as a header names it.

@@ -50,6 +50,9 @@ const SELF_PLAY: &str = "self-play";
 
 const CANARY: &str = "canary";
 
+/// The one outside dataset a shipped net may name; datagen refuses it as any other.
+pub const LEELA_MIX: &str = "leela-bt4-mix";
+
 /// Where the net's training data came from: only a self-play net may generate more data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Provenance {
