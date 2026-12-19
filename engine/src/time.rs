@@ -5,7 +5,7 @@
 
 use cadence_core::Colour;
 
-use crate::score::{Score, is_decisive};
+use crate::score::{self, Score, is_decisive};
 
 /// A `None` field did not appear, and the search never writes one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -236,9 +236,9 @@ pub fn drop_scale(scores: &[Score]) -> u64 {
     if window.is_empty() || is_decisive(last) || window.iter().any(|&s| is_decisive(s)) {
         return 1000;
     }
-    let sum: i64 = window.iter().map(|&s| i64::from(s)).sum();
+    let sum: i64 = window.iter().map(|&s| i64::from(score::value(s))).sum();
     let reference = sum / i64::try_from(window.len()).unwrap_or(1);
-    let fall = u64::try_from(reference - i64::from(last)).unwrap_or(0);
+    let fall = u64::try_from(reference - i64::from(score::value(last))).unwrap_or(0);
     let stretch = fall.saturating_mul(DROP_STEP);
     stretch.saturating_add(1000).min(DROP_SCALE_MAX)
 }
