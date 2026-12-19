@@ -306,10 +306,14 @@ pub fn export(
     }
     let manifest = sha256(manifest);
     let net = match hidden {
-        WIDER => Network::<WIDER>::load_payload_shaped(payload, layout, provenance, trainer, manifest)
-            .map(AnyNetwork::from),
-        WIDE => Network::<WIDE>::load_payload_shaped(payload, layout, provenance, trainer, manifest)
-            .map(AnyNetwork::from),
+        WIDER => {
+            Network::<WIDER>::load_payload_shaped(payload, layout, provenance, trainer, manifest)
+                .map(AnyNetwork::from)
+        }
+        WIDE => {
+            Network::<WIDE>::load_payload_shaped(payload, layout, provenance, trainer, manifest)
+                .map(AnyNetwork::from)
+        }
         _ => Network::<HIDDEN>::load_payload_shaped(payload, layout, provenance, trainer, manifest)
             .map(AnyNetwork::from),
     };
