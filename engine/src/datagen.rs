@@ -36,10 +36,13 @@ pub use pool::spawn_search;
 /// Compiled in, like `bench`'s depth, so a chunk's header names every setting that shaped it.
 pub const NODES: u64 = cadence_dataset::constants::NODES;
 
-// The dataset's filter drops a mate by its own bound and a record holds scores up to its own limit,
-// so each is held here to the search's scale, in every build.
+// The dataset's filter drops a mate and a table's result by its own bounds, and a record holds
+// scores up to its own limit, so each is held here to the search's scale, in every build.
 const _: () =
     assert!(score::value(score::MATE_IN_MAX_PLY) == cadence_dataset::constants::MATE_BOUND as i32);
+const _: () = assert!(
+    score::value(score::TB_WIN_IN_MAX_PLY) == cadence_dataset::constants::DECIDED_BOUND as i32
+);
 const _: () = assert!(score::value(score::MATE) <= cadence_dataset::chunk::SCORE_LIMIT as i32);
 
 /// Cleared at the start of every game.

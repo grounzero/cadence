@@ -120,7 +120,7 @@ pub fn play_with(
 /// # Panics
 ///
 /// If the score lies outside the record's range, or is decided and not a mate. The dataset's filter
-/// knows a mate and no table's band, and no search of a game loads a table.
+/// drops a table's result as it drops a mate, and no search of a game loads a table.
 fn stored_score(score: Option<Score>) -> i16 {
     score.map_or(NO_SCORE, |s| {
         let number = score::value(s);

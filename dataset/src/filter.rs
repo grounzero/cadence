@@ -4,7 +4,7 @@
 //! writer's extraction and the converter cannot count them differently.
 
 use crate::chunk::NO_SCORE;
-use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+use crate::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND};
 
 /// Plies of the game proper in one band of the counts.
 pub const PLY_BAND: usize = 10;
@@ -19,7 +19,7 @@ pub enum Dropped {
     InCheck,
     Noisy,
     NoScore,
-    Mate,
+    Decided,
 }
 
 /// The band a ply is counted in.
@@ -32,6 +32,12 @@ pub fn ply_band(ply: usize) -> usize {
 #[must_use]
 pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
+}
+
+/// A mate or a table's result, of either sign: past every evaluation.
+#[must_use]
+pub fn is_decided(score: i32) -> bool {
+    score.unsigned_abs() >= u32::from(DECIDED_BOUND.unsigned_abs())
 }
 
 /// The longest run among a game's last `window` labels that each show one side ahead by `win` or
@@ -80,7 +86,7 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
     } else {
         match score {
             None => Some(Dropped::NoScore),
-            Some(s) if is_mate(s) => Some(Dropped::Mate),
+            Some(s) if is_decided(s) => Some(Dropped::Decided),
             Some(_) => None,
         }
     }
@@ -90,7 +96,7 @@ pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> O
 mod tests {
     use super::{Dropped, PLY_BANDS, dropped, is_mate, longest_won_run, ply_band};
     use crate::chunk::NO_SCORE;
-    use crate::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND};
+    use crate::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND};
 
     #[test]
     fn the_first_reason_in_order_is_the_one_given() {
@@ -106,9 +112,18 @@ mod tests {
         let bound = i32::from(MATE_BOUND);
         assert_eq!(
             dropped(FIRST_PLY, false, false, Some(-bound)),
-            Some(Dropped::Mate)
+            Some(Dropped::Decided)
         );
-        assert_eq!(dropped(FIRST_PLY, false, false, Some(bound - 1)), None);
+        let decided = i32::from(DECIDED_BOUND);
+        for s in [decided, -decided, bound - 1, 1 - bound] {
+            assert_eq!(
+                dropped(FIRST_PLY, false, false, Some(s)),
+                Some(Dropped::Decided)
+            );
+        }
+        for s in [decided - 1, 1 - decided] {
+            assert_eq!(dropped(FIRST_PLY, false, false, Some(s)), None);
+        }
         assert!(is_mate(bound) && is_mate(-bound) && !is_mate(1 - bound));
     }
 

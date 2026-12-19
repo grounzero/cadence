@@ -19,6 +19,12 @@ result.
 
 ## [Unreleased]
 
+### Changed
+
+- Datagen and tools: the dataset filter drops a position scored as a table's
+  result as it drops a mate, so `cadence-tools convert --mate-score N` and
+  `--proven-score N` take N from 1 to 31,486, below every such score.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
