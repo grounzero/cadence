@@ -3,7 +3,8 @@
 //! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
 //! and written as a bound by beta at depth 0.
 
-use cadence_core::{MAX_PLY, Move, generate_legal, generate_noisy, has_legal_move};
+use cadence_core::position::Board;
+use cadence_core::{MAX_PLY, Move, PieceType, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
 use crate::corrhist::CorrectionKeys;
@@ -17,6 +18,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
         !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+    }
+
+    /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
+    /// evaluation: the last ply the stack holds is scored without a move made.
+    pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
+        if !has_legal_move(board) {
+            return if board.in_check() {
+                mated_in(ply)
+            } else {
+                DRAW
+            };
+        }
+        if board.halfmove_clock() >= 100 {
+            return DRAW;
+        }
+        self.static_eval(board)
     }
 
     /// Stands pat only out of check: a side in check must answer it.
@@ -36,18 +53,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
         if ply >= MAX_PLY {
-            return self.static_eval(board);
+            return self.last_ply(board, ply);
         }
 
         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
         let key = board.key();
         let pv = beta > alpha + 1;
-        let (tt_move, cutoff, hit_pv, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
+        let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
             return score;
         }
-        let pv = pv || hit_pv;
 
         let in_check = board.in_check();
         let (moves, mut best, eval) = if in_check {
@@ -85,14 +101,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 Some(eval) => self.table_eval(board, eval),
                 None => self.static_eval(board),
             };
-            let stand_pat = raw + correction;
+            let stand_pat = stand_pat_at(board, raw + correction);
             if stand_pat >= beta {
                 // A stand-pat cut on a stalemate would score it as the evaluation.
                 if !has_legal_move(board) {
                     return DRAW;
                 }
                 let value = if S::SOFT_STAND_PAT { stand_pat } else { beta };
-                self.store_quiescence(board, key, ply, value, tt_move, beta, pv, Some(raw));
+                self.store_quiescence(board, key, ply, value, tt_move, beta, Some(raw));
                 return value;
             }
             if stand_pat > alpha {
@@ -139,7 +155,31 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             best_move
         };
-        self.store_quiescence(board, key, ply, best, mv, beta, pv, eval);
+        self.store_quiescence(board, key, ply, best, mv, beta, eval);
         best
+    }
+}
+
+/// At the ninety-ninth half-move a quiet move draws unless a pawn makes it, which resets the count:
+/// the stand pat is the draw, or the evaluation where a pawn can move and it is higher.
+fn stand_pat_at(board: &Board, stand_pat: Score) -> Score {
+    if board.halfmove_clock() != 99 {
+        return stand_pat;
+    }
+    let (mut pawn, mut piece) = (false, false);
+    for m in generate_legal(board).iter().filter(|m| !m.is_capture()) {
+        if board
+            .piece_at(m.from_sq())
+            .is_some_and(|p| p.piece_type() == PieceType::Pawn)
+        {
+            pawn = true;
+        } else {
+            piece = true;
+        }
+    }
+    match (pawn, piece) {
+        (true, true) => stand_pat.max(DRAW),
+        (false, true) => DRAW,
+        _ => stand_pat,
     }
 }

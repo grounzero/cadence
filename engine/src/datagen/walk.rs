@@ -6,24 +6,26 @@ use std::io::{self, BufRead, BufWriter, Write};
 
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
+use cadence_nnue::net::EMBEDDED;
 
 use super::command::Failure;
+use super::game::Switches;
 use super::{HASH_MB, NODES, game};
 use crate::position::Position;
 use crate::search::search_thread;
 use crate::tt::Table;
 
-/// `walk`'s settings: datagen's node count, its stand-pat setting and the shipped net by default.
+/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default.
 struct WalkArgs {
     nodes: u64,
-    stand_pat_fail_soft: bool,
+    switches: Switches,
     handcrafted: bool,
 }
 
 fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
     let mut out = WalkArgs {
         nodes: NODES,
-        stand_pat_fail_soft: false,
+        switches: Switches::default(),
         handcrafted: false,
     };
     let mut it = args.iter();
@@ -37,15 +39,9 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("--nodes {v} is not a count above zero"))?;
             }
-            "--stand-pat" => match it.next().map(String::as_str) {
-                Some("fail-hard") => out.stand_pat_fail_soft = false,
-                Some("fail-soft") => out.stand_pat_fail_soft = true,
-                other => {
-                    return Err(format!(
-                        "--stand-pat {other:?} is not fail-hard or fail-soft"
-                    ));
-                }
-            },
+            flag @ ("--stand-pat" | "--margins") => {
+                out.switches.set(flag, it.next().map(String::as_str))?;
+            }
             "--handcrafted" => out.handcrafted = true,
             other => return Err(format!("{other} is not a walk option")),
         }
@@ -71,8 +67,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
     let net = if args.handcrafted {
         None
     } else {
-        crate::position::shipped_net()
-            .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
+        super::net_in(EMBEDDED).map_err(Failure::Work)?
     };
     let tt = Table::new(HASH_MB)
         .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;
@@ -100,13 +95,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
             line_moves.push(m);
         }
         let mut position = Position::scored_by(board, net.clone());
-        let found = game::walk(
-            &mut position,
-            &line_moves,
-            args.nodes,
-            &tt,
-            args.stand_pat_fail_soft,
-        );
+        let found = game::walk(&mut position, &line_moves, args.nodes, &tt, args.switches);
         for (ply, (m, score)) in found.iter().enumerate() {
             let score = score.map_or_else(|| "none".to_string(), |s| s.to_string());
             writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())

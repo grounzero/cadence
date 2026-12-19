@@ -6,8 +6,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::counters::run_of;
+use cadence_core::Move;
+
 use super::{CLOCK_INTERVAL, Search};
+use crate::score::Score;
 use crate::time;
 
 /// A `ponderhit` to a search already running: that it came, and when it was read.
@@ -123,6 +125,35 @@ impl<S: crate::search::Settings> Search<'_, S> {
         })
     }
 
+    /// Completed iterations in a row ending on the last one's move, counting it. Derived from
+    /// [`Search::iteration_roots`], so the two cannot disagree.
+    #[must_use]
+    pub fn stable_iterations(&self) -> usize {
+        run_of(&self.run.roots)
+    }
+
+    /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
+    /// [`Search::iteration_roots`] the rule compares. A root with one move to search has no other
+    /// move to find, so it is not stretched.
+    #[must_use]
+    pub fn drop_scale(&self) -> u64 {
+        self.drop_scale_of(&self.run.roots)
+    }
+
+    /// The same for the first iterations only, as the rule read them when the last of these
+    /// completed.
+    fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
+        if self.run.root_count == 1 {
+            return 1000;
+        }
+        let tail = &roots[roots.len().saturating_sub(time::DROP_WINDOW + 1)..];
+        let mut scores: [Score; time::DROP_WINDOW + 1] = [0; time::DROP_WINDOW + 1];
+        for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
+            *slot = s;
+        }
+        time::drop_scale(&scores[..tail.len()])
+    }
+
     /// Under `infinite` or an unhit ponder, both of which mean do not answer until told. A hit is a
     /// telling too: a ponder that ran out of iterations before it would otherwise never move.
     pub(super) fn wait_if_open_ended(&mut self) {
@@ -131,6 +162,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// Completed iterations in a row ending on the last one's move, counting it.
+fn run_of(roots: &[(Move, Score)]) -> usize {
+    let Some(&(last, _)) = roots.last() else {
+        return 0;
+    };
+    roots.iter().rev().take_while(|&&(m, _)| m == last).count()
 }
 
 #[cfg(test)]

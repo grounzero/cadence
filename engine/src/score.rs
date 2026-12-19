@@ -164,6 +164,229 @@ pub const fn from_tt(stored: i16, ply: usize) -> Score {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Windows, margins and differences
+// ---------------------------------------------------------------------------
+
+/// The next score up, which closes a null window over `score`.
+#[inline]
+#[must_use]
+pub const fn above(score: Score) -> Score {
+    score + 1
+}
+
+/// The next score down.
+#[inline]
+#[must_use]
+pub const fn below(score: Score) -> Score {
+    score - 1
+}
+
+/// Whether no score lies strictly between the two bounds.
+#[inline]
+#[must_use]
+pub const fn is_null_window(alpha: Score, beta: Score) -> bool {
+    beta == alpha + 1
+}
+
+/// Halfway from `alpha` up to `beta`, rounded toward `alpha`.
+#[inline]
+#[must_use]
+pub const fn midway(alpha: Score, beta: Score) -> Score {
+    alpha + (beta - alpha) / 2
+}
+
+/// `score` moved up by a margin in centipawns. It stops at the integer's end and never wraps.
+#[inline]
+#[must_use]
+pub const fn raised_by(score: Score, margin: i32) -> Score {
+    score.saturating_add(margin)
+}
+
+/// `score` moved down by a margin in centipawns. It stops at the integer's end and never wraps.
+#[inline]
+#[must_use]
+pub const fn lowered_by(score: Score, margin: i32) -> Score {
+    score.saturating_sub(margin)
+}
+
+/// An evaluation with its correction added. Both are bounded far inside the integer, so the sum is
+/// plain.
+#[inline]
+#[must_use]
+pub const fn corrected_by(eval: Score, correction: i32) -> Score {
+    eval + correction
+}
+
+/// How far `score` stands above `other`. It is centipawns only where both are evaluations.
+#[inline]
+#[must_use]
+pub const fn gap(score: Score, other: Score) -> i32 {
+    score - other
+}
+
+/// A loss for the side to move by a mate or a table, at any ply.
+#[inline]
+#[must_use]
+pub const fn is_decided_loss(score: Score) -> bool {
+    score <= -TB_WIN_IN_MAX_PLY
+}
+
+/// `raw` held strictly inside the evaluation's range.
+#[inline]
+#[must_use]
+pub fn evaluation(raw: i32) -> Score {
+    raw.clamp(-MAX_EVAL + 1, MAX_EVAL - 1)
+}
+
+/// At or over the evaluation's upper edge, so no evaluation.
+#[inline]
+#[must_use]
+pub const fn is_above_evaluations(score: Score) -> bool {
+    score >= MAX_EVAL
+}
+
+/// At or under the evaluation's lower edge, so no evaluation.
+#[inline]
+#[must_use]
+pub const fn is_below_evaluations(score: Score) -> bool {
+    score <= -MAX_EVAL
+}
+
+/// The number itself, for a rule that has ruled out the scales it cannot read, or that prints it.
+#[inline]
+#[must_use]
+pub const fn value(score: Score) -> i32 {
+    score
+}
+
+/// A static evaluation read back from the table's sixteen bits.
+#[inline]
+#[must_use]
+pub const fn eval_from_table(stored: i16) -> Score {
+    stored as Score
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bounds, both edges of every range and plain evaluations, on each side of zero.
+    fn samples() -> Vec<Score> {
+        let positive = [
+            0,
+            1,
+            137,
+            MAX_EVAL - 1,
+            MAX_EVAL,
+            TB_WIN_IN_MAX_PLY - 1,
+            TB_WIN_IN_MAX_PLY,
+            TB_WIN,
+            MATE_IN_MAX_PLY,
+            MATE,
+        ];
+        positive.iter().flat_map(|&s| [s, -s]).collect()
+    }
+
+    #[test]
+    fn a_null_window_holds_no_score_between_its_bounds() {
+        for alpha in samples() {
+            assert!(is_null_window(alpha, above(alpha)), "{alpha}");
+            assert!(!is_null_window(alpha, above(above(alpha))), "{alpha}");
+            assert!(!is_null_window(alpha, alpha), "{alpha}");
+            assert_eq!(below(above(alpha)), alpha);
+            assert!(below(alpha) < alpha && alpha < above(alpha), "{alpha}");
+        }
+    }
+
+    #[test]
+    fn midway_is_inside_the_window_and_at_alpha_in_a_null_one() {
+        for alpha in samples() {
+            assert_eq!(midway(alpha, above(alpha)), alpha);
+            for beta in samples().into_iter().filter(|&b| b > alpha) {
+                let middle = midway(alpha, beta);
+                assert!(alpha <= middle && middle < beta, "{alpha} {beta}");
+                assert!(gap(middle, alpha) <= gap(beta, middle), "{alpha} {beta}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_margin_moves_a_score_and_never_wraps() {
+        for score in samples() {
+            assert_eq!(raised_by(score, 50), score + 50);
+            assert_eq!(lowered_by(score, 50), score - 50);
+            assert_eq!(raised_by(score, -50), lowered_by(score, 50));
+            assert_eq!(gap(raised_by(score, 50), score), 50);
+        }
+        assert_eq!(raised_by(INFINITE, i32::MAX), i32::MAX);
+        assert_eq!(lowered_by(-INFINITE, i32::MAX), i32::MIN);
+    }
+
+    #[test]
+    fn a_corrected_evaluation_is_the_sum() {
+        for correction in [-256, -1, 0, 1, 256] {
+            for eval in [-MAX_EVAL + 1, -40, 0, 40, MAX_EVAL - 1] {
+                assert_eq!(corrected_by(eval, correction), raised_by(eval, correction));
+            }
+        }
+    }
+
+    #[test]
+    fn a_decided_loss_is_a_mate_or_a_table_against_the_side_to_move() {
+        for ply in [0, 1, 40, MAX_PLY] {
+            assert!(is_decided_loss(mated_in(ply)), "mated in {ply}");
+            assert!(is_decided_loss(tb_loss_in(ply)), "a table loss at {ply}");
+            assert!(!is_decided_loss(mate_in(ply)), "mate in {ply}");
+            assert!(!is_decided_loss(tb_win_in(ply)), "a table win at {ply}");
+        }
+        for score in samples() {
+            assert_eq!(
+                is_decided_loss(score),
+                is_decisive(score) && score < DRAW,
+                "{score}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_evaluation_is_strictly_inside_its_range() {
+        assert_eq!(evaluation(i32::MAX), MAX_EVAL - 1);
+        assert_eq!(evaluation(i32::MIN), -MAX_EVAL + 1);
+        for raw in samples() {
+            let eval = evaluation(raw);
+            assert!(!is_above_evaluations(eval), "{raw}");
+            assert!(!is_below_evaluations(eval), "{raw}");
+            assert!(!is_decisive(eval), "{raw}");
+            if !is_above_evaluations(raw) && !is_below_evaluations(raw) {
+                assert_eq!(eval, raw);
+            }
+        }
+    }
+
+    #[test]
+    fn every_decided_score_is_outside_the_evaluations() {
+        assert!(is_above_evaluations(MAX_EVAL));
+        assert!(!is_above_evaluations(MAX_EVAL - 1));
+        assert!(is_below_evaluations(-MAX_EVAL));
+        assert!(!is_below_evaluations(-MAX_EVAL + 1));
+        for score in samples().into_iter().filter(|&s| is_decisive(s)) {
+            assert_ne!(
+                is_above_evaluations(score),
+                is_below_evaluations(score),
+                "{score}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_evaluation_reads_back_as_its_number() {
+        for stored in [i16::MIN, -29_999, -1, 0, 1, 29_999, i16::MAX] {
+            assert_eq!(value(eval_from_table(stored)), i32::from(stored));
+        }
+    }
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;

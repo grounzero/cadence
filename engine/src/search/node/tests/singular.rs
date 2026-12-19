@@ -20,7 +20,9 @@ fn asking() -> Tunables {
     asked_from(Tunables::DEFAULT.get(Tunable::SingularDepth))
 }
 
-const CHECKS: &str = "6k1/8/8/8/3q4/8/5PPP/6K1 w - - 0 1";
+/// A queen's checks on a king with a rook beside it, so the bound on checks from far ahead extends
+/// them all.
+const CHECKS: &str = "6k1/8/8/8/3q4/8/5PPP/6KR w - - 0 1";
 
 /// The checking children of a node at ply one under a planted count, at a root depth of four.
 /// Under a high window every move is searched, and a check is neither reduced nor skipped.
@@ -71,7 +73,7 @@ fn the_null_moves_child_takes_its_parents_count() {
     search.extensions[1] = 3;
     search.extensions[2] = 7;
     search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA);
+    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"
@@ -169,7 +171,7 @@ fn the_excluded_node_neither_probes_nor_stores() {
     let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
     let key = board.key();
     let depth = u8::try_from(verification_depth(9)).expect("a small depth");
-    tt.store(key, mate, 7_777, depth, Bound::Exact, false);
+    tt.store(key, mate, 7_777, depth, Bound::Exact);
     let planted = tt.probe(key).expect("the planted entry");
     search.root_depth = 9;
     let v = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
@@ -250,14 +252,14 @@ fn the_excluded_node_asks_no_question_of_its_own() {
     let legal = generate_legal(&board);
     let (left_out, named) = (legal.as_slice()[0], legal.as_slice()[1]);
     let stored = i16::try_from(eval).expect("an evaluation");
-    tt.store(board.key(), named, stored, 17, Bound::Lower, false);
+    tt.store(board.key(), named, stored, 17, Bound::Lower);
     search.heuristics.evals[1] = Some(eval);
     let _ = search.singular(&mut board, 17, 1, left_out, eval + 100, Expected::Cut);
     assert_eq!(search.stats.singular_tests.get(), 1);
 }
 
-/// The flag and the evaluation the node wrote survive its verification, and its slot is empty
-/// after; the gates' entry clears an exclusion an earlier run left.
+/// The evaluation the node wrote survives its verification, and its slot is empty after; the
+/// gates' entry clears an exclusion an earlier run left.
 #[test]
 fn the_nodes_state_survives_its_verification() {
     let stop = AtomicBool::new(false);
@@ -265,10 +267,8 @@ fn the_nodes_state_survives_its_verification() {
     let mut search = searcher(&stop, &tt);
     let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
     search.root_depth = 9;
-    search.tt_pv[1] = true;
     search.heuristics.evals[1] = Some(123);
     let _ = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
-    assert!(search.tt_pv[1], "the flag was clobbered");
     assert_eq!(search.heuristics.evals[1], Some(123));
     assert!(search.excluded.iter().all(|m| m.is_null()));
 
@@ -291,6 +291,7 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     let mut search = Search::new(&stop, &tt);
     search.tunables = asking();
     search.root_depth = 8;
+    let board = Board::from_fen(MIDDLEGAME).expect("the middlegame");
     for (check, singular, want) in [
         (false, false, 0),
         (true, false, 1),
@@ -299,14 +300,14 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     ] {
         search.extensions[3] = 2;
         assert_eq!(
-            search.extend(check, singular, 3),
+            search.extend(&board, check, singular, 3),
             want,
             "{check} {singular}"
         );
         assert_eq!(search.extensions[4], 2 + want.unsigned_abs());
         search.extensions[3] = 8;
         assert_eq!(
-            search.extend(check, singular, 3),
+            search.extend(&board, check, singular, 3),
             0,
             "at the cap: {check} {singular}"
         );
@@ -327,7 +328,26 @@ fn the_handcrafted_set_neither_asks_nor_caps() {
     let mut search = Search::new(&stop, &tt);
     search.root_depth = 8;
     search.extensions[3] = 8;
-    assert_eq!(search.extend(true, false, 3), 1);
+    let board = Board::from_fen(MIDDLEGAME).expect("the middlegame");
+    assert_eq!(search.extend(&board, true, false, 3), 1);
+}
+
+/// The bound on checks from far ahead refuses the check and not the singular move: a queen's check
+/// on a bare king takes its ply only where the move is singular.
+#[test]
+fn a_singular_check_from_far_ahead_still_takes_its_ply() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = Search::new(&stop, &tt);
+    search.tunables = asking();
+    search.root_depth = 8;
+    let board = Board::from_fen("k7/8/8/8/8/8/8/Q6K b - - 0 1").expect("a queen's check");
+    assert!(board.in_check(), "no check to extend");
+    for (singular, want) in [(false, 0), (true, 1)] {
+        search.extensions[3] = 2;
+        assert_eq!(search.extend(&board, true, singular, 3), want, "{singular}");
+    }
+    assert_eq!(search.stats.singular_extensions.get(), 1);
 }
 
 /// The frozen set asking from `depth`, so a retune of a net's margins moves none of these gates.
@@ -364,7 +384,7 @@ fn below_a_table_move(
     let (mut board, capture) = position_and_move(fen, "e4d5");
     let key = board.key();
     let stored = u8::try_from(depth - 1).expect("a small depth");
-    tt.store(key, capture, stored_score, stored, bound, false);
+    tt.store(key, capture, stored_score, stored, bound);
     let planted = tt.probe(key);
     search.root_depth = depth;
     let kind = if window.1 > window.0 + 1 {
@@ -393,7 +413,8 @@ fn depths_of(calls: &[Call], m: Move) -> Vec<u32> {
 
 /// Admitted, the capture is the one move that holds, and its child keeps the node's depth
 /// while no other move is extended; an upper bound admits nothing and the capture is searched a
-/// ply down. The verification is emptied by futility at depth eight and searches at eleven.
+/// ply down. The verification searches its first move at both depths, since no rule gives a move
+/// up before one has been searched.
 #[test]
 fn a_single_holding_move_is_searched_a_ply_deeper() {
     for depth in [8, 11] {
@@ -409,11 +430,7 @@ fn a_single_holding_move_is_searched_a_ply_deeper() {
         assert!(outer.len() > 3, "depth {depth}: too few other moves");
         assert!(outer.iter().all(|c| c.depth < depth), "{outer:?}");
         let verified = found.calls.iter().filter(|c| c.verifying == 1).count();
-        assert_eq!(
-            verified > 0,
-            depth == 11,
-            "depth {depth}: {verified} moves verified"
-        );
+        assert!(verified > 0, "depth {depth}: no move verified");
 
         let upper = (Bound::Upper, 500);
         let found = below_a_table_move(QUEEN_HANGS, upper, depth, asking(), HIGH_WINDOW);
@@ -477,7 +494,7 @@ fn a_stop_inside_the_verification_aborts_the_node() {
     search.tunables = asking();
     let (mut board, capture) = position_and_move(QUEEN_HANGS, "e4d5");
     let key = board.key();
-    tt.store(key, capture, 500, 8, Bound::Lower, false);
+    tt.store(key, capture, 500, 8, Bound::Lower);
     let planted = tt.probe(key).expect("the planted entry");
     search.set_limits(Limits {
         nodes: Some(3),
@@ -502,7 +519,7 @@ fn a_stop_inside_the_verification_aborts_the_node() {
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
     search.tunables = asking();
-    tt.store(key, capture, 500, 8, Bound::Lower, false);
+    tt.store(key, capture, 500, 8, Bound::Lower);
     search.set_limits(Limits {
         nodes: Some(2),
         ..Limits::default()

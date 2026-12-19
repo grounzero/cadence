@@ -5,7 +5,8 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal, parse_uci};
-use cadence_engine::score::is_decisive;
+use cadence_engine::datagen::game::{Switches, research};
+use cadence_engine::score::{is_decisive, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
@@ -129,27 +130,73 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
 }
 
 /// A table's cutoff keeps the move the transposition table held for the node, so a later visit
-/// still tries it first: a drawn ending cuts exactly, and a won one cuts above beta.
+/// still tries it first. A drawn ending cuts exactly at the node's depth, and a won one cuts above
+/// beta at 49, the depth the clock's guard reads at a zero clock alone.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
     let only = fixture_set("tt-move");
     let tables = loaded(&only.display().to_string());
-    for (fen, mv) in [
-        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1"),
-        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4"),
+    for (fen, mv, depth) in [
+        ("k7/8/8/8/8/8/P7/K7 w - - 0 1", "a1b1", 5),
+        ("8/8/8/3k4/8/8/8/R3K3 w - - 0 1", "a1a4", 49),
     ] {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), mv).unwrap();
         let tt = table();
-        tt.store(b.key(), m, 0, 0, Bound::Upper, false);
+        tt.store(b.key(), m, 0, 0, Bound::Upper);
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);
         let _ = search.node_window(&mut support::position(fen), 5, 1, 99, 100);
         let hit = tt.probe(b.key()).expect("the node stored its entry");
-        assert_eq!((hit.mv, hit.depth), (m, 5), "{fen}");
+        assert_eq!((hit.mv, hit.depth), (m, depth), "{fen}");
     }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// A won KBNK placement 64 plies from zeroing, its win stored by a search at a zero clock, then the
+/// same placement at clock 41, where the fifty-move rule draws it first. The table may not read the
+/// win back there.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it() {
+    let only = fixture_set("clock");
+    let tables = loaded(&only.display().to_string());
+    let at = |clock: u32| format!("8/8/8/8/8/8/2k5/KNB5 w - - {clock} 40");
+    let dtz = tables.probe_dtz(&board(&at(0))).expect("a distance");
+    assert!(41 + dtz > 100, "{dtz} plies to zeroing");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let ask = |clock: u32| {
+        let mut search = support::search(Limits::depth(5), &stop, &tt);
+        search.set_tables(&tables, false);
+        search.node_window(&mut support::position(&at(clock)), 5, 1, 0, 1)
+    };
+    let won = ask(0);
+    assert!(won > 0 && is_decisive(won), "at clock 0: {won}");
+    let read = ask(41);
+    assert!(!is_decisive(read), "at clock 41 the table answered {read}");
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// White wins, and beta sits one above the table's floor at ply one, where alpha raised to the
+/// floor would leave the PV node a null window. A debug build checks each child's kind against its
+/// window, and the floor still bounds the value.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
+    let only = fixture_set("floor");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Win));
+    let floor = tb_win_in(1);
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(3), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut support::position(fen), 3, 1, 0, floor + 1);
+    assert!(value >= floor, "{value} under the floor {floor}");
     let _ = std::fs::remove_dir_all(only);
 }
 
@@ -187,6 +234,73 @@ fn outside_the_tables_there_is_no_result_and_no_panic() {
     assert_eq!(tables.failures(), 1);
     let _ = std::fs::remove_dir_all(spoilt);
     let _ = std::fs::remove_dir_all(only);
+}
+
+/// A proven result is the side to move's own under its fifty-move counter: a win, a loss and a
+/// draw, a won ending at the last clock its win holds and drawn past it, and none outside the
+/// tables or where a distance is wanted and missing.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
+    let only = fixture_set("proven");
+    let tables = loaded(&only.display().to_string());
+    let proven = |fen: &str| tables.proven(&board(fen));
+    assert_eq!(proven("k7/8/1K6/8/8/8/7Q/8 w - - 0 1"), Some(Wdl::Win));
+    assert_eq!(proven("k7/8/2K5/8/8/8/7Q/8 b - - 0 1"), Some(Wdl::Loss));
+    assert_eq!(proven("8/8/8/8/8/8/2B5/K1k5 w - - 57 80"), Some(Wdl::Draw));
+    let at = |clock: i32| format!("8/8/8/8/8/8/2k5/KNB5 w - - {clock} 40");
+    let dtz = tables.probe_dtz(&board(&at(0))).expect("a distance");
+    assert_eq!(proven(&at(0)), Some(Wdl::Win));
+    // A rounded distance may be a ply longer than it reads, so each clock stands a ply off 100.
+    assert_eq!(proven(&at(99 - dtz)), Some(Wdl::Win), "{dtz} plies");
+    assert_eq!(proven(&at(101 - dtz)), Some(Wdl::Draw), "{dtz} plies");
+    assert_eq!(proven("4k3/8/8/8/8/8/8/R3K3 w Q - 0 1"), None);
+    assert_eq!(proven("4k3/8/8/8/8/8/PP6/R3K3 w - - 0 1"), None);
+    assert_eq!(proven("3rk3/8/8/8/8/8/8/3QK3 w - - 0 1"), None);
+    assert_eq!(tables.failures(), 1);
+
+    let wdl = wdl_only("proven-wdl");
+    let tables = loaded(&wdl.display().to_string());
+    let proven = |fen: &str| tables.proven(&board(fen));
+    assert_eq!(proven("k7/8/1K6/8/8/8/7Q/8 w - - 0 1"), Some(Wdl::Win));
+    assert_eq!(proven("k7/8/1K6/8/8/8/7Q/8 w - - 10 40"), None);
+    assert_eq!(proven("8/8/8/8/8/8/2B5/K1k5 w - - 57 80"), Some(Wdl::Draw));
+    let _ = std::fs::remove_dir_all(wdl);
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// Datagen's search again reads the tables after a capture inside it, so the bishop's capture
+/// scores as the won ending it reaches, and it leaves a position its marks pass over unsearched.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_re_search_reads_the_tables_where_its_marks_ask() {
+    let only = scratch(
+        "research",
+        &["KBvK.rtbw", "KRvK.rtbw", "KRvKB.rtbw", "KQvK.rtbw"],
+    );
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/8/8/8/1b2R3/K5k1 w - - 0 1";
+    let mut b = board(fen);
+    let mut moves = Vec::new();
+    for spelled in ["e2b2", "g1f1"] {
+        let m = parse_uci(&generate_legal(&b), spelled).expect("legal");
+        b.play(m);
+        moves.push(m);
+    }
+    let tt = table();
+    let at = (5_000, Switches::default());
+    let mut found = Vec::new();
+    for marks in [[true, true], [false, true]] {
+        let line = (moves.as_slice(), marks.as_slice());
+        let mut position = support::position(fen);
+        found.push(research(&mut position, line, at, &tt, &tables));
+    }
+    let _ = std::fs::remove_dir_all(only);
+    let [won, behind] = [found[0][0], found[0][1]].map(|s| s.expect("searched"));
+    assert!(won > 0 && is_decisive(won), "{won}");
+    assert!(behind < 0, "{behind}");
+    assert_eq!(found[1][0], None);
+    assert!(found[1][1].is_some_and(|s| s < 0), "{:?}", found[1]);
 }
 
 /// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on

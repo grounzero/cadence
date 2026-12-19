@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval;
-use cadence_engine::score::{MATE_IN_MAX_PLY, Score, mate_in, mated_in};
-use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips};
+use cadence_engine::score::{MATE_IN_MAX_PLY, Score, is_decisive, mate_in, mated_in};
+use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips, margin_eval};
+use cadence_engine::tt::Bound;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
@@ -158,6 +159,28 @@ fn a_quiet_check_survives_the_margin_and_the_mate_is_found() {
     );
 }
 
+/// Black threatens Qxg2 mate, Bxc2 is searched first and allows it, and the quiet defences come
+/// after it; none is skipped while every move searched is mated, so the node returns no mate. The
+/// skips show the margin was live once a defence had been searched.
+#[test]
+fn no_quiet_move_is_skipped_while_every_move_searched_is_mated() {
+    let fen = "8/2k5/8/8/5nq1/8/2r2PPP/1B1N2K1 w - - 0 1";
+    let eval = eval::evaluate(&board(fen));
+    let alpha = eval + futility_margin(HCE, 2);
+    assert!(
+        futile_node(HCE, Some(eval), 2, alpha),
+        "the gate's own node is not futile: eval {eval} against alpha {alpha}"
+    );
+
+    let (score, nodes, skipped, _) = one_node(fen, 2, alpha);
+    assert!(nodes > 0, "the margin admitted no node");
+    assert!(skipped > 0, "the rule was not live: nothing was skipped");
+    assert!(
+        !is_decisive(score),
+        "the node returned {score}, a mate the defences avoid"
+    );
+}
+
 /// No static evaluation in check, so the exemption is that absence rather than a condition to
 /// remember.
 #[test]
@@ -240,4 +263,47 @@ fn each_exemption_alone_keeps_the_move() {
         .expect("Kiwipete has a noisy move");
     assert!(!futility_skips(true, noisy, 5), "noisy");
     assert!(!futility_skips(true, Move::NULL, 0), "the null move");
+}
+
+/// The margins read the table's score only where its bound says the static evaluation is too low or
+/// too high, never a decisive score, and nothing in check.
+#[test]
+fn the_margins_read_the_tables_score_where_its_bound_agrees() {
+    let eval = Some(40);
+    assert_eq!(margin_eval(eval, None), eval, "no entry");
+    assert_eq!(
+        margin_eval(eval, Some((90, Bound::Lower))),
+        Some(90),
+        "a floor above"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((10, Bound::Lower))),
+        eval,
+        "a floor below"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((10, Bound::Upper))),
+        Some(10),
+        "a ceiling below"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((90, Bound::Upper))),
+        eval,
+        "a ceiling above"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((-70, Bound::Exact))),
+        Some(-70),
+        "exact"
+    );
+    assert_eq!(
+        margin_eval(eval, Some((mate_in(3), Bound::Lower))),
+        eval,
+        "decisive"
+    );
+    assert_eq!(
+        margin_eval(None, Some((90, Bound::Exact))),
+        None,
+        "in check"
+    );
 }

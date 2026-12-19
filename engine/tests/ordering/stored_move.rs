@@ -198,7 +198,7 @@ fn poison(b: &mut Position, tt: &Table, pick: impl Fn(&Board) -> Move) {
     for m in generate_legal(b).iter() {
         b.make_move(m);
         let mv = pick(b);
-        tt.store(b.key(), mv, 0, 0, Bound::Upper, false);
+        tt.store(b.key(), mv, 0, 0, Bound::Upper);
         b.unmake_move(m);
     }
 }
@@ -283,8 +283,8 @@ fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
 }
 
 /// Against no table, so it mixes the score's saving with the move's and the sort's: the one gate
-/// that fails if `negamax` never reads the move. The bound sits between this tree's 5,084 nodes of
-/// 5,923 and the 5,330 it reads when `negamax` passes the move by.
+/// that fails if `negamax` never reads the move. The bound sits between this tree's 3,670 nodes of
+/// 3,948 and the 3,802 it reads when `negamax` passes the move by.
 #[test]
 fn the_tables_move_saves_nodes() {
     let fens = deep_fens();
@@ -309,7 +309,7 @@ fn the_tables_move_saves_nodes() {
         fens.len()
     );
     assert!(
-        with * 25 < 22 * without,
+        with * 19 < 18 * without,
         "{with} against {without} is what the table was worth before its move was read"
     );
 }

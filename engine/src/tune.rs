@@ -382,6 +382,18 @@ const _: () = {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tunables([i32; PARAMS.len()]);
 
+#[cfg(kani)]
+impl Tunables {
+    /// Every tunable at any value a tune could set, as the proofs of the search's rules take them.
+    pub(crate) fn any() -> Tunables {
+        let mut tunables = Tunables::DEFAULT;
+        for param in PARAMS {
+            param.set(&mut tunables, kani::any());
+        }
+        tunables
+    }
+}
+
 impl Tunables {
     /// What a net's search reads where a GUI sets nothing.
     pub const DEFAULT: Tunables = {

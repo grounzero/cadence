@@ -11,17 +11,21 @@ use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
 use super::counts::PIECE_ROWS;
-use super::{Adjudication, Request};
+use super::{Adjudication, Request, Take};
 
 pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR \
      --shuffle-seed HEX|fresh [--every 10] [--standard-share P] [--score-cap N] [--swing-cap N] \
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
-     [--disagreement-copy N]]";
+     [--disagreement-copy N]] [--proven DIR] [--researched DIR] [--proven-score N] \
+     [--binpack FILE [--binpack FILE]... --binpack-take N|matched] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
+
+const BINPACK_ALONE: &str = "--binpack refuses --adjudicate, --swing-cap, --piece-keep, \
+     --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
 
 /// A request that asks for nothing yet: no input, no output, and every filter off.
 fn blank() -> Request {
@@ -45,7 +49,81 @@ fn blank() -> Request {
         values_scale: 1_000,
         disagreement_keep: None,
         disagreement_copy: None,
+        proven: None,
+        proven_score: None,
+        researched: None,
+        binpacks: Vec::new(),
+        binpack_take: None,
+        threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        copy_shards: 1,
     }
+}
+
+/// A count of 1 to `most`.
+fn count(arg: &str, value: &str, most: usize) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(n) if (1..=most).contains(&n) => Ok(n),
+        _ if most == usize::MAX => Err(format!("bad {arg} `{value}`: 1 or more")),
+        _ => Err(format!("bad {arg} `{value}`: 1 to {most}")),
+    }
+}
+
+/// Shards decide the cap only, and deduplication reads every key at once whatever the shards.
+fn sharded(request: &Request) -> Result<(), String> {
+    if request.copy_shards > 1 && (request.max_copies.is_none() || request.dedup) {
+        return Err(
+            "--copy-shards needs --max-copies and refuses --dedup, which reads every key at once"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// A score of 1 to one under the mate bound.
+fn below_mate(arg: &str, value: &str) -> Result<i16, String> {
+    match value.parse::<i16>() {
+        Ok(n) if (1..MATE_BOUND).contains(&n) => Ok(n),
+        _ => Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
+    }
+}
+
+/// `matched`, or a count of 1 or more.
+fn parse_take(value: &str) -> Option<Take> {
+    match value {
+        "matched" => Some(Take::Matched),
+        _ => match value.parse::<u64>() {
+            Ok(n) if n >= 1 => Some(Take::Count(n)),
+            _ => None,
+        },
+    }
+}
+
+/// The flags read only beside another: the tables' proven results with the score a proven win is
+/// held at, and binpacks with the count of their positions kept and none of the filters that read
+/// a whole game, values beside it, or a cap decided in shards.
+fn paired(request: &Request) -> Result<(), String> {
+    if request.proven.is_some() && request.proven_score.is_none() {
+        return Err("--proven goes with --proven-score".to_string());
+    }
+    let decided = request.proven.is_some() || request.researched.is_some();
+    if request.proven_score.is_some() && !decided {
+        return Err("--proven-score goes with --proven or --researched".to_string());
+    }
+    if request.binpacks.is_empty() != request.binpack_take.is_none() {
+        return Err("--binpack and --binpack-take go together".to_string());
+    }
+    let whole_games = request.adjudicate.is_some()
+        || request.swing_cap.is_some()
+        || request.piece_keep.is_some()
+        || request.contradiction_skip.is_some()
+        || request.values.is_some()
+        || request.proven.is_some()
+        || request.researched.is_some()
+        || request.copy_shards > 1;
+    if !request.binpacks.is_empty() && whole_games {
+        return Err(BINPACK_ALONE.to_string());
+    }
+    Ok(())
 }
 
 pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
@@ -104,10 +182,7 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                     ));
                 }
             },
-            "--mate-score" => match value.parse::<i16>() {
-                Ok(n) if (1..MATE_BOUND).contains(&n) => request.mate_score = Some(n),
-                _ => return Err(format!("bad {arg} `{value}`: 1 to {}", MATE_BOUND - 1)),
-            },
+            "--mate-score" => request.mate_score = Some(below_mate(arg, value)?),
             "--values" => request.values = Some(PathBuf::from(value)),
             "--values-scale" => match value.parse::<u16>() {
                 Ok(n) if n >= 1 => scale = Some(n),
@@ -118,6 +193,13 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
                 Ok(n) if (1..=1_000).contains(&n) => copy = Some(n),
                 _ => return Err(format!("bad {arg} `{value}`: thousandths, 1 to 1000")),
             },
+            "--proven" => request.proven = Some(PathBuf::from(value)),
+            "--proven-score" => request.proven_score = Some(below_mate(arg, value)?),
+            "--researched" => request.researched = Some(PathBuf::from(value)),
+            "--binpack" => request.binpacks.push(PathBuf::from(value)),
+            "--binpack-take" => request.binpack_take = Some(parse_take(value).ok_or_else(bad)?),
+            "--threads" => request.threads = count(arg, value, usize::MAX)?,
+            "--copy-shards" => request.copy_shards = count(arg, value, 4_096)?,
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -132,6 +214,8 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     request.values_scale = scale.unwrap_or(1_000);
     request.disagreement_keep = keep;
     request.disagreement_copy = copy;
+    paired(&request)?;
+    sharded(&request)?;
     if request.manifests.is_empty() {
         return Err("--manifest is required".to_string());
     }
@@ -197,7 +281,9 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::request_from;
+    use cadence_dataset::constants::MATE_BOUND;
+
+    use super::{Take, request_from};
 
     /// The cap is one to 255 copies, and absent unless asked.
     #[test]
@@ -271,6 +357,78 @@ mod tests {
         ] {
             let args = ["--values", "v", bad[0], bad[1]];
             assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad:?}");
+        }
+    }
+
+    /// The tables' proven results are read only with the score a win is held at, which stays below
+    /// the mate bound, and neither is asked alone.
+    #[test]
+    fn the_proven_results_come_with_the_score_a_win_is_held_at() {
+        let ask = |extra: &[&str]| {
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(extra);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args)
+        };
+        let both = ask(&["--proven", "p", "--proven-score", "1500"]);
+        assert_eq!(both.as_ref().map(|r| r.proven_score), Ok(Some(1_500)));
+        assert!(both.is_ok_and(|r| r.proven.is_some()));
+        let plain = ask(&[]).expect("neither");
+        assert_eq!((plain.proven, plain.proven_score), (None, None));
+        for alone in [["--proven", "p"], ["--proven-score", "1500"]] {
+            assert!(ask(&alone).is_err_and(|e| e.contains("goes with --pro")));
+        }
+        let researched = ask(&["--researched", "r", "--proven-score", "1500"]);
+        assert_eq!(researched.map(|r| r.proven_score), Ok(Some(1_500)));
+        let researched = ask(&["--researched", "r"]).expect("alone");
+        assert_eq!(researched.researched, Some("r".into()));
+        let (top, past) = ((MATE_BOUND - 1).to_string(), MATE_BOUND.to_string());
+        let flags = ["--proven", "p", "--proven-score", top.as_str()];
+        assert_eq!(
+            ask(&flags).map(|r| r.proven_score),
+            Ok(Some(MATE_BOUND - 1))
+        );
+        for bad in ["0", "-5", past.as_str()] {
+            let args = ["--proven", "p", "--proven-score", bad];
+            assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");
+        }
+    }
+
+    /// Binpacks come with a count to keep, a number or `matched`, and refuse the filters that read
+    /// a whole game or values beside it.
+    #[test]
+    fn binpacks_come_with_a_count_and_without_the_whole_game_filters() {
+        let ask = |extra: &[&str]| {
+            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+            args.extend_from_slice(extra);
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args)
+        };
+        let flags = ["--binpack", "b", "--binpack-take", "matched"];
+        assert_eq!(ask(&flags).map(|r| r.binpack_take), Ok(Some(Take::Matched)));
+        let flags = ["--binpack", "b", "--binpack", "c", "--binpack-take", "7"];
+        let both = ask(&flags).expect("two files");
+        assert_eq!(both.binpacks.len(), 2);
+        assert_eq!(both.binpack_take, Some(Take::Count(7)));
+        for alone in [["--binpack", "b"], ["--binpack-take", "7"]] {
+            assert!(ask(&alone).is_err_and(|e| e.contains("go together")));
+        }
+        for bad in ["0", "-1", "some"] {
+            let args = ["--binpack", "b", "--binpack-take", bad];
+            assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");
+        }
+        for other in [
+            ["--swing-cap", "900"],
+            ["--values", "v"],
+            ["--researched", "r"],
+            ["--copy-shards", "2"],
+        ] {
+            let mut args = vec!["--binpack", "b", "--binpack-take", "7"];
+            args.extend_from_slice(&other);
+            assert!(
+                ask(&args).is_err_and(|e| e.contains("--binpack refuses")),
+                "{other:?}"
+            );
         }
     }
 }

@@ -3,7 +3,8 @@
 //! A re-search can undo every move's reduction here; the rules that cannot be undone are in
 //! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
 
-use cadence_core::Move;
+use cadence_core::position::Board;
+use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
 use crate::score::{self, Score};
@@ -14,10 +15,57 @@ use crate::tune::{MILLI, Tunable, Tunables};
 /// bench depths an extended line ends on depth, not ply.
 const EXTEND_WITHIN: usize = 2;
 
-/// `check` is the child's `in_check`, read after the move is made.
+/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended
+/// against a side holding [`EXTEND_FEW`] or less in pieces.
+pub const EXTEND_LEAD: u32 = 5;
+
+/// The most a side in check may hold in pieces, counted as for the lead, for the checks against it
+/// to go unextended: one minor. A rook, a queen or a second minor keeps them extended at any lead.
+pub const EXTEND_FEW: u32 = 3;
+
+/// `check` is the child's `in_check`, read on `board` after the move is made. The material is
+/// counted only for a check the cap would extend.
 #[must_use]
-pub fn extension(check: bool, ply: usize, root_depth: u32) -> u32 {
-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize)
+pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32 {
+    u32::from(check && within_reach(ply, root_depth) && !checks_from_ahead(board))
+}
+
+/// Whether a line may still be extended at `ply`, for any reason.
+#[must_use]
+pub(super) fn within_reach(ply: usize, root_depth: u32) -> bool {
+    ply < EXTEND_WITHIN * root_depth as usize
+}
+
+/// Whether the side that has just moved leads the side to move, which holds [`EXTEND_FEW`] or less
+/// in pieces, by [`EXTEND_LEAD`] pawns or more.
+#[must_use]
+pub fn checks_from_ahead(board: &Board) -> bool {
+    let checked = board.side_to_move();
+    pieces(board, checked) <= EXTEND_FEW
+        && material(board, checked.flip()) >= material(board, checked) + EXTEND_LEAD
+}
+
+fn material(board: &Board, c: Colour) -> u32 {
+    board.pieces(c, PieceType::Pawn).count() + pieces(board, c)
+}
+
+fn pieces(board: &Board, c: Colour) -> u32 {
+    [
+        (PieceType::Knight, 3),
+        (PieceType::Bishop, 3),
+        (PieceType::Rook, 5),
+        (PieceType::Queen, 9),
+    ]
+    .iter()
+    .map(|&(pt, value)| value * board.pieces(c, pt).count())
+    .sum()
+}
+
+/// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
+/// depth, so a side checking every other move doubles it, and quiescence's evasion adds one.
+#[must_use]
+pub const fn line_plies(depth: u32) -> u32 {
+    depth.saturating_mul(2).saturating_add(1)
 }
 
 /// What a line may still be extended by: its extensions of every kind stop at the root depth, so no
@@ -218,21 +266,12 @@ pub fn reduced_depth(child: u32, r: u32) -> u32 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::tune::PARAMS;
-
-    fn tunables() -> Tunables {
-        let mut tunables = Tunables::DEFAULT;
-        for param in PARAMS {
-            param.set(&mut tunables, kani::any());
-        }
-        tunables
-    }
 
     /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
     #[kani::proof]
     #[kani::unwind(24)]
     fn the_exemptions_hold_through_every_term() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (in_check, gives_check, losing) = (kani::any(), kani::any(), kani::any());
         let m = Move::from_bits(kani::any());
         let killers = [Move::from_bits(kani::any()), Move::from_bits(kani::any())];
@@ -263,7 +302,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(24)]
     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {
-        let tunables = tunables();
+        let tunables = Tunables::any();
         let (depth, index): (u32, usize) = (kani::any(), kani::any());
         let (history, pv, cut): (i32, bool, bool) = (kani::any(), kani::any(), kani::any());
         let base = lmr_reduction(&tunables, depth, index);

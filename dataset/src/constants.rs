@@ -4,7 +4,7 @@
 //! disagree. The engine declares each under its own name with the value from here.
 
 /// Nodes a move, compiled in so a record's provenance names every setting that shaped it. `verify`
-/// and `extract` refuse data made at another count.
+/// refuses data made at another count.
 pub const NODES: u64 = 5_000;
 
 /// Cleared at the start of every game.

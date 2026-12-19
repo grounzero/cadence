@@ -79,7 +79,7 @@ mod tests {
     use std::process::Command;
 
     use crate::repo_root;
-    use crate::rules::{NOT_ALLOWED, PLANNING_WORDS, planning_label};
+    use crate::rules::{NOT_ALLOWED, PLANNING_WORDS, first_person, planning_label};
     use crate::tree::git;
 
     /// Runs a hook on a message from the repository's root, as git does, and says if it passed.
@@ -276,6 +276,43 @@ mod tests {
             "passed unread with its commit named"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A public message is held to the words a public document is, and the record's is not.
+    #[test]
+    fn the_message_gate_reads_the_authors_voice_as_the_file_check_does() {
+        for line in [
+            "It tells us how the engine runs.",
+            "We measured it twice.",
+            "so we're not sure",
+            "Let's try the wider window.",
+            "\"we said so\"",
+            "The check refuses \"we\", \"us\" and \"our\".",
+            "Write `we` nowhere.",
+            "A US keyboard layout, four hours, a bonus.",
+        ] {
+            let message = format!("Change the search\n\n{line}\n");
+            assert_eq!(
+                hook_passes("check-message-metadata", &message),
+                first_person(line).is_none(),
+                "{line}"
+            );
+        }
+        assert!(!hook_passes(
+            "check-message-metadata",
+            "Change our search\n\nA line or two.\n"
+        ));
+        let file = std::env::temp_dir().join(format!("xtask-record-voice-{}", std::process::id()));
+        std::fs::write(&file, "Record a reading\n\nWe measured it twice.\n").unwrap();
+        let record = Command::new("sh")
+            .arg(repo_root().join(".githooks/check-message-metadata"))
+            .arg("--record")
+            .arg(&file)
+            .current_dir(repo_root())
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(record.status.success(), "the record's message was refused");
     }
 
     /// GitHub's merge puts the title on line 3, where it reads as a subject and not a trailer.

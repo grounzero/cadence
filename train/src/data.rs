@@ -2,6 +2,8 @@
 
 //! Which files a run may train on: each must hash to the training file a manifest names, so a
 //! changed byte, a holdout split or another dataset's records are refused before training starts.
+//! A file its conversion stamped and unchanged in size and modification time since takes the
+//! stamped hash, and `Check::Full` reads every file.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -9,6 +11,7 @@ use std::io::Read;
 use std::path::Path;
 
 use cadence_dataset::sha256::{Sha256, hex, sha256};
+use cadence_dataset::{durable, stamp};
 use cadence_nnue::Inputs;
 
 use crate::export::CONVERTED;
@@ -86,6 +89,33 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
     }
 }
 
+/// How a file's SHA-256 is found: from its conversion's stamp where the file is unchanged since, or
+/// by reading the whole file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Stamp,
+    Full,
+}
+
+/// A file's SHA-256 by `check`, and whether the file was read for it. The stamp is looked for
+/// beside each manifest, and a file no stamp vouches for is read.
+fn checked_sha256(
+    path: &Path,
+    manifests: &[&Path],
+    check: Check,
+) -> Result<(String, bool), String> {
+    let stamped = match check {
+        Check::Stamp => manifests
+            .iter()
+            .find_map(|m| stamp::sha256(durable::parent(m), path)),
+        Check::Full => None,
+    };
+    match stamped {
+        Some(sha) => Ok((sha, false)),
+        None => file_sha256(path).map(|sha| (sha, true)),
+    }
+}
+
 /// Every data file hashes to a training file one of the manifests names, and no two to the same.
 ///
 /// # Errors
@@ -95,13 +125,27 @@ pub fn verify(data: &[&Path], manifests: &[&Path]) -> Result<(), String> {
     matched(data, manifests).map(|_| ())
 }
 
-/// The manifests whose training file a data file hashes to, once each and in the order given.
+/// `matched` by the stamp route.
+///
+/// # Errors
+///
+/// As `matched_by`.
+pub fn matched<'a>(data: &[&Path], manifests: &[&'a Path]) -> Result<Vec<&'a Path>, String> {
+    matched_by(data, manifests, Check::Stamp).map(|(m, _)| m)
+}
+
+/// The manifests whose training file a data file hashes to, once each and in the order given, and
+/// how many data files were read to hash them.
 ///
 /// # Errors
 ///
 /// An unreadable file or manifest, a manifest `training_sha256` refuses, a data file whose SHA-256
 /// no manifest names as its training file, or two data files with the same records.
-pub fn matched<'a>(data: &[&Path], manifests: &[&'a Path]) -> Result<Vec<&'a Path>, String> {
+pub fn matched_by<'a>(
+    data: &[&Path],
+    manifests: &[&'a Path],
+    check: Check,
+) -> Result<(Vec<&'a Path>, usize), String> {
     if manifests.is_empty() {
         return Err("no manifest, and a run trains only on files a manifest names".to_string());
     }
@@ -114,8 +158,10 @@ pub fn matched<'a>(data: &[&Path], manifests: &[&'a Path]) -> Result<Vec<&'a Pat
     }
     let mut seen: Vec<(String, &Path)> = Vec::new();
     let mut used = vec![false; manifests.len()];
+    let mut read = 0;
     for path in data {
-        let sha = file_sha256(path)?;
+        let (sha, was_read) = checked_sha256(path, manifests, check)?;
+        read += usize::from(was_read);
         if let Some((_, earlier)) = seen.iter().find(|(s, _)| *s == sha) {
             return Err(format!(
                 "{}: the same records as {} (SHA-256 {sha}), and a run reads each file once",
@@ -138,27 +184,42 @@ pub fn matched<'a>(data: &[&Path], manifests: &[&'a Path]) -> Result<Vec<&'a Pat
         used[i] = true;
         seen.push((sha, path));
     }
-    Ok(manifests
+    let matched = manifests
         .iter()
         .zip(used)
         .filter_map(|(m, u)| u.then_some(*m))
-        .collect())
+        .collect();
+    Ok((matched, read))
 }
 
-/// The holdout file hashes to the holdout split one of the manifests names.
+/// `verify_holdout_by` by the stamp route.
+///
+/// # Errors
+///
+/// As `verify_holdout_by`.
+pub fn verify_holdout(holdout: &Path, manifests: &[&Path]) -> Result<(), String> {
+    verify_holdout_by(holdout, manifests, Check::Stamp).map(|_| ())
+}
+
+/// The holdout file hashes to the holdout split one of the manifests names, and whether it was read
+/// to hash it.
 ///
 /// # Errors
 ///
 /// As `verify`, for the holdout split.
-pub fn verify_holdout(holdout: &Path, manifests: &[&Path]) -> Result<(), String> {
-    let sha = file_sha256(holdout)?;
+pub fn verify_holdout_by(
+    holdout: &Path,
+    manifests: &[&Path],
+    check: Check,
+) -> Result<bool, String> {
+    let (sha, was_read) = checked_sha256(holdout, manifests, check)?;
     let mut named = Vec::new();
     for manifest in manifests {
         let text = std::fs::read_to_string(manifest)
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
         let want = holdout_sha256(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
         if want == sha {
-            return Ok(());
+            return Ok(was_read);
         }
         named.push(format!("{want} ({})", manifest.display()));
     }

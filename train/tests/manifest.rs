@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cadence_train::data::{
-    BOOK_HEADER, COMMIT_FILE, VERIFIED_MANIFESTS, matched, record_manifests, training_sha256,
-    verify, verify_export, verify_holdout,
+    BOOK_HEADER, COMMIT_FILE, Check, VERIFIED_MANIFESTS, matched, matched_by, record_manifests,
+    training_sha256, verify, verify_export, verify_holdout, verify_holdout_by,
 };
 use cadence_train::export::CONVERTED;
 use common::{convert_unit, dataset, games, scratch};
@@ -268,5 +268,80 @@ fn an_export_names_only_a_manifest_its_run_verified() {
     let mut changed = read(&manifest_a);
     changed.push(b'\n');
     assert!(verify_export(&run, &changed).is_err(), "a byte added");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A unit's files take its conversion's stamp and are not read, a copy elsewhere is read, and
+/// `Check::Full` reads every file.
+#[test]
+fn a_converted_unit_is_read_only_when_asked() {
+    let dir = scratch("stamped");
+    let (a, _) = two_units(&dir);
+    let (train_a, manifest_a) = (a.join("train.bin"), a.join("MANIFEST.tsv"));
+    let text = std::fs::read_to_string(&manifest_a).expect("reads");
+    let sha = training_sha256(&text).expect("one training file");
+    let stamp = std::fs::read_to_string(a.join("verified.tsv")).expect("a stamp");
+    assert!(stamp.contains(&sha), "{stamp}");
+    let by = |data: &Path, check: Check| {
+        let (_, read) = matched_by(&[data], &[&manifest_a], check)?;
+        Ok::<usize, String>(read)
+    };
+    assert_eq!(by(&train_a, Check::Stamp), Ok(0));
+    assert_eq!(by(&train_a, Check::Full), Ok(1));
+    let copy = dir.join("copy.bin");
+    std::fs::copy(&train_a, &copy).expect("copies");
+    assert_eq!(by(&copy, Check::Stamp), Ok(1));
+    let holdout = a.join("holdout.bin");
+    let stamped = verify_holdout_by(&holdout, &[&manifest_a], Check::Stamp);
+    assert_eq!(stamped, Ok(false));
+    let full = verify_holdout_by(&holdout, &[&manifest_a], Check::Full);
+    assert_eq!(full, Ok(true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A byte changed in place moves the modification time, so the file is read and refused; with the
+/// stamped time put back only `Check::Full` sees the change.
+#[test]
+fn a_file_changed_since_its_stamp_is_read() {
+    let dir = scratch("stamp-changed");
+    let (a, _) = two_units(&dir);
+    let (train_a, manifest_a) = (a.join("train.bin"), a.join("MANIFEST.tsv"));
+    let meta = std::fs::metadata(&train_a).expect("a size and time");
+    let stamped = meta.modified().expect("a time");
+    changed(&train_a, &train_a);
+    let set = |time| {
+        std::fs::File::options()
+            .write(true)
+            .open(&train_a)
+            .and_then(|f| f.set_modified(time))
+            .expect("sets the time");
+    };
+    set(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1));
+    let refused = matched(&[&train_a], &[&manifest_a]).expect_err("read and refused");
+    assert!(refused.contains("is not the training file"), "{refused}");
+    set(stamped);
+    assert!(matched_by(&[&train_a], &[&manifest_a], Check::Stamp).is_ok());
+    assert!(matched_by(&[&train_a], &[&manifest_a], Check::Full).is_err());
+    let (ok, text) = train(&[
+        "--data".as_ref(),
+        train_a.as_os_str(),
+        "--manifest".as_ref(),
+        manifest_a.as_os_str(),
+        "--verify".as_ref(),
+        "full".as_ref(),
+    ]);
+    assert!(!ok && text.contains("is not the training file"), "{text}");
+    let (ok, text) = train(&[
+        "--data".as_ref(),
+        train_a.as_os_str(),
+        "--manifest".as_ref(),
+        manifest_a.as_os_str(),
+        "--verify".as_ref(),
+        "some".as_ref(),
+    ]);
+    assert!(
+        !ok && text.contains("--verify takes stamp or full"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

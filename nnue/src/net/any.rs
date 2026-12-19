@@ -87,10 +87,20 @@ impl AnyNetwork {
         Ok((inputs, hidden))
     }
 
-    /// The loader for the net a build ships, of any width: `None` for no bytes.
+    /// The loader for the net a build ships: `None` for no bytes, else a self-play net or one
+    /// naming `LEELA_MIX`, which play and the bench take and datagen does not.
     #[must_use]
     pub fn shipped(bytes: &[u8]) -> Option<Result<AnyNetwork, LoadError>> {
-        (!bytes.is_empty()).then(|| AnyNetwork::for_datagen(bytes))
+        (!bytes.is_empty()).then(|| AnyNetwork::load_shipped(bytes))
+    }
+
+    /// `shipped`'s answer at the width the header names.
+    fn load_shipped(bytes: &[u8]) -> Result<AnyNetwork, LoadError> {
+        Ok(match AnyNetwork::shape(bytes)?.1 {
+            WIDER => Network::<WIDER>::load_shipped(bytes)?.into(),
+            WIDE => Network::<WIDE>::load_shipped(bytes)?.into(),
+            _ => Network::<HIDDEN>::load_shipped(bytes)?.into(),
+        })
     }
 
     #[must_use]

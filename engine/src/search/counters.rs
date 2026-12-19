@@ -61,6 +61,8 @@ pub(super) struct Stats {
     pub(super) null_cutoffs: Counter,
     /// Lets the zugzwang gate see the refusal decide, not merely no null move.
     pub(super) null_refused_material: Counter,
+    /// The same for an entry's bound below beta.
+    pub(super) null_refused_table: Counter,
     pub(super) lmr_reductions: Counter,
     pub(super) lmr_researches: Counter,
     pub(super) lmr_pv_lessened: Counter,
@@ -145,6 +147,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         null_attempts => null_attempts;
         null_cutoffs => null_cutoffs;
         null_refused_by_material => null_refused_material;
+        null_refused_by_table => null_refused_table;
         /// Late moves first searched at reduced depth.
         lmr_reductions => lmr_reductions;
         /// Reduced searches that beat alpha and were re-run at full depth.
@@ -245,21 +248,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &self.run.roots
     }
 
-    /// Completed iterations in a row ending on the last one's move, counting it. Derived from
-    /// [`Search::iteration_roots`], so the two cannot disagree.
-    #[must_use]
-    pub fn stable_iterations(&self) -> usize {
-        run_of(&self.run.roots)
-    }
-
-    /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
-    /// [`Search::iteration_roots`] the rule compares. A root with one move to search has no other
-    /// move to find, so it is not stretched.
-    #[must_use]
-    pub fn drop_scale(&self) -> u64 {
-        self.drop_scale_of(&self.run.roots)
-    }
-
     /// Zero before any iteration completes.
     #[must_use]
     pub fn completed_depth(&self) -> u32 {
@@ -348,14 +336,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             nodes[worker_index].store(self.run.nodes, Ordering::Relaxed);
         }
     }
-}
-
-/// Completed iterations in a row ending on the last one's move, counting it.
-pub(super) fn run_of(roots: &[(Move, Score)]) -> usize {
-    let Some(&(last, _)) = roots.last() else {
-        return 0;
-    };
-    roots.iter().rev().take_while(|&&(m, _)| m == last).count()
 }
 
 #[cfg(test)]

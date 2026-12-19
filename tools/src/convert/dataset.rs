@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::Header;
+use cadence_dataset::durable;
 use cadence_dataset::sha256::{hex, sha256};
 
 /// One dataset's manifest: its provenance, and each chunk with its SHA-256.
@@ -45,10 +46,7 @@ pub(super) fn read_manifest(path: &Path) -> Result<Dataset, String> {
     if chunks.is_empty() {
         return Err(format!("{}: lists no chunk", path.display()));
     }
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let dir = durable::parent(path).to_path_buf();
     Ok(Dataset {
         manifest: path.to_path_buf(),
         dir,
@@ -102,6 +100,21 @@ pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<
     if have != want {
         return Err(format!(
             "{name}: stand-pat {have} in its header, and the manifest says {want}"
+        ));
+    }
+    // And the margins only where they read the table.
+    let have = if h.table_margins == 0 {
+        "static"
+    } else {
+        "table"
+    };
+    let want = set
+        .provenance
+        .get("margins")
+        .map_or("static", String::as_str);
+    if have != want {
+        return Err(format!(
+            "{name}: margins {have} in its header, and the manifest says {want}"
         ));
     }
     Ok(())

@@ -198,7 +198,8 @@ fn header(settings: &Settings, build: &Build, chunk_index: u32) -> Result<Header
         net_sha256: build.net_sha256,
         modified: u8::from(build.modified),
         cfg_sha256: sha256(build.cfg_features.as_bytes()),
-        stand_pat_fail_soft: u8::from(settings.stand_pat_fail_soft),
+        stand_pat_fail_soft: u8::from(settings.switches.stand_pat_fail_soft),
+        table_margins: u8::from(settings.switches.table_margins),
     })
 }
 
