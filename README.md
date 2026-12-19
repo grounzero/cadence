@@ -227,6 +227,10 @@ Report security problems privately through **Report a vulnerability** on the Sec
 - [Ordo](https://github.com/michiguel/Ordo), which fits the ratings on the
   strength page.
 - [Bullet](https://github.com/jw1912/bullet), which trains the networks.
+- [Leela Chess Zero](https://lczero.org), whose training data, made available
+  under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/),
+  trains part of the built-in network. The positions are converted by
+  `cadence-tools convert`.
 - [shakmaty](https://github.com/niklasf/shakmaty) and
   [shakmaty-syzygy](https://github.com/niklasf/shakmaty/tree/main/shakmaty-syzygy),
   which read the Syzygy endgame tablebases.
