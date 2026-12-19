@@ -37,7 +37,7 @@ result.
   result as it drops a mate, so `cadence-tools convert --mate-score N` and
   `--proven-score N` take N from 1 to 31,486, below every such score.
 
-## [0.8.0] - 2026-12-19
+## [0.7.2] - 2026-12-19
 
 ### Added
 
@@ -688,8 +688,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.8.0...main
-[0.8.0]: https://github.com/grounzero/cadence/compare/0.7.1...0.8.0
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.2...main
+[0.7.2]: https://github.com/grounzero/cadence/compare/0.7.1...0.7.2
 [0.7.1]: https://github.com/grounzero/cadence/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/grounzero/cadence/compare/0.5.23...0.6.0
