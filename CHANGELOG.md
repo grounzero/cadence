@@ -21,6 +21,21 @@ result.
 
 ### Added
 
+- Datagen and tools: `cadence datagen values --what researched --syzygy DIR`
+  searches each kept position of 6 to 9 pieces again at the chunk's node count,
+  the tables probed in the search, and `cadence-tools convert --researched DIR`
+  takes that score as the position's label, a mate or table result found being
+  kept as a proven result with `--proven-score`.
+- Tools: `cadence-tools convert --binpack FILE --binpack-take N|matched` reads
+  positions from binpack files after a conversion's games, through the same base
+  filters, into one shuffled unit. Each score is read as an expected-score
+  difference and kept as the score of the same win chance at the trainer's scale.
+- Datagen and tools: `cadence datagen values --what proven --syzygy DIR` writes,
+  for each stored move, the result the Syzygy tables prove for the side to move
+  under its fifty-move counter, and `cadence-tools convert --proven DIR
+  --proven-score N` takes that result as the position's training target, its
+  score held at N for a win, -N for a loss and 0 for a draw. A mate-scored
+  position the tables settle is kept rather than dropped.
 - Datagen: `--margins table` has reverse futility and futility pruning read the
   table's score where its bound beats the static evaluation. It is off by
   default, recorded in each chunk's header, and taken by `datagen walk` too.

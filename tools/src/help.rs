@@ -27,6 +27,8 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K]
            [--mate-score N] [--values DIR [--values-scale PERMILLE]
            [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
+           [--proven DIR] [--researched DIR] [--proven-score N]
+           [--binpack FILE [--binpack FILE]... --binpack-take N|matched]
            [--threads N] [--copy-shards N]
 
 Turns datasets of packed chunks into the trainer's position records, split by
@@ -103,7 +105,42 @@ refused.
       in a straight line to every position at FULL thousandths or more
   --disagreement-copy N
       write a second training copy of a position that disagrees by N
-      thousandths or more, counted and capped as any other copy";
+      thousandths or more, counted and capped as any other copy
+
+A conversion may also read the tables' proven results, from the files `cadence
+datagen values --what proven` writes, and take each as the target of the scored
+position it settles: its result becomes the record's, and its score is held at
+N for a win, -N for a loss and 0 for a draw. A mate-scored position it settles
+is kept. A file of the other kind, or one holding a value that names no
+outcome, is refused.
+
+  --proven DIR
+      read each chunk's proven results from DIR
+  --proven-score N
+      the score a proven win is held at, 1 to one under the mate bound
+
+A conversion may also read the re-searched scores from the files `cadence
+datagen values --what researched` writes, each the label of the scored position
+it holds with the game's own result. A re-searched score that found a mate or a
+table's result is kept as a proven result with --proven-score, and is dropped as
+a mate is without it.
+
+  --researched DIR
+      read each chunk's re-searched scores from DIR
+
+A conversion may also read positions from binpack files after its games, each
+position through the same base filters and kept beside them in one shuffled
+unit. A binpack counts plies from its game's start, so the ply window is
+shifted by the random plies. Each score is read as an expected-score difference
+scaled to 32,000 and kept as 400 ln((1 + v) / (1 - v)), 400 being the trainer's
+own score-to-result scale, and each result as the file stores it. Binpack
+files refuse the filters that read a whole game or values beside it.
+
+  --binpack FILE
+      read FILE's positions, block by block; a block cut short at the file's end
+      is left unread and counted
+  --binpack-take N|matched
+      keep at most N binpack positions, or as many as the games gave";
 
 const FORWARD: &str = "\
 usage: cadence-tools forward --net FILE [--raw FILE [--against FILE]

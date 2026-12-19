@@ -13,7 +13,7 @@ use cadence_core::mv::parse_uci;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{Colour, FenStyle, Move, Piece, Square, generate_legal};
-use cadence_nnue::net::{EMBEDDED, HEADER_LEN, PAYLOAD_LEN, payload_len};
+use cadence_nnue::net::{EMBEDDED, HEADER_LEN, LEELA_MIX, PAYLOAD_LEN, payload_len};
 use cadence_nnue::{
     AccumulatorStack, AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER,
 };
@@ -180,28 +180,42 @@ fn a_build_ships_a_self_play_net_or_none() {
     assert_eq!(shipped.to_bytes(), bytes);
 }
 
-/// A canary net, or one trained on an external dataset, is refused as the net a build ships.
+/// A canary net, or one trained on an outside dataset other than `LEELA_MIX`, is refused as the
+/// net a build ships, even one a letter away from that name.
 #[test]
-fn only_a_self_play_net_ships() {
+fn only_a_self_play_net_or_the_ruled_dataset_ships() {
     let canary = Network::seeded(1, Provenance::Canary).to_bytes();
     assert_eq!(
         Network::shipped(&canary).map(Result::err),
         Some(Some(LoadError::Canary))
     );
-    let validation = Provenance::External("lichess-big3-resolved".to_string());
-    let external = Network::seeded(1, validation).to_bytes();
-    assert_eq!(
-        Network::shipped(&external).map(Result::err),
-        Some(Some(LoadError::NotSelfPlay(
-            "lichess-big3-resolved".to_string()
-        )))
-    );
+    for name in ["lichess-big3-resolved", "leela-bt4-mit"] {
+        let external = Network::seeded(1, Provenance::External(name.to_string())).to_bytes();
+        let refused = Network::shipped(&external).map(Result::err);
+        assert_eq!(refused, Some(Some(LoadError::NotShipped(name.to_string()))));
+    }
 }
 
-/// The file this build reads in ships no net, or a self-play net of this build's architecture
-/// whose weights pass the load check, so a refused one fails here before any binary ships it.
+/// A net naming `LEELA_MIX` ships exactly as its file loads at either width, and the datagen
+/// loader still refuses it.
 #[test]
-fn the_embedded_net_is_none_or_a_self_play_net_this_build_loads() {
+fn the_ruled_dataset_ships_and_may_not_generate_data() {
+    let bytes = Network::seeded(1, Provenance::External(LEELA_MIX.to_string())).to_bytes();
+    let shipped = Network::shipped(&bytes)
+        .expect("bytes ship a net")
+        .expect("a net naming the ruled dataset ships");
+    assert_eq!(shipped.to_bytes(), bytes);
+    let any = AnyNetwork::shipped(&bytes).map(|net| net.map(|n| n.to_bytes()));
+    assert_eq!(any, Some(Ok(bytes.clone())));
+    let refused = LoadError::NotSelfPlay(LEELA_MIX.to_string());
+    assert_eq!(Network::for_datagen(&bytes).err(), Some(refused.clone()));
+    assert_eq!(AnyNetwork::for_datagen(&bytes).err(), Some(refused));
+}
+
+/// The file this build reads in ships no net, or a net of this build's architecture that the
+/// shipped loader takes, so a refused one fails here before any binary ships it.
+#[test]
+fn the_embedded_net_is_none_or_one_this_build_ships() {
     match AnyNetwork::shipped(EMBEDDED) {
         None => assert_eq!(EMBEDDED, b""),
         Some(Ok(shipped)) => assert_eq!(shipped.to_bytes(), EMBEDDED),

@@ -19,6 +19,7 @@ pub mod verify;
 mod walk;
 
 use cadence_core::rng::splitmix64;
+use cadence_nnue::AnyNetwork;
 
 use crate::score;
 
@@ -50,6 +51,19 @@ pub const MAX_THREADS: usize = 256;
 /// The most games past the next one to be written that a worker may start, which bounds the records
 /// held for reordering; four times `MAX_THREADS`, so a run nothing delays never waits on it.
 pub const AHEAD: u64 = 1_024;
+
+/// The net in `bytes` as datagen takes one, by its own check and not the shipped net's: `None` for
+/// no bytes, else a self-play net.
+///
+/// # Errors
+///
+/// A net the datagen loader refuses, a canary's or an outside dataset's, with its reason.
+pub fn net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
+    (!bytes.is_empty())
+        .then(|| AnyNetwork::for_datagen(bytes))
+        .transpose()
+        .map_err(|e| format!("the shipped net may not generate data: {e}"))
+}
 
 /// Hashed twice, so runs with different seeds share a game only by a 64-bit coincidence.
 #[must_use]
