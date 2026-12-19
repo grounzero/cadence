@@ -16,6 +16,7 @@ use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::position::Position;
+use cadence_engine::score;
 use cadence_engine::score::MAX_EVAL;
 use cadence_engine::search::Limits;
 use cadence_nnue::net::{EMBEDDED, Inputs};
@@ -351,7 +352,7 @@ fn an_extreme_net_is_held_strictly_inside_the_evaluation_range() {
         let stack = AccumulatorStack::new(&net, &board);
         let raw = net.evaluate(stack.current(), board.side_to_move());
         let held = Position::with_net(board, Arc::clone(&net)).net_eval();
-        assert!(raw.abs() > MAX_EVAL, "the plant scores {raw}");
+        assert!(raw.abs() > score::value(MAX_EVAL), "the plant scores {raw}");
         let held = held.expect("the net scores");
         assert!(held > -MAX_EVAL && held < MAX_EVAL, "held at {held}");
     }

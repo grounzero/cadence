@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use cadence_core::position::Board;
 use cadence_core::{Colour, START_FEN, generate_legal};
 use cadence_engine::position::Position;
-use cadence_engine::score::{MATE, Score};
+use cadence_engine::score::{self, MATE, Score, points};
 use cadence_engine::search::{Limits, PonderHit, Search};
 use cadence_engine::time::{
     DROP_SCALE_MAX, DROP_STEP, DROP_WINDOW, MOVE_OVERHEAD_MS, MOVES_LEFT_FLOOR, MOVES_LEFT_HORIZON,
@@ -22,6 +22,11 @@ use super::{
     sudden_death,
 };
 use crate::support::{self, HEDGEHOG};
+
+/// A test's iteration scores, written as numbers.
+fn scores<const N: usize>(numbers: [i32; N]) -> [Score; N] {
+    numbers.map(points)
+}
 
 /// Every bin's edges and either side of them, with the extremes.
 const RUNS: [usize; 12] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 20, 100, usize::MAX];
@@ -193,11 +198,11 @@ fn the_budget_is_spent_from_the_clock_origin() {
 fn a_score_that_holds_or_rises_keeps_the_budget() {
     let cases: [&[Score]; 6] = [
         &[],
-        &[40],
-        &[30, 30, 30, 30, 30],
-        &[0, 10, 20, 30, 40],
-        &[-200, -100, 0],
-        &[25, 25],
+        &scores([40]),
+        &scores([30, 30, 30, 30, 30]),
+        &scores([0, 10, 20, 30, 40]),
+        &scores([-200, -100, 0]),
+        &scores([25, 25]),
     ];
     for scores in cases {
         assert_eq!(drop_scale(scores), 1000, "{scores:?}");
@@ -207,29 +212,38 @@ fn a_score_that_holds_or_rises_keeps_the_budget() {
 /// Forty centipawns under the window's average is forty steps.
 #[test]
 fn a_falling_score_stretches_the_budget_by_its_fall() {
-    assert_eq!(drop_scale(&[50, 50, 50, 50, 10]), 1000 + 40 * DROP_STEP);
-    assert_eq!(drop_scale(&[20, 40, 60, 80, 30]), 1000 + 20 * DROP_STEP);
-    assert_eq!(drop_scale(&[100, 90]), 1000 + 10 * DROP_STEP);
+    assert_eq!(
+        drop_scale(&scores([50, 50, 50, 50, 10])),
+        1000 + 40 * DROP_STEP
+    );
+    assert_eq!(
+        drop_scale(&scores([20, 40, 60, 80, 30])),
+        1000 + 20 * DROP_STEP
+    );
+    assert_eq!(drop_scale(&scores([100, 90])), 1000 + 10 * DROP_STEP);
 }
 
 /// A collapse is bounded, so one iteration's score cannot spend the hard budget on its own.
 #[test]
 fn the_stretch_is_capped() {
-    assert_eq!(drop_scale(&[500, 500, 500, 500, -500]), DROP_SCALE_MAX);
-    assert_eq!(drop_scale(&[2000, -2000]), DROP_SCALE_MAX);
+    assert_eq!(
+        drop_scale(&scores([500, 500, 500, 500, -500])),
+        DROP_SCALE_MAX
+    );
+    assert_eq!(drop_scale(&scores([2000, -2000])), DROP_SCALE_MAX);
 }
 
 /// Only the window before the last iteration is the reference, so an old score left behind
 /// does not count.
 #[test]
 fn the_reference_is_the_window_before_the_last_iteration() {
-    let mut scores = vec![-1000; 3];
-    scores.extend([0; DROP_WINDOW]);
-    scores.push(0);
+    let mut scores = vec![points(-1000); 3];
+    scores.extend([points(0); DROP_WINDOW]);
+    scores.push(points(0));
     assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
-    let mut scores = vec![1000; 3];
-    scores.extend([0; DROP_WINDOW]);
-    scores.push(0);
+    let mut scores = vec![points(1000); 3];
+    scores.extend([points(0); DROP_WINDOW]);
+    scores.push(points(0));
     assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
 }
 
@@ -237,9 +251,14 @@ fn the_reference_is_the_window_before_the_last_iteration() {
 #[test]
 fn a_decisive_score_stretches_nothing() {
     for scores in [
-        [0, 0, 0, MATE - 10],
-        [MATE - 10, MATE - 10, MATE - 10, 0],
-        [0, 0, 0, -MATE + 10],
+        [points(0), points(0), points(0), score::lowered_by(MATE, 10)],
+        [
+            score::lowered_by(MATE, 10),
+            score::lowered_by(MATE, 10),
+            score::lowered_by(MATE, 10),
+            points(0),
+        ],
+        [points(0), points(0), points(0), score::raised_by(-MATE, 10)],
     ] {
         assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
     }
@@ -250,7 +269,7 @@ fn a_decisive_score_stretches_nothing() {
 fn a_larger_fall_never_gets_less() {
     let mut last = 0;
     for fall in 0..400 {
-        let scale = drop_scale(&[100, 100, 100, 100, 100 - fall]);
+        let scale = drop_scale(&scores([100, 100, 100, 100, 100 - fall]));
         assert!(scale >= last, "a fall of {fall} got {scale} after {last}");
         assert!(
             (1000..=DROP_SCALE_MAX).contains(&scale),
@@ -350,7 +369,7 @@ fn starts_another_honours_the_scale() {
 fn a_falling_score_goes_on_where_a_steady_one_stops() {
     let l = limits("wtime 6000 btime 6000");
     let b = budget(&l, Colour::White).expect("a clock gives a budget");
-    let scale = drop_scale(&[30, 30, 30, 30, -70]);
+    let scale = drop_scale(&scores([30, 30, 30, 30, -70]));
     for run in [1, 2, 4, 9] {
         let soft = soft_for_run(&l, b, run);
         assert!(

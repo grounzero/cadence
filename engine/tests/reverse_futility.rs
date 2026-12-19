@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::START_FEN;
 use cadence_engine::eval;
-use cadence_engine::score::{Score, mate_in, mated_in};
+use cadence_engine::score::{self, Score, mate_in, mated_in, points};
 use cadence_engine::search::{Limits, reverse_futile, reverse_futility_margin};
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, board, table};
@@ -46,9 +46,9 @@ fn one_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u6
 #[test]
 fn the_margin_is_what_returns_the_node() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
-    let beta = eval - reverse_futility_margin(HCE, 1);
+    let beta = score::lowered_by(eval, reverse_futility_margin(HCE, 1));
 
-    let (score, nodes, cutoffs, _) = one_node(MIDDLEGAME, 1, beta - 1, beta);
+    let (score, nodes, cutoffs, _) = one_node(MIDDLEGAME, 1, score::below(beta), beta);
     assert_eq!(cutoffs, 1, "the margin did not return the node at beta");
     assert_eq!(
         nodes, 1,
@@ -56,11 +56,11 @@ fn the_margin_is_what_returns_the_node() {
     );
     assert_eq!(
         score,
-        eval - reverse_futility_margin(HCE, 1),
+        score::lowered_by(eval, reverse_futility_margin(HCE, 1)),
         "the node came back at something other than the bound the condition established"
     );
 
-    let (_, nodes_above, cutoffs_above, _) = one_node(MIDDLEGAME, 1, beta, beta + 1);
+    let (_, nodes_above, cutoffs_above, _) = one_node(MIDDLEGAME, 1, beta, score::above(beta));
     assert_eq!(
         cutoffs_above, 0,
         "one centipawn above the margin the node was still returned"
@@ -76,8 +76,8 @@ fn the_margin_is_what_returns_the_node() {
 #[test]
 fn a_full_window_node_that_clears_the_margin_is_searched() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
-    let beta = eval - reverse_futility_margin(HCE, 1);
-    let (_, nodes, cutoffs, refused) = one_node(MIDDLEGAME, 1, beta - 100, beta);
+    let beta = score::lowered_by(eval, reverse_futility_margin(HCE, 1));
+    let (_, nodes, cutoffs, refused) = one_node(MIDDLEGAME, 1, score::lowered_by(beta, 100), beta);
     assert_eq!(cutoffs, 0, "a full-window node was returned on the margin");
     assert_eq!(
         refused, 1,
@@ -93,7 +93,7 @@ fn a_node_in_check_is_never_returned() {
     for depth in 0..8 {
         for beta in [-30_000, -100, 0, 100, 30_000] {
             assert!(
-                reverse_futile(HCE, None, depth, beta).is_none(),
+                reverse_futile(HCE, None, depth, points(beta)).is_none(),
                 "depth {depth} beta {beta}"
             );
         }
@@ -107,11 +107,11 @@ fn a_mate_beta_refuses_the_margin() {
     for depth in 1..8 {
         for ply in 0..8 {
             assert!(
-                reverse_futile(HCE, Some(30_000), depth, mate_in(ply)).is_none(),
+                reverse_futile(HCE, Some(points(30_000)), depth, mate_in(ply)).is_none(),
                 "depth {depth}: mate in {ply}"
             );
             assert!(
-                reverse_futile(HCE, Some(30_000), depth, mated_in(ply)).is_none(),
+                reverse_futile(HCE, Some(points(30_000)), depth, mated_in(ply)).is_none(),
                 "depth {depth}: mated in {ply}"
             );
         }
@@ -142,10 +142,10 @@ fn a_cut_returns_beta_where_the_margin_clears_it() {
         for eval in [-2_000, -150, 0, 150, 450, 1_000, 5_000] {
             for beta in [-1_000, -150, 0, 150, 900] {
                 let clears = eval - reverse_futility_margin(HCE, depth) >= beta;
-                let cut = reverse_futile(HCE, Some(eval), depth, beta);
+                let cut = reverse_futile(HCE, Some(points(eval)), depth, points(beta));
                 assert_eq!(
                     cut,
-                    clears.then_some(beta),
+                    clears.then_some(points(beta)),
                     "depth {depth}, eval {eval}, beta {beta}"
                 );
                 fired += usize::from(clears);
@@ -167,22 +167,22 @@ fn the_margin_is_the_depth_limit() {
     // fifth is one the evidence does not cover.
     for depth in 1..=4 {
         assert!(
-            reverse_futile(HCE, Some(600), depth, 0).is_some(),
+            reverse_futile(HCE, Some(points(600)), depth, points(0)).is_some(),
             "depth {depth}: 600 centipawns did not cover {} of margin",
             reverse_futility_margin(HCE, depth)
         );
     }
     for depth in 5..64 {
         assert!(
-            reverse_futile(HCE, Some(600), depth, 0).is_none(),
+            reverse_futile(HCE, Some(points(600)), depth, points(0)).is_none(),
             "depth {depth}: the margin did not outrun a gap of 600"
         );
     }
     // The band is a function of the evidence and not of a constant.
-    assert!(reverse_futile(HCE, Some(150), 1, 0).is_some());
-    assert!(reverse_futile(HCE, Some(150), 2, 0).is_none());
-    assert!(reverse_futile(HCE, Some(6_000), 40, 0).is_some());
-    assert!(reverse_futile(HCE, Some(6_000), 41, 0).is_none());
+    assert!(reverse_futile(HCE, Some(points(150)), 1, points(0)).is_some());
+    assert!(reverse_futile(HCE, Some(points(150)), 2, points(0)).is_none());
+    assert!(reverse_futile(HCE, Some(points(6_000)), 40, points(0)).is_some());
+    assert!(reverse_futile(HCE, Some(points(6_000)), 41, points(0)).is_none());
 }
 
 /// A rule wired in but never admitted fails it; the sharper claims are the gates at the head of

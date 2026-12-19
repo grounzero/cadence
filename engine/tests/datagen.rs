@@ -13,6 +13,7 @@ mod command;
 
 use cadence_engine::datagen;
 use cadence_engine::position::shipped_net_in;
+use cadence_engine::score;
 use cadence_engine::tt::Table;
 use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{LoadError, Network, Provenance};
@@ -43,6 +44,6 @@ fn datagen_refuses_the_outside_net_a_build_may_ship() {
 fn the_dataset_mate_bound_is_the_searchs() {
     assert_eq!(
         i32::from(cadence_dataset::constants::MATE_BOUND),
-        cadence_engine::score::MATE_IN_MAX_PLY
+        score::value(cadence_engine::score::MATE_IN_MAX_PLY)
     );
 }

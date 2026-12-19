@@ -403,7 +403,7 @@ mod tests {
 
     use super::{handcrafted, proven_by, stored, to_search};
     use crate::eval;
-    use crate::score::{mate_in, mated_in, tb_loss_in, tb_win_in};
+    use crate::score::{self, mate_in, mated_in, points, tb_loss_in, tb_win_in};
     use crate::syzygy::Wdl;
 
     /// A standard start and four moves, with the key and the evaluation of the position each move
@@ -415,7 +415,8 @@ mod tests {
         for text in ["e2e4", "c7c5", "g1f3", "d7d6"] {
             let m = parse_uci(&generate_legal(&board), text).expect("legal");
             keys.push(board.key());
-            evaluations.push(i16::try_from(eval::evaluate(&board)).expect("in range"));
+            evaluations
+                .push(i16::try_from(score::value(eval::evaluate(&board))).expect("in range"));
             moves.push((encode_move(m), 0));
             board.play(m);
         }
@@ -486,8 +487,8 @@ mod tests {
     #[test]
     fn a_re_searched_score_is_stored_by_what_it_decides() {
         assert_eq!(stored(None), UNSEARCHED);
-        assert_eq!(stored(Some(150)), 150);
-        assert_eq!(stored(Some(-80)), -80);
+        assert_eq!(stored(Some(points(150))), 150);
+        assert_eq!(stored(Some(points(-80))), -80);
         assert_eq!(stored(Some(tb_win_in(3))), DECIDED_WIN);
         assert_eq!(stored(Some(mate_in(5))), DECIDED_WIN);
         assert_eq!(stored(Some(tb_loss_in(3))), DECIDED_LOSS);

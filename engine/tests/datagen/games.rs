@@ -17,6 +17,7 @@ use cadence_engine::tt::Table;
 
 use super::table;
 use crate::support::{self, board};
+use cadence_engine::score;
 
 // Endings
 // ---------------------------------------------------------------------------
@@ -267,7 +268,7 @@ fn a_start_that_passes_is_inside_the_window_after_its_random_plies() {
         assert_eq!(ending(&o.board), None);
         let score = game::probe(&mut o.board, opening::SCREEN_NODES, &table());
         let score = score.expect("a probe at the screen's count finishes depth 1");
-        assert!(score.abs() <= WINDOW, "screened {score}");
+        assert!(score::value(score).abs() <= WINDOW, "screened {score}");
     }
 }
 
@@ -280,7 +281,7 @@ fn a_move_whose_search_did_not_finish_carries_no_score() {
     let scored: Vec<_> = starved.moves.iter().filter(|(_, s)| s.is_some()).collect();
     assert_eq!(
         scored,
-        [] as [&(Move, Option<i32>); 0],
+        [] as [&(Move, Option<score::Score>); 0],
         "scored at one node"
     );
     let fed = game::play(&mut start(), datagen::NODES, &table());

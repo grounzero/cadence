@@ -138,12 +138,13 @@ fn stored_score(score: Option<Score>) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::score::points;
 
     #[test]
     fn a_record_holds_an_evaluation_a_mate_and_an_unfinished_search() {
         assert_eq!(stored_score(None), NO_SCORE);
-        assert_eq!(stored_score(Some(-37)), -37);
-        assert_eq!(stored_score(Some(score::MAX_EVAL - 1)), 29_999);
+        assert_eq!(stored_score(Some(points(-37))), -37);
+        assert_eq!(stored_score(Some(score::below(score::MAX_EVAL))), 29_999);
         assert_eq!(stored_score(Some(score::mate_in(3))), 31_997);
         assert_eq!(stored_score(Some(score::mated_in(0))), -32_000);
     }
