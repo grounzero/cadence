@@ -12,7 +12,7 @@ use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{generate_legal, parse_uci};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
-use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
+use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
 use cadence_dataset::values::{
@@ -245,7 +245,7 @@ fn every_position_is_counted_by_the_filter_that_dropped_it() {
                 2
             } else if score == NO_SCORE {
                 3
-            } else if score.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
+            } else if score.unsigned_abs() >= DECIDED_BOUND.unsigned_abs() {
                 4
             } else if record.index % 10 == 0 {
                 kept_holdout += 1;
@@ -307,7 +307,7 @@ fn the_kept_and_the_dropped_are_counted_by_piece_count_and_result() {
             } else if m.is_noisy() {
                 dropped[pieces][1] += 1;
             } else if score == NO_SCORE {
-            } else if score.unsigned_abs() >= MATE_BOUND.unsigned_abs() {
+            } else if score.unsigned_abs() >= DECIDED_BOUND.unsigned_abs() {
                 dropped[pieces][2] += 1;
             } else {
                 kept[pieces][column] += 1;
