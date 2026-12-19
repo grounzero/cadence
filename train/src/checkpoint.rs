@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use cadence_nnue::net::HEADER_LEN;
-use cadence_nnue::{HIDDEN, Inputs, Provenance};
+use cadence_nnue::{HIDDEN, Layout, Provenance};
 
 use crate::export::{PADDING, export, width_within};
 
@@ -20,23 +20,29 @@ const UNNAMED: &str = "0000000000000000000000000000000000000000";
 pub const OUTPUT_SUMS: &str = "output-sums";
 
 /// The summed magnitude of the quantised output weights, the figure the engine's loader bounds, at
-/// the width the payload's length names under `inputs`; the payload may carry the trainer's
-/// padding.
+/// the width the payload's length names under `layout`, and the largest layer's where it has more
+/// than one; the payload may carry the trainer's padding.
 #[must_use]
-pub fn output_sum(payload: &[u8], inputs: Inputs) -> u64 {
-    let hidden = width_within(payload.len(), inputs).unwrap_or(HIDDEN);
-    payload
+pub fn output_sum(payload: &[u8], layout: impl Into<Layout>) -> u64 {
+    let layout = layout.into();
+    let hidden = width_within(payload.len(), layout).unwrap_or(HIDDEN);
+    let magnitudes: Vec<u64> = payload
         .as_chunks::<2>()
         .0
         .iter()
-        .skip(inputs.rows() * hidden + hidden)
-        .take(2 * hidden)
+        .skip(layout.inputs.rows() * hidden + hidden)
+        .take(layout.outputs.count() * 2 * hidden)
         .map(|&w| u64::from(i16::from_le_bytes(w).unsigned_abs()))
-        .sum()
+        .collect();
+    magnitudes
+        .chunks(2 * hidden)
+        .map(|layer| layer.iter().sum())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The checkpoints of run `id` under `out` saved whole since the last scan, at the run's width
-/// `hidden` and layout `inputs`, each loaded and its output sum appended to `OUTPUT_SUMS`; a file
+/// `hidden` and its `layout`, each loaded and its output sum appended to `OUTPUT_SUMS`; a file
 /// still being written is left for the next scan.
 ///
 /// # Errors
@@ -47,10 +53,11 @@ pub fn check_saved(
     out: &Path,
     id: &str,
     hidden: usize,
-    inputs: Inputs,
+    layout: impl Into<Layout>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
-    let whole = inputs.payload_len(hidden).next_multiple_of(PADDING);
+    let layout = layout.into();
+    let whole = layout.payload_len(hidden).next_multiple_of(PADDING);
     let mut saved = Vec::new();
     for entry in std::fs::read_dir(out).map_err(|e| format!("{}: {e}", out.display()))? {
         let dir = entry.map_err(|e| format!("{}: {e}", out.display()))?.path();
@@ -73,12 +80,12 @@ pub fn check_saved(
         }
         let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let unnamed = Provenance::External("checkpoint".to_string());
-        let net = export(&bytes, inputs, unnamed, UNNAMED, b"")
+        let net = export(&bytes, layout, unnamed, UNNAMED, b"")
             .map_err(|e| format!("{}: {e}, so the run is stopped", dir.display()))?;
         let name = dir
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let sum = output_sum(&net.to_bytes()[HEADER_LEN..], inputs);
+        let sum = output_sum(&net.to_bytes()[HEADER_LEN..], layout);
         let line = format!("{name}\t{sum}\n");
         let sums = out.join(OUTPUT_SUMS);
         std::fs::OpenOptions::new()
@@ -102,11 +109,11 @@ pub fn check_all(
     out: &Path,
     id: &str,
     hidden: usize,
-    inputs: Inputs,
+    layout: impl Into<Layout>,
     expected: &[PathBuf],
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<usize, String> {
-    check_saved(out, id, hidden, inputs, seen)?;
+    check_saved(out, id, hidden, layout, seen)?;
     if let Some(missing) = expected.iter().find(|c| !seen.contains(*c)) {
         return Err(format!(
             "{}: never loaded, its quantised.bin missing or not a whole checkpoint's length",

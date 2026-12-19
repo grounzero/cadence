@@ -33,7 +33,7 @@ fn labelled<const H: usize>(net: &Network<H>) -> Vec<Example> {
         }
         let placement = fen.split(' ').next().expect("a placement");
         let stack = AccumulatorStack::new(net, &board);
-        let cp = net.evaluate(stack.current(), board.side_to_move());
+        let cp = net.evaluate(stack.current(), board.side_to_move(), 0);
         let score = i16::try_from(cp).expect("a seeded net scores inside i16");
         out.push(Example {
             fen: format!("{placement} w - - 0 1"),
@@ -192,7 +192,7 @@ fn castled<const H: usize>(net: &Network<H>) -> Vec<Example> {
                 .expect("a placement")
                 .to_string();
             let stack = AccumulatorStack::new(net, &board);
-            let cp = net.evaluate(stack.current(), board.side_to_move());
+            let cp = net.evaluate(stack.current(), board.side_to_move(), 0);
             out.push(Example {
                 fen: format!("{placement} w - - 0 1"),
                 score: i16::try_from(cp).expect("a seeded net scores inside i16"),
