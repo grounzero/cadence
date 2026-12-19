@@ -20,7 +20,7 @@ use crate::conthist::{self, Frame, OFFSETS};
 use crate::corrhist::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
-use crate::score::{ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
+use crate::score::{self, ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
 use crate::tt::Bound;
 use lookup::Lookup;
 
@@ -55,7 +55,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
     ) -> Score {
-        let kind = Expected::Pv.child(if beta > alpha + 1 {
+        let kind = Expected::Pv.child(if beta > score::above(alpha) {
             Via::First
         } else {
             Via::Null
@@ -154,7 +154,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
 
         // The node's own window, read before the loop raises `alpha`.
-        let pv = beta > alpha + 1;
+        let pv = beta > score::above(alpha);
         // Last above the move loop, so the margins, the count and every child read the shortened
         // depth.
         let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
@@ -191,7 +191,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let original_alpha = alpha;
         // A table's floor raises alpha only where the window stays open, since the node's kind reads
         // its width; `within` still holds the value to the floor.
-        if found.bounds.0 < beta - 1 {
+        if found.bounds.0 < score::below(beta) {
             alpha = alpha.max(found.bounds.0);
         }
         let mut best = -INFINITE;
@@ -212,7 +212,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let raised = score > alpha;
             if raised {
                 alpha = score;
-                if beta > original_alpha + 1 {
+                if beta > score::above(original_alpha) {
                     self.table.update(ply, stored);
                 }
             }
@@ -304,7 +304,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                         alpha = score;
                         // At a null window a raise is a cutoff, so the parent fails low and never
                         // copies this row.
-                        if beta > original_alpha + 1 {
+                        if beta > score::above(original_alpha) {
                             self.table.update(ply, m);
                         }
                         if alpha >= beta {
@@ -400,7 +400,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) {
         debug_assert_eq!(
             kind == Expected::Pv,
-            beta > alpha + 1,
+            beta > score::above(alpha),
             "ply {ply} depth {depth}: {kind:?}"
         );
         #[cfg(debug_assertions)]
@@ -417,7 +417,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     depth,
                     asked,
                     kind,
-                    open: beta > alpha + 1,
+                    open: beta > score::above(alpha),
                     moved,
                 });
             }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use cadence_core::Move;
 
 use super::{CLOCK_INTERVAL, Search};
-use crate::score::Score;
+use crate::score::{DRAW, Score};
 use crate::time;
 
 /// A `ponderhit` to a search already running: that it came, and when it was read.
@@ -147,7 +147,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return 1000;
         }
         let tail = &roots[roots.len().saturating_sub(time::DROP_WINDOW + 1)..];
-        let mut scores: [Score; time::DROP_WINDOW + 1] = [0; time::DROP_WINDOW + 1];
+        let mut scores: [Score; time::DROP_WINDOW + 1] = [DRAW; time::DROP_WINDOW + 1];
         for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
             *slot = s;
         }

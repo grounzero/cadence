@@ -39,7 +39,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(hit) = self.tt.probe(key) else {
             return (Move::NULL, None, None, None);
         };
-        let eval = hit.eval.map(Score::from);
+        let eval = hit.eval.map(score::eval_from_table);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
         if hit.score == MOVE_ONLY
@@ -88,8 +88,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             (score::to_tt(best, ply), bound)
         };
-        self.tt
-            .store_with_eval(key, mv, score, stored_depth, stored_bound, eval);
+        self.tt.store_with_eval(
+            key,
+            mv,
+            score,
+            stored_depth,
+            stored_bound,
+            eval.map(score::value),
+        );
     }
 }
 
@@ -121,7 +127,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             score::to_tt(best, ply)
         };
-        self.tt.store_with_eval(key, mv, score, 0, bound, eval);
+        self.tt
+            .store_with_eval(key, mv, score, 0, bound, eval.map(score::value));
     }
 }
 
@@ -163,7 +170,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return Lookup::Cutoff(DRAW);
             }
             // Not where an open window would be left one point wide, since a node's kind reads it.
-            if *beta > DRAW + 1 {
+            if *beta > score::above(DRAW) {
                 *alpha = DRAW;
             }
         }
@@ -242,7 +249,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         // A mate inside the table's territory is still searched for, and found, under the bound.
         Ok(match bound {
-            _ if beta == alpha + 1 => open,
+            _ if score::is_null_window(alpha, beta) => open,
             Bound::Lower => (score, INFINITE),
             _ => (-INFINITE, score),
         })
@@ -261,7 +268,7 @@ pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Scor
     }
     let (low, high) = (alpha.max(worst), beta.min(best));
     // Not where an open window would be left one point wide, since a node's kind reads the width.
-    Ok(if high > low + 1 || beta <= alpha + 1 {
+    Ok(if high > score::above(low) || beta <= score::above(alpha) {
         (low, high)
     } else {
         (alpha, beta)

@@ -22,7 +22,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         refused: bool,
     ) -> Option<Score> {
         let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
-            && beta == alpha + 1
+            && score::is_null_window(alpha, beta)
             && !score::is_decisive(beta)
             && board.plies_from_null() != 0
             && board.halfmove_clock() < 100;
@@ -48,7 +48,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         board.make_null_move();
         // The pass hands the move over, and the null move cuts only where that child fails low.
-        let score = -self.negamax(board, reduced, ply + 1, -beta, -beta + 1, Expected::All);
+        let score = -self.negamax(
+            board,
+            reduced,
+            ply + 1,
+            -beta,
+            score::above(-beta),
+            Expected::All,
+        );
         board.unmake_null_move();
         if self.run.aborted {
             return Some(ABORTED);

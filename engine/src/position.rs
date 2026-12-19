@@ -11,7 +11,7 @@ use cadence_core::{DirtyPieces, Move};
 use cadence_nnue::net::EMBEDDED;
 use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
 
-use crate::score::{MAX_EVAL, Score};
+use crate::score::{self, Score};
 
 /// The net and the accumulators its search walks, one a ply, at the width the net's header names.
 enum Inference {
@@ -128,10 +128,9 @@ impl Position {
     #[must_use]
     pub fn net_eval(&self) -> Option<Score> {
         let stm = self.board.side_to_move();
-        self.inference.as_ref().map(|i| {
-            each!(i, |net, stack| net.evaluate(stack.current(), stm))
-                .clamp(-MAX_EVAL + 1, MAX_EVAL - 1)
-        })
+        self.inference
+            .as_ref()
+            .map(|i| score::evaluation(each!(i, |net, stack| net.evaluate(stack.current(), stm))))
     }
 
     /// Which parameter set the search reads follows this.

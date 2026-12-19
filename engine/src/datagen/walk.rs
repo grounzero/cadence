@@ -12,6 +12,7 @@ use super::command::Failure;
 use super::game::Switches;
 use super::{HASH_MB, NODES, game, played_by};
 use crate::position::Position;
+use crate::score;
 use crate::search::search_thread;
 use crate::tt::Table;
 
@@ -104,7 +105,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
         let mut position = Position::scored_by(board, net.clone());
         let found = game::walk(&mut position, &line_moves, args.nodes, &tt, args.switches);
         for (ply, (m, score)) in found.iter().enumerate() {
-            let score = score.map_or_else(|| "none".to_string(), |s| s.to_string());
+            let score = score.map_or_else(|| "none".to_string(), |s| score::value(s).to_string());
             writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())
                 .map_err(|e| Failure::Work(format!("stdout: {e}")))?;
         }

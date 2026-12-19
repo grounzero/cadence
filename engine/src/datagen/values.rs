@@ -85,7 +85,7 @@ fn each_position(
 /// A start, a random ply or a move the rules do not allow.
 pub fn handcrafted(record: &GameRecord) -> Result<Vec<i16>, String> {
     each_position(record, |board| {
-        i16::try_from(eval::evaluate(board))
+        i16::try_from(score::value(eval::evaluate(board)))
             .map_err(|_| "an evaluation past a stored score's range".to_string())
     })
 }
