@@ -94,11 +94,12 @@ fn the_fold_reads_each_layer_across_the_trainer_s_order() {
     assert_eq!(same.as_deref(), Ok(saved.as_slice()));
     let half = fold(&saved, &raw, PIECES, 0.5).expect("folds");
     let word = |b: &[u8], i: usize| i16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
-    for i in FIRST..FIRST + WEIGHTS + OUTPUT_BUCKETS {
+    let outputs = &engine[FIRST..FIRST + WEIGHTS + OUTPUT_BUCKETS];
+    for (at, &float) in outputs.iter().enumerate() {
         // Halved from the unquantised word as the fold reads it, which a half rounds either way.
-        let q = if i < FIRST + WEIGHTS { QB } else { QA * QB };
-        let want = (f64::from(q) * f64::from(engine[i]) * 0.5).round() as i16;
-        assert_eq!(word(&half, i), want, "output word {}", i - FIRST);
+        let q = if at < WEIGHTS { QB } else { QA * QB };
+        let want = (f64::from(q) * f64::from(float) * 0.5).round() as i16;
+        assert_eq!(word(&half, FIRST + at), want, "output word {at}");
     }
     let misread = fold(&saved, &bytes(&engine), PIECES, 1.0);
     assert!(
