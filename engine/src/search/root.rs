@@ -42,9 +42,9 @@ pub(super) enum RootStep {
 
 /// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
 /// overflows.
-fn mate_plies(n: u32) -> Score {
+fn mate_plies(n: u32) -> i32 {
     let plies = n.saturating_mul(2).saturating_sub(1).min(MAX_DEPTH);
-    Score::try_from(plies).unwrap_or(Score::MAX)
+    i32::try_from(plies).unwrap_or(i32::MAX)
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -151,7 +151,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             std::mem::swap(&mut self.run.lines, &mut self.run.accepted);
             // `go mate`: a proved mate in that many moves or fewer answers the question asked.
             if let Some(n) = self.limits.mate
-                && score >= score::MATE - mate_plies(n)
+                && score >= score::lowered_by(score::MATE, mate_plies(n))
             {
                 break;
             }
@@ -205,7 +205,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
         let mut candidates: Vec<(Score, u8, Move, Vec<Move>)> = Vec::new();
         if let Some((_, Some(winner))) = cut {
-            candidates.push((alpha.saturating_add(1), 0, winner, vec![winner]));
+            candidates.push((score::raised_by(alpha, 1), 0, winner, vec![winner]));
         }
         if let Some(&first) = self.table.line(0).first() {
             candidates.push((alpha, 1, first, self.table.line(0).to_vec()));
@@ -250,12 +250,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
             .run
             .accepted
             .iter()
-            .take_while(|line| best - line.score <= policy.margin)
+            .take_while(|line| score::gap(best, line.score) <= policy.margin)
             .count()
             .max(1);
         let deficits: Vec<i32> = self.run.accepted[..admitted]
             .iter()
-            .map(|line| best - line.score)
+            .map(|line| score::gap(best, line.score))
             .collect();
         // Never the process or the depth reached, which would make the reply depend on machine
         // speed; the move number makes a repetition a fresh draw.
@@ -292,8 +292,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let mut delta = self.tunables.get(Tunable::AspirationDelta);
         let widening = i64::from(self.tunables.get(Tunable::AspirationWidening));
-        let mut alpha = centre.saturating_sub(delta).max(-INFINITE);
-        let mut beta = centre.saturating_add(delta).min(INFINITE);
+        let mut alpha = score::lowered_by(centre, delta).max(-INFINITE);
+        let mut beta = score::raised_by(centre, delta).min(INFINITE);
         loop {
             let (best, score) = self.search_root(board, root, depth, out, alpha, beta);
             if self.run.aborted {
@@ -302,8 +302,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // A decided score or one past the evaluation's range opens that side fully.
             // Never narrower than it was, so the loop ends whatever a range admits.
             let scaled = i64::from(delta) * widening / i64::from(MILLI);
-            let wider = Score::try_from(scaled)
-                .unwrap_or(Score::MAX)
+            let wider = i32::try_from(scaled)
+                .unwrap_or(i32::MAX)
                 .max(delta.saturating_add(1));
             if score <= alpha && alpha > -INFINITE {
                 if S::KEEPS_LATER
@@ -313,8 +313,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 // The far bound moves halfway toward the failed one, which narrows the re-search
                 // without assuming the fail low will hold.
-                beta = alpha + (beta - alpha) / 2;
-                let far = score.saturating_sub(wider);
+                beta = score::midway(alpha, beta);
+                let far = score::lowered_by(score, wider);
                 alpha = if score::is_decisive(score) || far <= -score::MAX_EVAL {
                     -INFINITE
                 } else {
@@ -326,7 +326,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 {
                     evidence.failed_high = Some((best, score, self.table.line(0).to_vec()));
                 }
-                let far = score.saturating_add(wider);
+                let far = score::raised_by(score, wider);
                 beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
                     INFINITE
                 } else {
@@ -378,7 +378,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 -self.negamax(board, child, 1, -beta, -alpha, first)
             } else {
                 let later = self.derive(Expected::Pv, Via::Null);
-                -self.negamax(board, child, 1, -alpha - 1, -alpha, later)
+                -self.negamax(board, child, 1, score::below(-alpha), -alpha, later)
             };
             #[cfg(test)]
             let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;

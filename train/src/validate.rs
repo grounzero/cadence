@@ -5,7 +5,9 @@
 
 use cadence_core::position::Board;
 use cadence_dataset::trainer::RECORD_LEN;
-use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER};
+use cadence_nnue::{
+    AccumulatorStack, HIDDEN, Layout, LoadError, Network, Provenance, WIDE, WIDER, output_bucket,
+};
 
 use crate::export::width_within;
 
@@ -150,16 +152,17 @@ pub const QUANTISED_FLOOR: f64 = 1e-6;
 /// Weights the engine's loader refuses, a position that does not parse, or a loss outside the bar.
 pub fn quantised_check(
     quantised: &[u8],
-    inputs: Inputs,
+    layout: impl Into<Layout>,
     examples: &[Example],
     result_share: f32,
     scale: f32,
     trainer: f64,
 ) -> Result<f64, String> {
-    let sum = match width_within(quantised.len(), inputs) {
-        Some(WIDER) => loaded_sum::<WIDER>(quantised, inputs, examples, result_share, scale)?,
-        Some(WIDE) => loaded_sum::<WIDE>(quantised, inputs, examples, result_share, scale)?,
-        _ => loaded_sum::<HIDDEN>(quantised, inputs, examples, result_share, scale)?,
+    let layout = layout.into();
+    let sum = match width_within(quantised.len(), layout) {
+        Some(WIDER) => loaded_sum::<WIDER>(quantised, layout, examples, result_share, scale)?,
+        Some(WIDE) => loaded_sum::<WIDE>(quantised, layout, examples, result_share, scale)?,
+        _ => loaded_sum::<HIDDEN>(quantised, layout, examples, result_share, scale)?,
     };
     let n = u32::try_from(examples.len())
         .ok()
@@ -178,16 +181,16 @@ pub fn quantised_check(
 /// The summed loss of the `H`-wide net these weights are, loaded as the engine loads a net.
 fn loaded_sum<const H: usize>(
     quantised: &[u8],
-    inputs: Inputs,
+    layout: Layout,
     examples: &[Example],
     result_share: f32,
     scale: f32,
 ) -> Result<f64, String> {
     let payload = quantised
-        .get(..inputs.payload_len(H))
+        .get(..layout.payload_len(H))
         .ok_or("shorter than a net's weights")?;
     let unnamed = Provenance::External("checkpoint".to_string());
-    let net = Network::<H>::load_payload_as(payload, inputs, unnamed, UNNAMED, [0; 32])
+    let net = Network::<H>::load_payload_shaped(payload, layout, unnamed, UNNAMED, [0; 32])
         .map_err(|e: LoadError| format!("the engine's loader refuses it: {e}"))?;
     quantised_sum(&net, examples, result_share, scale)
 }
@@ -203,7 +206,8 @@ fn quantised_sum<const H: usize>(
     for example in examples {
         let board = Board::from_fen(&example.fen).map_err(|e| format!("{}: {e:?}", example.fen))?;
         let stack = AccumulatorStack::new(net, &board);
-        let cp = net.evaluate(stack.current(), board.side_to_move());
+        let bucket = output_bucket(board.occupied().count());
+        let cp = net.evaluate(stack.current(), board.side_to_move(), bucket);
         let output = (f64::from(cp) / f64::from(scale)) as f32;
         sum += loss(output, example, result_share, scale);
     }

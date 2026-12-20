@@ -19,71 +19,43 @@ result.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-20
+
 ### Added
 
-- Datagen and tools: `cadence datagen values --what researched --syzygy DIR`
-  searches each kept position of 6 to 9 pieces again at the chunk's node count,
-  the tables probed in the search, and `cadence-tools convert --researched DIR`
-  takes that score as the position's label, a mate or table result found being
-  kept as a proven result with `--proven-score`.
-- Tools: `cadence-tools convert --binpack FILE --binpack-take N|matched` reads
-  positions from binpack files after a conversion's games, through the same base
-  filters, into one shuffled unit. Each score is read as an expected-score
-  difference and kept as the score of the same win chance at the trainer's scale.
-- Datagen and tools: `cadence datagen values --what proven --syzygy DIR` writes,
-  for each stored move, the result the Syzygy tables prove for the side to move
-  under its fifty-move counter, and `cadence-tools convert --proven DIR
-  --proven-score N` takes that result as the position's training target, its
-  score held at N for a win, -N for a loss and 0 for a draw. A mate-scored
-  position the tables settle is kept rather than dropped.
-- Datagen: `--margins table` has reverse futility and futility pruning read the
-  table's score where its bound beats the static evaluation. It is off by
-  default, recorded in each chunk's header, and taken by `datagen walk` too.
-- Training: a bucketed run writes each checkpoint's `folded.bin`, its
-  unquantised weights with the columns the buckets share added in, and checks
-  that each such weight quantises to the checkpoint's own. `cadence-tools
-  forward --raw` reads it at a bucketed net's length, so the scaled check and
-  the output bias correction work on such a net.
-- Tools: `cadence-tools convert --values DIR` reads the files `cadence datagen
-  values` writes and reports how far each kept position's score is from its
-  value, as win chances. With `--disagreement-keep` it keeps fewer of the
-  positions where the two agree, and with `--disagreement-copy` it writes a
-  second training copy of those where they differ most. Without either, the
-  records are unchanged.
-- Training: `cadence-train run --hidden 768` trains the third width the engine
-  reads, with the output weights clipped as at 512, and a checkpoint of that
-  width is validated and exported at it. No net of this width ships.
+- Evaluation: the built-in network is the fifth, 768 units a perspective with king-bucketed inputs, trained in part on Leela Chess Zero's training data, made available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/).
+- Datagen and tools: `cadence datagen values --what researched --syzygy DIR` searches each kept position of 6 to 9 pieces again with the tables probed, and `cadence-tools convert --researched DIR` takes that score as its label.
+- Datagen and tools: `cadence datagen values --what proven --syzygy DIR` writes the result the Syzygy tables prove for each stored move, and `cadence-tools convert --proven DIR --proven-score N` takes it as the training target.
+- Datagen: `--margins table` has reverse futility and futility pruning read the table's score where its bound beats the static evaluation, off by default.
+- Tools: `cadence-tools convert --binpack FILE --binpack-take N|matched` reads positions from binpack files through the same filters, each score kept at the same win chance.
+- Tools: `cadence-tools convert --values DIR` reports how far each kept position's score is from its value, and `--disagreement-keep` and `--disagreement-copy` weight the positions by it.
+- Training: a bucketed run writes each checkpoint's `folded.bin`, which `cadence-tools forward --raw` reads.
+- Training: `cadence-train run --hidden 768` trains the third width the engine reads.
+- Datagen: `cadence datagen run`, `verify`, `values` and `walk` take `--net FILE`, a network file to play with in place of the built-in one. Either is refused unless its header says self-play, and each chunk's header names the file's SHA-256.
+- Evaluation and training: a network may hold eight output layers, one for each band of four pieces on the board, named in its header; the engine reads the layer the board's pieces pick, and `cadence-train run --outputs pieces` trains one over king-bucketed inputs. A network with one output layer reads as before.
 
 ### Changed
 
-- Training: `cadence-tools convert` records in each unit, as `verified.tsv`,
-  the hash of each file it wrote with the file's size and modification time.
-  `cadence-train` takes that hash for a file unchanged since, where it read and
-  hashed the whole file on every run, and `--verify full` reads it as before.
-- Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken
-  only once it has been published for seven days. A build from source needs
-  Rust 1.100 or later.
-- Search: thirteen search constants take the values a tune with the fourth network
-  settled on, among them the pruning margins, the null move and late move
-  reductions, and the history and correction limits. The aspiration window's
-  starting width kept its value.
-- UCI: the engine lists only the standard options. The 21 search constants it
-  also listed for tuners are listed and read only by a build for tuning, made
-  with `make TUNE=1`, and any other build ignores them if a GUI sends them.
-- Speed, for a net that has king buckets: when a king crosses the middle of
-  the board or changes bucket, its side's sums are refreshed from a copy saved
-  for that half and bucket and the pieces that differ, where they were rebuilt
-  from every piece on the board. Every evaluation is the same, so play is
-  unchanged, and a net without buckets is read as before.
-- Speed: whether a move gives check is read from the squares its piece checks
-  from and from the lines to the enemy king, for every move but a castle, an
-  en passant capture and a promotion, which are worked out as before. Every
-  answer is the same, so play is unchanged.
+- Search: thirteen search constants take the values a tune with the fourth network settled on, among them the pruning margins, the null move and late move reductions, and the history and correction limits.
+- Search: the null move is not tried where the table holds an upper or exact bound below beta.
+- Search: a check given by a side at least five pawns ahead is not extended when the side in check holds a minor piece at most beside its king and pawns.
+- UCI: the engine lists only the standard options, and the search constants are listed and read only by a build made with `make TUNE=1`.
+- Speed: a king crossing the middle of the board or changing bucket refreshes its side's sums from a saved copy, and whether a move gives check is read from the squares its piece checks from. Play is unchanged.
+- Training: `cadence-tools convert` records the hash of each file it writes in `verified.tsv`, and `cadence-train` takes it for a file unchanged since.
+- Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken only once it has been published for seven days. A build from source needs Rust 1.100 or later.
+- Datagen and tools: the dataset filter drops a position scored as a table's result as it drops a mate, so `cadence-tools convert --mate-score N` and `--proven-score N` take N from 1 to 31,486, below every such score.
+
+### Fixed
+
+- Search: a table's floor raises alpha at a PV node only where the window stays open, and at the last ply the stack holds, checkmate, stalemate and the fifty-move draw are scored before the evaluation.
+- Search: a stored result counts a line as up to twice its depth for the fifty-move rule, a table's win or loss is stored to answer at a zero clock alone, and at half-move 99 pruning stands down and the stand pat is the draw unless a pawn can move.
+- Search: futility and late-move pruning give no move up while every move searched loses, so a node no longer returns a mate for a position that is not lost.
 
 ### Removed
 
-- Tools: `cadence texel`, which fitted the handcrafted evaluation's weights and
-  had no place left in the workflow, and the weight file it started from.
+- Tools: `cadence texel`, which fitted the handcrafted evaluation's weights, and the weight file it started from.
+
+The fifth network scored +23.52 against 0.7.1+13 at 8+0.08, +40.88 at 40+0.4 and +19.31 in Chess960 (tests 162, 163 and 164). The tuned search constants scored +12.11 at 40+0.4 (test 145) and +38.79 in Chess960 as a no-cost check (test 146), and refusing the null move under a table bound scored +3.46 (test 151) and +0.76 in Chess960 (test 152). As no-cost checks, the fifty-move guards scored +2.15 (test 155), giving no move up while lost +1.15 over a fixed 20,002 games (test 156), and the check extension's new limit +0.16 (test 159). The table floor and last-ply fix is a correctness fix, merged on its tests. Each is a self-play estimate, the passes from tests stopped at their first crossing, so they lean high, and none is a rating.
 
 ## [0.7.1] - 2026-12-03
 
@@ -701,7 +673,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.1...main
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.2...main
+[0.7.2]: https://github.com/grounzero/cadence/compare/0.7.1...0.7.2
 [0.7.1]: https://github.com/grounzero/cadence/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/grounzero/cadence/compare/0.5.23...0.6.0

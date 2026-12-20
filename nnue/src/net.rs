@@ -11,7 +11,7 @@ mod header;
 
 pub use any::AnyNetwork;
 pub use error::LoadError;
-use header::{INPUTS_AT, Origin, read_header, write_header};
+use header::{INPUTS_AT, OUTPUTS_AT, Origin, read_header, write_header};
 pub use header::{LEELA_MIX, Provenance};
 
 /// Units a perspective at the narrow width, which every width-generic type here takes unless told
@@ -29,6 +29,8 @@ pub const QA: i32 = 255;
 pub const QB: i32 = 64;
 /// Centipawns per unit of the trained output.
 pub const SCALE: i32 = 400;
+/// The output layers a net may hold, one picked by the count of pieces on the board.
+pub const OUTPUT_BUCKETS: usize = 8;
 
 pub const HEADER_LEN: usize = 128;
 /// The feature weights, their biases, both perspectives' output weights and the output bias, for a
@@ -73,7 +75,14 @@ impl Inputs {
     /// The bytes of weights a net of this layout holds at `hidden` units a perspective.
     #[must_use]
     pub const fn payload_len(self, hidden: usize) -> usize {
-        2 * (self.rows() * hidden + hidden + 2 * hidden + 1)
+        self.payload_len_with(Outputs::One, hidden)
+    }
+
+    /// The same for a net of `outputs` output layers, each holding both perspectives' weights and
+    /// a bias.
+    #[must_use]
+    pub const fn payload_len_with(self, outputs: Outputs, hidden: usize) -> usize {
+        2 * (self.rows() * hidden + hidden + outputs.count() * (2 * hidden + 1))
     }
 
     const fn byte(self) -> u8 {
@@ -100,14 +109,87 @@ impl Inputs {
     }
 }
 
+/// How many output layers a net holds: one, or one for each band of pieces on the board that
+/// `output_bucket` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outputs {
+    One,
+    ByPieces,
+}
+
+impl Outputs {
+    #[must_use]
+    pub const fn count(self) -> usize {
+        match self {
+            Outputs::One => 1,
+            Outputs::ByPieces => OUTPUT_BUCKETS,
+        }
+    }
+
+    const fn byte(self) -> u8 {
+        match self {
+            Outputs::One => 0,
+            Outputs::ByPieces => 8,
+        }
+    }
+
+    const fn named(byte: u8) -> Option<Outputs> {
+        match byte {
+            0 => Some(Outputs::One),
+            8 => Some(Outputs::ByPieces),
+            _ => None,
+        }
+    }
+
+    /// The count a header's byte asks for, one where it names none, so a length is weighed before
+    /// the byte itself is refused.
+    fn implied(byte: u8) -> Outputs {
+        Outputs::named(byte).unwrap_or(Outputs::One)
+    }
+}
+
+/// A net's first layer and its output layers together, which fix its file's length at a width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub inputs: Inputs,
+    pub outputs: Outputs,
+}
+
+impl Layout {
+    /// The bytes of weights a net of this layout holds at `hidden` units a perspective.
+    #[must_use]
+    pub const fn payload_len(self, hidden: usize) -> usize {
+        self.inputs.payload_len_with(self.outputs, hidden)
+    }
+}
+
+/// One output layer, as every net had before output layers were read.
+impl From<Inputs> for Layout {
+    fn from(inputs: Inputs) -> Layout {
+        Layout {
+            inputs,
+            outputs: Outputs::One,
+        }
+    }
+}
+
+/// The output layer a board of `pieces` pieces reads: four pieces a band from two, the last band
+/// holding thirty to thirty-two. The trainer's material count picks it the same way.
+#[must_use]
+pub fn output_bucket(pieces: u32) -> usize {
+    let band = usize::try_from(pieces.saturating_sub(2) / 4).unwrap_or(usize::MAX);
+    band.min(OUTPUT_BUCKETS - 1)
+}
+
 /// The weights, laid out as the trainer exports them: one column of `H` per input feature, `H`
 /// being the hidden width the header names. A bucketed net's columns stand a king bucket at a time.
 pub struct Network<const H: usize = HIDDEN> {
     pub(crate) weights: Box<[[i16; H]; ROWS]>,
     pub(crate) bias: [i16; H],
-    /// The side to move's perspective first, then the other's.
-    pub(crate) output: [[i16; H]; 2],
-    pub(crate) output_bias: i16,
+    /// Each output layer's weights, the side to move's perspective first, then the other's. A
+    /// one-output net holds its layer in every place, so evaluation indexes by bucket alike.
+    pub(crate) output: Box<[[[i16; H]; 2]; OUTPUT_BUCKETS]>,
+    pub(crate) output_bias: [i16; OUTPUT_BUCKETS],
     origin: Origin,
 }
 
@@ -163,14 +245,15 @@ impl Network {
 
 impl<const H: usize> Network<H> {
     /// `from_bytes` at width `H`, refusing a header that names another. The length is weighed
-    /// first, against the rows the header's layout byte implies.
+    /// first, against the rows and output layers the header's two layout bytes imply.
     ///
     /// # Errors
     ///
     /// A file of the wrong length or header, or weights that could overflow, named by `LoadError`.
     pub fn load(bytes: &[u8]) -> Result<Network<H>, LoadError> {
         let layout = bytes.get(INPUTS_AT).copied().unwrap_or(0);
-        let want = HEADER_LEN + Inputs::implied(layout).payload_len(H);
+        let outputs = Outputs::implied(bytes.get(OUTPUTS_AT).copied().unwrap_or(0));
+        let want = HEADER_LEN + Inputs::implied(layout).payload_len_with(outputs, H);
         let Some((header, _)) = bytes
             .split_first_chunk::<HEADER_LEN>()
             .filter(|_| bytes.len() == want)
@@ -194,9 +277,16 @@ impl<const H: usize> Network<H> {
         );
         let mut bias = [0; H];
         fill(&mut bias, &mut next);
-        let mut output = [[0; H]; 2];
-        fill(output.as_flattened_mut(), &mut next);
-        let output_bias = next();
+        let count = origin.outputs.count();
+        let mut output = zeroed_outputs::<H>();
+        for layer in &mut output[..count] {
+            fill(layer.as_flattened_mut(), &mut next);
+        }
+        let mut output_bias = [0; OUTPUT_BUCKETS];
+        fill(&mut output_bias[..count], &mut next);
+        if count == 1 {
+            spread(&mut output, &mut output_bias);
+        }
         let net = Network {
             weights,
             bias,
@@ -235,12 +325,28 @@ impl<const H: usize> Network<H> {
         trainer: &str,
         manifest: [u8; 32],
     ) -> Result<Network<H>, LoadError> {
+        Network::load_payload_shaped(payload, inputs.into(), provenance, trainer, manifest)
+    }
+
+    /// `load_payload_as` behind a header naming the output layers too, as `layout` has them.
+    ///
+    /// # Errors
+    ///
+    /// As `load_payload`.
+    pub fn load_payload_shaped(
+        payload: &[u8],
+        Layout { inputs, outputs }: Layout,
+        provenance: Provenance,
+        trainer: &str,
+        manifest: [u8; 32],
+    ) -> Result<Network<H>, LoadError> {
         let trainer: [u8; 40] = trainer
             .as_bytes()
             .try_into()
             .map_err(|_| LoadError::Trainer)?;
         let origin = Origin {
             inputs,
+            outputs,
             provenance,
             trainer,
             manifest,
@@ -288,6 +394,20 @@ impl<const H: usize> Network<H> {
         self.origin.inputs
     }
 
+    /// The output layers the header names, which `evaluate`'s bucket picks among.
+    #[must_use]
+    pub fn outputs(&self) -> Outputs {
+        self.origin.outputs
+    }
+
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        Layout {
+            inputs: self.origin.inputs,
+            outputs: self.origin.outputs,
+        }
+    }
+
     /// The trainer crate's commit, as 40 hexadecimal digits.
     #[must_use]
     pub fn trainer(&self) -> String {
@@ -302,14 +422,16 @@ impl<const H: usize> Network<H> {
     /// The file `load` reads, for a net built in memory.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
+        let (inputs, outputs) = (self.origin.inputs, self.origin.outputs);
         let mut out = write_header(&self.origin, H).to_vec();
-        out.reserve(self.origin.inputs.payload_len(H));
-        let words = self.weights[..self.origin.inputs.rows()]
+        out.reserve(inputs.payload_len_with(outputs, H));
+        let count = outputs.count();
+        let words = self.weights[..inputs.rows()]
             .iter()
             .flatten()
             .chain(&self.bias)
-            .chain(self.output.iter().flatten())
-            .chain(core::iter::once(&self.output_bias));
+            .chain(self.output[..count].iter().flatten().flatten())
+            .chain(&self.output_bias[..count]);
         for w in words {
             out.extend_from_slice(&w.to_le_bytes());
         }
@@ -337,7 +459,8 @@ impl<const H: usize> Network<H> {
                 }
             }
         }
-        for (perspective, weights) in self.output.iter().enumerate() {
+        let layers = self.output[..self.origin.outputs.count()].iter();
+        for (perspective, weights) in layers.flatten().enumerate() {
             for (i, &weight) in weights.iter().enumerate() {
                 if !(-127..=127).contains(&weight) {
                     let index = perspective * H + i;
@@ -365,6 +488,13 @@ impl<const H: usize> Network<H> {
     /// `generate` with the rows of `inputs`, behind a header that names it.
     #[must_use]
     pub fn generate_as(seed: u64, inputs: Inputs, provenance: Provenance) -> Network<H> {
+        Network::generate_shaped(seed, inputs.into(), provenance)
+    }
+
+    /// `generate_as` with the output layers `layout` names, each drawn in turn.
+    #[must_use]
+    pub fn generate_shaped(seed: u64, layout: Layout, provenance: Provenance) -> Network<H> {
+        let Layout { inputs, outputs } = layout;
         let mut state = seed;
         let mut draw = |span: i16| {
             let (out, next) = cadence_core::rng::splitmix64(state);
@@ -376,21 +506,44 @@ impl<const H: usize> Network<H> {
         fill(weights[..inputs.rows()].as_flattened_mut(), || draw(400));
         let mut bias = [0; H];
         fill(&mut bias, || draw(200));
-        let mut output = [[0; H]; 2];
-        fill(output.as_flattened_mut(), || draw(60));
+        let count = outputs.count();
+        let mut output = zeroed_outputs::<H>();
+        for layer in &mut output[..count] {
+            fill(layer.as_flattened_mut(), || draw(60));
+        }
+        let mut output_bias = [0; OUTPUT_BUCKETS];
+        fill(&mut output_bias[..count], || draw(500));
+        if count == 1 {
+            spread(&mut output, &mut output_bias);
+        }
         Network {
             weights,
             bias,
             output,
-            output_bias: draw(500),
+            output_bias,
             origin: Origin {
                 inputs,
+                outputs,
                 provenance,
                 trainer: [b'0'; 40],
                 manifest: [0; 32],
             },
         }
     }
+}
+
+fn zeroed_outputs<const H: usize>() -> Box<[[[i16; H]; 2]; OUTPUT_BUCKETS]> {
+    Box::new([[[0; H]; 2]; OUTPUT_BUCKETS])
+}
+
+/// A one-output net's layer and bias copied into every bucket's place.
+fn spread<const H: usize>(
+    output: &mut [[[i16; H]; 2]; OUTPUT_BUCKETS],
+    bias: &mut [i16; OUTPUT_BUCKETS],
+) {
+    let (first, first_bias) = (output[0], bias[0]);
+    output.fill(first);
+    bias.fill(first_bias);
 }
 
 fn zeroed_columns<const H: usize>() -> Box<[[i16; H]; ROWS]> {

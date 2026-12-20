@@ -11,12 +11,11 @@ use cadence_core::{Colour, PieceType, generate_legal};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
 use cadence_dataset::filter::longest_won_run;
 use cadence_dataset::sha256::{hex, sha256};
-use cadence_nnue::AnyNetwork;
 
 use super::game::{Ending, Outcome, Switches, ending};
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::packed::{self, chunk_seed};
-use super::{HASH_MB, NODES, game_seed};
+use super::{HASH_MB, NODES, Played, game_seed};
 use crate::eval::{self, PHASE_MAX};
 use crate::position::Position;
 use crate::tt::Table;
@@ -56,7 +55,7 @@ pub struct Summary {
 }
 
 /// Every check on one chunk; `replay_every` regenerates each game whose index it divides, so game 0
-/// is always among them. A header naming a net regenerates with `net`, the one this build ships.
+/// is always among them. A header naming a net must name `played`'s, and regenerates with it.
 ///
 /// # Errors
 ///
@@ -65,7 +64,7 @@ pub fn chunk(
     path: &Path,
     replay_every: Option<u32>,
     tt: &Table,
-    net: Option<&AnyNetwork>,
+    played: &Played,
 ) -> Result<Summary, String> {
     let name = path
         .file_name()
@@ -75,10 +74,11 @@ pub fn chunk(
     let digest = hex(&sha256(&bytes));
     sidecar(path, &name, &digest).map_err(at)?;
     let read = Chunk::read(&bytes).map_err(at)?;
-    built_here(&read.header, packed::shipped_net_sha256()).map_err(at)?;
+    built_here(&read.header, played.sha256).map_err(at)?;
     let player = if read.header.net_sha256 == [0; 32] {
         None
     } else {
+        let net = played.net.as_ref();
         Some(net.ok_or_else(|| at("the header names a network and none was loaded".to_string()))?)
     };
     let expected = chunk_name(read.header.run_seed, read.header.chunk_index);
@@ -149,8 +149,9 @@ fn sidecar(path: &Path, name: &str, digest: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The settings that shaped the games are this build's, and the build was a clean, known commit.
-pub(super) fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
+/// The settings that shaped the games are this build's, any net named is the one whose file's
+/// SHA-256 is `net`, and the build was a clean, known commit.
+pub(super) fn built_here(header: &Header, net: [u8; 32]) -> Result<(), String> {
     let built: [(&str, i64, i64); 5] = [
         (
             "nodes",
@@ -187,14 +188,14 @@ pub(super) fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), Strin
             header.standard_share
         ));
     }
-    if header.net_sha256 != [0; 32] && header.net_sha256 != shipped {
-        let ships = if shipped == [0; 32] {
+    if header.net_sha256 != [0; 32] && header.net_sha256 != net {
+        let loaded = if net == [0; 32] {
             "none".to_string()
         } else {
-            hex(&shipped)
+            hex(&net)
         };
         return Err(format!(
-            "the header names network {} and this build ships {ships}",
+            "the header names network {} and the one loaded is {loaded}",
             hex(&header.net_sha256)
         ));
     }

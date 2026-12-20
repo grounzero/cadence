@@ -10,7 +10,7 @@ use super::Search;
 use crate::corrhist::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
-use crate::score::{ABORTED, DRAW, INFINITE, Score, mated_in};
+use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::see;
 use crate::tune::Tunable;
 
@@ -58,7 +58,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
         let key = board.key();
-        let pv = beta > alpha + 1;
+        let pv = beta > score::above(alpha);
         let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
@@ -101,7 +101,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 Some(eval) => self.table_eval(board, eval),
                 None => self.static_eval(board),
             };
-            let stand_pat = stand_pat_at(board, raw + correction);
+            let stand_pat = stand_pat_at(board, score::corrected_by(raw, correction));
             if stand_pat >= beta {
                 // A stand-pat cut on a stalemate would score it as the evaluation.
                 if !has_legal_move(board) {
