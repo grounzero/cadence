@@ -249,7 +249,7 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
         s.run(&mut b, &mut Vec::new());
         s.swap_learned(&mut learned);
         assert_eq!(
-            s.score(),
+            s.reported_score(),
             expected,
             "{fen}: each leaf's stand pat is its evaluation plus its own correction"
         );

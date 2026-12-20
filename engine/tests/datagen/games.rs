@@ -8,7 +8,7 @@ use cadence_core::chess960::dfrc_fen;
 use cadence_core::rng::Rng;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen;
-use cadence_engine::datagen::game::{self, Ending, Outcome, Played, ending};
+use cadence_engine::datagen::game::{self, Ending, Label, Outcome, Played, ending};
 use cadence_engine::datagen::opening::{self, RANDOM_PLIES, WINDOW};
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
@@ -164,10 +164,7 @@ fn by_hand(
         if moves.is_empty() {
             first = search.learned_written();
         }
-        moves.push((
-            best,
-            (search.completed_depth() > 0).then_some(search.score()),
-        ));
+        moves.push((best, search.verdict().map(Label::from)));
         pos.play(
             follow
                 .and_then(|line| line.get(moves.len() - 1).copied())
@@ -188,7 +185,11 @@ fn by_hand(
 /// Each move's label and the game's end, which searches along the same line give alike whichever
 /// move a stop plays.
 fn labels(game: &Played) -> (Vec<Option<Score>>, Ending, Outcome) {
-    let scores = game.moves.iter().map(|&(_, score)| score).collect();
+    let scores = game
+        .moves
+        .iter()
+        .map(|&(_, label)| label.map(Label::score))
+        .collect();
     (scores, game.ending, game.outcome)
 }
 
@@ -281,7 +282,7 @@ fn a_move_whose_search_did_not_finish_carries_no_score() {
     let scored: Vec<_> = starved.moves.iter().filter(|(_, s)| s.is_some()).collect();
     assert_eq!(
         scored,
-        [] as [&(Move, Option<score::Score>); 0],
+        [] as [&(Move, Option<Label>); 0],
         "scored at one node"
     );
     let fed = game::play(&mut start(), datagen::NODES, &table());

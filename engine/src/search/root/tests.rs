@@ -205,7 +205,7 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
             let plain = off.run(&mut board, &mut io::sink());
             let at = format!("{fen}, ply {ply}");
             assert_eq!(on.iteration_roots(), off.iteration_roots(), "{at}");
-            assert_eq!(on.score(), off.score(), "{at}");
+            assert_eq!(on.reported_score(), off.reported_score(), "{at}");
             assert_eq!(on.run.nodes, off.run.nodes, "{at}");
             let &(completed, _) = on.iteration_roots().last().expect("a completed iteration");
             assert_eq!(plain, completed, "{at}: without the switch");

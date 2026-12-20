@@ -634,8 +634,8 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             "game {index}: one search a move"
         );
         for (ply, (&(bits, score), &(m, s))) in record.moves.iter().zip(&walked).enumerate() {
-            let s = s.map_or(NO_SCORE, |s| {
-                i16::try_from(score::value(s)).expect("a recorded score")
+            let s = s.map_or(NO_SCORE, |l| {
+                i16::try_from(score::value(l.score())).expect("a recorded score")
             });
             assert_eq!(
                 (encode_move(m), s),

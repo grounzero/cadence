@@ -37,7 +37,7 @@ fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u6
     let mut sink = Vec::new();
     let mut s = support::search(Limits::depth(depth), &stop, tt);
     let best = s.run(board, &mut sink);
-    (best, s.score(), s.nodes())
+    (best, s.reported_score(), s.nodes())
 }
 
 /// The same set as `tests/tt.rs`, so the node counts are comparable.

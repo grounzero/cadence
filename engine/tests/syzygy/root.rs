@@ -102,7 +102,7 @@ fn a_mate_outranks_a_tablebase_win() {
         search.set_tables(&tables, ranked.decided);
         let best = search.run(&mut support::position(fen), &mut Vec::new());
         assert_eq!(Some(best), parse_uci(&generate_legal(&b), "h2h8"), "{dir}");
-        assert_eq!(search.score(), mate_in(1), "{dir}");
+        assert_eq!(search.reported_score(), mate_in(1), "{dir}");
     }
     let _ = std::fs::remove_dir_all(wdl_only);
 }

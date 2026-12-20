@@ -138,9 +138,9 @@ fn a_mutual_zugzwang_scores_against_the_side_to_move() {
             "{fen}: the search did not complete depth {GATE_DEPTH}"
         );
         assert!(
-            s.score() < points(0),
+            s.reported_score() < points(0),
             "{fen}: the side to move scores {}, though either side loses its pawn",
-            s.score()
+            s.reported_score()
         );
     }
 }
