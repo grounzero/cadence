@@ -181,6 +181,32 @@ mod tests {
         }
     }
 
+    /// Random lengths, sums across the whole range and the largest weights the contract allows at
+    /// each length, the primitive against its twin every time: the fuzzing 2.6 asks of a primitive
+    /// that takes input.
+    #[test]
+    fn random_inputs_within_the_contract_match_the_twin() {
+        let mut next = stream(0x5eed_0001);
+        let cases = if cfg!(miri) { 16 } else { 4000 };
+        let to_i16 = |word: u64, span: i64| {
+            let low =
+                i64::try_from(word % u64::try_from(2 * span + 1).expect("a span")).expect("small");
+            i16::try_from(low - span).expect("inside i16")
+        };
+        for case in 0..cases {
+            let len = usize::try_from(next() % 1100).expect("a small length");
+            let lanes = i64::try_from(len.max(1)).expect("a small length");
+            let span = (i64::from(i32::MAX) / (255 * 255 * lanes)).min(64);
+            let s: Vec<i16> = (0..len).map(|_| to_i16(next(), 32767)).collect();
+            let w: Vec<i16> = (0..len).map(|_| to_i16(next(), span)).collect();
+            assert_eq!(
+                output_dot(&s, &w, 255),
+                output_dot_twin(&s, &w, 255),
+                "case {case}, {len} lanes"
+            );
+        }
+    }
+
     /// The blocks are the slices' whole steps, in order and side by side, and a partial step is
     /// left out.
     #[test]
