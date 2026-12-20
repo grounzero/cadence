@@ -14,7 +14,7 @@ use crate::history::History;
 use crate::level;
 use crate::picker::Slot;
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
+use crate::score::{DRAW, Score};
 use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 pub use crate::time::Limits;
@@ -381,7 +381,7 @@ impl Run {
             aborted: false,
             completed_depth: 0,
             best: Move::NULL,
-            score: ABORTED,
+            score: DRAW,
             pv: Vec::with_capacity(MAX_PLY),
             seldepth: 0,
             iterations: Vec::new(),
@@ -399,7 +399,7 @@ impl Run {
         self.aborted = false;
         self.completed_depth = 0;
         self.best = Move::NULL;
-        self.score = ABORTED;
+        self.score = DRAW;
         self.pv.clear();
         self.seldepth = 0;
         self.iterations.clear();

@@ -48,23 +48,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 continue;
             }
             self.make(board, ply, m);
-            let mut score = -self.quiesce(board, ply + 1, -raised, score::above(-raised));
-            if score >= raised {
+            let window = (score::below(raised), raised);
+            let mut score = self.quiescence_child(board, ply, window.0, window.1);
+            if score.is_some_and(|s| s >= raised) {
                 self.stats.probcut_searches.add_one();
                 let flipped = self.derive(kind, Via::Null);
-                score = -self.negamax(
-                    board,
-                    child,
-                    ply + 1,
-                    -raised,
-                    score::above(-raised),
-                    flipped,
-                );
+                score = self.child(board, child, ply, window.0, window.1, flipped);
             }
             board.unmake_move(m);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return Some(ABORTED);
-            }
+            };
             if score >= raised {
                 self.stats.probcut_cutoffs.add_one();
                 return Some(if score::is_decisive(score) {

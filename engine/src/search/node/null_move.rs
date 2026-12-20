@@ -48,18 +48,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         board.make_null_move();
         // The pass hands the move over, and the null move cuts only where that child fails low.
-        let score = -self.negamax(
-            board,
-            reduced,
-            ply + 1,
-            -beta,
-            score::above(-beta),
-            Expected::All,
-        );
+        let score = self.child(board, reduced, ply, score::below(beta), beta, Expected::All);
         board.unmake_null_move();
-        if self.run.aborted {
+        let Some(score) = score else {
             return Some(ABORTED);
-        }
+        };
         if score >= beta {
             self.stats.null_cutoffs.add_one();
             return Some(if score::is_decisive(score) {

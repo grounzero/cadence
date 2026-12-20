@@ -11,7 +11,7 @@ use super::sealed::{Evidence, Keeps};
 use super::{Expected, MAX_DEPTH, Search, Via};
 use crate::level;
 use crate::position::Position;
-use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
+use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::time;
 use crate::tune::{MILLI, Tunable};
 
@@ -117,7 +117,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     } else {
                         let (best, score) = partial;
                         self.run.best = best;
-                        self.run.score = if score == -INFINITE { ABORTED } else { score };
+                        self.run.score = if score == -INFINITE { DRAW } else { score };
                         self.run.pv.push(best);
                     }
                 } else if S::KEEPS_LATER {
@@ -375,47 +375,43 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let child = depth - 1 + ext;
             let mut score = if searched == 0 {
                 let first = self.derive(Expected::Pv, Via::First);
-                -self.negamax(board, child, 1, -beta, -alpha, first)
+                self.child(board, child, 0, alpha, beta, first)
             } else {
                 let later = self.derive(Expected::Pv, Via::Null);
-                -self.negamax(board, child, 1, score::below(-alpha), -alpha, later)
+                self.child(board, child, 0, alpha, score::above(alpha), later)
             };
+            let inside = searched > 0 && score.is_some_and(|s| s > alpha && s < beta);
             #[cfg(test)]
-            let won_null = searched > 0 && !self.run.aborted && score > alpha && score < beta;
+            let won_null = inside;
             // Datagen's alone, so play's copy keeps the condition below as it was compiled.
-            let null_won = S::KEEPS_LATER
-                && searched > 0
-                && !self.run.aborted
-                && score > alpha
-                && score < beta;
-            if searched > 0 && !self.run.aborted && score > alpha && score < beta {
+            let null_won = S::KEEPS_LATER && inside;
+            if inside {
                 let open = self.derive(Expected::Pv, Via::Open);
-                score = -self.negamax(board, child, 1, -beta, -alpha, open);
+                score = self.child(board, child, 0, alpha, beta, open);
             }
             board.unmake_move(m);
             searched += 1;
             #[cfg(test)]
-            self.run.trace.push(if self.run.aborted {
-                RootStep::Cut {
+            self.run.trace.push(match score {
+                None => RootStep::Cut {
                     mv: m,
                     faced: alpha,
                     won_null,
-                }
-            } else {
-                RootStep::Searched {
+                },
+                Some(score) => RootStep::Searched {
                     mv: m,
                     faced: alpha,
                     score,
-                }
+                },
             });
-            if self.run.aborted {
+            let Some(score) = score else {
                 if S::KEEPS_LATER
                     && let Some(evidence) = self.kept.evidence()
                 {
                     evidence.cut = Some((alpha, null_won.then_some(m)));
                 }
                 break;
-            }
+            };
             // Searched to a finish, the move has a result that replaces an earlier window's bound.
             if S::KEEPS_LATER
                 && let Some(evidence) = self.kept.evidence()

@@ -64,9 +64,16 @@ const _: () = assert!(MAX_EVAL.0 < TB_WIN_IN_MAX_PLY.0);
 /// A drawn position's score, at every draw rule.
 pub const DRAW: Score = Score(0);
 
-/// What an aborted search returns, and what is reported before any line finishes. Every caller
-/// discards an aborted value, so it never judges the position and need not follow `DRAW`.
-pub const ABORTED: Score = Score(0);
+/// What a stopped search returns, outside every score's range so no reader can take it for one.
+/// Only the stop's own path carries it, and a debug build refuses it anywhere a score is classified.
+pub const ABORTED: Score = Score(INFINITE.0 + 1);
+
+/// Whether `score` is a score at all, as `ABORTED` and its negation are not.
+#[inline]
+#[must_use]
+const fn is_real(score: Score) -> bool {
+    score.0 <= INFINITE.0 && score.0 >= -INFINITE.0
+}
 
 /// # Panics
 ///
@@ -107,6 +114,7 @@ pub const fn tb_loss_in(ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn is_mate(score: Score) -> bool {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     score.0 >= MATE_IN_MAX_PLY.0 || score.0 <= -MATE_IN_MAX_PLY.0
 }
 
@@ -115,6 +123,7 @@ pub const fn is_mate(score: Score) -> bool {
 #[inline]
 #[must_use]
 pub const fn is_decisive(score: Score) -> bool {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     score.0 >= TB_WIN_IN_MAX_PLY.0 || score.0 <= -TB_WIN_IN_MAX_PLY.0
 }
 
@@ -151,6 +160,7 @@ pub fn uci(score: Score) -> String {
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "asserted in range below")]
 pub const fn to_tt(score: Score, ply: usize) -> i16 {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     let stored = if score.0 >= TB_WIN_IN_MAX_PLY.0 {
         score.0 + ply_score(ply)
     } else if score.0 <= -TB_WIN_IN_MAX_PLY.0 {
