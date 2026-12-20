@@ -75,7 +75,10 @@ pub fn futility_margin(tunables: &Tunables, depth: u32) -> i32 {
 /// as it stands. A debug build checks it, since a decided one would need the refusing margins.
 #[inline]
 fn evaluation(eval: Score) -> Score {
-    debug_assert!(!score::is_decisive(eval), "a decided score where an evaluation belongs");
+    debug_assert!(
+        !score::is_decisive(eval),
+        "a decided score where an evaluation belongs"
+    );
     eval
 }
 
