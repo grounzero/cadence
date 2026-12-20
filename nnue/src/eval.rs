@@ -72,17 +72,12 @@ fn layer<const H: usize>(sums: &[i16; H], weights: &[i16; H]) -> i64 {
 }
 
 /// The load check bounds each block's sum inside `i32`, which at a full block holds only for
-/// output weights of magnitude 64 or less.
+/// output weights of magnitude 64 or less. Those bounds are the primitive's contract, so its sum
+/// is exact.
 #[inline]
 fn block(sums: &[i16], weights: &[i16]) -> i32 {
     let ceiling = i16::try_from(QA).unwrap_or(i16::MAX);
-    sums.iter()
-        .zip(weights)
-        .map(|(&s, &w)| {
-            let c = s.clamp(0, ceiling);
-            i32::from(c * w) * i32::from(c)
-        })
-        .sum()
+    cadence_unsafe::output_dot(sums, weights, ceiling)
 }
 
 #[cfg(test)]
