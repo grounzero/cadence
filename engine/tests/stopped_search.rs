@@ -6,6 +6,7 @@
 mod support;
 
 use cadence_core::generate_legal;
+use cadence_engine::score::points;
 use cadence_engine::search::Limits;
 use support::searched;
 
@@ -50,7 +51,11 @@ fn a_stop_before_any_move_finishes_reports_zero() {
         let mut board = support::position(&fen);
         let stopped = searched(&mut board, limited(1));
         assert_eq!(stopped.depth, 0, "{fen}: an iteration finished");
-        assert_eq!(stopped.score, 0, "{fen}: a score with no move finished");
+        assert_eq!(
+            stopped.score,
+            points(0),
+            "{fen}: a score with no move finished"
+        );
         assert_eq!(stopped.pv, [stopped.best], "{fen}");
         assert!(generate_legal(&board).contains(stopped.best), "{fen}");
     }

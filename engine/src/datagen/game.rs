@@ -379,6 +379,7 @@ fn node_limit(nodes: u64) -> Limits {
 
 #[cfg(test)]
 mod tests {
+    use crate::score;
     use cadence_core::generate_noisy;
 
     use super::*;
@@ -441,7 +442,7 @@ mod tests {
         let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
         let mut board = Position::new(Board::from_fen(STAND_PAT).expect("a fen"));
         let mut search = Search::with_settings(&stop, &tt, settings);
-        search.node_window(&mut board, 0, 1, beta - 1, beta)
+        search.node_window(&mut board, 0, 1, score::below(beta), beta)
     }
 
     /// Asked with a window far below its stand pat, play's copy answers with beta and datagen's
@@ -454,7 +455,7 @@ mod tests {
             "the side to move can take"
         );
         let stand_pat = eval::evaluate(&board);
-        let beta = stand_pat - 100;
+        let beta = score::lowered_by(stand_pat, 100);
         assert_eq!(cut(Play, beta), beta, "play's copy");
         assert_eq!(
             cut(Datagen::<true, false>(()), beta),

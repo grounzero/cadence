@@ -9,7 +9,7 @@ use super::lookup::mate_window;
 use crate::conthist;
 use crate::eval;
 use crate::position::Position;
-use crate::score::{INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in};
+use crate::score::{self, INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in, points};
 use crate::search::{Play, Search, Settings, StoredInLoop};
 // The call record exists in a debug build alone, so the tests that read it are built there too.
 #[cfg(debug_assertions)]
@@ -21,7 +21,7 @@ const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w
 /// Far above either position's value, so no preamble rule cuts the node and every child is
 /// searched as the parent asked.
 #[cfg(debug_assertions)]
-const HIGH: Score = 2_000;
+const HIGH: Score = points(2_000);
 
 #[cfg(debug_assertions)]
 fn searcher<'a>(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
@@ -54,7 +54,7 @@ fn a_null_window_node_hands_its_children_the_other_kind() {
         let tt = Table::new(1).expect("a one mebibyte table");
         let mut search = searcher(&stop, &tt);
         let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame"));
-        let _ = search.node_expected(&mut board, 2, 0, HIGH, HIGH + 1, parent);
+        let _ = search.node_expected(&mut board, 2, 0, HIGH, score::above(HIGH), parent);
         assert_eq!(
             at(&search, 0).iter().map(|c| c.kind).collect::<Vec<_>>(),
             [parent]
@@ -156,8 +156,8 @@ fn the_null_moves_child_is_an_all_node() {
     let mut board = Position::new(root);
     search.root_depth = DEPTH;
     search.make(&mut board, 0, m);
-    search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
+    search.heuristics.evals[1] = Some(score::raised_by(BETA, 200));
+    let _ = search.null_move(&mut board, DEPTH, 1, score::below(BETA), BETA, false);
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"
@@ -184,7 +184,7 @@ fn probcuts_child_flips_the_parent() {
         search.root_depth = 6;
         search.heuristics.evals[0] = Some(static_eval);
         let beta = static_eval;
-        let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, parent);
+        let cut = search.probcut(&mut board, 6, 0, score::below(beta), beta, parent);
         assert!(cut.is_some(), "the capture did not cut");
         assert_eq!(search.stats.probcut_searches.get(), 1, "under {parent:?}");
         let read: Vec<_> = at(&search, 1).iter().map(|c| (c.asked, c.kind)).collect();
@@ -199,7 +199,7 @@ fn probcuts_child_flips_the_parent() {
 /// Deep enough, and beta far enough above the child's evaluation, that the nodes below the null
 /// move search quiet moves to a cutoff and so write the rows they read.
 const DEPTH: u32 = 9;
-const BETA: Score = 300;
+const BETA: Score = points(300);
 
 /// A null move at ply 1 over the frame an earlier node left there, its static evaluation planted
 /// above beta: the child reads no move one ply up and the root's move two plies up.
@@ -217,8 +217,8 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     // Black's king onto a1, which no move below the null move can be.
     let stale = 11 * 64;
     search.heuristics.frames[1] = Some(stale);
-    search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
+    search.heuristics.evals[1] = Some(score::raised_by(BETA, 200));
+    let _ = search.null_move(&mut board, DEPTH, 1, score::below(BETA), BETA, false);
 
     // Nodes below it try their own, but only after this one was admitted.
     assert!(
@@ -263,25 +263,31 @@ fn a_full_window_is_narrowed_to_being_mated_here_and_mating_next() {
         mate_window(1, -INFINITE, INFINITE),
         Ok((mated_in(1), mate_in(2)))
     );
-    assert_eq!(mate_window(1, -INFINITE, INFINITE), Ok((-31_999, 31_998)));
+    assert_eq!(
+        mate_window(1, -INFINITE, INFINITE),
+        Ok((points(-31_999), points(31_998)))
+    );
     // Inside both bounds nothing moves.
-    assert_eq!(mate_window(PLY, -100, 100), Ok((-100, 100)));
+    assert_eq!(
+        mate_window(PLY, points(-100), points(100)),
+        Ok((points(-100), points(100)))
+    );
 }
 
 #[test]
 fn a_beta_at_or_below_being_mated_here_is_answered_by_that_bound() {
     let worst = mated_in(PLY);
     assert_eq!(mate_window(PLY, -INFINITE, worst), Err(worst));
-    assert_eq!(mate_window(PLY, -INFINITE, worst), Err(-31_997));
-    assert_eq!(mate_window(PLY, -INFINITE, worst - 1), Err(worst));
+    assert_eq!(mate_window(PLY, -INFINITE, worst), Err(points(-31_997)));
+    assert_eq!(mate_window(PLY, -INFINITE, score::below(worst)), Err(worst));
 }
 
 #[test]
 fn an_alpha_at_or_above_mating_next_is_answered_by_that_bound() {
     let best = mate_in(PLY + 1);
     assert_eq!(mate_window(PLY, best, INFINITE), Err(best));
-    assert_eq!(mate_window(PLY, best, INFINITE), Err(31_996));
-    assert_eq!(mate_window(PLY, best + 1, INFINITE), Err(best));
+    assert_eq!(mate_window(PLY, best, INFINITE), Err(points(31_996)));
+    assert_eq!(mate_window(PLY, score::above(best), INFINITE), Err(best));
 }
 
 /// An open window the clamp would leave one point wide stays as it was, at either end; one it
@@ -290,22 +296,28 @@ fn an_alpha_at_or_above_mating_next_is_answered_by_that_bound() {
 fn an_open_window_is_never_narrowed_to_one_point() {
     let (worst, best) = (mated_in(PLY), mate_in(PLY + 1));
     assert_eq!(
-        mate_window(PLY, best - 1, INFINITE),
-        Ok((best - 1, INFINITE))
+        mate_window(PLY, score::below(best), INFINITE),
+        Ok((score::below(best), INFINITE))
     );
     assert_eq!(
-        mate_window(PLY, -INFINITE, worst + 1),
-        Ok((-INFINITE, worst + 1))
-    );
-    assert_eq!(mate_window(PLY, best - 2, INFINITE), Ok((best - 2, best)));
-    assert_eq!(mate_window(PLY, best - 2, INFINITE), Ok((31_994, 31_996)));
-    assert_eq!(
-        mate_window(PLY, -INFINITE, worst + 2),
-        Ok((worst, worst + 2))
+        mate_window(PLY, -INFINITE, score::above(worst)),
+        Ok((-INFINITE, score::above(worst)))
     );
     assert_eq!(
-        mate_window(PLY, -INFINITE, worst + 2),
-        Ok((-31_997, -31_995))
+        mate_window(PLY, score::lowered_by(best, 2), INFINITE),
+        Ok((score::lowered_by(best, 2), best))
+    );
+    assert_eq!(
+        mate_window(PLY, score::lowered_by(best, 2), INFINITE),
+        Ok((points(31_994), points(31_996)))
+    );
+    assert_eq!(
+        mate_window(PLY, -INFINITE, score::raised_by(worst, 2)),
+        Ok((worst, score::raised_by(worst, 2)))
+    );
+    assert_eq!(
+        mate_window(PLY, -INFINITE, score::raised_by(worst, 2)),
+        Ok((points(-31_997), points(-31_995)))
     );
 }
 
@@ -314,14 +326,20 @@ fn an_open_window_is_never_narrowed_to_one_point() {
 #[test]
 fn the_deepest_ply_bounds_the_window_at_the_edge_of_the_mate_range() {
     let ply = MAX_PLY - 1;
-    let (worst, best) = (-MATE_IN_MAX_PLY - 1, MATE_IN_MAX_PLY);
-    assert_eq!((worst, best), (-31_745, 31_744));
+    let (worst, best) = (score::below(-MATE_IN_MAX_PLY), MATE_IN_MAX_PLY);
+    assert_eq!((worst, best), (points(-31_745), points(31_744)));
     assert_eq!((mated_in(ply), mate_in(ply + 1)), (worst, best));
     assert_eq!(mate_window(ply, -INFINITE, INFINITE), Ok((worst, best)));
     assert_eq!(mate_window(ply, -INFINITE, worst), Err(worst));
     assert_eq!(mate_window(ply, best, INFINITE), Err(best));
-    assert_eq!(mate_window(ply, worst, worst + 1), Ok((worst, worst + 1)));
-    assert_eq!(mate_window(ply, best - 1, best), Ok((best - 1, best)));
+    assert_eq!(
+        mate_window(ply, worst, score::above(worst)),
+        Ok((worst, score::above(worst)))
+    );
+    assert_eq!(
+        mate_window(ply, score::below(best), best),
+        Ok((score::below(best), best))
+    );
 }
 
 /// A null window touching a bound from outside is answered by it, and one just inside passes
@@ -329,10 +347,16 @@ fn the_deepest_ply_bounds_the_window_at_the_edge_of_the_mate_range() {
 #[test]
 fn a_null_window_is_answered_at_a_bound_and_unchanged_just_inside_it() {
     let (worst, best) = (mated_in(PLY), mate_in(PLY + 1));
-    assert_eq!(mate_window(PLY, worst - 1, worst), Err(worst));
-    assert_eq!(mate_window(PLY, best, best + 1), Err(best));
-    assert_eq!(mate_window(PLY, worst, worst + 1), Ok((worst, worst + 1)));
-    assert_eq!(mate_window(PLY, best - 1, best), Ok((best - 1, best)));
+    assert_eq!(mate_window(PLY, score::below(worst), worst), Err(worst));
+    assert_eq!(mate_window(PLY, best, score::above(best)), Err(best));
+    assert_eq!(
+        mate_window(PLY, worst, score::above(worst)),
+        Ok((worst, score::above(worst)))
+    );
+    assert_eq!(
+        mate_window(PLY, score::below(best), best),
+        Ok((score::below(best), best))
+    );
 }
 
 /// A queen against a bare king, whose search is the one that stalled.
@@ -387,9 +411,9 @@ fn windows(fen: &str) -> [(Score, Score); 4] {
     let e = eval::evaluate(&Board::from_fen(fen).expect("a fen"));
     [
         (-INFINITE, INFINITE),
-        (e - 51, e - 50),
-        (e - 1, e),
-        (e + 49, e + 50),
+        (score::lowered_by(e, 51), score::lowered_by(e, 50)),
+        (score::below(e), e),
+        (score::raised_by(e, 49), score::raised_by(e, 50)),
     ]
 }
 

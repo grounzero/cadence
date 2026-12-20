@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{MAX_PLY, generate_legal, parse_uci};
 use cadence_engine::eval;
-use cadence_engine::score::{DRAW, INFINITE, Score, mated_in};
+use cadence_engine::score::{self, DRAW, INFINITE, Score, mated_in};
 use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin, singular_beta};
 use cadence_engine::tt::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
@@ -290,24 +290,29 @@ fn question(
     plies: usize,
     decided: Option<Value>,
 ) -> (u32, usize, Score, Score) {
-    let returned = eval - reverse_futility_margin(HCE, 1);
-    let futile = eval + futility_margin(HCE, 1);
+    let returned = score::lowered_by(eval, reverse_futility_margin(HCE, 1));
+    let futile = score::raised_by(eval, futility_margin(HCE, 1));
     let (depth, beta) = match exit {
         Exit::ReverseFutility => (1, Some(returned)),
         // A point above where reverse futility returns, so the pass is the first to answer.
-        Exit::NullMove => (1, Some(returned + 1)),
-        Exit::CaptureProbe => (HCE.unsigned(Tunable::ProbcutDepth), Some(eval + 100)),
+        Exit::NullMove => (1, Some(score::above(returned))),
+        Exit::CaptureProbe => (
+            HCE.unsigned(Tunable::ProbcutDepth),
+            Some(score::raised_by(eval, 100)),
+        ),
         // Open, so no margin rule and no capture probe answers first, and closed at the planted
         // entry's singular beta.
         Exit::Multicut => {
             let depth = DEFAULT.unsigned(Tunable::SingularDepth);
             let margin = DEFAULT.get(Tunable::SingularMargin);
-            let beta = singular_beta(PLANTED.into(), depth, margin);
+            let beta = singular_beta(score::from_tt(PLANTED, plies), depth, margin);
             return (depth, plies, -INFINITE, beta);
         }
-        Exit::Futility if decided == Some(Value::Drawn) => (1, Some(futile.max(DRAW - 1) + 1)),
-        Exit::Futility => (1, Some(futile + 1)),
-        Exit::LateMove if decided == Some(Value::AboveDraw) => (1, Some(DRAW + 1)),
+        Exit::Futility if decided == Some(Value::Drawn) => {
+            (1, Some(score::above(futile.max(score::below(DRAW)))))
+        }
+        Exit::Futility => (1, Some(score::above(futile))),
+        Exit::LateMove if decided == Some(Value::AboveDraw) => (1, Some(score::above(DRAW))),
         // A point below the margin's alpha, so only the count gives moves up.
         Exit::LateMove => (1, Some(futile)),
         Exit::QuiescenceStored | Exit::StandPat => (0, Some(eval)),
@@ -320,7 +325,7 @@ fn question(
         plies
     };
     beta.map_or((depth, ply, -INFINITE, INFINITE), |beta| {
-        (depth, ply, beta - 1, beta)
+        (depth, ply, score::below(beta), beta)
     })
 }
 
@@ -397,7 +402,7 @@ fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
 fn agrees(asked: &Asked, value: Value) -> bool {
     let (value, exact) = match value {
         Value::Mated => (mated_in(asked.ply), true),
-        Value::Drawn => (DRAW, asked.beta > asked.alpha + 1),
+        Value::Drawn => (DRAW, asked.beta > score::above(asked.alpha)),
         Value::AboveDraw => return asked.alpha < DRAW || asked.score > asked.alpha,
     };
     (value > asked.alpha) == (asked.score > asked.alpha) && (!exact || asked.score == value)

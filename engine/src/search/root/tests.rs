@@ -13,7 +13,7 @@ use crate::bench::positions;
 use crate::datagen::NODES;
 use crate::datagen::game::ending;
 use crate::position::Position;
-use crate::score::{INFINITE, Score};
+use crate::score::{self, INFINITE, Score};
 use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 use crate::tt::Table;
 
@@ -142,7 +142,7 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
     // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
     let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
     if let Some(winner) = cut.1 {
-        candidates.push((cut.0.saturating_add(1), 0, winner));
+        candidates.push((score::raised_by(cut.0, 1), 0, winner));
     }
     if let Some(mv) = row {
         candidates.push((cut.0, 1, mv));

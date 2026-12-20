@@ -6,7 +6,7 @@
 use cadence_core::Move;
 
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
+use crate::score::{self, ABORTED, Score};
 use crate::search::depth::{singular_admission, verification_depth};
 use crate::search::{Expected, Search};
 use crate::tt::Hit;
@@ -62,7 +62,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.verifying += 1;
         self.excluded[ply] = excluded;
         let at = verification_depth(depth);
-        let v = self.negamax(board, at, ply, s_beta - 1, s_beta, kind);
+        let v = self.negamax(board, at, ply, score::below(s_beta), s_beta, kind);
         self.excluded[ply] = Move::NULL;
         self.verifying -= 1;
         if self.verifying == 0 {

@@ -40,7 +40,7 @@ fn checking_children(taken: u32) -> Vec<Call> {
         .collect();
     assert!(checks.len() >= 3, "too few checks: {checks:?}");
     search.extensions[1] = taken;
-    let _ = search.negamax(&mut board, 3, 1, HIGH, HIGH + 1, Expected::Cut);
+    let _ = search.negamax(&mut board, 3, 1, HIGH, score::above(HIGH), Expected::Cut);
     let children: Vec<Call> = at(&search, 2)
         .into_iter()
         .filter(|c| checks.contains(&c.moved))
@@ -72,8 +72,8 @@ fn the_null_moves_child_takes_its_parents_count() {
     search.make(&mut board, 0, m);
     search.extensions[1] = 3;
     search.extensions[2] = 7;
-    search.heuristics.evals[1] = Some(BETA + 200);
-    let _ = search.null_move(&mut board, DEPTH, 1, BETA - 1, BETA, false);
+    search.heuristics.evals[1] = Some(score::raised_by(BETA, 200));
+    let _ = search.null_move(&mut board, DEPTH, 1, score::below(BETA), BETA, false);
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"
@@ -96,7 +96,7 @@ fn probcuts_child_takes_its_parents_count() {
     search.extensions[0] = 2;
     search.extensions[1] = 7;
     let beta = static_eval;
-    let cut = search.probcut(&mut board, 6, 0, beta - 1, beta, Expected::Cut);
+    let cut = search.probcut(&mut board, 6, 0, score::below(beta), beta, Expected::Cut);
     assert!(cut.is_some(), "the capture did not cut");
     let read: Vec<_> = at(&search, 1).iter().map(|c| c.extensions).collect();
     assert_eq!(read, [2]);
@@ -142,7 +142,7 @@ fn the_verification_never_searches_the_move_it_leaves_out() {
     let mut search = searcher(&stop, &tt);
     let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
     search.root_depth = 9;
-    let v = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
+    let v = search.singular(&mut board, 9, 1, mate, score::points(1_000), Expected::Cut);
     assert!(!score::is_decisive(v), "{v}");
     let below = at(&search, 2);
     assert!(below.len() > 3, "too few moves searched");
@@ -156,7 +156,8 @@ fn the_verification_never_searches_the_move_it_leaves_out() {
     let (mut board, _) = position_and_move(BACK_RANK, "a1a8");
     search.root_depth = 9;
     let at_depth = verification_depth(9);
-    let v = search.negamax(&mut board, at_depth, 1, 999, 1_000, Expected::Cut);
+    let (alpha, beta) = (score::points(999), score::points(1_000));
+    let v = search.negamax(&mut board, at_depth, 1, alpha, beta, Expected::Cut);
     assert!(score::is_decisive(v), "the control found no mate: {v}");
     assert!(at(&search, 2).iter().any(|c| c.moved == mate));
 }
@@ -174,8 +175,12 @@ fn the_excluded_node_neither_probes_nor_stores() {
     tt.store(key, mate, 7_777, depth, Bound::Exact);
     let planted = tt.probe(key).expect("the planted entry");
     search.root_depth = 9;
-    let v = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
-    assert_ne!(v, 7_777, "the planted entry answered the verification");
+    let v = search.singular(&mut board, 9, 1, mate, score::points(1_000), Expected::Cut);
+    assert_ne!(
+        v,
+        score::from_tt(7_777, 1),
+        "the planted entry answered the verification"
+    );
     assert_eq!(
         tt.probe(key),
         Some(planted),
@@ -199,7 +204,7 @@ fn probcut_attempts(s: &Search) -> u64 {
 
 /// The middlegame after h2h3, black to move at ply one, searched with its own evaluation offset
 /// to make the window: as a verification at `depth`, or plainly at the verification's depth.
-fn verified_or_plain(depth: u32, offset: Score, verified: bool, read: Counted) -> u64 {
+fn verified_or_plain(depth: u32, offset: i32, verified: bool, read: Counted) -> u64 {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
@@ -207,14 +212,21 @@ fn verified_or_plain(depth: u32, offset: Score, verified: bool, read: Counted) -
     search.root_depth = depth;
     search.make(&mut board, 0, m);
     let eval = eval::evaluate(&board);
-    let s_beta = eval + offset;
+    let s_beta = score::raised_by(eval, offset);
     if verified {
         let left_out = generate_legal(&board).as_slice()[0];
         search.heuristics.evals[1] = Some(eval);
         let _ = search.singular(&mut board, depth, 1, left_out, s_beta, Expected::Cut);
     } else {
         let at = verification_depth(depth);
-        let _ = search.negamax(&mut board, at, 1, s_beta - 1, s_beta, Expected::Cut);
+        let _ = search.negamax(
+            &mut board,
+            at,
+            1,
+            score::below(s_beta),
+            s_beta,
+            Expected::Cut,
+        );
     }
     read(&search)
 }
@@ -223,7 +235,7 @@ fn verified_or_plain(depth: u32, offset: Score, verified: bool, read: Counted) -
 /// probe and iterative reduction are each counted at zero, where the plain node takes each.
 #[test]
 fn the_excluded_node_takes_no_null_move_probcut_or_iterative_reduction() {
-    let cases: [(&str, u32, Score, Counted); 3] = [
+    let cases: [(&str, u32, i32, Counted); 3] = [
         ("null move", 3, -50, null_attempts),
         ("iterative reduction", 9, 100, iir_nodes),
         ("capture probe", 11, 100, probcut_attempts),
@@ -251,10 +263,11 @@ fn the_excluded_node_asks_no_question_of_its_own() {
     let eval = eval::evaluate(&board);
     let legal = generate_legal(&board);
     let (left_out, named) = (legal.as_slice()[0], legal.as_slice()[1]);
-    let stored = i16::try_from(eval).expect("an evaluation");
+    let stored = score::to_tt(eval, 1);
     tt.store(board.key(), named, stored, 17, Bound::Lower);
     search.heuristics.evals[1] = Some(eval);
-    let _ = search.singular(&mut board, 17, 1, left_out, eval + 100, Expected::Cut);
+    let s_beta = score::raised_by(eval, 100);
+    let _ = search.singular(&mut board, 17, 1, left_out, s_beta, Expected::Cut);
     assert_eq!(search.stats.singular_tests.get(), 1);
 }
 
@@ -267,9 +280,9 @@ fn the_nodes_state_survives_its_verification() {
     let mut search = searcher(&stop, &tt);
     let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
     search.root_depth = 9;
-    search.heuristics.evals[1] = Some(123);
-    let _ = search.singular(&mut board, 9, 1, mate, 1_000, Expected::Cut);
-    assert_eq!(search.heuristics.evals[1], Some(123));
+    search.heuristics.evals[1] = Some(score::points(123));
+    let _ = search.singular(&mut board, 9, 1, mate, score::points(1_000), Expected::Cut);
+    assert_eq!(search.heuristics.evals[1], Some(score::points(123)));
     assert!(search.excluded.iter().all(|m| m.is_null()));
 
     let tt = Table::new(1).expect("a one mebibyte table");
@@ -387,7 +400,7 @@ fn below_a_table_move(
     tt.store(key, capture, stored_score, stored, bound);
     let planted = tt.probe(key);
     search.root_depth = depth;
-    let kind = if window.1 > window.0 + 1 {
+    let kind = if window.1 > score::above(window.0) {
         Expected::Pv
     } else {
         Expected::Cut
@@ -440,7 +453,7 @@ fn a_single_holding_move_is_searched_a_ply_deeper() {
 }
 
 /// Far above the node's value, so no move cuts and every one is searched.
-const HIGH_WINDOW: (Score, Score) = (HIGH, HIGH + 1);
+const HIGH_WINDOW: (Score, Score) = (HIGH, score::above(HIGH));
 
 /// The capture gives check as well as being singular, and takes one ply, not two.
 #[test]
@@ -466,9 +479,13 @@ fn two_moves_that_hold_extend_neither() {
 /// nothing. Shallower than the capture probe, which would cut first.
 #[test]
 fn two_moves_beating_beta_return_the_singular_beta_unstored() {
-    let s_beta = singular_beta(100, 4, Tunables::HCE.get(Tunable::SingularMargin));
+    let s_beta = singular_beta(
+        score::from_tt(100, 1),
+        4,
+        Tunables::HCE.get(Tunable::SingularMargin),
+    );
     let lower = (Bound::Lower, 100);
-    let window = (s_beta - 1, s_beta);
+    let window = (score::below(s_beta), s_beta);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
     assert_eq!((found.tests, found.multicuts), (1, 1));
     assert_eq!(found.value, s_beta);
@@ -501,7 +518,7 @@ fn a_stop_inside_the_verification_aborts_the_node() {
         ..Limits::default()
     });
     search.root_depth = 9;
-    let v = search.negamax(&mut board, 9, 1, HIGH, HIGH + 1, Expected::Cut);
+    let v = search.negamax(&mut board, 9, 1, HIGH, score::above(HIGH), Expected::Cut);
     assert_eq!(
         (v, search.run.aborted, search.stats.singular_tests.get()),
         (ABORTED, true, 1)

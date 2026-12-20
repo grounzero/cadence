@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{MAX_PLY, Move, generate_legal};
 use cadence_engine::bench;
-use cadence_engine::score::{self, Score};
+use cadence_engine::score;
 use cadence_engine::search::{
     Limits, child_depth, singular_admission, singular_beta, verification_depth,
 };
@@ -35,7 +35,7 @@ fn shallowest() -> u32 {
 }
 
 /// The default margin, in centipawns a ply.
-fn margin() -> Score {
+fn margin() -> i32 {
     DEFAULT.get(Tunable::SingularMargin)
 }
 
@@ -47,7 +47,7 @@ fn admission_refuses_each_condition_alone() {
     let m = generate_legal(&b).as_slice()[0];
     let d = shallowest() + 2;
     let near = u8::try_from(d - 3).expect("a small depth");
-    let s_beta = singular_beta(100, d, margin());
+    let s_beta = singular_beta(score::points(100), d, margin());
     for bound in [Bound::Lower, Bound::Exact] {
         let entry = Some(hit(m, 100, near, bound));
         assert_eq!(singular_admission(entry, d, 1, &DEFAULT), Some(s_beta));
@@ -77,7 +77,7 @@ fn admission_refuses_each_condition_alone() {
     let entry = Some(hit(m, mate, near, Bound::Lower));
     assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "a mate");
     // A stored score just off the decided scale whose singular beta falls onto it.
-    let edge = -score::TB_WIN_IN_MAX_PLY + 1;
+    let edge = score::above(-score::TB_WIN_IN_MAX_PLY);
     let stored = score::to_tt(edge, 1);
     assert!(!score::is_decisive(edge));
     assert!(score::is_decisive(singular_beta(edge, d, margin())));
@@ -92,12 +92,13 @@ fn admission_refuses_each_condition_alone() {
 #[test]
 fn the_singular_beta_is_the_stored_score_less_the_margin_a_ply() {
     for (tt_score, depth, margin) in [(0, 6, 2), (100, 8, 2), (-250, 9, 4), (1_000, 20, 6)] {
-        let want = tt_score - margin * Score::try_from(depth).expect("a depth");
-        assert_eq!(singular_beta(tt_score, depth, margin), want);
+        let want = score::points(tt_score - margin * i32::try_from(depth).expect("a depth"));
+        assert_eq!(singular_beta(score::points(tt_score), depth, margin), want);
     }
+    let lowest = score::points(i32::MIN);
     assert_eq!(
-        singular_beta(Score::MIN, u32::MAX, 8),
-        Score::MIN,
+        singular_beta(lowest, u32::MAX, 8),
+        lowest,
         "total at the extremes"
     );
 }
