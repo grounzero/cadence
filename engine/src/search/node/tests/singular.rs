@@ -8,6 +8,7 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 
 use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
+use crate::corrhist::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
@@ -632,7 +633,8 @@ fn no_line_below_a_fully_stored_node_passes_its_line_plies() {
 #[test]
 fn a_shallow_question_is_not_answered_by_its_own_entry() {
     for (depth, shallowest) in [(1, 1), (2, 2)] {
-        let s_beta = singular_beta(score::points(100), depth, 2);
+        let margin = Tunables::HCE.get(Tunable::SingularMargin);
+        let s_beta = singular_beta(score::from_tt(100, 1), depth, margin);
         let window = (score::below(s_beta), s_beta);
         let lower = (Bound::Lower, 100);
         let found = below_a_table_move(QUEEN_HANGS, lower, depth, asked_from(shallowest), window);
@@ -640,8 +642,8 @@ fn a_shallow_question_is_not_answered_by_its_own_entry() {
     }
 }
 
-/// The singular beta above beta: the node returns the singular beta itself, a lower bound past
-/// beta, and stores nothing.
+/// A guard, passing before the fixes too: with the singular beta above beta, the node returns the
+/// singular beta itself, a lower bound past beta, and stores nothing.
 #[test]
 fn a_singular_beta_above_beta_is_returned_whole() {
     let margin = Tunables::HCE.get(Tunable::SingularMargin);
@@ -655,8 +657,8 @@ fn a_singular_beta_above_beta_is_returned_whole() {
     assert!(!found.stored, "the node stored over the entry");
 }
 
-/// A stop inside a verification whose singular beta lies under the aborted value: the verdict is
-/// the stop and never a cut.
+/// A guard, passing before the fixes too: a stop inside a verification whose singular beta lies
+/// under the aborted value is the verdict, never a cut.
 #[test]
 fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
     let stop = AtomicBool::new(false);
@@ -678,8 +680,8 @@ fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
     assert_eq!(verdict, Err(ABORTED));
 }
 
-/// A verification one ply deep, whose children are quiescence nodes that learn no correction: the
-/// excluded node learns none either, at any window.
+/// A guard, passing before the fixes too: the correction rule learns a usable result at a plain
+/// node and refuses the same at the excluded node, and real verifications one ply deep learn none.
 #[test]
 fn the_excluded_node_learns_no_correction() {
     let stop = AtomicBool::new(false);
@@ -690,16 +692,40 @@ fn the_excluded_node_learns_no_correction() {
     search.make(&mut board, 0, m);
     let eval = eval::evaluate(&board);
     search.heuristics.evals[1] = Some(eval);
-    let left_out = generate_legal(&board).as_slice()[0];
+    let keys = CorrectionKeys::of(&board);
+    let us = board.side_to_move();
+    let legal = generate_legal(&board);
+    let quiet = legal.iter().find(|m| !m.is_noisy()).expect("a quiet move");
+    let best = score::raised_by(eval, 50);
+    // The control: an exact result off the evaluation, with a quiet best move, is learned.
+    search.remember_correction(&keys, us, 1, best, quiet, Bound::Exact, 3);
+    assert_eq!(
+        search.stats.corrhist_updates.get(),
+        1,
+        "the control learned nothing"
+    );
+    search.heuristics.corrhist.clear();
+    search.excluded[1] = quiet;
+    search.remember_correction(&keys, us, 1, best, quiet, Bound::Exact, 3);
+    search.excluded[1] = Move::NULL;
+    assert_eq!(
+        search.stats.corrhist_updates.get(),
+        1,
+        "the excluded node learned"
+    );
     for offset in [-300, -100, 100, 300] {
         let s_beta = score::raised_by(eval, offset);
-        let _ = search.singular(&mut board, 3, 1, left_out, s_beta, Expected::Cut);
+        let _ = search.singular(&mut board, 3, 1, legal.as_slice()[0], s_beta, Expected::Cut);
     }
-    assert_eq!(search.stats.corrhist_updates.get(), 0);
+    assert_eq!(
+        search.stats.corrhist_updates.get(),
+        1,
+        "a verification learned"
+    );
     assert!(search.heuristics.corrhist.is_clear());
 }
 
-/// An exclusion belongs to its own ply: with the mate left out at ply one, the same position
+/// A guard, passing before the fixes too: with the mate left out at ply one, the same position
 /// searched at ply three plays it and finds the mate.
 #[test]
 fn an_exclusion_holds_at_its_own_ply_alone() {
@@ -715,4 +741,66 @@ fn an_exclusion_holds_at_its_own_ply_alone() {
         at(&search, 4).iter().any(|c| c.moved == mate),
         "the mate was left out at ply three"
     );
+}
+
+/// A node the internal iterative reduction shortens holds the extensions below it to the depth it
+/// stores at, not the depth it was entered at.
+#[test]
+fn a_shortened_node_holds_its_lines_to_the_shortened_depth() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    search.tunables = asking();
+    let (mut board, m) = position_and_move(MIDDLEGAME, "h2h3");
+    search.root_depth = 16;
+    search.make(&mut board, 0, m);
+    search.set_limits(Limits {
+        nodes: Some(50),
+        ..Limits::default()
+    });
+    let _ = search.negamax(&mut board, 9, 1, HIGH, score::above(HIGH), Expected::Cut);
+    assert!(search.stats.iir_nodes.get() > 0, "no node was shortened");
+    assert_eq!(search.reach[1], 9 - search.iir_plies);
+}
+
+/// The verdict on the two captures of `two_moves_beating_beta_return_the_singular_beta_unstored`,
+/// asked directly so that no margin rule answers first, with its multicuts and singular beta.
+fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>, u64, Score) {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    search.tunables = asked_from(4);
+    let (mut board, capture) = position_and_move(QUEEN_HANGS_TWICE, "e4d5");
+    let key = board.key();
+    tt.store(key, capture, 100, 3, Bound::Lower);
+    search.root_depth = 4;
+    let hit = tt.probe(key);
+    let verdict = search.singular_verdict(&mut board, hit, 4, 1, Expected::Cut, (beta, ceiling));
+    let margin = Tunables::HCE.get(Tunable::SingularMargin);
+    let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
+    (verdict, search.stats.multicut_cutoffs.get(), s_beta)
+}
+
+/// A table's loss as beta, and beta at the decided scale's edge, are refused as a mate is; a point
+/// above the edge is an ordinary beta, which multicut cuts.
+#[test]
+fn multicut_refuses_a_table_beta_and_the_decided_edge() {
+    for beta in [score::tb_loss_in(4), -score::TB_WIN_IN_MAX_PLY] {
+        let (verdict, multicuts, _) = verdict_on_two_captures(beta, INFINITE);
+        assert_eq!((verdict, multicuts), (Ok(false), 0), "beta {beta}");
+    }
+    let beta = score::above(-score::TB_WIN_IN_MAX_PLY);
+    let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE);
+    assert_eq!((verdict, multicuts), (Err(s_beta), 1), "beta {beta}");
+}
+
+/// The ceiling rule without the tables: a ceiling a point under the singular beta refuses the cut,
+/// and one at the singular beta allows it.
+#[test]
+fn multicut_holds_to_the_ceiling_it_is_given() {
+    let (_, _, s_beta) = verdict_on_two_captures(INFINITE, INFINITE);
+    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, score::below(s_beta));
+    assert_eq!((verdict, multicuts), (Ok(false), 0));
+    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, s_beta);
+    assert_eq!((verdict, multicuts), (Err(s_beta), 1));
 }

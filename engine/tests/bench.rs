@@ -191,7 +191,8 @@ fn the_count_equals_bench_txt() {
 /// to, `0.7.2+1`, whose search the off switch must give back node for node.
 const WITHOUT_THE_QUESTION: u64 = 7_577_422;
 
-/// With the question off, the net's search on every position is the one the question was added to.
+/// A guard of the off switch, which the fixes leave as it was: with the question off, the net's
+/// search on every position is the one the question was added to.
 #[test]
 fn the_net_with_the_question_off_counts_as_before_it() {
     let mut off = Tunables::DEFAULT;

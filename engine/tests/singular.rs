@@ -83,7 +83,7 @@ fn admission_refuses_each_condition_alone() {
     assert!(score::is_decisive(singular_beta(edge, d, margin())));
     let entry = Some(hit(m, stored, near, Bound::Lower));
     assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "the edge");
-    // The stored score at the decided scale's own edge, whose singular beta lies under it.
+    // A guard, passing before the fixes too: the stored score at the decided scale's own edge.
     let top = score::to_tt(score::TB_WIN_IN_MAX_PLY, 1);
     let entry = Some(hit(m, top, near, Bound::Lower));
     assert_eq!(
@@ -91,10 +91,18 @@ fn admission_refuses_each_condition_alone() {
         None,
         "the stored edge"
     );
-    // A table's win and loss written a ply under where they were found, read back so deep that the
-    // ply's adjustment alone would carry them off the decided scale.
-    for decided in [score::tb_win_in(4), score::tb_loss_in(4)] {
-        let entry = Some(hit(m, score::to_tt(decided, 1), near, Bound::Lower));
+    // A table's win and loss written a ply under where they were found, read back so deep that
+    // only the score as written is still decided: not as read, and not its singular beta.
+    for decided in [score::tb_win_in(4), score::tb_loss_in(30)] {
+        let stored = score::to_tt(decided, 1);
+        let read = score::from_tt(stored, 254);
+        assert!(score::is_decisive(score::from_tt(stored, 0)), "{decided}");
+        assert!(!score::is_decisive(read), "{decided} at ply 254");
+        assert!(
+            !score::is_decisive(singular_beta(read, d, margin())),
+            "{decided}"
+        );
+        let entry = Some(hit(m, stored, near, Bound::Lower));
         assert_eq!(
             singular_admission(entry, d, 254, &DEFAULT),
             None,

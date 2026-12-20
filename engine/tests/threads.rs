@@ -71,8 +71,8 @@ fn a_parallel_search_answers_once_with_a_legal_move_and_counts_upward() {
     }
 }
 
-/// Four threads past the depth where the net's search asks the singular question, with the set as
-/// it ships: one legal answer, the depth reached, and counts that only rise.
+/// A guard, passing before the fixes too: four threads past the depth where the question is asked,
+/// with the set as it ships, give one legal answer, reach the depth and count only upwards.
 #[test]
 fn four_threads_with_the_singular_question_answer_once_with_a_legal_move() {
     for fen in [POSITIONS[0], POSITIONS[3]] {
