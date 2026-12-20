@@ -23,7 +23,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         pv: bool,
         kind: Expected,
-    ) -> Score {
+    ) -> Option<Score> {
         // The history term first, then the PV and cut-node terms on what each leaves, each counted
         // where it acted.
         let shifted = history_reduction(&self.tunables, base, history);
@@ -35,17 +35,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.lmr_cut_reduced_more.add_if(r > lessened);
         if r == 0 {
             let full = self.derive(kind, Via::Null);
-            return -self.negamax(board, child, ply + 1, score::below(-alpha), -alpha, full);
+            return self.child(board, child, ply, alpha, score::above(alpha), full);
         }
         self.stats.lmr_reductions.add_one();
         let reduced = reduced_depth(child, r);
         let cut = self.derive(kind, Via::Reduced);
-        let score = -self.negamax(board, reduced, ply + 1, score::below(-alpha), -alpha, cut);
-        if score > alpha && !self.run.aborted {
+        let score = self.child(board, reduced, ply, alpha, score::above(alpha), cut)?;
+        if score > alpha {
             self.stats.lmr_researches.add_one();
             let full = self.derive(kind, Via::Null);
-            return -self.negamax(board, child, ply + 1, score::below(-alpha), -alpha, full);
+            return self.child(board, child, ply, alpha, score::above(alpha), full);
         }
-        score
+        Some(score)
     }
 }

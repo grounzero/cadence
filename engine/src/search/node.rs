@@ -204,9 +204,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let ext = extension(board, board.in_check(), ply + 1, self.root_depth);
             let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return ABORTED;
-            }
+            };
             best = score;
             best_move = stored;
             let raised = score > alpha;
@@ -290,13 +290,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 };
                 // None at or above beta, which is the bound already returned, and none at a
                 // null-window node.
-                if i > 0 && !self.run.aborted && score > alpha && score < beta {
+                if i > 0 && score.is_some_and(|s| s > alpha && s < beta) {
                     score = self.own_window(board, child, ply, alpha, beta, kind, Via::Open);
                 }
                 board.unmake_move(m);
-                if self.run.aborted {
+                let Some(score) = score else {
                     return ABORTED;
-                }
+                };
                 if score > best {
                     best = score;
                     best_move = m;
@@ -449,9 +449,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
         via: Via,
-    ) -> Score {
+    ) -> Option<Score> {
         let derived = self.derive(kind, via);
-        -self.negamax(board, child, ply + 1, -beta, -alpha, derived)
+        self.child(board, child, ply, alpha, beta, derived)
+    }
+
+    /// A child's score from this node's side, searched over this node's `alpha` to `beta`, or
+    /// nothing once the search has stopped. The one way a move's score is read from its child.
+    #[inline]
+    pub(super) fn child(
+        &mut self,
+        board: &mut Position,
+        depth: u32,
+        ply: usize,
+        alpha: Score,
+        beta: Score,
+        kind: Expected,
+    ) -> Option<Score> {
+        let score = -self.negamax(board, depth, ply + 1, -beta, -alpha, kind);
+        (!self.run.aborted).then_some(score)
     }
 }
 

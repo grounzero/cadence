@@ -84,9 +84,8 @@ fn an_abort_in_the_first_iteration_keeps_the_finished_lines_reply() {
     assert_eq!(two.pv(), one.pv());
 }
 
-/// `ABORTED` is the draw score, so a stored one cannot be told from a draw by its value; the store
-/// asserts in a debug build that the search has not stopped, and these stops land across several
-/// iterations and at every ply.
+/// The store asserts in a debug build that the search has not stopped, and `ABORTED` lies outside
+/// every score, so a stored one would also fail its own check; these stops land at every ply.
 #[test]
 fn a_stopped_search_stores_no_aborted_value() {
     let fen = "4k3/pppp4/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1";
