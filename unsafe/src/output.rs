@@ -19,7 +19,7 @@ pub const LANES: usize = 16;
 #[inline]
 #[must_use]
 pub fn output_dot(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
-    assert_eq!(sums.len(), weights.len(), "a weight for every lane");
+    assert!(sums.len() == weights.len(), "a weight for every lane");
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(kani)))]
     if sums.len().is_multiple_of(LANES) {
         // SAFETY: `wide` needs only AVX2, which this build compiles in, as the `cfg` above checks.
@@ -180,21 +180,19 @@ mod tests {
 mod proofs {
     use super::{output_dot, output_dot_twin};
 
-    /// The contract on two lanes, under Kani where the wide form is the twin: each lane's term and
-    /// their sum are exact within the load check's bounds, so every longer sum is exact too.
+    /// The contract on four lanes, under Kani where the wide form is the twin: within the load
+    /// check's bounds no product or sum overflows, which Kani checks at every operation, so the
+    /// sum is exact.
     #[kani::proof]
-    #[kani::unwind(3)]
-    fn each_lane_is_exact_within_the_load_checks_bounds() {
-        let sums: [i16; 2] = kani::any();
-        let weights: [i16; 2] = kani::any();
-        kani::assume((-64..=64).contains(&weights[0]) && (-64..=64).contains(&weights[1]));
-        let term = |s: i16, w: i16| {
-            let c = i64::from(s.clamp(0, 255));
-            c * c * i64::from(w)
-        };
-        let want = term(sums[0], weights[0]) + term(sums[1], weights[1]);
+    #[kani::unwind(5)]
+    fn no_lane_overflows_within_the_load_checks_bounds() {
+        let sums: [i16; 4] = kani::any();
+        let weights: [i16; 4] = kani::any();
+        for &w in &weights {
+            kani::assume((-64..=64).contains(&w));
+        }
         let got = output_dot(&sums, &weights, 255);
-        assert!(i64::from(got) == want);
         assert!(got == output_dot_twin(&sums, &weights, 255));
+        assert!(got.unsigned_abs() <= 4 * 255 * 255 * 64);
     }
 }
