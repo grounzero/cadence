@@ -42,6 +42,20 @@ pub fn output_dot_twin(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
         .sum()
 }
 
+/// The blocks of sixteen lanes the wide form loads, step by step, from the front of both slices:
+/// whole steps only, each block a part of its slice.
+#[cfg(any(kani, test, all(target_arch = "x86_64", target_feature = "avx2")))]
+#[inline]
+fn steps<'a>(
+    sums: &'a [i16],
+    weights: &'a [i16],
+) -> impl Iterator<Item = (&'a [i16; LANES], &'a [i16; LANES])> {
+    sums.as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(weights.as_chunks::<LANES>().0)
+}
+
 /// Sixteen lanes a step: clamp, multiply by the weight in 16 bits, multiply by the clamp again
 /// with adjacent pairs added into 32 bits, and accumulate; the eight sums are added at the end.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(kani)))]
@@ -58,17 +72,15 @@ fn wide(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
         _mm256_max_epi16, _mm256_min_epi16, _mm256_mullo_epi16, _mm256_set1_epi16,
         _mm256_setzero_si256,
     };
-    let (sums, _) = sums.as_chunks::<LANES>();
-    let (weights, _) = weights.as_chunks::<LANES>();
     let floor = _mm256_setzero_si256();
     let top = _mm256_set1_epi16(ceiling);
     let mut total = _mm256_setzero_si256();
-    for (s, w) in sums.iter().zip(weights) {
-        // SAFETY: `s` is sixteen `i16`, the 32 bytes this unaligned load reads, and AVX2 is
-        // compiled in.
+    for (s, w) in steps(sums, weights) {
+        // SAFETY: `s` is a block of sixteen `i16` inside `sums`, which `steps` is proved to give,
+        // and this unaligned load reads exactly its 32 bytes.
         let s = unsafe { _mm256_loadu_si256(s.as_ptr().cast::<__m256i>()) };
-        // SAFETY: `w` is sixteen `i16`, the 32 bytes this unaligned load reads, and AVX2 is
-        // compiled in.
+        // SAFETY: `w` is a block of sixteen `i16` inside `weights`, which `steps` is proved to
+        // give, and this unaligned load reads exactly its 32 bytes.
         let w = unsafe { _mm256_loadu_si256(w.as_ptr().cast::<__m256i>()) };
         let c = _mm256_min_epi16(_mm256_max_epi16(s, floor), top);
         total = _mm256_add_epi32(total, _mm256_madd_epi16(_mm256_mullo_epi16(c, w), c));
@@ -86,7 +98,7 @@ fn wide(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LANES, output_dot, output_dot_twin};
+    use super::{LANES, output_dot, output_dot_twin, steps};
 
     /// A fixed stream of words, so every run checks the same lanes.
     fn stream(seed: u64) -> impl FnMut() -> u64 {
@@ -169,6 +181,17 @@ mod tests {
         }
     }
 
+    /// The blocks are the slices' whole steps, in order and side by side, and a partial step is
+    /// left out.
+    #[test]
+    fn the_steps_are_the_whole_blocks_in_order() {
+        let s: Vec<i16> = (0..40).collect();
+        let w: Vec<i16> = (100..140).collect();
+        let blocks: Vec<_> = steps(&s, &w).collect();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[1].0[0], blocks[1].1[15]), (16, 131));
+    }
+
     #[test]
     #[should_panic(expected = "a weight for every lane")]
     fn slices_of_different_lengths_are_refused() {
@@ -178,21 +201,44 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::{output_dot, output_dot_twin};
+    use super::{LANES, output_dot, output_dot_twin, steps};
 
-    /// The contract on four lanes, under Kani where the wide form is the twin: within the load
-    /// check's bounds no product or sum overflows, which Kani checks at every operation, so the
-    /// sum is exact.
+    /// The contract on one whole step of sixteen lanes, under Kani where the wide form is the
+    /// twin: within the load check's bounds no product or sum overflows, which Kani checks at
+    /// every operation, so the sum is exact.
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(17)]
     fn no_lane_overflows_within_the_load_checks_bounds() {
-        let sums: [i16; 4] = kani::any();
-        let weights: [i16; 4] = kani::any();
+        let sums: [i16; LANES] = kani::any();
+        let weights: [i16; LANES] = kani::any();
         for &w in &weights {
             kani::assume((-64..=64).contains(&w));
         }
         let got = output_dot(&sums, &weights, 255);
         assert!(got == output_dot_twin(&sums, &weights, 255));
-        assert!(got.unsigned_abs() <= 4 * 255 * 255 * 64);
+        assert!(got.unsigned_abs() <= 16 * 255 * 255 * 64);
+    }
+
+    /// Every block the wide form loads lies inside its slice, for slices of equal length up to
+    /// four steps, whole or not, and there is one block a whole step.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn every_load_stays_inside_both_slices() {
+        let sums: [i16; 4 * LANES] = kani::any();
+        let weights: [i16; 4 * LANES] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 4 * LANES);
+        let (sums, weights) = (&sums[..len], &weights[..len]);
+        let bytes = 2 * LANES;
+        let mut blocks = 0;
+        for (s, w) in steps(sums, weights) {
+            let (s_at, w_at) = (s.as_ptr() as usize, w.as_ptr() as usize);
+            let (s_base, w_base) = (sums.as_ptr() as usize, weights.as_ptr() as usize);
+            assert!(s_at >= s_base && s_at + bytes <= s_base + 2 * len);
+            assert!(w_at >= w_base && w_at + bytes <= w_base + 2 * len);
+            assert!(s_at - s_base == w_at - w_base);
+            blocks += 1;
+        }
+        assert!(blocks == len / LANES);
     }
 }
