@@ -79,7 +79,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     };
     depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
-        && score::raised_by(eval, futility_margin(tunables, depth)) <= alpha
+        && score::margin_above(eval, futility_margin(tunables, depth)).is_some_and(|r| r <= alpha)
 }
 
 /// The evaluation the margins read: the table's score where its bound says the static one is too
@@ -120,7 +120,7 @@ pub fn reverse_futile(
     depth: u32,
     beta: Score,
 ) -> Option<Score> {
-    let bound = score::lowered_by(eval?, reverse_futility_margin(tunables, depth));
+    let bound = score::margin_below(eval?, reverse_futility_margin(tunables, depth))?;
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
 
@@ -134,10 +134,10 @@ pub fn probcut_bound(
     beta: Score,
 ) -> Option<Score> {
     eval?;
-    let raised = score::raised_by(beta, tunables.get(Tunable::ProbcutMargin));
+    // Nothing where `beta` is decided, so only the raised bound is tested here.
+    let raised = score::margin_above(beta, tunables.get(Tunable::ProbcutMargin))?;
     (depth >= tunables.unsigned(Tunable::ProbcutDepth)
         && score::is_null_window(alpha, beta)
-        && !score::is_decisive(beta)
         && !score::is_decisive(raised))
     .then_some(raised)
 }
