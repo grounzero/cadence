@@ -440,6 +440,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         clippy::too_many_arguments,
         reason = "passing these separately measured +0.21% faster than a shared node type (pull request 233 timing, 2026-11-08)"
     )]
+    #[inline(always)]
     fn own_window(
         &mut self,
         board: &mut Position,
