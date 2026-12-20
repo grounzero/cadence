@@ -239,6 +239,9 @@ pub struct Search<'a, S: Settings = Play> {
     /// The extensions of every kind the line has taken above each ply, the root's none. One longer
     /// than the plies, since a move at the last ply writes its child's.
     extensions: [u32; MAX_PLY + 1],
+    /// The most extensions a line may hold below each ply: the least, over the line's nodes, of a
+    /// node's depth and the count that reached it, so no node starts a line past `line_plies`.
+    reach: [u32; MAX_PLY],
     /// The move each node's verification leaves out, `Move::NULL` where none is.
     excluded: [Move; MAX_PLY],
     /// How many verifications enclose the node being searched.
@@ -504,6 +507,7 @@ impl<'a, S: Settings> Search<'a, S> {
             root_depth: 0,
             settings: PhantomData,
             extensions: [0; MAX_PLY + 1],
+            reach: [u32::MAX; MAX_PLY],
             excluded: [Move::NULL; MAX_PLY],
             verifying: 0,
             kept: S::Kept::default(),
@@ -632,6 +636,7 @@ impl<'a, S: Settings> Search<'a, S> {
         self.heuristics.clear();
         self.stats = Stats::default();
         self.excluded = [Move::NULL; MAX_PLY];
+        self.reach = [u32::MAX; MAX_PLY];
         self.verifying = 0;
     }
 

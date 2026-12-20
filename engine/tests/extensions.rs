@@ -111,3 +111,55 @@ fn no_interior_node_lies_past_twice_the_root_depth() {
         }
     }
 }
+
+/// Every call deeper below a node of its line than `2d + 1` plies of that node's depth, and the
+/// singular extensions the search granted. A verification enters its node's ply again, one level
+/// deeper, so a node's later children are read against the node and not its verification.
+fn past_a_node(fen: &str, depth: u32) -> (Vec<(usize, u32, usize)>, u64) {
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut b = support::netted(fen);
+    let mut s = support::search(Limits::depth(depth), &stop, &tt);
+    s.trace_calls();
+    s.run(&mut b, &mut Vec::new());
+    // The calls above the current one: ply, depth and verification level.
+    let mut line: Vec<(usize, u32, u32)> = Vec::new();
+    let mut past = Vec::new();
+    for call in s.calls() {
+        while line.last().is_some_and(|&(ply, _, level)| {
+            ply > call.ply || level > call.verifying || (ply == call.ply && level == call.verifying)
+        }) {
+            line.pop();
+        }
+        for &(ply, d, _) in &line {
+            let reach = 2 * usize::try_from(d).expect("a depth") + 1;
+            if d > 0 && call.ply - ply > reach {
+                past.push((ply, d, call.ply));
+            }
+        }
+        line.push((call.ply, call.depth, call.verifying));
+    }
+    (past, s.singular_extensions())
+}
+
+/// At depths where the question is asked, singular and check extensions nest in one line, and no
+/// call lies further below any node of its line than `2d + 1` plies of that node's depth.
+#[test]
+fn nested_extensions_keep_every_node_s_lines_to_twice_its_depth() {
+    let mut singular = 0;
+    let mut runs: Vec<(String, u32)> = CHECKING
+        .iter()
+        .flat_map(|fen| [(fen.to_string(), 10), (fen.to_string(), 11)])
+        .collect();
+    runs.push((support::standard_fens()[0].clone(), 9));
+    for (fen, depth) in &runs {
+        let (past, granted) = past_a_node(fen, *depth);
+        singular += granted;
+        assert!(
+            past.is_empty(),
+            "{fen}: depth {depth}, calls past a node's lines: {:?}",
+            &past[..past.len().min(5)]
+        );
+    }
+    assert!(singular > 10, "only {singular} singular extensions");
+}

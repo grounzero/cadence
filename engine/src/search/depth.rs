@@ -61,8 +61,9 @@ fn pieces(board: &Board, c: Colour) -> u32 {
     .sum()
 }
 
-/// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
-/// depth, so a side checking every other move doubles it, and quiescence's evasion adds one.
+/// The most plies a line from a node searched to `depth` runs before quiescence: twice the depth,
+/// since where the set asks a node's extensions below it are held to its depth, and one more for
+/// quiescence's evasion. Without the question only checks extend, as they always did.
 #[must_use]
 pub const fn line_plies(depth: u32) -> u32 {
     depth.saturating_mul(2).saturating_add(1)
@@ -116,10 +117,11 @@ pub fn singular_beta(tt_score: Score, depth: u32, margin: i32) -> Score {
     )
 }
 
-/// Half the depth below the node, rounded down: the verification establishes a bound, not a value.
+/// Half the depth below the node, rounded down, and never under one ply: at none the quiescence
+/// search, which knows no excluded move, would read the node's own entry.
 #[must_use]
 pub fn verification_depth(depth: u32) -> u32 {
-    depth.saturating_sub(1) / 2
+    (depth.saturating_sub(1) / 2).max(1)
 }
 
 /// The singular beta where a node asks whether its table's move is singular, and `None` where it
@@ -145,7 +147,9 @@ pub fn singular_admission(
     }
     let tt_score = score::from_tt(hit.score, ply);
     let s_beta = singular_beta(tt_score, depth, tunables.get(Tunable::SingularMargin));
-    if score::is_decisive(tt_score) || score::is_decisive(s_beta) {
+    // Read as written too, since a deep reader's ply can carry a decided score off the scale.
+    let written = score::from_tt(hit.score, 0);
+    if score::is_decisive(written) || score::is_decisive(tt_score) || score::is_decisive(s_beta) {
         return None;
     }
     Some(s_beta)

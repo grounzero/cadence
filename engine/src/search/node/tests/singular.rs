@@ -10,7 +10,7 @@ use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
 use crate::eval;
 use crate::position::Position;
-use crate::score::{self, ABORTED, Score};
+use crate::score::{self, ABORTED, INFINITE, Score};
 use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
 use crate::tt::{Bound, Table};
 use crate::tune::{PARAMS, Tunable, Tunables};
@@ -543,11 +543,176 @@ fn a_stop_inside_the_verification_aborts_the_node() {
     });
     search.root_depth = 9;
     let hit = tt.probe(key);
-    let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, HIGH);
+    let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, (HIGH, INFINITE));
     assert!(search.run.aborted, "the stop was not reached");
     assert_eq!(
         verdict,
         Err(ABORTED),
         "an aborted verification read as a verdict"
+    );
+}
+
+/// The left-out move is the only legal one, or the only one that escapes mate in one, and the node
+/// clears the reverse futility margin by far: the verification still searches, and nothing holds.
+#[test]
+fn a_verification_is_not_answered_by_the_static_margin() {
+    for (fen, only, eval, s_beta) in [
+        ("6k1/8/8/7P/8/8/2q5/K7 w - - 0 1", "h5h6", 2_000, 500),
+        (
+            "1B1N2k1/5ppp/8/R4R2/4q3/8/5PPP/6Kb w - - 0 1",
+            "g1f1",
+            1_000,
+            100,
+        ),
+    ] {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = searcher(&stop, &tt);
+        let (mut board, m) = position_and_move(fen, only);
+        search.root_depth = 9;
+        search.heuristics.evals[1] = Some(score::points(eval));
+        let s_beta = score::points(s_beta);
+        let v = search.singular(&mut board, 9, 1, m, s_beta, Expected::Cut);
+        assert!(v < s_beta, "{fen}: {v} with no other move that holds");
+    }
+}
+
+/// The two captures of `two_moves_beating_beta_return_the_singular_beta_unstored`, under a beta at
+/// a mate: the verification holds, and no cut is taken on a decided beta.
+#[test]
+fn multicut_refuses_a_decided_beta() {
+    let beta = score::mated_in(20);
+    let window = (score::below(beta), beta);
+    let lower = (Bound::Lower, 100);
+    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
+    assert_eq!((found.tests, found.multicuts), (1, 0));
+}
+
+/// Queen checks answered by forced king moves, each answer stored as a table move and so singular:
+/// no line below the node runs past `line_plies` of its depth. The handcrafted set is the control.
+#[test]
+fn no_line_below_a_fully_stored_node_passes_its_line_plies() {
+    const FEN: &str = "7q/8/8/8/1Q6/3K4/8/2k5 w - - 82 120";
+    const LINE: [&str; 18] = [
+        "b4d2", "c1b1", "d2c2", "b1a1", "c2c1", "a1a2", "c1c4", "a2a3", "c4a6", "a3b4", "a6b7",
+        "b4c5", "b7c8", "c5d6", "c8f8", "d6d7", "f8e8", "d7c7",
+    ];
+    let reach = usize::try_from(crate::search::depth::line_plies(8)).expect("a small count");
+    for tunables in [Tunables::HCE, asking()] {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut walk = Position::new(Board::from_fen(FEN).expect("a position"));
+        for (i, uci) in LINE.iter().enumerate() {
+            let m = parse_uci(&generate_legal(&walk), uci).expect("a legal move");
+            let (depth, bound) = match i {
+                1 => (7, Bound::Lower),
+                3 => (6, Bound::Lower),
+                5 => (5, Bound::Lower),
+                _ => (1, Bound::Upper),
+            };
+            tt.store(walk.key(), m, 0, depth, bound);
+            walk.make_move(m);
+        }
+        let mut search = searcher(&stop, &tt);
+        search.tunables = tunables;
+        search.root_depth = 16;
+        search.set_limits(Limits {
+            nodes: Some(25),
+            ..Limits::default()
+        });
+        let mut board = Position::new(Board::from_fen(FEN).expect("a position"));
+        let _ = search.negamax(&mut board, 8, 8, HIGH, score::above(HIGH), Expected::All);
+        let past = search.calls().iter().find(|c| c.ply - 8 > reach);
+        assert!(past.is_none(), "{past:?}");
+    }
+}
+
+/// At a shallowest depth of one or two the verification still searches a ply, so the entry that
+/// raised the question cannot answer it: the capture alone holds, and nothing cuts.
+#[test]
+fn a_shallow_question_is_not_answered_by_its_own_entry() {
+    for (depth, shallowest) in [(1, 1), (2, 2)] {
+        let s_beta = singular_beta(score::points(100), depth, 2);
+        let window = (score::below(s_beta), s_beta);
+        let lower = (Bound::Lower, 100);
+        let found = below_a_table_move(QUEEN_HANGS, lower, depth, asked_from(shallowest), window);
+        assert_eq!((found.tests, found.multicuts), (1, 0), "depth {depth}");
+    }
+}
+
+/// The singular beta above beta: the node returns the singular beta itself, a lower bound past
+/// beta, and stores nothing.
+#[test]
+fn a_singular_beta_above_beta_is_returned_whole() {
+    let margin = Tunables::HCE.get(Tunable::SingularMargin);
+    let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
+    let beta = score::lowered_by(s_beta, 50);
+    let lower = (Bound::Lower, 100);
+    let window = (score::below(beta), beta);
+    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
+    assert_eq!((found.tests, found.multicuts), (1, 1));
+    assert_eq!(found.value, s_beta);
+    assert!(!found.stored, "the node stored over the entry");
+}
+
+/// A stop inside a verification whose singular beta lies under the aborted value: the verdict is
+/// the stop and never a cut.
+#[test]
+fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    search.tunables = asking();
+    let (mut board, capture) = position_and_move(QUEEN_HANGS, "e4d5");
+    let key = board.key();
+    tt.store(key, capture, -500, 8, Bound::Lower);
+    search.set_limits(Limits {
+        nodes: Some(2),
+        ..Limits::default()
+    });
+    search.root_depth = 9;
+    let hit = tt.probe(key);
+    let beta = score::points(-600);
+    let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, (beta, INFINITE));
+    assert!(search.run.aborted, "the stop was not reached");
+    assert_eq!(verdict, Err(ABORTED));
+}
+
+/// A verification one ply deep, whose children are quiescence nodes that learn no correction: the
+/// excluded node learns none either, at any window.
+#[test]
+fn the_excluded_node_learns_no_correction() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    let (mut board, m) = position_and_move(MIDDLEGAME, "h2h3");
+    search.root_depth = 3;
+    search.make(&mut board, 0, m);
+    let eval = eval::evaluate(&board);
+    search.heuristics.evals[1] = Some(eval);
+    let left_out = generate_legal(&board).as_slice()[0];
+    for offset in [-300, -100, 100, 300] {
+        let s_beta = score::raised_by(eval, offset);
+        let _ = search.singular(&mut board, 3, 1, left_out, s_beta, Expected::Cut);
+    }
+    assert_eq!(search.stats.corrhist_updates.get(), 0);
+    assert!(search.heuristics.corrhist.is_clear());
+}
+
+/// An exclusion belongs to its own ply: with the mate left out at ply one, the same position
+/// searched at ply three plays it and finds the mate.
+#[test]
+fn an_exclusion_holds_at_its_own_ply_alone() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    let (mut board, mate) = position_and_move(BACK_RANK, "a1a8");
+    search.root_depth = 9;
+    search.excluded[1] = mate;
+    let v = search.negamax(&mut board, 2, 3, -INFINITE, INFINITE, Expected::Pv);
+    assert!(score::is_decisive(v), "no mate found at ply three: {v}");
+    assert!(
+        at(&search, 4).iter().any(|c| c.moved == mate),
+        "the mate was left out at ply three"
     );
 }

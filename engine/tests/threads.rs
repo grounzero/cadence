@@ -71,6 +71,33 @@ fn a_parallel_search_answers_once_with_a_legal_move_and_counts_upward() {
     }
 }
 
+/// Four threads past the depth where the net's search asks the singular question, with the set as
+/// it ships: one legal answer, the depth reached, and counts that only rise.
+#[test]
+fn four_threads_with_the_singular_question_answer_once_with_a_legal_move() {
+    for fen in [POSITIONS[0], POSITIONS[3]] {
+        let lines = Engine::within(Duration::from_secs(240), move || {
+            let mut e = Engine::spawn();
+            e.send("setoption name Threads value 4");
+            e.send(&format!("position fen {fen}"));
+            e.sync();
+            e.send("go depth 9");
+            let mut lines = e.read_until("bestmove ");
+            lines.extend(e.sync());
+            e.quit();
+            lines
+        });
+        let label = format!("Threads 4 at depth 9, {fen}");
+        assert_one_legal_answer(fen, &lines, &label);
+        assert!(
+            lines.iter().any(|l| l.starts_with("info depth 9 ")),
+            "{label}: depth 9 not reached in {lines:?}"
+        );
+        let nodes = node_counts(&lines);
+        assert!(nodes.windows(2).all(|w| w[0] <= w[1]), "{label}: {nodes:?}");
+    }
+}
+
 /// Every worker reads the group's count, which a sibling publishes every 64 nodes, so the group
 /// stops within a few slices of the limit.
 #[test]

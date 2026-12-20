@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen::game::{Switches, research};
 use cadence_engine::score::{self, is_decisive, points, tb_win_in};
-use cadence_engine::search::Limits;
+use cadence_engine::search::{Limits, singular_beta};
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
 
@@ -209,6 +209,32 @@ fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
         score::above(floor),
     );
     assert!(value >= floor, "{value} under the floor {floor}");
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// Black is lost by the tables, which bound the node from above without cutting a window open
+/// below every table loss. A stored king move asks the question and the other king move holds its
+/// singular beta, yet the node returns nothing the tables disprove.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn multicut_returns_nothing_past_a_table_loss() {
+    let only = fixture_set("multicut-ceiling");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/8/8/8/1K2R3/6k1 b - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Loss));
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut node = support::netted(fen);
+    let held = parse_uci(&generate_legal(&node), "g1f1").expect("a legal king move");
+    tt.store(node.key(), held, -5_000, 7, Bound::Lower);
+    let s_beta = singular_beta(points(-5_000), 8, 2);
+    let mut search = support::search(Limits::depth(8), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut node, 8, 1, -score::INFINITE, s_beta);
+    assert!(
+        value <= score::tb_loss_in(1),
+        "{value} above the table's loss"
+    );
     let _ = std::fs::remove_dir_all(only);
 }
 

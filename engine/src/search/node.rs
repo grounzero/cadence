@@ -82,6 +82,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // count or exclusion is read from an earlier run.
         self.root_depth = depth;
         self.extensions.fill(0);
+        self.reach.fill(u32::MAX);
         self.excluded.fill(Move::NULL);
         self.heuristics.frames.fill(None);
         self.choose_tunables(board);
@@ -124,6 +125,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if ply >= MAX_PLY {
             return self.last_ply(board, ply);
         }
+        // Before any child, the null move's and the capture probe's among them.
+        self.reach[ply] = self.reach_at(ply, depth);
 
         // Before generation: that saving is most of what the table is for.
         let key = board.key();
@@ -143,8 +146,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
         let eval = margin_eval(self.heuristics.evals[ply], margins);
 
-        // Above the null move: below it the rule would be nothing but its own error case.
-        if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
+        // Above the null move: below it the rule would be nothing but its own error case. The
+        // excluded node asks whether another move holds, which no margin can answer for it.
+        if self.excluded[ply].is_null()
+            && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
+        {
             return unless_stalemate(board, bound);
         }
 
@@ -164,6 +170,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Last above the move loop, so the margins, the count and every child read the shortened
         // depth.
         let depth = self.iir_depth(depth, ply, pv, in_check, found.tt_move);
+        // A shortened node is stored at the shortened depth, so its lines keep to that.
+        self.reach[ply] = self.reach[ply].min(depth.saturating_add(self.extensions[ply]));
 
         // A legal stored move is searched before the rest are generated, and rules out mate and
         // stalemate. Without one the list is made here, where the mate check needs it.
@@ -188,7 +196,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // at this ply the verification's own picker takes first.
         let listed = !stored.is_null() || legal.contains(found.tt_move);
         let hit = found.hit.filter(|_| listed);
-        let singular = match self.singular_verdict(board, hit, depth, ply, kind, beta) {
+        let window = (beta, found.bounds.1);
+        let singular = match self.singular_verdict(board, hit, depth, ply, kind, window) {
             Ok(singular) => singular,
             Err(score) => return score,
         };
@@ -397,16 +406,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         board.make_move_then(m, |key| tt.touch(key));
     }
 
-    /// A check or a singular table move takes one ply, never two, held to the line's headroom where
-    /// the set asks. The bound on checks from far ahead binds the check alone, and the child's
-    /// count is written here, after the move is made on `board`, for its searches.
+    /// A check or a singular table move takes one ply, never two, held where the set asks to the
+    /// root's headroom and to the room every node above leaves. The bound on checks from far ahead
+    /// binds the check alone, and the child's count is written here, after the move is made on
+    /// `board`, for its searches.
     pub(super) fn extend(&mut self, board: &Board, check: bool, singular: bool, ply: usize) -> i32 {
         let taken = self.extensions[ply];
         let checked = extension(board, check, ply + 1, self.root_depth);
         let singular = singular && within_reach(ply + 1, self.root_depth);
         let asked = checked.max(u32::from(singular)).cast_signed();
         let ext = if asks_singular(&self.tunables) {
-            granted(asked, taken, self.root_depth)
+            let room = i32::try_from(self.reach[ply].saturating_sub(taken)).unwrap_or(i32::MAX);
+            granted(asked, taken, self.root_depth).min(room)
         } else {
             asked
         };
@@ -415,6 +426,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
             .add_if(singular && checked == 0 && ext > 0);
         self.extensions[ply + 1] = counted(taken, ext);
         ext
+    }
+
+    /// The most extensions a line may hold below a node of `depth` at `ply`: its depth beyond the
+    /// count that reached it, or less where a node above it allows less.
+    pub(super) fn reach_at(&self, ply: usize, depth: u32) -> u32 {
+        let own = depth.saturating_add(self.extensions[ply]);
+        ply.checked_sub(1)
+            .map_or(own, |above| own.min(self.reach[above]))
     }
 
     /// A method so the counter is written where the rule runs. The excluded node has no table move,

@@ -83,6 +83,24 @@ fn admission_refuses_each_condition_alone() {
     assert!(score::is_decisive(singular_beta(edge, d, margin())));
     let entry = Some(hit(m, stored, near, Bound::Lower));
     assert_eq!(singular_admission(entry, d, 1, &DEFAULT), None, "the edge");
+    // The stored score at the decided scale's own edge, whose singular beta lies under it.
+    let top = score::to_tt(score::TB_WIN_IN_MAX_PLY, 1);
+    let entry = Some(hit(m, top, near, Bound::Lower));
+    assert_eq!(
+        singular_admission(entry, d, 1, &DEFAULT),
+        None,
+        "the stored edge"
+    );
+    // A table's win and loss written a ply under where they were found, read back so deep that the
+    // ply's adjustment alone would carry them off the decided scale.
+    for decided in [score::tb_win_in(4), score::tb_loss_in(4)] {
+        let entry = Some(hit(m, score::to_tt(decided, 1), near, Bound::Lower));
+        assert_eq!(
+            singular_admission(entry, d, 254, &DEFAULT),
+            None,
+            "{decided} read at ply 254"
+        );
+    }
     // The handcrafted evaluation's set asks nothing of an entry the net's admits.
     let entry = Some(hit(m, 100, near, Bound::Lower));
     let hce = Tunables::HCE;
@@ -103,14 +121,15 @@ fn the_singular_beta_is_the_stored_score_less_the_margin_a_ply() {
     );
 }
 
-/// Half the depth below the node at every depth a search reaches, and an admitted node's table
-/// move never searched below the shallowest depth asked by a non-negative extension.
+/// Half the depth below the node at every depth a search reaches and never under one ply, and an
+/// admitted node's table move never searched below the shallowest depth asked by a non-negative
+/// extension.
 #[test]
 fn the_verification_runs_at_half_the_depth_below_the_node() {
     for depth in 0..=u32::try_from(MAX_PLY).expect("a ply") {
         assert_eq!(
             verification_depth(depth),
-            depth.saturating_sub(1) / 2,
+            (depth.saturating_sub(1) / 2).max(1),
             "{depth}"
         );
     }

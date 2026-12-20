@@ -355,6 +355,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.expect(0, depth, Expected::Pv, alpha, beta);
         self.visit(0);
         self.table.clear(0);
+        // The root's lines are held to its depth, as every node's are to its own.
+        self.reach[0] = self.reach_at(0, depth);
         #[cfg(test)]
         self.run.trace.push(RootStep::Window { depth, alpha, beta });
         let mut best = Move::NULL;

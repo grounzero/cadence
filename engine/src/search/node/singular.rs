@@ -14,7 +14,8 @@ use crate::tt::Hit;
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `Ok` says whether the table's move is singular: this node searched again without it falls
     /// short of the singular beta. `Err` is the node's value, after a stop or where the search
-    /// without it reaches a singular beta at or above beta, which multicut returns.
+    /// without it reaches a singular beta at or above beta and within the tablebases' `ceiling`,
+    /// which multicut returns.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -22,7 +23,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         depth: u32,
         ply: usize,
         kind: Expected,
-        beta: Score,
+        (beta, ceiling): (Score, Score),
     ) -> Result<bool, Score> {
         let admitted = singular_admission(listed, depth, ply, &self.tunables);
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
@@ -38,7 +39,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.run.aborted {
             return Err(ABORTED);
         }
-        if v >= s_beta && s_beta >= beta {
+        // A decided beta is a mate or a table's result, which no shallower search vouches for, and
+        // a ceiling under the singular beta is a proof that the bound is wrong.
+        if v >= s_beta && s_beta >= beta && !score::is_decisive(beta) && s_beta <= ceiling {
             self.stats.multicut_cutoffs.add_one();
             return Err(s_beta);
         }
@@ -61,8 +64,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let before = self.run.nodes;
         self.verifying += 1;
         self.excluded[ply] = excluded;
+        // The verification writes its own, shallower room at this ply, and the node's is put back.
+        let reach = self.reach[ply];
         let at = verification_depth(depth);
         let v = self.negamax(board, at, ply, score::below(s_beta), s_beta, kind);
+        self.reach[ply] = reach;
         self.excluded[ply] = Move::NULL;
         self.verifying -= 1;
         if self.verifying == 0 {

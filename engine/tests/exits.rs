@@ -384,11 +384,12 @@ fn counted(rule: Exit, asked: &Asked) -> bool {
 /// and otherwise by the single node its answer takes.
 fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
     match exit {
-        Exit::ReverseFutility
-        | Exit::NullMove
-        | Exit::CaptureProbe
-        | Exit::Multicut
-        | Exit::Futility => counted(exit, first),
+        Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
+            counted(exit, first)
+        }
+        // The node and its verification are two; a third is a move the verification searched, so
+        // the cut stands on a move and not on a margin.
+        Exit::Multicut => counted(exit, first) && first.nodes > 2,
         Exit::LateMove => counted(exit, first) && !counted(Exit::Futility, first),
         Exit::Stored => first.nodes > 1 && second.nodes == 1 && second.score == first.score,
         Exit::QuiescenceStored => counted(exit, second),
