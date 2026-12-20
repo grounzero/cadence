@@ -38,7 +38,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// A capture's reply from this node's side, searched over this node's `alpha` to `beta`, or
     /// nothing once the search has stopped. The quiescence search's one way to read a child.
-    #[inline]
+    #[inline(always)]
     pub(super) fn quiescence_child(
         &mut self,
         board: &mut Position,

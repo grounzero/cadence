@@ -456,7 +456,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// A child's score from this node's side, searched over this node's `alpha` to `beta`, or
     /// nothing once the search has stopped. The one way a move's score is read from its child.
-    #[inline]
+    #[inline(always)]
     pub(super) fn child(
         &mut self,
         board: &mut Position,
