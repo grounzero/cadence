@@ -110,7 +110,7 @@ fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
     let mut want = String::new();
     for (ply, (m, s)) in walked.iter().enumerate() {
         use std::fmt::Write as _;
-        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
         writeln!(want, "2 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
     }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
@@ -159,7 +159,7 @@ fn the_walk_subcommand_searches_with_a_named_net() {
     let mut want = String::new();
     for (ply, (m, s)) in walked.iter().enumerate() {
         use std::fmt::Write as _;
-        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
         writeln!(want, "1 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
     }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
