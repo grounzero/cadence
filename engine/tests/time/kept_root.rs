@@ -58,7 +58,7 @@ fn the_last_entry_is_what_the_search_returns() {
         searched(HEDGEHOG, limits, |s, best| {
             assert_eq!(
                 s.iteration_roots().last(),
-                Some(&(best, s.score())),
+                Some(&(best, s.reported_score())),
                 "the last entry is not the move returned: {:?}",
                 s.iteration_roots()
             );
@@ -90,7 +90,10 @@ fn an_abandoned_iteration_leaves_no_entry() {
             "the abandoned iteration left an entry: {:?}",
             s.iteration_roots()
         );
-        assert_eq!(s.iteration_roots().last(), Some(&(best, s.score())));
+        assert_eq!(
+            s.iteration_roots().last(),
+            Some(&(best, s.reported_score()))
+        );
     });
 }
 

@@ -122,3 +122,36 @@ fn the_depth_limit_is_exact() {
         );
     }
 }
+
+/// A finished search's verdict is its last iteration's move, score and depth, as the iteration
+/// record holds them.
+#[test]
+fn the_verdict_is_the_last_completed_iteration() {
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut s = support::search(Limits::depth(5), &stop, &tt);
+    let best = s.run(&mut support::position(START_FEN), &mut std::io::sink());
+    let verdict = s.verdict().expect("five iterations completed");
+    assert_eq!(verdict.depth, 5);
+    assert_eq!(verdict.mv, best);
+    assert_eq!(
+        s.iteration_roots().last(),
+        Some(&(verdict.mv, verdict.score))
+    );
+}
+
+/// A search stopped inside its first iteration still plays a move, but has no verdict.
+#[test]
+fn a_search_stopped_in_its_first_iteration_has_no_verdict() {
+    let fen = support::standard_fen("kiwipete");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let limits = Limits {
+        nodes: Some(100),
+        ..Limits::default()
+    };
+    let mut s = support::search(limits, &stop, &tt);
+    let best = s.run(&mut support::position(&fen), &mut std::io::sink());
+    assert!(!best.is_null(), "a move is still played");
+    assert_eq!(s.verdict(), None);
+}
