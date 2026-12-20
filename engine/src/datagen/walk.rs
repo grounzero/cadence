@@ -104,8 +104,11 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
         }
         let mut position = Position::scored_by(board, net.clone());
         let found = game::walk(&mut position, &line_moves, args.nodes, &tt, args.switches);
-        for (ply, (m, score)) in found.iter().enumerate() {
-            let score = score.map_or_else(|| "none".to_string(), |s| score::value(s).to_string());
+        for (ply, (m, label)) in found.iter().enumerate() {
+            let score = label.map_or_else(
+                || "none".to_string(),
+                |l| score::value(l.score()).to_string(),
+            );
             writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())
                 .map_err(|e| Failure::Work(format!("stdout: {e}")))?;
         }
