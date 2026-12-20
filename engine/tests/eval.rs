@@ -9,7 +9,7 @@ mod support;
 use cadence_core::position::Board;
 use cadence_core::{CastlingRights, Colour, FenStyle, PieceType, START_FEN, generate_legal};
 use cadence_engine::eval::{PHASE_MAX, WEIGHTS, evaluate, phase, trace};
-use cadence_engine::score::{MAX_EVAL, Score};
+use cadence_engine::score::{self, MAX_EVAL, Score, points};
 use support::{Rng, board, mirror, mirror_fen};
 
 fn white(board: &Board) -> Score {
@@ -245,7 +245,7 @@ fn without(fen: &str, sq: &str) -> Board {
 #[test]
 fn material_is_counted_and_ordered() {
     // The start position is level.
-    assert_eq!(evaluate(&board(START_FEN)), 0);
+    assert_eq!(evaluate(&board(START_FEN)), points(0));
 
     // The castling field is dropped so removing a rook leaves the FEN consistent. f7 because its
     // removal frees no piece: a centre pawn's opens the bishop and queen at the bottom of their
@@ -254,7 +254,7 @@ fn material_is_counted_and_ordered() {
     let gain = |sq: &str| white(&without(base, sq));
     let (pawn, knight, bishop, rook, queen) =
         (gain("f7"), gain("b8"), gain("c8"), gain("a8"), gain("d8"));
-    assert!(pawn > 0, "a pawn up is worth {pawn}");
+    assert!(pawn > points(0), "a pawn up is worth {pawn}");
     assert!(pawn < knight, "pawn {pawn} vs knight {knight}");
     assert!(pawn < bishop, "pawn {pawn} vs bishop {bishop}");
     assert!(knight < rook, "knight {knight} vs rook {rook}");
@@ -351,13 +351,13 @@ fn the_trace_dotted_with_the_weights_is_the_evaluation() {
     // table, breaks it.
     let mut positions = positions();
     positions.extend(EXTREME.iter().map(|f| board(f)));
-    let bound = i64::from(MAX_EVAL - 1);
+    let bound = i64::from(score::value(score::below(MAX_EVAL)));
     let (mut exact, mut clamped, mut rights_live, mut dfrc) = (0usize, 0usize, 0usize, 0usize);
     for b in &positions {
         let fen = b.to_fen(FenStyle::Shredder);
         assert_eq!(trace(b).phase, phase(b), "{fen}");
         let rebuilt = from_trace(b);
-        let evaluated = i64::from(white(b));
+        let evaluated = i64::from(score::value(white(b)));
         if rebuilt.abs() < bound {
             // The clamp is the identity here, so this is equality before it.
             assert_eq!(rebuilt, evaluated, "{fen}");

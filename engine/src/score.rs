@@ -1,54 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One integer type for every score the engine computes or prints.
+//! One type for every score the engine computes or prints.
 
 use cadence_core::MAX_PLY;
 
 /// From the side to move's point of view; a mate is `MATE - ply` for the side delivering it,
 /// negated for the side receiving it.
-pub type Score = i32;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Score(i32);
+
+/// The other side's view of the same score.
+impl core::ops::Neg for Score {
+    type Output = Score;
+
+    #[inline]
+    fn neg(self) -> Score {
+        Score(-self.0)
+    }
+}
+
+/// The number alone, as `cp` reports it.
+impl core::fmt::Display for Score {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// Never a value the search returns.
-pub const INFINITE: Score = 32_001;
+pub const INFINITE: Score = Score(32_001);
 
 /// A shorter mate scores higher, so the root prefers it.
-pub const MATE: Score = 32_000;
+pub const MATE: Score = Score(32_000);
 
 /// `MAX_PLY` is 256 and checked, so the `as` cannot wrap.
 #[expect(clippy::cast_possible_wrap, reason = "MAX_PLY is 256; asserted below")]
-const MAX_PLY_SCORE: Score = MAX_PLY as Score;
+const MAX_PLY_SCORE: i32 = MAX_PLY as i32;
 const _: () = assert!(MAX_PLY_SCORE as usize == MAX_PLY);
 
-/// `ply` as a score. Every ply the search hands in is at most `MAX_PLY`.
+/// `ply` as a count of points. Every ply the search hands in is at most `MAX_PLY`.
 #[inline]
 #[expect(clippy::cast_possible_wrap, reason = "ply <= MAX_PLY, asserted")]
-const fn ply_score(ply: usize) -> Score {
+const fn ply_score(ply: usize) -> i32 {
     assert!(ply <= MAX_PLY);
-    ply as Score
+    ply as i32
 }
 
 /// At or above this in magnitude is a mate; below is an evaluation.
-pub const MATE_IN_MAX_PLY: Score = MATE - MAX_PLY_SCORE;
+pub const MATE_IN_MAX_PLY: Score = Score(MATE.0 - MAX_PLY_SCORE);
 
 /// Evaluations lie strictly inside `(-MAX_EVAL, MAX_EVAL)`, below `MATE_IN_MAX_PLY`, so neither
 /// scale can be mistaken for the other.
-pub const MAX_EVAL: Score = 30_000;
-const _: () = assert!(MAX_EVAL < MATE_IN_MAX_PLY);
+pub const MAX_EVAL: Score = Score(30_000);
+const _: () = assert!(MAX_EVAL.0 < MATE_IN_MAX_PLY.0);
 
 /// A tablebase win at ply `p` scores `TB_WIN - p`, so every found mate outranks every tablebase
 /// win.
-pub const TB_WIN: Score = MATE_IN_MAX_PLY - 1;
+pub const TB_WIN: Score = Score(MATE_IN_MAX_PLY.0 - 1);
 
 /// At or above this in magnitude a score is decided, by a mate or a table; below is an evaluation.
-pub const TB_WIN_IN_MAX_PLY: Score = TB_WIN - MAX_PLY_SCORE;
-const _: () = assert!(MAX_EVAL < TB_WIN_IN_MAX_PLY);
+pub const TB_WIN_IN_MAX_PLY: Score = Score(TB_WIN.0 - MAX_PLY_SCORE);
+const _: () = assert!(MAX_EVAL.0 < TB_WIN_IN_MAX_PLY.0);
 
 /// A drawn position's score, at every draw rule.
-pub const DRAW: Score = 0;
+pub const DRAW: Score = Score(0);
 
 /// What an aborted search returns, and what is reported before any line finishes. Every caller
 /// discards an aborted value, so it never judges the position and need not follow `DRAW`.
-pub const ABORTED: Score = 0;
+pub const ABORTED: Score = Score(0);
 
 /// # Panics
 ///
@@ -56,7 +74,7 @@ pub const ABORTED: Score = 0;
 #[inline]
 #[must_use]
 pub const fn mated_in(ply: usize) -> Score {
-    -MATE + ply_score(ply)
+    Score(-MATE.0 + ply_score(ply))
 }
 
 /// # Panics
@@ -65,7 +83,7 @@ pub const fn mated_in(ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn mate_in(ply: usize) -> Score {
-    MATE - ply_score(ply)
+    Score(MATE.0 - ply_score(ply))
 }
 
 /// # Panics
@@ -74,7 +92,7 @@ pub const fn mate_in(ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn tb_win_in(ply: usize) -> Score {
-    TB_WIN - ply_score(ply)
+    Score(TB_WIN.0 - ply_score(ply))
 }
 
 /// # Panics
@@ -83,13 +101,13 @@ pub const fn tb_win_in(ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn tb_loss_in(ply: usize) -> Score {
-    -TB_WIN + ply_score(ply)
+    Score(-TB_WIN.0 + ply_score(ply))
 }
 
 #[inline]
 #[must_use]
 pub const fn is_mate(score: Score) -> bool {
-    score >= MATE_IN_MAX_PLY || score <= -MATE_IN_MAX_PLY
+    score.0 >= MATE_IN_MAX_PLY.0 || score.0 <= -MATE_IN_MAX_PLY.0
 }
 
 /// A mate or a tablebase result: off the evaluation's scale, so no margin or learner may read it as
@@ -97,7 +115,7 @@ pub const fn is_mate(score: Score) -> bool {
 #[inline]
 #[must_use]
 pub const fn is_decisive(score: Score) -> bool {
-    score >= TB_WIN_IN_MAX_PLY || score <= -TB_WIN_IN_MAX_PLY
+    score.0 >= TB_WIN_IN_MAX_PLY.0 || score.0 <= -TB_WIN_IN_MAX_PLY.0
 }
 
 /// Mate in moves, positive when the side to move mates: `mate 1` is mate next move, `mate -1` being
@@ -105,11 +123,11 @@ pub const fn is_decisive(score: Score) -> bool {
 #[must_use]
 pub fn uci(score: Score) -> String {
     if is_mate(score) {
-        let plies = MATE - score.abs();
+        let plies = MATE.0 - score.0.abs();
         // Rounding up: the mating move is ply 1 and move 1, and ply 2's mate is still mate 1 for
         // the side that delivered it.
         let moves = (plies + 1) / 2;
-        if score > 0 {
+        if score.0 > 0 {
             format!("mate {moves}")
         } else {
             format!("mate -{moves}")
@@ -133,16 +151,16 @@ pub fn uci(score: Score) -> String {
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "asserted in range below")]
 pub const fn to_tt(score: Score, ply: usize) -> i16 {
-    let stored = if score >= TB_WIN_IN_MAX_PLY {
-        score + ply_score(ply)
-    } else if score <= -TB_WIN_IN_MAX_PLY {
-        score - ply_score(ply)
+    let stored = if score.0 >= TB_WIN_IN_MAX_PLY.0 {
+        score.0 + ply_score(ply)
+    } else if score.0 <= -TB_WIN_IN_MAX_PLY.0 {
+        score.0 - ply_score(ply)
     } else {
-        score
+        score.0
     };
     // Adding `ply` back to a decided score cannot leave the range, and an evaluation is bounded by
     // `MAX_EVAL`, so neither reaches `i16`'s ends.
-    debug_assert!(stored >= i16::MIN as Score && stored <= i16::MAX as Score);
+    debug_assert!(stored >= i16::MIN as i32 && stored <= i16::MAX as i32);
     stored as i16
 }
 
@@ -154,13 +172,13 @@ pub const fn to_tt(score: Score, ply: usize) -> i16 {
 #[inline]
 #[must_use]
 pub const fn from_tt(stored: i16, ply: usize) -> Score {
-    let score = stored as Score;
-    if score >= TB_WIN_IN_MAX_PLY {
-        score - ply_score(ply)
-    } else if score <= -TB_WIN_IN_MAX_PLY {
-        score + ply_score(ply)
+    let score = stored as i32;
+    if score >= TB_WIN_IN_MAX_PLY.0 {
+        Score(score - ply_score(ply))
+    } else if score <= -TB_WIN_IN_MAX_PLY.0 {
+        Score(score + ply_score(ply))
     } else {
-        score
+        Score(score)
     }
 }
 
@@ -172,42 +190,42 @@ pub const fn from_tt(stored: i16, ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn above(score: Score) -> Score {
-    score + 1
+    Score(score.0 + 1)
 }
 
 /// The next score down.
 #[inline]
 #[must_use]
 pub const fn below(score: Score) -> Score {
-    score - 1
+    Score(score.0 - 1)
 }
 
 /// Whether no score lies strictly between the two bounds.
 #[inline]
 #[must_use]
 pub const fn is_null_window(alpha: Score, beta: Score) -> bool {
-    beta == alpha + 1
+    beta.0 == alpha.0 + 1
 }
 
 /// Halfway from `alpha` up to `beta`, rounded toward `alpha`.
 #[inline]
 #[must_use]
 pub const fn midway(alpha: Score, beta: Score) -> Score {
-    alpha + (beta - alpha) / 2
+    Score(alpha.0 + (beta.0 - alpha.0) / 2)
 }
 
 /// `score` moved up by a margin in centipawns. It stops at the integer's end and never wraps.
 #[inline]
 #[must_use]
 pub const fn raised_by(score: Score, margin: i32) -> Score {
-    score.saturating_add(margin)
+    Score(score.0.saturating_add(margin))
 }
 
 /// `score` moved down by a margin in centipawns. It stops at the integer's end and never wraps.
 #[inline]
 #[must_use]
 pub const fn lowered_by(score: Score, margin: i32) -> Score {
-    score.saturating_sub(margin)
+    Score(score.0.saturating_sub(margin))
 }
 
 /// An evaluation with its correction added. Both are bounded far inside the integer, so the sum is
@@ -215,56 +233,65 @@ pub const fn lowered_by(score: Score, margin: i32) -> Score {
 #[inline]
 #[must_use]
 pub const fn corrected_by(eval: Score, correction: i32) -> Score {
-    eval + correction
+    Score(eval.0 + correction)
 }
 
 /// How far `score` stands above `other`. It is centipawns only where both are evaluations.
 #[inline]
 #[must_use]
 pub const fn gap(score: Score, other: Score) -> i32 {
-    score - other
+    score.0 - other.0
 }
 
 /// A loss for the side to move by a mate or a table, at any ply.
 #[inline]
 #[must_use]
 pub const fn is_decided_loss(score: Score) -> bool {
-    score <= -TB_WIN_IN_MAX_PLY
+    score.0 <= -TB_WIN_IN_MAX_PLY.0
 }
 
 /// `raw` held strictly inside the evaluation's range.
 #[inline]
 #[must_use]
 pub fn evaluation(raw: i32) -> Score {
-    raw.clamp(-MAX_EVAL + 1, MAX_EVAL - 1)
+    Score(raw.clamp(-MAX_EVAL.0 + 1, MAX_EVAL.0 - 1))
 }
 
 /// At or over the evaluation's upper edge, so no evaluation.
 #[inline]
 #[must_use]
 pub const fn is_above_evaluations(score: Score) -> bool {
-    score >= MAX_EVAL
+    score.0 >= MAX_EVAL.0
 }
 
 /// At or under the evaluation's lower edge, so no evaluation.
 #[inline]
 #[must_use]
 pub const fn is_below_evaluations(score: Score) -> bool {
-    score <= -MAX_EVAL
+    score.0 <= -MAX_EVAL.0
 }
 
 /// The number itself, for a rule that has ruled out the scales it cannot read, or that prints it.
 #[inline]
 #[must_use]
 pub const fn value(score: Score) -> i32 {
-    score
+    score.0
 }
 
 /// A static evaluation read back from the table's sixteen bits.
 #[inline]
 #[must_use]
 pub const fn eval_from_table(stored: i16) -> Score {
-    stored as Score
+    Score(stored as i32)
+}
+
+/// A score of `points`, for a test to hand the search or to compare a result with. Only a test
+/// build has it, so a score in play comes from the functions above and from nowhere else.
+#[cfg(any(test, feature = "counters"))]
+#[inline]
+#[must_use]
+pub const fn points(points: i32) -> Score {
+    Score(points)
 }
 
 #[cfg(test)]
@@ -274,12 +301,12 @@ mod tests {
     /// The bounds, both edges of every range and plain evaluations, on each side of zero.
     fn samples() -> Vec<Score> {
         let positive = [
-            0,
-            1,
-            137,
-            MAX_EVAL - 1,
+            Score(0),
+            Score(1),
+            Score(137),
+            below(MAX_EVAL),
             MAX_EVAL,
-            TB_WIN_IN_MAX_PLY - 1,
+            below(TB_WIN_IN_MAX_PLY),
             TB_WIN_IN_MAX_PLY,
             TB_WIN,
             MATE_IN_MAX_PLY,
@@ -314,19 +341,25 @@ mod tests {
     #[test]
     fn a_margin_moves_a_score_and_never_wraps() {
         for score in samples() {
-            assert_eq!(raised_by(score, 50), score + 50);
-            assert_eq!(lowered_by(score, 50), score - 50);
+            assert_eq!(raised_by(score, 50), Score(score.0 + 50));
+            assert_eq!(lowered_by(score, 50), Score(score.0 - 50));
             assert_eq!(raised_by(score, -50), lowered_by(score, 50));
             assert_eq!(gap(raised_by(score, 50), score), 50);
         }
-        assert_eq!(raised_by(INFINITE, i32::MAX), i32::MAX);
-        assert_eq!(lowered_by(-INFINITE, i32::MAX), i32::MIN);
+        assert_eq!(raised_by(INFINITE, i32::MAX), Score(i32::MAX));
+        assert_eq!(lowered_by(-INFINITE, i32::MAX), Score(i32::MIN));
     }
 
     #[test]
     fn a_corrected_evaluation_is_the_sum() {
         for correction in [-256, -1, 0, 1, 256] {
-            for eval in [-MAX_EVAL + 1, -40, 0, 40, MAX_EVAL - 1] {
+            for eval in [
+                above(-MAX_EVAL),
+                Score(-40),
+                Score(0),
+                Score(40),
+                below(MAX_EVAL),
+            ] {
                 assert_eq!(corrected_by(eval, correction), raised_by(eval, correction));
             }
         }
@@ -351,10 +384,10 @@ mod tests {
 
     #[test]
     fn an_evaluation_is_strictly_inside_its_range() {
-        assert_eq!(evaluation(i32::MAX), MAX_EVAL - 1);
-        assert_eq!(evaluation(i32::MIN), -MAX_EVAL + 1);
+        assert_eq!(evaluation(i32::MAX), below(MAX_EVAL));
+        assert_eq!(evaluation(i32::MIN), above(-MAX_EVAL));
         for raw in samples() {
-            let eval = evaluation(raw);
+            let eval = evaluation(raw.0);
             assert!(!is_above_evaluations(eval), "{raw}");
             assert!(!is_below_evaluations(eval), "{raw}");
             assert!(!is_decisive(eval), "{raw}");
@@ -367,9 +400,9 @@ mod tests {
     #[test]
     fn every_decided_score_is_outside_the_evaluations() {
         assert!(is_above_evaluations(MAX_EVAL));
-        assert!(!is_above_evaluations(MAX_EVAL - 1));
+        assert!(!is_above_evaluations(below(MAX_EVAL)));
         assert!(is_below_evaluations(-MAX_EVAL));
-        assert!(!is_below_evaluations(-MAX_EVAL + 1));
+        assert!(!is_below_evaluations(above(-MAX_EVAL)));
         for score in samples().into_iter().filter(|&s| is_decisive(s)) {
             assert_ne!(
                 is_above_evaluations(score),
@@ -384,6 +417,14 @@ mod tests {
         for stored in [i16::MIN, -29_999, -1, 0, 1, 29_999, i16::MAX] {
             assert_eq!(value(eval_from_table(stored)), i32::from(stored));
         }
+    }
+}
+
+/// Any integer, so a proof that takes a score takes every one the field can hold.
+#[cfg(kani)]
+impl kani::Arbitrary for Score {
+    fn any() -> Score {
+        Score(kani::any())
     }
 }
 

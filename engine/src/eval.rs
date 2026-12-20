@@ -273,7 +273,7 @@ mod proofs {
 mod tests {
     use cadence_core::position::Board;
 
-    use crate::score::MAX_EVAL;
+    use crate::score::{self, MAX_EVAL};
 
     use super::{PHASE_MAX, Sum, blend};
 
@@ -293,10 +293,10 @@ mod tests {
                 eg: -value,
             };
             for phase in [0, PHASE_MAX / 2, PHASE_MAX] {
-                assert_eq!(blend(&white, &up, phase), MAX_EVAL - 1);
-                assert_eq!(blend(&white, &down, phase), -(MAX_EVAL - 1));
-                assert_eq!(blend(&black, &up, phase), -(MAX_EVAL - 1));
-                assert_eq!(blend(&black, &down, phase), MAX_EVAL - 1);
+                assert_eq!(blend(&white, &up, phase), score::below(MAX_EVAL));
+                assert_eq!(blend(&white, &down, phase), -(score::below(MAX_EVAL)));
+                assert_eq!(blend(&black, &up, phase), -(score::below(MAX_EVAL)));
+                assert_eq!(blend(&black, &down, phase), score::below(MAX_EVAL));
             }
         }
     }

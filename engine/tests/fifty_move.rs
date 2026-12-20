@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{generate_legal, parse_uci};
 use cadence_engine::eval;
-use cadence_engine::score::{DRAW, INFINITE, Score, mate_in, mated_in};
+use cadence_engine::score::{self, DRAW, INFINITE, Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, reverse_futility_margin};
 use cadence_engine::tt::Table;
 use cadence_engine::tune::{Tunable, Tunables};
@@ -88,7 +88,7 @@ fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
         (
             "a queen and a pawn move up at 99",
             "7k/8/8/8/8/3Q4/P7/K7 w - - 99 60",
-            DRAW + 1,
+            score::above(DRAW),
             false,
             0,
         ),
@@ -102,7 +102,7 @@ fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
         (
             "a queen to take at 99",
             "3q2k1/5pp1/7p/8/8/8/5PPP/3Q2K1 w - - 99 60",
-            DRAW + 1,
+            score::above(DRAW),
             false,
             0,
         ),
@@ -135,12 +135,12 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
                         wrong.push(format!("{name}, depth {depth}, warm {warm}: open {open}"));
                     }
                 }
-                for alpha in [DRAW - 1, DRAW] {
-                    let got = ask(&fresh(), fen, depth, alpha, alpha + 1);
+                for alpha in [score::below(DRAW), DRAW] {
+                    let got = ask(&fresh(), fen, depth, alpha, score::above(alpha));
                     if (value > alpha) != (got > alpha) {
                         wrong.push(format!(
                             "{name}, depth {depth}, warm {warm}: ({alpha}, {}) returned {got}",
-                            alpha + 1
+                            score::above(alpha)
                         ));
                     }
                 }
@@ -173,7 +173,7 @@ fn exits(
     let stop = AtomicBool::new(false);
     let tt = table();
     let mut search = support::search(Limits::depth(depth), &stop, &tt);
-    let score = search.node_window(&mut board, depth, 1, beta - 1, beta);
+    let score = search.node_window(&mut board, depth, 1, score::below(beta), beta);
     let tries = [
         search.reverse_futility_cutoffs(),
         search.null_attempts(),
@@ -218,12 +218,12 @@ fn answers_only_below_the_hundredth(
 #[test]
 fn no_rule_above_the_draw_answers_at_the_hundredth_half_move() {
     let probe = HCE.unsigned(Tunable::ProbcutDepth);
-    answers_only_below_the_hundredth(0, "reverse futility", QUEEN_UP, 1, |_| DRAW + 1);
+    answers_only_below_the_hundredth(0, "reverse futility", QUEEN_UP, 1, |_| score::above(DRAW));
     answers_only_below_the_hundredth(1, "the null move", QUEEN_UP, 1, |eval| {
-        eval - reverse_futility_margin(HCE, 1) + 1
+        score::above(score::lowered_by(eval, reverse_futility_margin(HCE, 1)))
     });
     answers_only_below_the_hundredth(2, "the capture probe", QUEEN_TO_TAKE, probe, |eval| {
-        eval + 200
+        score::raised_by(eval, 200)
     });
 }
 

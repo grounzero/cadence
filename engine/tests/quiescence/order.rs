@@ -12,6 +12,7 @@ use cadence_engine::search::Limits;
 
 use super::{DEFENDED_BLOCKER, both_colours, loses_material_to_a_recapture, mv};
 use crate::support::{self, board, searched as search, table};
+use cadence_engine::score::points;
 
 // ---------------------------------------------------------------------------
 // The order the noisy moves are tried in
@@ -362,7 +363,7 @@ fn a_noisy_evasion_that_loses_is_not_the_answer() {
             let r = search(&mut b, Limits::depth(depth));
             assert_eq!(r.best, key, "{fen}: depth {depth} played {:?}", r.best);
             assert!(
-                r.score < -300,
+                r.score < points(-300),
                 "{fen}: depth {depth} scores {}, so the queen was taken",
                 r.score
             );

@@ -24,6 +24,7 @@ use cadence_nnue::{Network, Provenance};
 use support::{Engine, talk};
 
 // Every rule the table reaches has nodes to act on at `DEPTH`.
+use cadence_engine::score::points;
 use support::MIDDLEGAME;
 
 /// Deep enough that each rule fires many times over, shallow enough that a subprocess per
@@ -503,11 +504,11 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
         p.set(&mut tunables, end);
         let at = u32::try_from(end).expect("a depth");
         assert!(
-            probcut_bound(&tunables, Some(0), at, 0, 1).is_some(),
+            probcut_bound(&tunables, Some(points(0)), at, points(0), points(1)).is_some(),
             "depth {end}"
         );
         assert_eq!(
-            probcut_bound(&tunables, Some(0), at - 1, 0, 1),
+            probcut_bound(&tunables, Some(points(0)), at - 1, points(0), points(1)),
             None,
             "depth {end}"
         );
@@ -571,8 +572,8 @@ fn the_probcut_margin_raises_the_bound_it_tries_at_both_ends() {
         let mut tunables = Tunables::DEFAULT;
         p.set(&mut tunables, end);
         assert_eq!(
-            probcut_bound(&tunables, Some(0), 10, 0, 1),
-            Some(1 + end),
+            probcut_bound(&tunables, Some(points(0)), 10, points(0), points(1)),
+            Some(points(1 + end)),
             "margin {end}"
         );
     }
