@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cadence_core::position::Board;
 use cadence_core::{DirtyPieces, Move};
 use cadence_nnue::net::EMBEDDED;
-use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
+use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER, output_bucket};
 
 use crate::score::{self, Score};
 
@@ -128,9 +128,11 @@ impl Position {
     #[must_use]
     pub fn net_eval(&self) -> Option<Score> {
         let stm = self.board.side_to_move();
-        self.inference
-            .as_ref()
-            .map(|i| score::evaluation(each!(i, |net, stack| net.evaluate(stack.current(), stm))))
+        let bucket = output_bucket(self.board.occupied().count());
+        self.inference.as_ref().map(|i| {
+            let value = each!(i, |net, stack| net.evaluate(stack.current(), stm, bucket));
+            score::evaluation(value)
+        })
     }
 
     /// Which parameter set the search reads follows this.

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use cadence_dataset::sha256::{Sha256, hex, sha256};
 use cadence_dataset::{durable, stamp};
-use cadence_nnue::Inputs;
+use cadence_nnue::{Inputs, Layout, Outputs};
 
 use crate::export::CONVERTED;
 
@@ -329,17 +329,79 @@ pub fn run_inputs(run: &Path) -> Result<Inputs, String> {
     }
 }
 
+/// The file a run leaves beside `INPUTS_FILE` naming its output layers, read as `INPUTS_FILE` is.
+pub const OUTPUTS_FILE: &str = "outputs";
+const ONE: &str = "one";
+const PIECES: &str = "pieces";
+
+/// The output layers a name on the command line or in a run's record stands for.
+///
+/// # Errors
+///
+/// A name that is no count's.
+pub fn outputs_named(name: &str) -> Result<Outputs, String> {
+    match name {
+        ONE => Ok(Outputs::One),
+        PIECES => Ok(Outputs::ByPieces),
+        other => Err(format!(
+            "{other} is not an output count: {ONE}, or {PIECES} for one layer each band of pieces"
+        )),
+    }
+}
+
+/// Writes `OUTPUTS_FILE` in `out` for the output layers the run trains.
+///
+/// # Errors
+///
+/// A file that cannot be written.
+pub fn record_outputs(out: &Path, outputs: Outputs) -> Result<(), String> {
+    let path = out.join(OUTPUTS_FILE);
+    let name = match outputs {
+        Outputs::One => ONE,
+        Outputs::ByPieces => PIECES,
+    };
+    std::fs::write(&path, format!("{name}\n")).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The output layers the run in `run` recorded; a run from before the record was kept has one.
+///
+/// # Errors
+///
+/// A record that cannot be read or names no count.
+pub fn run_outputs(run: &Path) -> Result<Outputs, String> {
+    let path = run.join(OUTPUTS_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => outputs_named(text.trim()).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Outputs::One),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The input layout and the output layers the run in `run` recorded, read as each alone is.
+///
+/// # Errors
+///
+/// As `run_inputs` or `run_outputs`.
+pub fn run_layout(run: &Path) -> Result<Layout, String> {
+    Ok(Layout {
+        inputs: run_inputs(run)?,
+        outputs: run_outputs(run)?,
+    })
+}
+
 /// A run's directory holds no other run's record, since a second run would overwrite the first's.
 ///
 /// # Errors
 ///
-/// A directory holding `COMMIT_FILE`, `VERIFIED_MANIFESTS`, `RESULT_SHARE_FILE` or `INPUTS_FILE`.
+/// A directory holding `COMMIT_FILE`, `VERIFIED_MANIFESTS`, `RESULT_SHARE_FILE`, `INPUTS_FILE` or
+/// `OUTPUTS_FILE`.
 pub fn fresh_run(out: &Path) -> Result<(), String> {
     for name in [
         COMMIT_FILE,
         VERIFIED_MANIFESTS,
         RESULT_SHARE_FILE,
         INPUTS_FILE,
+        OUTPUTS_FILE,
     ] {
         if out.join(name).exists() {
             return Err(format!(

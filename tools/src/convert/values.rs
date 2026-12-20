@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::GameRecord;
-use cadence_dataset::constants::MATE_BOUND;
+use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::sha256::{Sha256, hex, sha256};
 use cadence_dataset::values::{
     DECIDED_LOSS, DECIDED_WIN, HANDCRAFTED, PROVEN, RESEARCHED, UNPROVEN, UNSEARCHED, Values,
@@ -38,12 +38,12 @@ fn described(kind: u8) -> &'static str {
 }
 
 /// What a value of `kind` must be, where `value` is not one: a proven result is a win, a draw, a
-/// loss or none, and a re-searched score is a score short of a mate, a decided side or none.
+/// loss or none, and a re-searched score is short of the decided scores, a decided side or none.
 fn odd(kind: u8, value: i16) -> Option<&'static str> {
     let marker = matches!(value, UNSEARCHED | DECIDED_WIN | DECIDED_LOSS);
     match kind {
         PROVEN if !matches!(value, -1..=1 | UNPROVEN) => Some("a proven result"),
-        RESEARCHED if !marker && value.unsigned_abs() >= MATE_BOUND.unsigned_abs() => {
+        RESEARCHED if !marker && value.unsigned_abs() >= DECIDED_BOUND.unsigned_abs() => {
             Some("a re-searched score")
         }
         _ => None,

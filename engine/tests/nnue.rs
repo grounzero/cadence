@@ -16,11 +16,13 @@ use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::position::Position;
-use cadence_engine::score;
-use cadence_engine::score::MAX_EVAL;
+use cadence_engine::score::{self, MAX_EVAL};
 use cadence_engine::search::Limits;
 use cadence_nnue::net::{EMBEDDED, Inputs};
-use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, Provenance, WIDE};
+use cadence_nnue::{
+    AccumulatorStack, AnyNetwork, HIDDEN, Layout, Network, Outputs, Provenance, WIDE, WIDER,
+    output_bucket,
+};
 use support::Engine;
 
 const FEN: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3";
@@ -350,7 +352,7 @@ fn an_extreme_net_is_held_strictly_inside_the_evaluation_range() {
         let net = Arc::new(extreme(weight));
         let board = Board::from_fen(FEN).expect("a position");
         let stack = AccumulatorStack::new(&net, &board);
-        let raw = net.evaluate(stack.current(), board.side_to_move());
+        let raw = net.evaluate(stack.current(), board.side_to_move(), 0);
         let held = Position::with_net(board, Arc::clone(&net)).net_eval();
         assert!(raw.abs() > score::value(MAX_EVAL), "the plant scores {raw}");
         let held = held.expect("the net scores");
@@ -478,4 +480,24 @@ fn eval_file_refuses_a_path_that_is_not_a_regular_file() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A net of output layers by pieces is scored at the layer the board's piece count picks, as the
+/// net's own evaluation gives it there.
+#[test]
+fn a_position_reads_the_output_layer_its_pieces_pick() {
+    let layout = Layout {
+        inputs: Inputs::Bucketed,
+        outputs: Outputs::ByPieces,
+    };
+    let net = Network::<WIDER>::generate_shaped(0x0b0c, layout, Provenance::SelfPlay);
+    let net = Arc::new(net);
+    for fen in [FEN, "8/5pk1/4p3/8/3P4/8/5PK1/8 w - - 0 40"] {
+        let board = Board::from_fen(fen).expect("a position");
+        let bucket = output_bucket(board.occupied().count());
+        let stack = AccumulatorStack::new(&net, &board);
+        let raw = net.evaluate(stack.current(), board.side_to_move(), bucket);
+        let held = Position::with_net(board, Arc::clone(&net)).net_eval();
+        assert_eq!(held, Some(score::evaluation(raw)), "{fen}");
+    }
 }

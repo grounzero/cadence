@@ -19,7 +19,7 @@ result.
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-19
+## [0.7.2] - 2026-12-20
 
 ### Added
 
@@ -31,6 +31,8 @@ result.
 - Tools: `cadence-tools convert --values DIR` reports how far each kept position's score is from its value, and `--disagreement-keep` and `--disagreement-copy` weight the positions by it.
 - Training: a bucketed run writes each checkpoint's `folded.bin`, which `cadence-tools forward --raw` reads.
 - Training: `cadence-train run --hidden 768` trains the third width the engine reads.
+- Datagen: `cadence datagen run`, `verify`, `values` and `walk` take `--net FILE`, a network file to play with in place of the built-in one. Either is refused unless its header says self-play, and each chunk's header names the file's SHA-256.
+- Evaluation and training: a network may hold eight output layers, one for each band of four pieces on the board, named in its header; the engine reads the layer the board's pieces pick, and `cadence-train run --outputs pieces` trains one over king-bucketed inputs. A network with one output layer reads as before.
 
 ### Changed
 
@@ -41,6 +43,7 @@ result.
 - Speed: a king crossing the middle of the board or changing bucket refreshes its side's sums from a saved copy, and whether a move gives check is read from the squares its piece checks from. Play is unchanged.
 - Training: `cadence-tools convert` records the hash of each file it writes in `verified.tsv`, and `cadence-train` takes it for a file unchanged since.
 - Build: the pinned toolchain is Rust 1.100.0, and a crate version is taken only once it has been published for seven days. A build from source needs Rust 1.100 or later.
+- Datagen and tools: the dataset filter drops a position scored as a table's result as it drops a mate, so `cadence-tools convert --mate-score N` and `--proven-score N` take N from 1 to 31,486, below every such score.
 
 ### Fixed
 
@@ -670,8 +673,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.8.0...main
-[0.8.0]: https://github.com/grounzero/cadence/compare/0.7.1...0.8.0
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.2...main
+[0.7.2]: https://github.com/grounzero/cadence/compare/0.7.1...0.7.2
 [0.7.1]: https://github.com/grounzero/cadence/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/grounzero/cadence/compare/0.5.23...0.6.0
