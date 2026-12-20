@@ -8,7 +8,7 @@ use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
 use cadence_core::{Move, Square};
 use cadence_engine::position::Position;
-use cadence_engine::score::{self, MAX_EVAL, Score, mate_in, mated_in};
+use cadence_engine::score::{self, MAX_EVAL, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
 use cadence_engine::tt::{self, Bound, Entry};
 
@@ -99,7 +99,7 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
             assert_eq!(hit.eval, i16::try_from(eval).ok(), "{eval}");
             assert_eq!((hit.mv, hit.score, hit.depth), (mv, score, depth));
         }
-        for eval in [-max - 1, max + 1, MAX_EVAL] {
+        for eval in [-max - 1, max + 1, score::value(MAX_EVAL)] {
             assert_eq!(entry.with_eval(eval).decode().and_then(|h| h.eval), None);
         }
     }
@@ -215,7 +215,7 @@ fn a_mate_score_is_stored_relative_to_its_node() {
             let winning = mate_in(ply + distance);
             let stored = score::to_tt(winning, ply);
             assert_eq!(
-                Score::from(stored),
+                points(i32::from(stored)),
                 mate_in(distance),
                 "mate_in({}) at ply {ply}",
                 ply + distance
@@ -226,7 +226,7 @@ fn a_mate_score_is_stored_relative_to_its_node() {
 
             let losing = mated_in(ply + distance);
             let stored = score::to_tt(losing, ply);
-            assert_eq!(Score::from(stored), mated_in(distance));
+            assert_eq!(points(i32::from(stored)), mated_in(distance));
             for reader in 0..16usize {
                 assert_eq!(score::from_tt(stored, reader), mated_in(reader + distance));
             }
@@ -238,10 +238,19 @@ fn a_mate_score_is_stored_relative_to_its_node() {
 
 #[test]
 fn an_evaluation_passes_through_the_table_unchanged() {
-    for score in [0, 1, -1, 25, -694, MAX_EVAL, -MAX_EVAL, MAX_EVAL - 1] {
+    for score in [
+        points(0),
+        points(1),
+        points(-1),
+        points(25),
+        points(-694),
+        MAX_EVAL,
+        -MAX_EVAL,
+        score::below(MAX_EVAL),
+    ] {
         for ply in [0usize, 1, 7, 64, 255] {
             let stored = score::to_tt(score, ply);
-            assert_eq!(Score::from(stored), score, "{score} at ply {ply}");
+            assert_eq!(points(i32::from(stored)), score, "{score} at ply {ply}");
             assert_eq!(score::from_tt(stored, ply), score);
         }
     }

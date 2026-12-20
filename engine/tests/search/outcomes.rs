@@ -8,7 +8,7 @@ use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::eval;
 use cadence_engine::position::Position;
-use cadence_engine::score::{self, DRAW, MATE, mate_in, mated_in};
+use cadence_engine::score::{self, DRAW, MATE, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
 
 use crate::support::{self, searched as search, table};
@@ -269,7 +269,7 @@ fn a_threefold_against_the_game_history_is_a_draw_in_the_tree() {
     // Without the history: the same position is simply lost.
     let mut fresh = support::position(&root);
     let r = search(&mut fresh, Limits::depth(3));
-    assert!(r.score < -500, "without history, score {}", r.score);
+    assert!(r.score < points(-500), "without history, score {}", r.score);
 }
 
 /// Whatever Black plays, White's reply reaches a fifty-move draw: neither side has a capture, a
@@ -298,7 +298,7 @@ fn the_fifty_move_rule_is_a_draw_in_the_tree() {
     // Two plies earlier the leaf reads 98, short of the draw, so the evaluation stands.
     let mut sooner = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 96 70");
     let r = search(&mut sooner, Limits::depth(2));
-    assert!(r.score < -1000, "score {}", r.score);
+    assert!(r.score < points(-1000), "score {}", r.score);
 }
 
 /// A stalemate is a draw, and a draw scores below a won position.
@@ -319,7 +319,7 @@ fn a_stalemate_is_a_draw_and_is_not_chosen_when_winning() {
     for depth in 2..=4 {
         let r = search(&mut b, Limits::depth(depth));
         assert_ne!(r.best, qf2, "depth {depth} stalemated");
-        assert!(r.score > 500, "depth {depth}: score {}", r.score);
+        assert!(r.score > points(500), "depth {depth}: score {}", r.score);
     }
 }
 
@@ -340,10 +340,10 @@ fn quiescence_scores_a_stalemate_as_a_draw() {
         );
         let mut s = support::search(Limits::default(), &stop, &tt);
         assert_eq!(s.node(&mut b, 0, 1), DRAW, "{fen}: full window");
-        let low = -score::MATE + 1_000;
+        let low = score::raised_by(-score::MATE, 1_000);
         let mut s = support::search(Limits::default(), &stop, &tt);
         assert_eq!(
-            s.node_window(&mut b, 0, 1, low, low + 1),
+            s.node_window(&mut b, 0, 1, low, score::above(low)),
             DRAW,
             "{fen}: a window below the evaluation"
         );
@@ -365,7 +365,7 @@ fn a_stalemate_in_the_main_search_is_a_draw_whatever_the_window() {
     );
     let ahead = eval::evaluate(&b);
     assert!(
-        ahead > 250,
+        ahead > points(250),
         "Black is not ahead of the widest window: {ahead}"
     );
     let stop = AtomicBool::new(false);
@@ -376,8 +376,8 @@ fn a_stalemate_in_the_main_search_is_a_draw_whatever_the_window() {
                 &mut b,
                 depth,
                 1,
-                beta - 1,
-                beta,
+                points(beta - 1),
+                points(beta),
             );
             assert_eq!(score, DRAW, "depth {depth}, window ({}, {beta})", beta - 1);
         }
@@ -429,7 +429,7 @@ fn the_last_ply_scores_mate_stalemate_and_the_fifty_move_draw() {
             match value {
                 Some(v) => assert_eq!(got, v, "{fen} at depth {depth}"),
                 None => assert!(
-                    got > 0 && !score::is_decisive(got),
+                    got > points(0) && !score::is_decisive(got),
                     "{fen} at depth {depth}: {got}"
                 ),
             }

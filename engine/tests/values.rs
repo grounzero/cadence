@@ -21,6 +21,7 @@ use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
 use cadence_engine::datagen::opening::RANDOM_PLIES;
 use cadence_engine::datagen::values::handcrafted;
 use cadence_engine::eval::evaluate;
+use cadence_engine::score;
 
 const SEED: u64 = 0x5eed;
 
@@ -159,7 +160,7 @@ fn a_game_s_values_are_those_of_its_positions_after_the_random_plies() {
     }
     let mut expected = Vec::new();
     for &(bits, _) in &record.moves {
-        expected.push(i16::try_from(evaluate(&board)).expect("a stored score"));
+        expected.push(i16::try_from(score::value(evaluate(&board))).expect("a stored score"));
         let m = decode_move(&generate_legal(&board), bits).expect("a legal move");
         board.play(m);
     }

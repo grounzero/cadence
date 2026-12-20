@@ -2,7 +2,7 @@
 
 //! Ranks built by hand, with no table: rounded distances and outcomes without a distance.
 
-use cadence_engine::score::{mate_in, mated_in};
+use cadence_engine::score::{mate_in, mated_in, points};
 use cadence_engine::syzygy::Rank;
 use shakmaty_syzygy::{AmbiguousWdl, Dtz, MaybeRounded};
 
@@ -96,7 +96,13 @@ fn an_outcome_without_a_distance_is_settled_only_at_the_counter_s_ends() {
 /// The tables cannot settle an unsettled rank, so the root reports what the search found.
 #[test]
 fn an_unsettled_rank_reports_the_search_s_own_score() {
-    for searched in [517, -517, 0, mate_in(3), mated_in(2)] {
+    for searched in [
+        points(517),
+        points(-517),
+        points(0),
+        mate_in(3),
+        mated_in(2),
+    ] {
         assert_eq!(Rank::MaybeWin.reported(searched), searched);
         assert_eq!(Rank::MaybeLoss.reported(searched), searched);
     }

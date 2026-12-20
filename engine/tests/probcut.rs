@@ -8,7 +8,7 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_engine::score::{MATE_IN_MAX_PLY, mate_in};
+use cadence_engine::score::{self, MATE_IN_MAX_PLY, mate_in, points};
 use cadence_engine::search::{Limits, bound_for, probcut_bound};
 use cadence_engine::tt::Bound;
 use cadence_engine::tune::Tunables;
@@ -102,45 +102,49 @@ fn the_full_window_refuses_the_probe() {
 #[test]
 fn the_bound_refuses_what_the_rule_may_not_touch() {
     let deep = 64;
-    let raised =
-        probcut_bound(DEFAULT, Some(0), deep, 0, 1).expect("a deep null-window node is admitted");
-    assert!(raised > 1, "the raised beta {raised} is not above beta");
+    let raised = probcut_bound(DEFAULT, Some(points(0)), deep, points(0), points(1))
+        .expect("a deep null-window node is admitted");
+    assert!(
+        raised > points(1),
+        "the raised beta {raised} is not above beta"
+    );
 
     assert_eq!(
-        probcut_bound(DEFAULT, None, deep, 0, 1),
+        probcut_bound(DEFAULT, None, deep, points(0), points(1)),
         None,
         "no static reading, which is in check"
     );
     assert_eq!(
-        probcut_bound(DEFAULT, Some(0), deep, -100, 100),
+        probcut_bound(DEFAULT, Some(points(0)), deep, points(-100), points(100)),
         None,
         "a full window"
     );
     assert_eq!(
-        probcut_bound(DEFAULT, Some(0), 0, 0, 1),
+        probcut_bound(DEFAULT, Some(points(0)), 0, points(0), points(1)),
         None,
         "the horizon"
     );
 
     let beta = mate_in(3);
     assert_eq!(
-        probcut_bound(DEFAULT, Some(0), deep, beta - 1, beta),
+        probcut_bound(DEFAULT, Some(points(0)), deep, score::below(beta), beta),
         None,
         "beta on the mate scale"
     );
-    let beta = MATE_IN_MAX_PLY - 1;
+    let beta = score::below(MATE_IN_MAX_PLY);
     assert_eq!(
-        probcut_bound(DEFAULT, Some(0), deep, beta - 1, beta),
+        probcut_bound(DEFAULT, Some(points(0)), deep, score::below(beta), beta),
         None,
         "a raised beta that crosses onto the mate scale"
     );
 
     // Admission is a floor on depth: once a depth admits, every deeper one does.
     let first = (0..=deep)
-        .find(|&d| probcut_bound(DEFAULT, Some(0), d, 0, 1).is_some())
+        .find(|&d| probcut_bound(DEFAULT, Some(points(0)), d, points(0), points(1)).is_some())
         .expect("some depth admits");
     assert!(
-        (first..=deep).all(|d| probcut_bound(DEFAULT, Some(0), d, 0, 1).is_some()),
+        (first..=deep)
+            .all(|d| probcut_bound(DEFAULT, Some(points(0)), d, points(0), points(1)).is_some()),
         "admission is not monotone in depth"
     );
 }
@@ -149,13 +153,29 @@ fn the_bound_refuses_what_the_rule_may_not_touch() {
 /// business.
 #[test]
 fn a_fail_soft_value_carries_the_bound_its_window_says() {
-    assert_eq!(bound_for(10, 0, 10), Bound::Lower, "at beta");
-    assert_eq!(bound_for(11, 0, 10), Bound::Lower, "past beta");
-    assert_eq!(bound_for(5, 0, 10), Bound::Exact, "inside the window");
     assert_eq!(
-        bound_for(0, 0, 10),
+        bound_for(points(10), points(0), points(10)),
+        Bound::Lower,
+        "at beta"
+    );
+    assert_eq!(
+        bound_for(points(11), points(0), points(10)),
+        Bound::Lower,
+        "past beta"
+    );
+    assert_eq!(
+        bound_for(points(5), points(0), points(10)),
+        Bound::Exact,
+        "inside the window"
+    );
+    assert_eq!(
+        bound_for(points(0), points(0), points(10)),
         Bound::Upper,
         "at the alpha it started with"
     );
-    assert_eq!(bound_for(-5, 0, 10), Bound::Upper, "below it");
+    assert_eq!(
+        bound_for(points(-5), points(0), points(10)),
+        Bound::Upper,
+        "below it"
+    );
 }

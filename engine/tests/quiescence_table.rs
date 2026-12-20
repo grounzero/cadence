@@ -14,6 +14,7 @@ use cadence_engine::tt::{Bound, MOVE_ONLY, Table};
 use support::table;
 
 // Captures on both sides, out of check, and far from any mate.
+use cadence_engine::score::points;
 use support::MIDDLEGAME;
 
 /// Nowhere near what the middlegame is worth, so only the table can return it.
@@ -42,19 +43,19 @@ fn planted(fen: &str, score: i16, bound: Bound) -> Table {
 fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
     let lower = planted(MIDDLEGAME, PLANTED, Bound::Lower);
     assert_eq!(
-        quiesce(&lower, MIDDLEGAME, 99, 100),
-        (Score::from(PLANTED), 1)
+        quiesce(&lower, MIDDLEGAME, points(99), points(100)),
+        (points(i32::from(PLANTED)), 1)
     );
     let upper = planted(MIDDLEGAME, -PLANTED, Bound::Upper);
     assert_eq!(
-        quiesce(&upper, MIDDLEGAME, -100, -99),
-        (-Score::from(PLANTED), 1)
+        quiesce(&upper, MIDDLEGAME, points(-100), points(-99)),
+        (-points(i32::from(PLANTED)), 1)
     );
     // Above beta, so only the window keeps it out.
-    let (value, cutoffs) = quiesce(&lower, MIDDLEGAME, -1_000, 500);
+    let (value, cutoffs) = quiesce(&lower, MIDDLEGAME, points(-1_000), points(500));
     assert_ne!(
         value,
-        Score::from(PLANTED),
+        points(i32::from(PLANTED)),
         "a full window took the table's bound"
     );
     assert_eq!(cutoffs, 0);
@@ -62,10 +63,14 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
 
 #[test]
 fn an_entry_that_keeps_only_its_move_gives_no_cutoff() {
-    let (empty, _) = quiesce(&table(), MIDDLEGAME, 99, 100);
+    let (empty, _) = quiesce(&table(), MIDDLEGAME, points(99), points(100));
     for bound in [Bound::Lower, Bound::Upper, Bound::Exact] {
         let tt = planted(MIDDLEGAME, MOVE_ONLY, bound);
-        assert_eq!(quiesce(&tt, MIDDLEGAME, 99, 100), (empty, 0), "{bound:?}");
+        assert_eq!(
+            quiesce(&tt, MIDDLEGAME, points(99), points(100)),
+            (empty, 0),
+            "{bound:?}"
+        );
     }
 }
 
@@ -73,8 +78,8 @@ fn an_entry_that_keeps_only_its_move_gives_no_cutoff() {
 fn a_clock_of_ninety_takes_no_cutoff_from_the_table() {
     let late = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 90 60";
     let tt = planted(late, PLANTED, Bound::Lower);
-    let (value, cutoffs) = quiesce(&tt, late, 99, 100);
-    assert_ne!(value, Score::from(PLANTED));
+    let (value, cutoffs) = quiesce(&tt, late, points(99), points(100));
+    assert_ne!(value, points(i32::from(PLANTED)));
     assert_eq!(cutoffs, 0);
 }
 
@@ -88,14 +93,14 @@ fn quiescence_stores_a_bound_by_beta_at_depth_0_with_its_evaluation() {
         (-1_000, 1_000, None),
     ] {
         let tt = table();
-        let (value, _) = quiesce(&tt, MIDDLEGAME, alpha, beta);
+        let (value, _) = quiesce(&tt, MIDDLEGAME, points(alpha), points(beta));
         let hit = tt
             .probe(key(MIDDLEGAME))
             .expect("quiescence stored nothing");
         assert_eq!(hit.depth, 0, "({alpha}, {beta})");
         assert_ne!(hit.bound, Bound::Exact, "({alpha}, {beta})");
         if let Some(bound) = bound {
-            assert_eq!((hit.bound, Score::from(hit.score)), (bound, value));
+            assert_eq!((hit.bound, points(i32::from(hit.score))), (bound, value));
         }
         assert!(
             hit.eval.is_some(),
@@ -111,7 +116,7 @@ fn a_second_quiescence_search_reads_the_evaluations_the_first_stored() {
         let stop = AtomicBool::new(false);
         let mut b = support::position(MIDDLEGAME);
         let mut s = Search::new(&stop, &tt);
-        let _ = s.node_window(&mut b, 0, 1, -1_000, 1_000);
+        let _ = s.node_window(&mut b, 0, 1, points(-1_000), points(1_000));
         s.table_evals()
     };
     let first = reads();
