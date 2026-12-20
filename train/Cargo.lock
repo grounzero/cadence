@@ -97,6 +97,7 @@ name = "cadence-nnue"
 version = "0.7.2"
 dependencies = [
  "cadence-core",
+ "cadence-unsafe",
 ]
 
 [[package]]
@@ -112,6 +113,10 @@ dependencies = [
  "montyformat",
  "sfbinpack",
 ]
+
+[[package]]
+name = "cadence-unsafe"
+version = "0.7.2"
 
 [[package]]
 name = "cfg-if"
