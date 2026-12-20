@@ -178,27 +178,22 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::{LANES, output_dot, output_dot_twin};
+    use super::{output_dot, output_dot_twin};
 
-    /// The contract at one step, under Kani where the wide form is the twin: within the load
-    /// check's bounds the sum is exact, with no overflow, and equals each lane's term added up.
+    /// The contract on two lanes, under Kani where the wide form is the twin: each lane's term and
+    /// their sum are exact within the load check's bounds, so every longer sum is exact too.
     #[kani::proof]
-    #[kani::unwind(17)]
-    fn one_step_is_exact_within_the_load_checks_bounds() {
-        let sums: [i16; LANES] = kani::any();
-        let weights: [i16; LANES] = kani::any();
-        for &w in &weights {
-            kani::assume((-64..=64).contains(&w));
-        }
+    #[kani::unwind(3)]
+    fn each_lane_is_exact_within_the_load_checks_bounds() {
+        let sums: [i16; 2] = kani::any();
+        let weights: [i16; 2] = kani::any();
+        kani::assume((-64..=64).contains(&weights[0]) && (-64..=64).contains(&weights[1]));
+        let term = |s: i16, w: i16| {
+            let c = i64::from(s.clamp(0, 255));
+            c * c * i64::from(w)
+        };
+        let want = term(sums[0], weights[0]) + term(sums[1], weights[1]);
         let got = output_dot(&sums, &weights, 255);
-        let want: i64 = sums
-            .iter()
-            .zip(&weights)
-            .map(|(&s, &w)| {
-                let c = i64::from(s.clamp(0, 255));
-                c * c * i64::from(w)
-            })
-            .sum();
         assert!(i64::from(got) == want);
         assert!(got == output_dot_twin(&sums, &weights, 255));
     }

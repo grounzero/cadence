@@ -12,7 +12,7 @@
 
 mod output;
 
-pub use output::{output_dot, output_dot_twin};
+pub use output::{LANES as OUTPUT_LANES, output_dot, output_dot_twin};
 
 /// Asks the processor to bring the cache line holding `value` towards the core; on other targets
 /// than x86-64 and 64-bit ARM, and under Kani, it is [`prefetch_twin`].
