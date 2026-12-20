@@ -19,6 +19,10 @@ result.
 
 ## [Unreleased]
 
+### Changed
+
+- Speed, for a net 768 wide: after a quiet move or a capture, the first layer's sums are updated in one pass over the rows that changed, where each row was found again for every block of lanes. Every evaluation is the same, so play is unchanged, and a narrower net is updated as before.
+
 ## [0.7.2] - 2026-12-20
 
 ### Added
