@@ -25,8 +25,11 @@ use cadence_engine::datagen::packed::{
     self, Build, Settings, build_refusal, chunk_seed, parse_seed, repair, start_kind, utc,
 };
 use cadence_engine::datagen::{HASH_MB, game};
+use cadence_engine::score;
 use cadence_engine::tt::Table;
-use cadence_engine::version::VERSION;
+use cadence_engine::version::{COMMIT_FULL, MODIFIED, VERSION};
+use cadence_nnue::net::LEELA_MIX;
+use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0x5eed;
 
@@ -45,6 +48,7 @@ fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
         chunk_games,
         standard_share: 50,
         switches: Switches::default(),
+        net: None,
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -503,6 +507,70 @@ fn the_command_line_needs_a_run_seed() {
     assert_eq!(left, [] as [&str; 0], "written without a seed");
 }
 
+/// A named net not trained on self-play is refused by each command that plays one, naming the file
+/// and what the net was trained on, before anything is written. A binary built from a modified tree
+/// or an unknown commit refuses `run` for that first, as it refuses every run.
+#[test]
+fn each_command_refuses_a_named_net_not_trained_on_self_play() {
+    let dir = scratch("named-net");
+    let file = dir.join("mix.cdnn");
+    let mix = Provenance::External(LEELA_MIX.to_string());
+    std::fs::write(&file, Network::seeded(3, mix).to_bytes()).expect("writes");
+    let out = dir.join("out");
+    let (net, out_text) = (file.display().to_string(), out.display().to_string());
+    let (net, o) = (net.as_str(), out_text.as_str());
+    let commands = [
+        &[
+            "run",
+            "--out",
+            o,
+            "--run-seed",
+            "1",
+            "--host",
+            "test",
+            "--net",
+            net,
+        ][..],
+        &["verify", o, "--net", net][..],
+        &[
+            "values",
+            o,
+            "--what",
+            "researched",
+            "--syzygy",
+            o,
+            "--out",
+            o,
+            "--net",
+            net,
+        ][..],
+        &["walk", "--net", net][..],
+    ];
+    let mut refused = Vec::new();
+    for args in commands {
+        let ran = Command::new(support::binary())
+            .arg("datagen")
+            .args(args)
+            .output()
+            .expect("runs");
+        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
+        refused.push((args[0], ran.status.code(), err));
+    }
+    let left = out.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    let want = format!("--net {net}: trained on {LEELA_MIX}, not self-play");
+    let build = build_refusal(COMMIT_FULL, MODIFIED);
+    for (command, code, err) in refused {
+        let said = match (command, build) {
+            ("run", Some(why)) => why.to_string(),
+            _ => want.clone(),
+        };
+        assert_eq!(code, Some(2), "{command}: {err}");
+        assert!(err.contains(&said), "{command}: {err}");
+    }
+    assert!(!left, "written under a refused net");
+}
+
 // ---------------------------------------------------------------------------
 // The walk: datagen's own search along a recorded game
 // ---------------------------------------------------------------------------
@@ -531,12 +599,14 @@ fn start_and_moves(
 }
 
 /// Walked from its start at datagen's node count, a recorded game gives exactly the move and score
-/// the record holds at every position, under each setting of datagen's switches.
+/// the record holds at every position, under each setting of datagen's switches. The net is a
+/// generated self-play one, since the net a build ships may be barred from generating data.
 #[test]
 fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
     use cadence_dataset::chunk::{NO_SCORE, encode_move};
     use cadence_engine::position::Position;
-    let net = packed::shipped_net().expect("the shipped net may generate");
+    let bytes = Network::<WIDE>::generate(13, Provenance::SelfPlay).to_bytes();
+    let net = AnyNetwork::for_datagen(&bytes).expect("a self-play net may generate data");
     let tt = Table::new(HASH_MB).expect("a datagen table");
     for (index, stand_pat_fail_soft, table_margins) in [
         (0, false, false),
@@ -548,12 +618,9 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             stand_pat_fail_soft,
             table_margins,
         };
-        let record = packed::play(SEED, index, 50, switches, &tt, net.as_ref());
+        let record = packed::play(SEED, index, 50, switches, &tt, Some(&net));
         let (board, moves) = start_and_moves(&record);
-        let mut position = match &net {
-            Some(net) => Position::with_net(board, net.clone()),
-            None => Position::new(board),
-        };
+        let mut position = Position::with_net(board, net.clone());
         let walked = game::walk(
             &mut position,
             &moves,
@@ -567,7 +634,9 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             "game {index}: one search a move"
         );
         for (ply, (&(bits, score), &(m, s))) in record.moves.iter().zip(&walked).enumerate() {
-            let s = s.map_or(NO_SCORE, |s| i16::try_from(s).expect("a recorded score"));
+            let s = s.map_or(NO_SCORE, |s| {
+                i16::try_from(score::value(s)).expect("a recorded score")
+            });
             assert_eq!(
                 (encode_move(m), s),
                 (bits, score),

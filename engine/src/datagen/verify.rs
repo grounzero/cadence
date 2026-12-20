@@ -7,21 +7,30 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cadence_core::chess960::dfrc_fen;
-use cadence_core::generate_legal;
-use cadence_core::position::Board;
+use cadence_core::{Colour, PieceType, generate_legal};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
+use cadence_dataset::filter::longest_won_run;
 use cadence_dataset::sha256::{hex, sha256};
-use cadence_nnue::AnyNetwork;
 
-use super::extract::{BALANCE_CAP, balance};
 use super::game::{Ending, Outcome, Switches, ending};
 use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::packed::{self, chunk_seed};
-use super::{HASH_MB, NODES, game_seed};
+use super::{HASH_MB, NODES, Played, game_seed};
 use crate::eval::{self, PHASE_MAX};
 use crate::position::Position;
 use crate::tt::Table;
+
+/// In pawns; the ends hold everything past them.
+pub const BALANCE_CAP: i32 = 9;
+
+/// A won run is at least this many labels in a row among a game's last `RUN_WINDOW`, each showing
+/// one side ahead by `RUN_WIN_CP` or more, as the converter's adjudication tests a ply.
+pub const RUN_LABELS: usize = 8;
+
+pub const RUN_WIN_CP: i16 = 1_000;
+
+/// A fifty-move draw's last 100 labels are the whole stretch since its last capture or pawn move.
+pub const RUN_WINDOW: usize = 100;
 
 /// What one chunk holds, once every check has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,10 +50,12 @@ pub struct Summary {
     pub balance: Vec<u64>,
     /// Games regenerated and compared.
     pub replayed: u64,
+    /// By ending, games holding a won run among their last labels.
+    pub won_runs: [u64; 5],
 }
 
 /// Every check on one chunk; `replay_every` regenerates each game whose index it divides, so game 0
-/// is always among them. A header naming a net regenerates with `net`, the one this build ships.
+/// is always among them. A header naming a net must name `played`'s, and regenerates with it.
 ///
 /// # Errors
 ///
@@ -53,7 +64,7 @@ pub fn chunk(
     path: &Path,
     replay_every: Option<u32>,
     tt: &Table,
-    net: Option<&AnyNetwork>,
+    played: &Played,
 ) -> Result<Summary, String> {
     let name = path
         .file_name()
@@ -63,10 +74,11 @@ pub fn chunk(
     let digest = hex(&sha256(&bytes));
     sidecar(path, &name, &digest).map_err(at)?;
     let read = Chunk::read(&bytes).map_err(at)?;
-    built_here(&read.header, packed::shipped_net_sha256()).map_err(at)?;
+    built_here(&read.header, played.sha256).map_err(at)?;
     let player = if read.header.net_sha256 == [0; 32] {
         None
     } else {
+        let net = played.net.as_ref();
         Some(net.ok_or_else(|| at("the header names a network and none was loaded".to_string()))?)
     };
     let expected = chunk_name(read.header.run_seed, read.header.chunk_index);
@@ -86,6 +98,7 @@ pub fn chunk(
         phase: vec![0; PHASE_MAX as usize + 1],
         balance: vec![0; 2 * BALANCE_CAP as usize + 1],
         replayed: 0,
+        won_runs: [0; 5],
     };
     for record in &read.records {
         let game = |e: String| at(format!("game {}: {e}", record.index));
@@ -136,8 +149,9 @@ fn sidecar(path: &Path, name: &str, digest: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The settings that shaped the games are this build's, and the build was a clean, known commit.
-fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
+/// The settings that shaped the games are this build's, any net named is the one whose file's
+/// SHA-256 is `net`, and the build was a clean, known commit.
+pub(super) fn built_here(header: &Header, net: [u8; 32]) -> Result<(), String> {
     let built: [(&str, i64, i64); 5] = [
         (
             "nodes",
@@ -174,14 +188,14 @@ fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
             header.standard_share
         ));
     }
-    if header.net_sha256 != [0; 32] && header.net_sha256 != shipped {
-        let ships = if shipped == [0; 32] {
+    if header.net_sha256 != [0; 32] && header.net_sha256 != net {
+        let loaded = if net == [0; 32] {
             "none".to_string()
         } else {
-            hex(&shipped)
+            hex(&net)
         };
         return Err(format!(
-            "the header names network {} and this build ships {ships}",
+            "the header names network {} and the one loaded is {loaded}",
             hex(&header.net_sha256)
         ));
     }
@@ -197,13 +211,8 @@ fn built_here(header: &Header, shipped: [u8; 32]) -> Result<(), String> {
 /// Every random ply and move legal from the record's start, no ending before the last move, and the
 /// ending recomputed equal to the one stored.
 fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
-    let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
-    let mut board = Position::new(Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?);
-    for &bits in &record.plies {
-        let m = decode_move(&generate_legal(&board), bits)
-            .ok_or_else(|| format!("random ply {bits:#06x} is not legal"))?;
-        board.play(m);
-    }
+    let mut board = Position::new(record.start()?);
+    let white_first = board.side_to_move() == Colour::White;
     for &(bits, _) in &record.moves {
         if let Some((end, _)) = ending(&board) {
             return Err(format!("a move after the game ended by {}", end.word()));
@@ -233,8 +242,12 @@ fn replay(record: &GameRecord, summary: &mut Summary) -> Result<(), String> {
     summary.games += 1;
     summary.plies += record.moves.len() as u64;
     summary.kinds[kind] += 1;
-    summary.endings[kind][usize::from(record.ending)] += 1;
+    let end = usize::from(record.ending);
+    summary.endings[kind][end] += 1;
     summary.outcomes[kind][usize::from(record.outcome)] += 1;
+    if longest_won_run(&record.moves, white_first, RUN_WIN_CP, RUN_WINDOW) >= RUN_LABELS {
+        summary.won_runs[end] += 1;
+    }
     Ok(())
 }
 
@@ -244,6 +257,26 @@ fn stored_ending(code: u8) -> Result<Ending, String> {
 
 fn stored_outcome(code: u8) -> Result<Outcome, String> {
     Outcome::from_code(code).ok_or_else(|| format!("outcome {code}"))
+}
+
+fn balance(board: &cadence_core::position::Board) -> i32 {
+    let values = [
+        (PieceType::Pawn, 1),
+        (PieceType::Knight, 3),
+        (PieceType::Bishop, 3),
+        (PieceType::Rook, 5),
+        (PieceType::Queen, 9),
+    ];
+    let white = board.by_colour(cadence_core::Colour::White);
+    values
+        .iter()
+        .map(|&(pt, v)| {
+            let all = board.by_type(pt);
+            let ours = (all & white).count();
+            let theirs = all.count() - ours;
+            v * (i32::try_from(ours).unwrap_or(0) - i32::try_from(theirs).unwrap_or(0))
+        })
+        .sum()
 }
 
 /// The `.cdg` files a path names: itself, or every one in it in name order.
@@ -354,6 +387,7 @@ pub fn report(summaries: &[Summary]) -> String {
     let mut phase = vec![0_u64; PHASE_MAX as usize + 1];
     let mut lead = vec![0_u64; 2 * BALANCE_CAP as usize + 1];
     let (mut games, mut plies, mut replayed) = (0, 0, 0);
+    let mut won_runs = [0_u64; 5];
     for s in summaries {
         games += s.games;
         plies += s.plies;
@@ -373,6 +407,9 @@ pub fn report(summaries: &[Summary]) -> String {
         for (all, n) in lead.iter_mut().zip(&s.balance) {
             *all += n;
         }
+        for (all, n) in won_runs.iter_mut().zip(s.won_runs) {
+            *all += n;
+        }
     }
     let _ = writeln!(
         text,
@@ -388,6 +425,13 @@ pub fn report(summaries: &[Summary]) -> String {
             kinds[k], e[0], e[1], e[2], e[3], e[4], o[0], o[1], o[2]
         );
     }
+    let w = won_runs;
+    let _ = writeln!(
+        text,
+        "won runs of {RUN_LABELS} labels at {RUN_WIN_CP} cp in the last {RUN_WINDOW}, by ending: \
+         mate {} stalemate {} repetition {} fifty {} material {}",
+        w[0], w[1], w[2], w[3], w[4]
+    );
     let positions: u64 = phase.iter().sum();
     let share = |n: u64| 100.0 * n as f64 / positions.max(1) as f64;
     let _ = writeln!(

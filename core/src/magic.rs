@@ -55,8 +55,8 @@ const BISHOP_MAGIC_NUMBERS: [u64; 64] = [
 // ---------------------------------------------------------------------------
 
 /// `(file delta, rank delta)`.
-const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+pub(crate) const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+pub(crate) const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 
 const fn bit_at(file: i32, rank: i32) -> Option<u64> {
     if file < 0 || file > 7 || rank < 0 || rank > 7 {

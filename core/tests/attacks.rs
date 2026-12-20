@@ -4,72 +4,18 @@
 //! The oracle computes its own relevant mask, so a square missing from the crate's is still
 //! enumerated, and squares outside the mask get noise the lookup must ignore.
 
+mod support;
+
 use cadence_core::attacks;
 use cadence_core::bitboard::Bitboard;
 use cadence_core::types::{Colour, Square};
+use support::naive::{BISHOP_DIRS, KING, KNIGHT, ROOK_DIRS, at, coords, leaps, slides};
 
 // ---------------------------------------------------------------------------
 // The oracle
 // ---------------------------------------------------------------------------
 
-const ROOK_DIRS: [(i8, i8); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const BISHOP_DIRS: [(i8, i8); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
-const KNIGHT_DELTAS: [(i8, i8); 8] = [
-    (1, 2),
-    (2, 1),
-    (2, -1),
-    (1, -2),
-    (-1, -2),
-    (-2, -1),
-    (-2, 1),
-    (-1, 2),
-];
-const KING_DELTAS: [(i8, i8); 8] = [
-    (1, 0),
-    (1, 1),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-];
-
-fn coords(sq: Square) -> (i8, i8) {
-    let i = i8::try_from(sq.index()).expect("fits");
-    (i % 8, i / 8)
-}
-
-fn at(f: i8, r: i8) -> Option<u64> {
-    ((0..8).contains(&f) && (0..8).contains(&r))
-        .then(|| 1u64 << (u8::try_from(r * 8 + f).expect("in range")))
-}
-
-/// The first occupied square included.
-fn walk(sq: Square, occ: u64, dirs: &[(i8, i8)]) -> u64 {
-    let (f0, r0) = coords(sq);
-    let mut out = 0u64;
-    for &(df, dr) in dirs {
-        let (mut f, mut r) = (f0 + df, r0 + dr);
-        while let Some(bit) = at(f, r) {
-            out |= bit;
-            if occ & bit != 0 {
-                break;
-            }
-            f += df;
-            r += dr;
-        }
-    }
-    out
-}
-
-fn leaps(sq: Square, deltas: &[(i8, i8)]) -> u64 {
-    let (f0, r0) = coords(sq);
-    deltas
-        .iter()
-        .filter_map(|&(df, dr)| at(f0 + df, r0 + dr))
-        .fold(0, |acc, bit| acc | bit)
-}
+// The ray walks and leaps are the naive generator's, written from the definitions in its module.
 
 /// Edge squares dropped: a blocker there changes nothing.
 fn relevant_mask(sq: Square, dirs: &[(i8, i8)]) -> u64 {
@@ -130,7 +76,7 @@ fn check_slider(
             "{name} {sq}: oracle mask has {bits} bits, outside {expected_mask_bits:?}"
         );
         for occ in subsets(mask) {
-            let want = walk(sq, occ, dirs);
+            let want = slides(sq, occ, dirs);
             let got = lookup(sq, Bitboard(occ));
             assert_eq!(
                 got.0,
@@ -142,7 +88,7 @@ fn check_slider(
             // A mask missing a square fails here for the occupancy that sets it.
             let noise = splitmix(&mut rng) & !mask;
             let noisy = occ | noise;
-            let want_noisy = walk(sq, noisy, dirs);
+            let want_noisy = slides(sq, noisy, dirs);
             assert_eq!(
                 want, want_noisy,
                 "{name} {sq}: the oracle's own mask is wrong; noise changed the answer"
@@ -185,7 +131,7 @@ fn queen_attacks_are_the_union_of_rook_and_bishop() {
     for sq in Square::all() {
         for _ in 0..64 {
             let occ = Bitboard(splitmix(&mut rng) & splitmix(&mut rng));
-            let want = walk(sq, occ.0, &ROOK_DIRS) | walk(sq, occ.0, &BISHOP_DIRS);
+            let want = slides(sq, occ.0, &ROOK_DIRS) | slides(sq, occ.0, &BISHOP_DIRS);
             assert_eq!(attacks::queen_attacks(sq, occ).0, want, "queen on {sq}");
             assert_eq!(
                 attacks::queen_attacks(sq, occ),
@@ -228,7 +174,7 @@ fn empty_board_slider_totals_match_the_geometry() {
 fn knight_attacks_equal_the_eight_deltas_for_every_square() {
     let mut total = 0u32;
     for sq in Square::all() {
-        let want = leaps(sq, &KNIGHT_DELTAS);
+        let want = leaps(sq, &KNIGHT);
         assert_eq!(attacks::knight_attacks(sq).0, want, "knight on {sq}");
         total += want.count_ones();
     }
@@ -242,7 +188,7 @@ fn knight_attacks_equal_the_eight_deltas_for_every_square() {
 fn king_attacks_equal_the_eight_neighbours_for_every_square() {
     let mut total = 0u32;
     for sq in Square::all() {
-        let want = leaps(sq, &KING_DELTAS);
+        let want = leaps(sq, &KING);
         assert_eq!(attacks::king_attacks(sq).0, want, "king on {sq}");
         total += want.count_ones();
     }

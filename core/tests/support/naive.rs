@@ -17,9 +17,9 @@ use super::generative::Rng;
 // Oracle attacks, in (file, rank) integers
 // ---------------------------------------------------------------------------
 
-const ROOK_DIRS: [(i8, i8); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const BISHOP_DIRS: [(i8, i8); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
-const KNIGHT: [(i8, i8); 8] = [
+pub const ROOK_DIRS: [(i8, i8); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+pub const BISHOP_DIRS: [(i8, i8); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+pub const KNIGHT: [(i8, i8); 8] = [
     (1, 2),
     (2, 1),
     (2, -1),
@@ -29,7 +29,7 @@ const KNIGHT: [(i8, i8); 8] = [
     (-2, 1),
     (-1, 2),
 ];
-const KING: [(i8, i8); 8] = [
+pub const KING: [(i8, i8); 8] = [
     (1, 0),
     (1, 1),
     (0, 1),
@@ -40,17 +40,22 @@ const KING: [(i8, i8); 8] = [
     (1, -1),
 ];
 
-fn coords(sq: Square) -> (i8, i8) {
+/// A square as its file and rank.
+#[must_use]
+pub fn coords(sq: Square) -> (i8, i8) {
     let i = i8::try_from(sq.index()).expect("fits");
     (i % 8, i / 8)
 }
 
-fn at(f: i8, r: i8) -> Option<u64> {
+/// The bit of a file and rank on the board, `None` off it.
+#[must_use]
+pub fn at(f: i8, r: i8) -> Option<u64> {
     ((0..8).contains(&f) && (0..8).contains(&r))
         .then(|| 1u64 << (u8::try_from(r * 8 + f).expect("in range")))
 }
 
-fn leaps(sq: Square, deltas: &[(i8, i8)]) -> u64 {
+#[must_use]
+pub fn leaps(sq: Square, deltas: &[(i8, i8)]) -> u64 {
     let (f0, r0) = coords(sq);
     deltas
         .iter()
@@ -58,7 +63,9 @@ fn leaps(sq: Square, deltas: &[(i8, i8)]) -> u64 {
         .fold(0, |acc, b| acc | b)
 }
 
-fn slides(sq: Square, occ: u64, dirs: &[(i8, i8)]) -> u64 {
+/// The first occupied square included.
+#[must_use]
+pub fn slides(sq: Square, occ: u64, dirs: &[(i8, i8)]) -> u64 {
     let (f0, r0) = coords(sq);
     let mut out = 0u64;
     for &(df, dr) in dirs {

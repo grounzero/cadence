@@ -61,10 +61,7 @@ pub fn repair_with(steps: &mut dyn Steps, tmp: &Path) -> Result<String, String> 
     if fs::read(&partial).map_err(failed)? != whole {
         return Err(failed(io::Error::other("does not read back as written")));
     }
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let dir = durable::parent(&path).to_path_buf();
     let replaced = durable::publish(steps, &partial, tmp).map_err(failed)?;
     let mut notes: Vec<String> = replaced.note(tmp).into_iter().collect();
     let file = File::options()

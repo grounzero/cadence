@@ -1,0 +1,25 @@
+name: Idea
+description: An idea for Cadence's search, evaluation, tools or anything else, in your own words.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are studied and then written independently, so please describe the idea and do not paste code, from any engine. A strength idea is kept only if it wins a test against the current version, and most do not, so it may take a while to hear back.
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What it does and why it might help.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Where it comes from
+      description: If you saw it somewhere, such as an engine, a paper or a forum post, say which and where, with a link if there is one. The licence matters for how it can be studied.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Any evidence
+      description: A published test result, a measurement, or a position where Cadence plays badly without it.

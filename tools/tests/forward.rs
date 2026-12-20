@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cadence_nnue::net::{HEADER_LEN, QA, QB};
-use cadence_nnue::{HIDDEN, Inputs, Network, Provenance, WIDE};
+use cadence_nnue::{HIDDEN, Inputs, Layout, Network, OUTPUT_BUCKETS, Outputs, Provenance, WIDE};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadence-forward-{name}-{}", std::process::id()));
@@ -103,6 +103,40 @@ fn a_bucketed_net_reads_its_unquantised_weights_at_its_own_length() {
     assert!(short.contains("where a raw file is"), "{short}");
 }
 
+/// A net of output layers by pieces agrees with its own file, each board read at the layer its
+/// pieces pick, and with its unquantised weights laid out as a folded file holds them.
+#[test]
+fn a_net_of_output_layers_agrees_with_its_file_and_its_folded_weights() {
+    let dir = scratch("pieces");
+    let layout = Layout {
+        inputs: Inputs::Bucketed,
+        outputs: Outputs::ByPieces,
+    };
+    let file = Network::<HIDDEN>::generate_shaped(9, layout, Provenance::SelfPlay).to_bytes();
+    let net = write(&dir, "net.cdnn", &file);
+    let first = Inputs::Bucketed.rows() * HIDDEN + HIDDEN;
+    let weights = OUTPUT_BUCKETS * 2 * HIDDEN;
+    let scale = |q: i32| f32::from(i16::try_from(q).expect("a scale fits i16"));
+    let mut folded = Vec::new();
+    for (i, &w) in file[HEADER_LEN..].as_chunks::<2>().0.iter().enumerate() {
+        let q = if i < first {
+            QA
+        } else if i < first + weights {
+            QB
+        } else {
+            QA * QB
+        };
+        folded.extend_from_slice(&(f32::from(i16::from_le_bytes(w)) / scale(q)).to_le_bytes());
+    }
+    assert_eq!(folded.len(), layout.payload_len(HIDDEN) * 2);
+    let exact = write(&dir, "folded.bin", &folded);
+    let (ok, text) = forward(&["--net", &net, "--raw", &exact]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{text}");
+    assert_eq!(text.matches(", PASS (bounds 5 and 1)").count(), 1, "{text}");
+    assert!(text.contains("within the bounds"), "{text}");
+}
+
 #[test]
 fn a_net_agrees_with_its_file_and_its_unquantised_weights() {
     let dir = scratch("agree");
@@ -184,7 +218,7 @@ fn trainer_file(net: &Network, shift: f64) -> String {
             };
             board.play(m);
         }
-        let cp = f64::from(net.evaluate(&net.refresh(&board), board.side_to_move())) + shift;
+        let cp = f64::from(net.evaluate(&net.refresh(&board), board.side_to_move(), 0)) + shift;
         let fen = board.to_fen(cadence_core::FenStyle::XFen);
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{cp:.4}\t{fen}\n"));
     }

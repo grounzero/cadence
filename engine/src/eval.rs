@@ -6,7 +6,7 @@
 use cadence_core::position::Board;
 use cadence_core::{Bitboard, Colour, FenStyle, PieceType, attacks};
 
-use crate::score::{MAX_EVAL, Score};
+use crate::score::{self, Score};
 
 mod pawns;
 mod weights;
@@ -228,7 +228,7 @@ fn blend_white(mg: i32, eg: i32, phase: i32) -> Score {
     let white = (mg * phase + eg * (PHASE_MAX - phase)) / PHASE_MAX;
     // No material `from_fen` accepts comes near the bound; the clamp keeps any weights that would
     // off the mate scale.
-    white.clamp(-MAX_EVAL + 1, MAX_EVAL - 1)
+    score::evaluation(white)
 }
 
 #[inline(always)]
@@ -254,6 +254,7 @@ pub fn trace(board: &Board) -> Trace {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+    use crate::score::MAX_EVAL;
 
     /// For sums that cannot overflow, a blend is on the evaluation scale and mirrors exactly.
     #[kani::proof]
@@ -272,7 +273,7 @@ mod proofs {
 mod tests {
     use cadence_core::position::Board;
 
-    use crate::score::MAX_EVAL;
+    use crate::score::{self, MAX_EVAL};
 
     use super::{PHASE_MAX, Sum, blend};
 
@@ -292,10 +293,10 @@ mod tests {
                 eg: -value,
             };
             for phase in [0, PHASE_MAX / 2, PHASE_MAX] {
-                assert_eq!(blend(&white, &up, phase), MAX_EVAL - 1);
-                assert_eq!(blend(&white, &down, phase), -(MAX_EVAL - 1));
-                assert_eq!(blend(&black, &up, phase), -(MAX_EVAL - 1));
-                assert_eq!(blend(&black, &down, phase), MAX_EVAL - 1);
+                assert_eq!(blend(&white, &up, phase), score::below(MAX_EVAL));
+                assert_eq!(blend(&white, &down, phase), -(score::below(MAX_EVAL)));
+                assert_eq!(blend(&black, &up, phase), -(score::below(MAX_EVAL)));
+                assert_eq!(blend(&black, &down, phase), score::below(MAX_EVAL));
             }
         }
     }

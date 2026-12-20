@@ -3,22 +3,26 @@
 //! The `walk` subcommand: datagen's search along a line, move by move.
 
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::PathBuf;
 
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
 
 use super::command::Failure;
 use super::game::Switches;
-use super::{HASH_MB, NODES, game};
+use super::{HASH_MB, NODES, game, played_by};
 use crate::position::Position;
+use crate::score;
 use crate::search::search_thread;
 use crate::tt::Table;
 
-/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default.
+/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default, or
+/// the file `--net` names.
 struct WalkArgs {
     nodes: u64,
     switches: Switches,
     handcrafted: bool,
+    net: Option<PathBuf>,
 }
 
 fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
@@ -26,6 +30,7 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
         nodes: NODES,
         switches: Switches::default(),
         handcrafted: false,
+        net: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -38,23 +43,16 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("--nodes {v} is not a count above zero"))?;
             }
-            "--stand-pat" => match it.next().map(String::as_str) {
-                Some("fail-hard") => out.switches.stand_pat_fail_soft = false,
-                Some("fail-soft") => out.switches.stand_pat_fail_soft = true,
-                other => {
-                    return Err(format!(
-                        "--stand-pat {other:?} is not fail-hard or fail-soft"
-                    ));
-                }
-            },
-            "--margins" => match it.next().map(String::as_str) {
-                Some("static") => out.switches.table_margins = false,
-                Some("table") => out.switches.table_margins = true,
-                other => return Err(format!("--margins {other:?} is not static or table")),
-            },
+            flag @ ("--stand-pat" | "--margins") => {
+                out.switches.set(flag, it.next().map(String::as_str))?;
+            }
             "--handcrafted" => out.handcrafted = true,
+            "--net" => out.net = Some(PathBuf::from(it.next().ok_or("--net needs a file")?)),
             other => return Err(format!("{other} is not a walk option")),
         }
+    }
+    if out.handcrafted && out.net.is_some() {
+        return Err("--handcrafted plays no net, so it takes no --net".to_string());
     }
     Ok(out)
 }
@@ -77,8 +75,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
     let net = if args.handcrafted {
         None
     } else {
-        crate::position::shipped_net()
-            .map_err(|e| Failure::Work(format!("the shipped net does not load: {e}")))?
+        played_by(args.net.as_deref()).map_err(Failure::Work)?.net
     };
     let tt = Table::new(HASH_MB)
         .ok_or_else(|| Failure::Work(format!("a {HASH_MB} MB table could not be allocated")))?;
@@ -108,7 +105,7 @@ fn walk_lines(args: &WalkArgs) -> Result<(), Failure> {
         let mut position = Position::scored_by(board, net.clone());
         let found = game::walk(&mut position, &line_moves, args.nodes, &tt, args.switches);
         for (ply, (m, score)) in found.iter().enumerate() {
-            let score = score.map_or_else(|| "none".to_string(), |s| s.to_string());
+            let score = score.map_or_else(|| "none".to_string(), |s| score::value(s).to_string());
             writeln!(out, "{number} {ply} {} {score}", m.to_uci_chess960())
                 .map_err(|e| Failure::Work(format!("stdout: {e}")))?;
         }

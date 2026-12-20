@@ -9,9 +9,9 @@ use std::sync::Arc;
 use cadence_core::position::Board;
 use cadence_core::{DirtyPieces, Move};
 use cadence_nnue::net::EMBEDDED;
-use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER};
+use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER, output_bucket};
 
-use crate::score::{MAX_EVAL, Score};
+use crate::score::{self, Score};
 
 /// The net and the accumulators its search walks, one a ply, at the width the net's header names.
 enum Inference {
@@ -43,7 +43,7 @@ pub struct Position {
 ///
 /// # Errors
 ///
-/// A net the loader refuses, a canary's or another dataset's.
+/// A net the loader refuses, a canary's or an outside dataset's other than `LEELA_MIX`.
 pub fn shipped_net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
     AnyNetwork::shipped(bytes)
         .transpose()
@@ -128,9 +128,10 @@ impl Position {
     #[must_use]
     pub fn net_eval(&self) -> Option<Score> {
         let stm = self.board.side_to_move();
+        let bucket = output_bucket(self.board.occupied().count());
         self.inference.as_ref().map(|i| {
-            each!(i, |net, stack| net.evaluate(stack.current(), stm))
-                .clamp(-MAX_EVAL + 1, MAX_EVAL - 1)
+            let value = each!(i, |net, stack| net.evaluate(stack.current(), stm, bucket));
+            score::evaluation(value)
         })
     }
 

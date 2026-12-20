@@ -9,7 +9,7 @@ use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::position::Position;
 use cadence_engine::score::{
-    Score, TB_WIN, TB_WIN_IN_MAX_PLY, mate_in, mated_in, tb_loss_in, tb_win_in,
+    self, Score, TB_WIN, TB_WIN_IN_MAX_PLY, mate_in, mated_in, points, tb_loss_in, tb_win_in,
 };
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Rank, Ranked, Tables, Wdl};
@@ -120,7 +120,7 @@ fn centipawns(score: &str) -> Score {
     score
         .strip_prefix("cp ")
         .and_then(|cp| cp.parse().ok())
-        .unwrap_or_else(|| panic!("not a centipawn score: {score}"))
+        .map_or_else(|| panic!("not a centipawn score: {score}"), score::points)
 }
 
 /// A lone minor piece cannot mate, so the table reads a draw that the evaluation, a piece up, does
@@ -219,8 +219,10 @@ fn a_rounded_distance_on_the_hundredth_half_move_outranks_the_certain_outcomes_b
     );
     for fen in [won, lost] {
         let score = reported_score(&only, fen, 6);
-        let banded = score.starts_with("cp ")
-            && (TB_WIN_IN_MAX_PLY..=TB_WIN).contains(&centipawns(&score).abs());
+        let banded = score.starts_with("cp ") && {
+            let cp = centipawns(&score);
+            score::is_decisive(cp) && !score::is_mate(cp)
+        };
         assert!(!banded, "{fen}: {score}");
     }
     let _ = std::fs::remove_dir_all(only);
@@ -343,9 +345,12 @@ fn a_won_ending_is_converted_within_the_fifty_move_rule_making_progress_every_mo
 fn a_wdl_only_root_reports_the_table_only_where_the_counter_leaves_it_exact() {
     let dir = wdl_only("counter-part");
     let won = centipawns(&reported_score(&dir, "8/8/8/3k4/8/8/8/R3K3 w - - 40 60", 6));
-    assert!(won > 0 && won < TB_WIN_IN_MAX_PLY, "won: {won}");
+    assert!(won > points(0) && won < TB_WIN_IN_MAX_PLY, "won: {won}");
     let lost = centipawns(&reported_score(&dir, "8/8/8/3k4/8/8/8/R3K3 b - - 40 60", 6));
-    assert!(lost < 0 && lost > -TB_WIN_IN_MAX_PLY, "lost: {lost}");
+    assert!(
+        lost < points(0) && lost > -TB_WIN_IN_MAX_PLY,
+        "lost: {lost}"
+    );
     for fen in [
         "8/8/8/3k4/8/8/8/R3K3 w - - 0 1",
         "8/8/8/8/8/8/1b2R3/K5k1 w - - 40 60",
@@ -466,7 +471,7 @@ fn a_root_with_no_time_left_is_not_probed() {
     let fen = "8/8/8/3k4/8/8/8/R3K3 w - - 0 1";
     let (scores, best) = scores_after(&only, &[], fen, "go movetime 0");
     let last = centipawns(scores.last().expect("a score"));
-    assert!(last.abs() < TB_WIN_IN_MAX_PLY, "{scores:?}");
+    assert!(!score::is_decisive(last), "{scores:?}");
     assert!(
         parse_uci(&generate_legal(&board(fen)), &best).is_some(),
         "{best}"
@@ -496,13 +501,13 @@ fn the_root_ranking_stops_between_probes_when_told() {
 #[test]
 fn a_ranked_root_reports_the_table_s_verdict_unless_the_search_mated() {
     for rank in [Rank::Draw, Rank::CursedWin, Rank::BlessedLoss] {
-        assert_eq!(rank.reported(304), 0);
-        assert_eq!(rank.reported(mate_in(3)), 0);
+        assert_eq!(rank.reported(points(304)), points(0));
+        assert_eq!(rank.reported(mate_in(3)), points(0));
     }
-    assert_eq!(Rank::Win.reported(517), tb_win_in(1));
+    assert_eq!(Rank::Win.reported(points(517)), tb_win_in(1));
     assert_eq!(Rank::Win.reported(mate_in(3)), mate_in(3));
     assert_eq!(Rank::Win.reported(mated_in(2)), tb_win_in(1));
-    assert_eq!(Rank::Loss.reported(-517), tb_loss_in(1));
+    assert_eq!(Rank::Loss.reported(points(-517)), tb_loss_in(1));
     assert_eq!(Rank::Loss.reported(mated_in(2)), mated_in(2));
     assert_eq!(Rank::Loss.reported(mate_in(3)), tb_loss_in(1));
 }

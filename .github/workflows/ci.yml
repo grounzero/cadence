@@ -415,7 +415,7 @@ jobs:
           passed=$(grep -h '^test result:' test.log | awk '{n += $4} END {print n + 0}')
           echo "$passed passed" >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          floor=1080
+          floor=1100
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # The floor drops by the tests the slow files would have passed here, counted from their lists.
             slow=0
@@ -570,8 +570,8 @@ jobs:
           bash .github/check-uci-options.sh ./target/release/cadence
 
       # The engine's tests again, every one that drives a subprocess now driving the binary that
-      # ships rather than the test build, which turns the counters on. The one test that reads a
-      # line only the counters print is skipped by name, and the counts are read against the list.
+      # ships rather than the test build, which turns the counters on. The tests that read a line
+      # only the counters print are skipped by name, and the counts are read against the list.
       - name: Engine tests against the release binary
         if: env.CI_FULL == 'true'
         shell: bash
@@ -579,9 +579,10 @@ jobs:
         run: |
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
-          # Both read lines only a test build prints.
+          # All three read lines only a test build prints.
           skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
           skip2=every_thread_s_histories_come_back_for_the_next_go
+          skip3=go::one_thread_s_search_is_given_what_a_group_s_primary_is
           # A pull request runs here only the files that start the engine, and the slow files, so no
           # in-process test runs twice; main and the nightly run every file, which catches a missed one.
           targets=(--lib --bins)
@@ -601,14 +602,14 @@ jobs:
           listed=$(cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG -- --list 2>/dev/null \
             | grep -c ': test$')
           CADENCE_BIN="$bin" cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG \
-            -- --exact --skip "$skip" --skip "$skip2" 2>&1 | tee release-uci.log
+            -- --exact --skip "$skip" --skip "$skip2" --skip "$skip3" 2>&1 | tee release-uci.log
           status=${PIPESTATUS[0]}
           read -r passed ignored skipped < <(grep -h '^test result:' release-uci.log \
             | awk '{p += $4; i += $8; s += $12} END {print p + 0, i + 0, s + 0}')
           echo "### Engine tests on the release binary" >> "$GITHUB_STEP_SUMMARY"
           echo "$passed passed, $ignored ignored, $skipped skipped, of $listed" >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          [ "$skipped" -eq 2 ] || { echo "::error::the skips matched $skipped tests and not two"; exit 1; }
+          [ "$skipped" -eq 3 ] || { echo "::error::the skips matched $skipped tests and not three"; exit 1; }
           [ $((passed + ignored + skipped)) -eq "$listed" ] \
             || { echo "::error::$passed passed, $ignored ignored and $skipped skipped of $listed"; exit 1; }
 
@@ -675,7 +676,7 @@ jobs:
         run: |
           dir=target/packed
           cargo test --locked -p cadence-engine --features packed-datagen --target-dir "$dir" \
-            --lib --test packed --test verify --test datagen $CONFIG_ARG
+            --lib --test packed --test verify --test values --test datagen $CONFIG_ARG
           cargo build --locked --release -p cadence-engine --features packed-datagen \
             --target-dir "$dir" $CONFIG_ARG
           got=$("$dir/release/cadence" bench | tail -n 1 | awk '{print $1}')
@@ -792,6 +793,49 @@ jobs:
           grep -qxF 'cargo test --workspace --release -- --ignored' README.md \
             || { echo "::error::the README's slow-test command is not the one built here"; exit 1; }
           cargo test --locked --workspace --release --no-run
+
+  # Real searches with every five-man WDL table, on every change but a docs one: seeded six-man
+  # positions whose captures fall into the tables, each search's node kinds checked in a debug build.
+  syzygy-sweep:
+    name: real searches with every five-man table
+    needs: changes
+    # A failed or missing class runs the sweep, so a broken classifier costs time and not the check.
+    if: ${{ !cancelled() && needs.changes.outputs.kind != 'docs' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+
+      # The set is 379 MB, so a run takes it from the cache where one holds it and fetches only the
+      # tables that are missing. A pull request reads the cache its base branch saved.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/syzygy-five
+          key: syzygy-five-wdl-${{ hashFiles('tests/fixtures/syzygy-five-wdl.sha256') }}
+
+      - name: The five-man WDL tables, held to tests/fixtures/syzygy-five-wdl.sha256
+        shell: bash
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/syzygy-five"
+          list="$GITHUB_WORKSPACE/tests/fixtures/syzygy-five-wdl.sha256"
+          mkdir -p "$dir"
+          cd "$dir"
+          # A table the cache lacks or holds wrongly fails the first check, and only those are fetched.
+          sha256sum -c --quiet "$list" 2> /dev/null | sed -n 's/: FAILED.*$//p' > "$RUNNER_TEMP/fetch" || true
+          echo "$(wc -l < "$RUNNER_TEMP/fetch") of $(wc -l < "$list") tables to fetch"
+          xargs -r -P 8 -I{} curl -fsS --retry 3 --retry-all-errors -o {} \
+            "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/{}" < "$RUNNER_TEMP/fetch"
+          sha256sum -c --quiet "$list"
+          echo "CADENCE_SYZYGY_PATH=$dir" >> "$GITHUB_ENV"
+
+      - name: The sweep
+        run: cargo test --locked -p cadence-engine --test syzygy_sweep -- --ignored
 
   # What a change elsewhere can break in the installers' surroundings, so it runs on every change: the
   # workspace version both installers name, the README's options and the worker setup's tests.

@@ -1,88 +1,74 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A game ends by the rules alone, a game is a function of its seed and number, a run's file is the
-//! same at any thread count, a record replays to the ending it names, and extraction splits by game
-//! and keeps no position in check. A game's searches share one set of histories, empty at its start.
+//! A game ends by the rules alone, a game is a function of its seed, and its moves replay to the
+//! ending it names. A game's searches share one set of histories, empty at its start.
 
 mod support;
 
 #[path = "datagen/games.rs"]
 mod games;
 
-#[path = "datagen/extraction.rs"]
-mod extraction;
-
 #[path = "datagen/command.rs"]
 mod command;
 
-use cadence_engine::datagen::record::Record;
-use cadence_engine::datagen::{self, extract};
+use cadence_dataset::sha256::sha256;
+use cadence_engine::datagen;
+use cadence_engine::position::shipped_net_in;
+use cadence_engine::score;
 use cadence_engine::tt::Table;
-use cadence_engine::version::VERSION;
+use cadence_nnue::net::LEELA_MIX;
+use cadence_nnue::{LoadError, Network, Provenance};
 
 fn table() -> Table {
     Table::new(datagen::HASH_MB).expect("a datagen table")
 }
 
-fn run(seed: u64, games: u64, threads: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    datagen::generate(seed, games, threads, &mut out, &mut |_| {}).expect("a run into memory");
-    out
+/// A net naming the ruled outside dataset loads as the net a build ships, for play and the bench,
+/// and datagen refuses it by its own check.
+#[test]
+fn datagen_refuses_the_outside_net_a_build_may_ship() {
+    let bytes = Network::seeded(3, Provenance::External(LEELA_MIX.to_string())).to_bytes();
+    let shipped = shipped_net_in(&bytes).map(|net| net.is_some());
+    assert_eq!(shipped, Ok(true));
+    let reason = LoadError::NotSelfPlay(LEELA_MIX.to_string());
+    let refused = datagen::net_in(&bytes).map(|net| net.is_some());
+    let want = format!("the shipped net may not generate data: {reason}");
+    assert_eq!(refused, Err(want));
+    let self_play = Network::seeded(3, Provenance::SelfPlay).to_bytes();
+    let taken = datagen::net_in(&self_play).map(|net| net.is_some());
+    assert_eq!(taken, Ok(true));
+    assert_eq!(datagen::net_in(&[]).map(|net| net.is_some()), Ok(false));
 }
 
-/// A run header for records built by hand rather than played.
-fn handmade(games: u64) -> String {
-    datagen::provenance(0, games).replacen(VERSION, "0.0.0-handmade", 1)
+/// A named net file is taken by datagen's own check with the SHA-256 of its bytes, and a file that
+/// does not read or holds a net not trained on self-play is refused naming the file.
+#[test]
+fn a_named_net_file_is_held_to_datagen_s_check() {
+    let dir = support::Scratch::new("named-net");
+    let (taken, mix, missing) = (dir.join("a.cdnn"), dir.join("b.cdnn"), dir.join("c.cdnn"));
+    let bytes = Network::seeded(3, Provenance::SelfPlay).to_bytes();
+    std::fs::write(&taken, &bytes).expect("writes");
+    let outside = Provenance::External(LEELA_MIX.to_string());
+    std::fs::write(&mix, Network::seeded(3, outside).to_bytes()).expect("writes");
+    let played = datagen::played_by(Some(taken.as_path()));
+    let played = played.map(|p| (p.net.is_some(), p.sha256));
+    let refused = datagen::played_by(Some(mix.as_path())).err();
+    let unread = datagen::played_by(Some(missing.as_path())).err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(played, Ok((true, sha256(&bytes))));
+    let reason = LoadError::NotSelfPlay(LEELA_MIX.to_string());
+    let want = format!("--net {}: {reason}", mix.display());
+    assert_eq!(refused, Some(want));
+    let unread = unread.expect("a file that does not read was taken");
+    let named = format!("--net {}: ", missing.display());
+    assert!(unread.starts_with(&named), "{unread}");
 }
 
-fn listed(dir: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .expect("lists")
-        .map(|e| {
-            e.expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
-
-fn records(file: &[u8]) -> Vec<Record> {
-    std::str::from_utf8(file)
-        .expect("utf-8")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .map(|l| Record::parse(l).unwrap_or_else(|e| panic!("{l}: {e}")))
-        .collect()
-}
-
-// Extraction
-// ---------------------------------------------------------------------------
-
-fn extract(file: &[u8], every: u64) -> (String, String, extract::Stats) {
-    let (mut train, mut holdout) = (Vec::new(), Vec::new());
-    let stats = extract::extract(file, &mut train, &mut holdout, every).expect("extracts");
-    let s = |v: Vec<u8>| String::from_utf8(v).expect("utf-8");
-    (s(train), s(holdout), stats)
-}
-
-fn positions(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| !l.starts_with('#')).collect()
-}
-
-// Extraction's paths
-// ---------------------------------------------------------------------------
-
-/// A fresh directory holding `games.txt`, a short run, and the run's bytes.
-fn scratch(name: &str) -> (support::Scratch, Vec<u8>) {
-    let dir = support::Scratch::new(name);
-    let games = run(9, 3, 1);
-    std::fs::write(dir.join("games.txt"), &games).expect("writes");
-    (dir, games)
-}
-
-fn names(left: &[(String, Vec<u8>)]) -> Vec<&str> {
-    left.iter().map(|(entry, _)| entry.as_str()).collect()
+/// The converter reads mates by the dataset crate's bound, so it must be the search's.
+#[test]
+fn the_dataset_mate_bound_is_the_searchs() {
+    assert_eq!(
+        i32::from(cadence_dataset::constants::MATE_BOUND),
+        score::value(cadence_engine::score::MATE_IN_MAX_PLY)
+    );
 }

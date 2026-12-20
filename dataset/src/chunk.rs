@@ -3,8 +3,10 @@
 //! A packed chunk: a 512-byte header, one record per game in index order, then a trailer, all
 //! little-endian. A record's bytes depend only on its game, so a regenerated chunk's records match.
 
-use cadence_core::Move;
+use cadence_core::chess960::dfrc_fen;
 use cadence_core::mv::MoveList;
+use cadence_core::position::Board;
+use cadence_core::{Move, generate_legal};
 
 use crate::crc32::crc32;
 
@@ -266,6 +268,23 @@ pub struct GameRecord {
 }
 
 impl GameRecord {
+    /// The board the first stored move is played from: the two arrays set up, then the random plies
+    /// played. Every reader of a record starts here, so none can replay a game's start differently.
+    ///
+    /// # Errors
+    ///
+    /// Arrays that give no position, or a random ply the rules do not allow.
+    pub fn start(&self) -> Result<Board, String> {
+        let fen = dfrc_fen(u32::from(self.white), u32::from(self.black));
+        let mut board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
+        for &bits in &self.plies {
+            let m = decode_move(&generate_legal(&board), bits)
+                .ok_or_else(|| format!("random ply {bits:#06x} is not legal"))?;
+            board.play(m);
+        }
+        Ok(board)
+    }
+
     /// # Errors
     ///
     /// More random plies than a byte counts, or more moves than fit a record's length field.
@@ -536,12 +555,13 @@ pub fn whole_records(body: &[u8]) -> (Vec<GameRecord>, usize) {
 
 #[cfg(test)]
 mod tests {
+    use cadence_core::chess960::dfrc_fen;
     use cadence_core::types::{PromoPiece, Square};
-    use cadence_core::{Move, START_FEN, generate_legal, position::Board};
+    use cadence_core::{FenStyle, Move, START_FEN, generate_legal, position::Board};
 
     use super::{
-        Chunk, GameRecord, Header, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, decode_move, encode_move,
-        whole_records,
+        Chunk, GameRecord, Header, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, STANDARD_ARRAY,
+        decode_move, encode_move, whole_records,
     };
     use crate::sha256::hex;
 
@@ -573,6 +593,35 @@ mod tests {
             stand_pat_fail_soft: 0,
             table_margins: 0,
         }
+    }
+
+    /// The start is the arrays' position with the random plies played, and a ply no rule allows is
+    /// refused by its bits.
+    #[test]
+    fn a_record_starts_after_its_random_plies() {
+        let arrays = dfrc_fen(u32::from(STANDARD_ARRAY), 77);
+        let mut board = Board::from_fen(&arrays).expect("the arrays");
+        let mut plies = Vec::new();
+        for pick in [3, 0, 5, 1] {
+            let m = generate_legal(&board).as_slice()[pick];
+            plies.push(encode_move(m));
+            board.play(m);
+        }
+        let mut record = hand_built();
+        (record.white, record.black) = (STANDARD_ARRAY, 77);
+        record.plies = plies;
+        let fen = |b: &Board| b.to_fen(FenStyle::Shredder);
+        let start = record.start().expect("a start");
+        assert_eq!(fen(&start), fen(&board));
+        let unplayed = Board::from_fen(&arrays).expect("the arrays");
+        assert_ne!(
+            fen(&start),
+            fen(&unplayed),
+            "the random plies were not played"
+        );
+        record.plies.push(0xffff);
+        let refused = record.start().map(|b| fen(&b));
+        assert_eq!(refused, Err("random ply 0xffff is not legal".to_string()));
     }
 
     /// A castle king-takes-rook, the four promotions, an en passant capture and a move with no

@@ -6,8 +6,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::counters::run_of;
+use cadence_core::Move;
+
 use super::{CLOCK_INTERVAL, Search};
+use crate::score::{DRAW, Score};
 use crate::time;
 
 /// A `ponderhit` to a search already running: that it came, and when it was read.
@@ -123,6 +125,35 @@ impl<S: crate::search::Settings> Search<'_, S> {
         })
     }
 
+    /// Completed iterations in a row ending on the last one's move, counting it. Derived from
+    /// [`Search::iteration_roots`], so the two cannot disagree.
+    #[must_use]
+    pub fn stable_iterations(&self) -> usize {
+        run_of(&self.run.roots)
+    }
+
+    /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
+    /// [`Search::iteration_roots`] the rule compares. A root with one move to search has no other
+    /// move to find, so it is not stretched.
+    #[must_use]
+    pub fn drop_scale(&self) -> u64 {
+        self.drop_scale_of(&self.run.roots)
+    }
+
+    /// The same for the first iterations only, as the rule read them when the last of these
+    /// completed.
+    fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
+        if self.run.root_count == 1 {
+            return 1000;
+        }
+        let tail = &roots[roots.len().saturating_sub(time::DROP_WINDOW + 1)..];
+        let mut scores: [Score; time::DROP_WINDOW + 1] = [DRAW; time::DROP_WINDOW + 1];
+        for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
+            *slot = s;
+        }
+        time::drop_scale(&scores[..tail.len()])
+    }
+
     /// Under `infinite` or an unhit ponder, both of which mean do not answer until told. A hit is a
     /// telling too: a ponder that ran out of iterations before it would otherwise never move.
     pub(super) fn wait_if_open_ended(&mut self) {
@@ -133,11 +164,21 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 }
 
+/// Completed iterations in a row ending on the last one's move, counting it.
+fn run_of(roots: &[(Move, Score)]) -> usize {
+    let Some(&(last, _)) = roots.last() else {
+        return 0;
+    };
+    roots.iter().rev().take_while(|&&(m, _)| m == last).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::PonderHit;
     use crate::position::Position;
+    use crate::score;
     use crate::score::Score;
+    use crate::score::points;
     use crate::search::{CLOCK_INTERVAL, Limits, Search};
     use crate::time::{self, Budget};
     use crate::tt::Table;
@@ -198,10 +239,10 @@ mod tests {
     }
 
     /// Five completed iterations on one move, the last 100 centipawns under the four before it.
-    const FALLING: [Score; 5] = [30, 30, 30, 30, -70];
+    const FALLING: [Score; 5] = [points(30), points(30), points(30), points(30), points(-70)];
 
     /// The same run with nothing lost.
-    const STEADY: [Score; 5] = [30; 5];
+    const STEADY: [Score; 5] = [points(30); 5];
 
     /// The king's one move takes the queen giving check.
     const ONE_MOVE: &str = "k7/8/8/8/8/8/1q6/K7 w - - 0 1";
@@ -300,7 +341,12 @@ mod tests {
             "{ladder:?} under {b:?}"
         );
 
-        record(&mut search, &[30, 30, 30, 30, -500], &ladder, b);
+        record(
+            &mut search,
+            &[points(30), points(30), points(30), points(30), points(-500)],
+            &ladder,
+            b,
+        );
         assert_eq!(search.drop_scale(), time::DROP_SCALE_MAX);
         assert!(
             !search.would_have_started(),
@@ -470,7 +516,7 @@ mod tests {
         search.set_limits(clock());
         search.clock.hit_at = 1_500;
         let refused = [10, 20, 1_000, 1_010];
-        record(&mut search, &[0; 4], &refused, b);
+        record(&mut search, &[score::DRAW; 4], &refused, b);
         assert!(
             time::starts_another(&clock(), b, &refused, 4, 1000, 1_500),
             "the last iteration alone goes on"
@@ -480,7 +526,7 @@ mod tests {
             "the third iteration of {refused:?} would not have started the fourth"
         );
         let steady = [10, 20, 60, 180];
-        record(&mut search, &[0; 4], &steady, b);
+        record(&mut search, &[score::DRAW; 4], &steady, b);
         assert!(search.would_have_started(), "every iteration of {steady:?}");
     }
 
@@ -514,14 +560,14 @@ mod tests {
         let legal = generate_legal(&board);
         let (a, z) = (legal.as_slice()[0], legal.as_slice()[1]);
         let roots = [
-            (a, 30),
-            (a, 30),
-            (z, 30),
-            (z, -70),
-            (z, -70),
-            (a, 0),
-            (a, 40),
-            (a, -200),
+            (a, points(30)),
+            (a, points(30)),
+            (z, points(30)),
+            (z, points(-70)),
+            (z, points(-70)),
+            (a, points(0)),
+            (a, points(40)),
+            (a, points(-200)),
         ];
         let ladders: [&[u64]; 3] = [
             &[4, 11, 30, 85, 240, 700, 2_000, 5_600],

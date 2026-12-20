@@ -13,7 +13,7 @@ use cadence_core::mv::parse_uci;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
 use cadence_core::{Colour, FenStyle, Move, Piece, Square, generate_legal};
-use cadence_nnue::net::{EMBEDDED, HEADER_LEN, PAYLOAD_LEN, payload_len};
+use cadence_nnue::net::{EMBEDDED, HEADER_LEN, LEELA_MIX, PAYLOAD_LEN, payload_len};
 use cadence_nnue::{
     AccumulatorStack, AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER,
 };
@@ -180,28 +180,42 @@ fn a_build_ships_a_self_play_net_or_none() {
     assert_eq!(shipped.to_bytes(), bytes);
 }
 
-/// A canary net, or one trained on an external dataset, is refused as the net a build ships.
+/// A canary net, or one trained on an outside dataset other than `LEELA_MIX`, is refused as the
+/// net a build ships, even one a letter away from that name.
 #[test]
-fn only_a_self_play_net_ships() {
+fn only_a_self_play_net_or_the_ruled_dataset_ships() {
     let canary = Network::seeded(1, Provenance::Canary).to_bytes();
     assert_eq!(
         Network::shipped(&canary).map(Result::err),
         Some(Some(LoadError::Canary))
     );
-    let validation = Provenance::External("lichess-big3-resolved".to_string());
-    let external = Network::seeded(1, validation).to_bytes();
-    assert_eq!(
-        Network::shipped(&external).map(Result::err),
-        Some(Some(LoadError::NotSelfPlay(
-            "lichess-big3-resolved".to_string()
-        )))
-    );
+    for name in ["lichess-big3-resolved", "leela-bt4-mit"] {
+        let external = Network::seeded(1, Provenance::External(name.to_string())).to_bytes();
+        let refused = Network::shipped(&external).map(Result::err);
+        assert_eq!(refused, Some(Some(LoadError::NotShipped(name.to_string()))));
+    }
 }
 
-/// The file this build reads in ships no net, or a self-play net of this build's architecture
-/// whose weights pass the load check, so a refused one fails here before any binary ships it.
+/// A net naming `LEELA_MIX` ships exactly as its file loads at either width, and the datagen
+/// loader still refuses it.
 #[test]
-fn the_embedded_net_is_none_or_a_self_play_net_this_build_loads() {
+fn the_ruled_dataset_ships_and_may_not_generate_data() {
+    let bytes = Network::seeded(1, Provenance::External(LEELA_MIX.to_string())).to_bytes();
+    let shipped = Network::shipped(&bytes)
+        .expect("bytes ship a net")
+        .expect("a net naming the ruled dataset ships");
+    assert_eq!(shipped.to_bytes(), bytes);
+    let any = AnyNetwork::shipped(&bytes).map(|net| net.map(|n| n.to_bytes()));
+    assert_eq!(any, Some(Ok(bytes.clone())));
+    let refused = LoadError::NotSelfPlay(LEELA_MIX.to_string());
+    assert_eq!(Network::for_datagen(&bytes).err(), Some(refused.clone()));
+    assert_eq!(AnyNetwork::for_datagen(&bytes).err(), Some(refused));
+}
+
+/// The file this build reads in ships no net, or a net of this build's architecture that the
+/// shipped loader takes, so a refused one fails here before any binary ships it.
+#[test]
+fn the_embedded_net_is_none_or_one_this_build_ships() {
     match AnyNetwork::shipped(EMBEDDED) {
         None => assert_eq!(EMBEDDED, b""),
         Some(Ok(shipped)) => assert_eq!(shipped.to_bytes(), EMBEDDED),
@@ -248,8 +262,8 @@ fn a_net_that_could_overflow_is_refused() {
     let stack = AccumulatorStack::new(&widest, &board);
     let stm = board.side_to_move();
     assert_eq!(
-        widest.evaluate(stack.current(), stm),
-        widest.evaluate_reference(stack.current(), stm)
+        widest.evaluate(stack.current(), stm, 0),
+        widest.evaluate_reference(stack.current(), stm, 0)
     );
 }
 
@@ -370,7 +384,10 @@ fn the_fast_output_equals_the_reference() {
             let _ = board.make_move(m);
             let acc = net.refresh(&board);
             let stm = board.side_to_move();
-            assert_eq!(net.evaluate(&acc, stm), net.evaluate_reference(&acc, stm));
+            assert_eq!(
+                net.evaluate(&acc, stm, 0),
+                net.evaluate_reference(&acc, stm, 0)
+            );
         }
     }
 }
@@ -421,8 +438,8 @@ fn a_position_and_its_mirror_score_alike() {
             let _ = board.make_move(m);
             let fen = board.to_fen(FenStyle::Shredder);
             let flipped = Board::from_fen(&mirror(&fen)).expect("a mirrored position");
-            let a = net.evaluate(&net.refresh(&board), board.side_to_move());
-            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move());
+            let a = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
+            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move(), 0);
             assert_eq!(a, b, "{fen} against {}", mirror(&fen));
         }
     }
@@ -436,7 +453,7 @@ fn corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }
@@ -549,8 +566,8 @@ fn a_wide_net_whose_output_could_overflow_is_refused() {
     let stack = AccumulatorStack::new(&widest, &board);
     let stm = board.side_to_move();
     assert_eq!(
-        widest.evaluate(stack.current(), stm),
-        widest.evaluate_reference(stack.current(), stm)
+        widest.evaluate(stack.current(), stm, 0),
+        widest.evaluate_reference(stack.current(), stm, 0)
     );
     assert_eq!(
         wide_extreme(65).err(),
@@ -575,8 +592,8 @@ fn a_wide_net_updates_and_scores_as_its_oracles() {
             assert_eq!(*stack.current(), fresh, "after {m:?}");
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
         }
         for &m in moves.iter().rev() {
@@ -601,8 +618,8 @@ fn a_position_and_its_mirror_score_alike_at_the_wide_width() {
             let _ = board.make_move(m);
             let fen = board.to_fen(FenStyle::Shredder);
             let flipped = Board::from_fen(&mirror(&fen)).expect("a mirrored position");
-            let a = net.evaluate(&net.refresh(&board), board.side_to_move());
-            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move());
+            let a = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
+            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move(), 0);
             assert_eq!(a, b, "{fen} against {}", mirror(&fen));
         }
     }
@@ -616,7 +633,7 @@ fn wide_corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }
@@ -950,8 +967,8 @@ fn a_bucketed_net_updates_as_a_refresh_through_every_bucket_change() {
             }
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
             boards.push(board.duplicate());
         }
@@ -1007,8 +1024,8 @@ fn a_mirrored_net_updates_as_a_refresh_through_every_crossing() {
             }
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
             boards.push(board.duplicate());
         }
@@ -1062,14 +1079,14 @@ fn a_mirrored_net_scores_a_position_and_its_flip_alike() {
             let (here, across) = flipped_pair(&board);
             let stm = here.side_to_move();
             assert_eq!(
-                net.evaluate(&net.refresh(&here), stm),
-                net.evaluate(&net.refresh(&across), stm),
+                net.evaluate(&net.refresh(&here), stm, 0),
+                net.evaluate(&net.refresh(&across), stm, 0),
                 "{}",
                 here.to_fen(FenStyle::Shredder)
             );
             differing += usize::from(
-                plain.evaluate(&plain.refresh(&here), stm)
-                    != plain.evaluate(&plain.refresh(&across), stm),
+                plain.evaluate(&plain.refresh(&here), stm, 0)
+                    != plain.evaluate(&plain.refresh(&across), stm, 0),
             );
             compared += 1;
         }
@@ -1122,8 +1139,8 @@ fn a_wider_net_updates_and_scores_as_its_oracles() {
             assert_eq!(*stack.current(), fresh, "after {m:?}");
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
         }
         for &m in moves.iter().rev() {
@@ -1160,8 +1177,8 @@ fn a_wider_nets_output_is_summed_in_blocks() {
         let acc = net.refresh(&board);
         let stm = board.side_to_move();
         assert!(768 * 64 * 255 * 255 > i64::from(i32::MAX));
-        assert_eq!(net.evaluate(&acc, stm), want);
-        assert_eq!(net.evaluate_reference(&acc, stm), want);
+        assert_eq!(net.evaluate(&acc, stm, 0), want);
+        assert_eq!(net.evaluate_reference(&acc, stm, 0), want);
     }
     assert_eq!(
         wider_extreme(65).err(),
@@ -1201,8 +1218,8 @@ fn a_net_padded_to_the_third_width_scores_as_it_did() {
             board.make_move(m);
             let stm = board.side_to_move();
             assert_eq!(
-                wider.evaluate(&wider.refresh(&board), stm),
-                net.evaluate(&net.refresh(&board), stm)
+                wider.evaluate(&wider.refresh(&board), stm, 0),
+                net.evaluate(&net.refresh(&board), stm, 0)
             );
             compared += 1;
         }
@@ -1218,7 +1235,7 @@ fn wider_corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }

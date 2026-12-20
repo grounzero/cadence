@@ -10,7 +10,9 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{START_FEN, generate_legal};
 use cadence_engine::position::Position;
-use cadence_engine::search::Limits;
+use cadence_engine::score::points;
+use cadence_engine::search::{Limits, pass_refused};
+use cadence_engine::tt::Bound;
 use support::{PAWN_ENDGAMES, board, table};
 
 /// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn
@@ -86,6 +88,38 @@ fn a_pawn_endgame_refuses_the_null_move() {
     }
 }
 
+/// An entry whose score bounds the node from above below beta refuses the pass, and a middlegame
+/// search meets such a node.
+#[test]
+fn an_upper_bound_below_beta_refuses_the_null_move() {
+    assert!(
+        pass_refused(Some((points(-1), Bound::Upper)), points(0)),
+        "below beta"
+    );
+    assert!(
+        pass_refused(Some((points(-1), Bound::Exact)), points(0)),
+        "exact below beta"
+    );
+    assert!(
+        !pass_refused(Some((points(0), Bound::Upper)), points(0)),
+        "at beta"
+    );
+    assert!(
+        !pass_refused(Some((points(-1), Bound::Lower)), points(0)),
+        "a lower bound"
+    );
+    assert!(!pass_refused(None, points(0)), "no entry");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut b = support::position(&support::standard_fen("kiwipete"));
+    let mut s = support::search(Limits::depth(GATE_DEPTH), &stop, &tt);
+    let _ = s.run(&mut b, &mut Vec::new());
+    assert!(
+        s.null_refused_by_table() > 0,
+        "kiwipete at depth {GATE_DEPTH} presented no node the table refuses"
+    );
+}
+
 /// Each pawn is held only by its king, and no king move keeps its guard, so whichever side is to
 /// move gives its pawn up. A score that favours the side to move has misread the zugzwang.
 #[test]
@@ -104,7 +138,7 @@ fn a_mutual_zugzwang_scores_against_the_side_to_move() {
             "{fen}: the search did not complete depth {GATE_DEPTH}"
         );
         assert!(
-            s.score() < 0,
+            s.score() < points(0),
             "{fen}: the side to move scores {}, though either side loses its pawn",
             s.score()
         );
