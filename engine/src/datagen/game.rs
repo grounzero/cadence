@@ -367,7 +367,7 @@ fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings
 }
 
 fn label<S: Settings>(search: &Search<'_, S>) -> Option<Score> {
-    (search.completed_depth() > 0).then_some(search.score())
+    search.verdict().map(|v| v.score)
 }
 
 fn node_limit(nodes: u64) -> Limits {

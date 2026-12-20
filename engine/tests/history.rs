@@ -427,7 +427,7 @@ fn a_node_limited_search_after_another_finds_what_a_fresh_one_would() {
         tt.clear();
         let mut b = support::position(fen);
         let best = s.run(&mut b, &mut Vec::new());
-        (best, s.score(), s.nodes())
+        (best, s.reported_score(), s.nodes())
     };
     let mut alone = support::search(limits, &stop, &tt);
     let expected = run(&mut alone, MIDDLEGAME);

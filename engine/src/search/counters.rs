@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use cadence_core::Move;
 
-use super::{Limits, Search};
+use super::{Limits, Search, Verdict};
 use crate::conthist::ContinuationHistory;
 use crate::history::History;
 use crate::score::Score;
@@ -232,15 +232,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &self.run.roots
     }
 
-    /// Zero before any iteration completes.
+    /// The last completed iteration's move, score and depth, or nothing before one completes. The
+    /// only way a caller learns what the search concluded.
+    #[must_use]
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.run.roots.last().map(|&(mv, score)| Verdict {
+            mv,
+            score,
+            depth: self.run.completed_depth,
+        })
+    }
+
+    /// Zero before any iteration completes. Only a test build has it, so play reads the verdict.
+    #[cfg(any(test, feature = "counters"))]
     #[must_use]
     pub fn completed_depth(&self) -> u32 {
         self.run.completed_depth
     }
 
-    /// From the side to move's point of view.
+    /// The score the last `info` line reported, from the side to move's point of view, whether or
+    /// not an iteration completed. Only a test build has it, so play reads the verdict.
+    #[cfg(any(test, feature = "counters"))]
     #[must_use]
-    pub fn score(&self) -> Score {
+    pub fn reported_score(&self) -> Score {
         self.run.score
     }
 

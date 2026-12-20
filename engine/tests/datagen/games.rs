@@ -164,10 +164,7 @@ fn by_hand(
         if moves.is_empty() {
             first = search.learned_written();
         }
-        moves.push((
-            best,
-            (search.completed_depth() > 0).then_some(search.score()),
-        ));
+        moves.push((best, search.verdict().map(|v| v.score)));
         pos.play(
             follow
                 .and_then(|line| line.get(moves.len() - 1).copied())
