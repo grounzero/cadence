@@ -238,6 +238,30 @@ pub const fn lowered_by(score: Score, margin: i32) -> Score {
     Score(score.0.saturating_sub(margin))
 }
 
+/// A pruning margin added to `score`, or nothing where `score` is decided: a mate or a table's
+/// result is not on the scale a margin is measured in.
+#[inline]
+#[must_use]
+pub const fn margin_above(score: Score, margin: i32) -> Option<Score> {
+    if is_decisive(score) {
+        None
+    } else {
+        Some(raised_by(score, margin))
+    }
+}
+
+/// A pruning margin taken from `score`, or nothing where `score` is decided, for
+/// [`margin_above`]'s reason.
+#[inline]
+#[must_use]
+pub const fn margin_below(score: Score, margin: i32) -> Option<Score> {
+    if is_decisive(score) {
+        None
+    } else {
+        Some(lowered_by(score, margin))
+    }
+}
+
 /// An evaluation with its correction added. Both are bounded far inside the integer, so the sum is
 /// plain.
 #[inline]
@@ -441,6 +465,21 @@ impl kani::Arbitrary for Score {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    /// A margin refuses exactly the decided scores, and on any other moves the score as the plain
+    /// offset does.
+    #[kani::proof]
+    fn a_margin_refuses_exactly_the_decided_scores() {
+        let score: Score = kani::any();
+        kani::assume((-INFINITE..=INFINITE).contains(&score));
+        let margin: i32 = kani::any();
+        assert_eq!(margin_above(score, margin).is_none(), is_decisive(score));
+        assert_eq!(margin_below(score, margin).is_none(), is_decisive(score));
+        if !is_decisive(score) {
+            assert_eq!(margin_above(score, margin), Some(raised_by(score, margin)));
+            assert_eq!(margin_below(score, margin), Some(lowered_by(score, margin)));
+        }
+    }
 
     /// `from_tt` inverts `to_tt` at every ply, and every stored value fits in an `i16`.
     #[kani::proof]

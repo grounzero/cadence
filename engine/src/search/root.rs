@@ -292,8 +292,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let mut delta = self.tunables.get(Tunable::AspirationDelta);
         let widening = i64::from(self.tunables.get(Tunable::AspirationWidening));
-        let mut alpha = score::lowered_by(centre, delta).max(-INFINITE);
-        let mut beta = score::raised_by(centre, delta).min(INFINITE);
+        // The centre is never decided, so both margins take.
+        let mut alpha = score::margin_below(centre, delta).map_or(-INFINITE, |a| a.max(-INFINITE));
+        let mut beta = score::margin_above(centre, delta).map_or(INFINITE, |b| b.min(INFINITE));
         loop {
             let (best, score) = self.search_root(board, root, depth, out, alpha, beta);
             if self.run.aborted {
@@ -314,11 +315,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 // The far bound moves halfway toward the failed one, which narrows the re-search
                 // without assuming the fail low will hold.
                 beta = score::midway(alpha, beta);
-                let far = score::lowered_by(score, wider);
-                alpha = if score::is_decisive(score) || far <= -score::MAX_EVAL {
-                    -INFINITE
-                } else {
-                    far
+                alpha = match score::margin_below(score, wider) {
+                    Some(far) if far > -score::MAX_EVAL => far,
+                    _ => -INFINITE,
                 };
             } else if score >= beta && beta < INFINITE {
                 if S::KEEPS_LATER
@@ -326,11 +325,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 {
                     evidence.failed_high = Some((best, score, self.table.line(0).to_vec()));
                 }
-                let far = score::raised_by(score, wider);
-                beta = if score::is_decisive(score) || far >= score::MAX_EVAL {
-                    INFINITE
-                } else {
-                    far
+                beta = match score::margin_above(score, wider) {
+                    Some(far) if far < score::MAX_EVAL => far,
+                    _ => INFINITE,
                 };
             } else {
                 return (best, score);
