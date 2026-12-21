@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::{INFINITE, Score, points};
 use cadence_engine::search::{Limits, iir_reduction};
-use cadence_engine::tt::Bound;
+use cadence_engine::tt::{Bound, StoredScore};
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, table};
 
@@ -47,7 +47,7 @@ fn one_node(
     let tt = table();
     let mut b = support::position(fen);
     if let Some(mv) = seed {
-        tt.store(b.key(), mv, 0, 0, Bound::Upper);
+        tt.store(b.key(), mv, StoredScore::at(points(0), 0), 0, Bound::Upper);
     }
     let mut s = support::search(Limits::depth(depth), &stop, &tt);
     let score = s.node_window(&mut b, depth, 0, window.0, window.1);

@@ -138,7 +138,7 @@ fn a_stored_bound_holds_against_the_full_window_value_in_check() {
                 let Some(hit) = tt.probe(b.key()) else {
                     continue;
                 };
-                let stored = points(i32::from(hit.score));
+                let stored = points(i32::from(hit.stored().bits()));
                 let ctx = format!(
                     "{fen} after {}, window ({alpha}, {beta}): {:?} {stored} against {v}",
                     m.to_uci_chess960(),

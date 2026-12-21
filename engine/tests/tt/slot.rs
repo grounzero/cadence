@@ -10,7 +10,7 @@ use cadence_core::{Move, Square};
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, MAX_EVAL, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::{self, Bound, Entry};
+use cadence_engine::tt::{self, Bound, Entry, StoredScore};
 
 use super::{bench_position, table};
 use crate::support::{self, Rng};
@@ -56,13 +56,13 @@ fn an_entry_round_trips_through_the_two_words() {
     for (mv, score, depth, bound) in packable() {
         for age in [0u8, 1, 31, 63] {
             let key = rng.next_u64();
-            let entry = Entry::new(mv, score, depth, bound, age);
+            let entry = Entry::new(mv, StoredScore::from_bits(score), depth, bound, age);
             let word1 = entry.to_bits();
             let word0 = key ^ word1;
             let hit = tt::verify(word0, word1, key)
                 .unwrap_or_else(|| panic!("{mv:?} {score} {depth} {bound:?} did not verify"));
             assert_eq!(hit.mv, mv);
-            assert_eq!(hit.score, score);
+            assert_eq!(hit.stored().bits(), score);
             assert_eq!(hit.depth, depth);
             assert_eq!(hit.bound, bound);
             checked += 1;
@@ -78,7 +78,7 @@ fn an_entry_round_trips_through_the_two_words() {
 fn the_unused_bits_of_a_slot_are_zero() {
     for (mv, score, depth, bound) in packable() {
         for age in 0..64u8 {
-            let bits = Entry::new(mv, score, depth, bound, age).to_bits();
+            let bits = Entry::new(mv, StoredScore::from_bits(score), depth, bound, age).to_bits();
             assert_eq!(bits >> 48, 0, "{mv:?} {score} {depth} {bound:?} age {age}");
         }
     }
@@ -90,14 +90,14 @@ fn the_unused_bits_of_a_slot_are_zero() {
 fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     let max = tt::MAX_STORED_EVAL;
     for (mv, score, depth, bound) in packable() {
-        let entry = Entry::new(mv, score, depth, bound, 5);
+        let entry = Entry::new(mv, StoredScore::from_bits(score), depth, bound, 5);
         for eval in [-max, -1, 0, 1, max] {
             let hit = entry
                 .with_eval(eval)
                 .decode()
                 .expect("a stored entry decodes");
             assert_eq!(hit.eval, i16::try_from(eval).ok(), "{eval}");
-            assert_eq!((hit.mv, hit.score, hit.depth), (mv, score, depth));
+            assert_eq!((hit.mv, hit.stored().bits(), hit.depth), (mv, score, depth));
         }
         for eval in [-max - 1, max + 1, score::value(MAX_EVAL)] {
             assert_eq!(entry.with_eval(eval).decode().and_then(|h| h.eval), None);
@@ -105,9 +105,22 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     }
     let t = table(1);
     let key = 0x2545_F491_4F6C_DD1D;
-    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, Some(-123));
+    t.store_with_eval(
+        key,
+        Move::NULL,
+        StoredScore::at(points(10), 0),
+        4,
+        Bound::Exact,
+        Some(-123),
+    );
     assert_eq!(t.probe(key).and_then(|h| h.eval), Some(-123));
-    t.store(key, Move::NULL, 10, 5, Bound::Exact);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(10), 0),
+        5,
+        Bound::Exact,
+    );
     assert_eq!(t.probe(key).and_then(|h| h.eval), None);
 }
 
@@ -143,8 +156,8 @@ fn a_torn_read_is_rejected() {
         let (mv_a, sc_a, d_a, b_a) = samples[rng.below(samples.len())];
         let (mv_b, sc_b, d_b, b_b) = samples[rng.below(samples.len())];
         let (key_a, key_b) = (rng.next_u64(), rng.next_u64());
-        let data_a = Entry::new(mv_a, sc_a, d_a, b_a, 3).to_bits();
-        let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4).to_bits();
+        let data_a = Entry::new(mv_a, StoredScore::from_bits(sc_a), d_a, b_a, 3).to_bits();
+        let data_b = Entry::new(mv_b, StoredScore::from_bits(sc_b), d_b, b_b, 4).to_bits();
         let (word0_a, word0_b) = (key_a ^ data_a, key_b ^ data_b);
 
         // Without this the rest passes against a `verify` that always says no.

@@ -9,7 +9,7 @@ use cadence_engine::datagen::game::{Switches, research};
 use cadence_engine::score::{self, is_decisive, points, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
-use cadence_engine::tt::Bound;
+use cadence_engine::tt::{Bound, StoredScore};
 
 use super::{fixture_files, fixture_set, fixtures, loaded, scratch, wdl_only};
 use crate::support::{self, Engine, board, table};
@@ -144,7 +144,7 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), mv).unwrap();
         let tt = table();
-        tt.store(b.key(), m, 0, 0, Bound::Upper);
+        tt.store(b.key(), m, StoredScore::at(points(0), 0), 0, Bound::Upper);
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);

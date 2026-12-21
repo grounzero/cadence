@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use cadence_core::Move;
 
+use crate::score::{self, Score};
+
 /// What the STC preset passes.
 pub const DEFAULT_HASH_MB: usize = 16;
 
@@ -43,18 +45,79 @@ pub enum Bound {
     Exact = 3,
 }
 
+/// A score as an entry holds it, relative to the node it was stored at, or an entry's mark that it
+/// keeps only its move. Its bits are read only through a ply, so no raw number meets a bound.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct StoredScore(i16);
+
+impl StoredScore {
+    /// An entry that keeps only its move, below every score a search returns, so no probe cuts on
+    /// it whatever its depth or bound.
+    pub const MOVE_ONLY: StoredScore = StoredScore(-32_001);
+
+    /// `score`, found `ply` plies from the root, as the node it belongs to holds it. At ply 0 the
+    /// bits are the score's own, which is how a test writes a number with no ply of its own.
+    #[inline]
+    #[must_use]
+    pub const fn at(score: Score, ply: usize) -> StoredScore {
+        StoredScore(score::to_tt(score, ply))
+    }
+
+    /// The score read `ply` plies from the root, or nothing for an entry that keeps only its move.
+    #[inline]
+    #[must_use]
+    pub const fn read(self, ply: usize) -> Option<Score> {
+        if self.0 == StoredScore::MOVE_ONLY.0 {
+            None
+        } else {
+            Some(score::from_tt(self.0, ply))
+        }
+    }
+
+    /// The bits as they are, for a test of the packing alone. Only a test build has it.
+    #[cfg(any(test, feature = "counters"))]
+    #[must_use]
+    pub const fn from_bits(bits: i16) -> StoredScore {
+        StoredScore(bits)
+    }
+
+    /// The bits as they are, for a test that reads the entry as written. Only a test build has it.
+    #[cfg(any(test, feature = "counters"))]
+    #[must_use]
+    pub const fn bits(self) -> i16 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hit {
     /// Tried first whatever `depth` says: a hit too shallow to answer still names the move that
     /// answered before.
     pub mv: Move,
-    /// Relative to the node it was stored at, not the root.
-    pub score: i16,
+    /// Read through [`Hit::score`], which takes the reader's ply.
+    stored: StoredScore,
     pub depth: u8,
     pub bound: Bound,
     /// The node's static evaluation before any correction, where it read one in reach of the
     /// field. The evaluation reads nothing the key leaves out, the fifty-move clock among it.
     pub eval: Option<i16>,
+}
+
+impl Hit {
+    /// The entry's score read `ply` plies from the root, or nothing where it keeps only its move.
+    #[inline]
+    #[must_use]
+    pub const fn score(&self, ply: usize) -> Option<Score> {
+        self.stored.read(ply)
+    }
+
+    /// The stored score as written, for a test. Only a test build has it.
+    #[cfg(any(test, feature = "counters"))]
+    #[must_use]
+    pub const fn stored(&self) -> StoredScore {
+        self.stored
+    }
 }
 
 /// The data word of a slot. Bit 48 is unused, and the fifteen bits above it hold the static
@@ -75,20 +138,16 @@ const EVAL_OFFSET: i32 = 1 << 14;
 /// The widest evaluation an entry holds; a wider one is stored as none and read from the board.
 pub const MAX_STORED_EVAL: i32 = EVAL_OFFSET - 1;
 
-/// The score of an entry that keeps only its move, below every score a search returns. No probe
-/// cuts on it, whatever its depth or bound.
-pub const MOVE_ONLY: i16 = -32_001;
-
 impl Entry {
     /// No bound, so it decodes to nothing.
     pub const EMPTY: Entry = Entry(0);
 
     /// `age` is masked to six bits.
     #[must_use]
-    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Entry {
+    pub const fn new(mv: Move, score: StoredScore, depth: u8, bound: Bound, age: u8) -> Entry {
         Entry(
             ((mv.to_bits() as u64) << MOVE_SHIFT)
-                | ((score as u16 as u64) << SCORE_SHIFT)
+                | ((score.0 as u16 as u64) << SCORE_SHIFT)
                 | ((depth as u64) << DEPTH_SHIFT)
                 | ((bound as u64) << BOUND_SHIFT)
                 | (((age & AGE_MASK) as u64) << AGE_SHIFT),
@@ -133,7 +192,7 @@ impl Entry {
         };
         Some(Hit {
             mv: Move::from_bits((self.0 >> MOVE_SHIFT) as u16),
-            score: ((self.0 >> SCORE_SHIFT) as u16).cast_signed(),
+            stored: StoredScore(((self.0 >> SCORE_SHIFT) as u16).cast_signed()),
             depth: (self.0 >> DEPTH_SHIFT) as u8,
             bound,
             eval: match ((self.0 >> EVAL_SHIFT) & EVAL_MASK) as i32 {
@@ -199,6 +258,7 @@ impl Bucket {
 }
 
 const _: () = assert!(size_of::<Slot>() == 16);
+const _: () = assert!(size_of::<StoredScore>() == size_of::<i16>());
 const _: () = assert!(size_of::<Bucket>() == 64);
 const _: () = assert!(align_of::<Bucket>() == 64);
 
@@ -317,7 +377,7 @@ impl Table {
         None
     }
 
-    pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound) {
+    pub fn store(&self, key: u64, mv: Move, score: StoredScore, depth: u8, bound: Bound) {
         self.store_with_eval(key, mv, score, depth, bound, None);
     }
 
@@ -326,7 +386,7 @@ impl Table {
         &self,
         key: u64,
         mv: Move,
-        score: i16,
+        score: StoredScore,
         depth: u8,
         bound: Bound,
         eval: Option<i32>,
@@ -426,7 +486,8 @@ mod proofs {
     #[kani::proof]
     fn an_entry_decodes_to_what_built_it() {
         let mv = Move::from_bits(kani::any());
-        let (score, depth, age) = (kani::any(), kani::any(), kani::any());
+        let score = StoredScore(kani::any());
+        let (depth, age) = (kani::any(), kani::any());
         let eval: i32 = kani::any();
         let bound = bound();
         let plain = Entry::new(mv, score, depth, bound, age);
@@ -435,7 +496,7 @@ mod proofs {
         let held = (-MAX_STORED_EVAL..=MAX_STORED_EVAL).contains(&eval);
         let hit = Hit {
             mv,
-            score,
+            stored: score,
             depth,
             bound,
             eval: held.then_some(eval as i16),

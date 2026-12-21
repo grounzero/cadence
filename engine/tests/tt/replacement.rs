@@ -3,7 +3,8 @@
 //! Replacement and aging.
 
 use cadence_core::Move;
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::score::points;
+use cadence_engine::tt::{Bound, StoredScore, Table};
 
 use super::{one_bucket, table};
 use crate::support::Rng;
@@ -22,7 +23,13 @@ fn a_probe_returns_only_what_was_stored_for_that_key() {
     // wrong key names itself.
     let depth_of = |key: u64| -> u8 { (key % 200) as u8 + 1 };
     for &key in &keys {
-        t.store(key, Move::NULL, 0, depth_of(key), Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(0), 0),
+            depth_of(key),
+            Bound::Exact,
+        );
     }
     let mut hits = 0;
     for &key in &keys {
@@ -58,7 +65,13 @@ fn a_bucket_holds_four_results_at_once() {
     t.new_search();
     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
     for (i, &key) in keys.iter().enumerate() {
-        t.store(key, Move::NULL, 10, 4 + i as u8, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(10), 0),
+            4 + i as u8,
+            Bound::Exact,
+        );
     }
     for (i, &key) in keys.iter().enumerate() {
         let hit = t
@@ -76,10 +89,22 @@ fn the_shallowest_slot_is_the_one_replaced() {
     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
     let depths = [9u8, 3, 7, 5];
     for (&key, &depth) in keys.iter().zip(&depths) {
-        t.store(key, Move::NULL, 10, depth, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(10), 0),
+            depth,
+            Bound::Exact,
+        );
     }
     let newcomer = 0xFEED_FACE_CAFE_BEEF;
-    t.store(newcomer, Move::NULL, 20, 6, Bound::Exact);
+    t.store(
+        newcomer,
+        Move::NULL,
+        StoredScore::at(points(20), 0),
+        6,
+        Bound::Exact,
+    );
     assert!(t.probe(newcomer).is_some(), "the new result was not stored");
     assert!(t.probe(keys[1]).is_none(), "the depth-3 slot survived");
     for i in [0usize, 2, 3] {
@@ -96,21 +121,51 @@ fn a_deeper_result_for_the_same_position_is_kept() {
     let t = one_bucket();
     t.new_search();
     let key = 0x0BAD_C0DE_0BAD_C0DE;
-    t.store(key, Move::NULL, 100, 8, Bound::Exact);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(100), 0),
+        8,
+        Bound::Exact,
+    );
     // A shallower bound tells the next probe less than what is there.
-    t.store(key, Move::NULL, 200, 3, Bound::Lower);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(200), 0),
+        3,
+        Bound::Lower,
+    );
     assert_eq!(t.probe(key).expect("still there").depth, 8);
-    assert_eq!(t.probe(key).expect("still there").score, 100);
+    assert_eq!(t.probe(key).expect("still there").stored().bits(), 100);
     // A shallower *exact* score is worth having: it is a value, not a bound.
-    t.store(key, Move::NULL, 300, 3, Bound::Exact);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(300), 0),
+        3,
+        Bound::Exact,
+    );
     assert_eq!(t.probe(key).expect("still there").depth, 3);
-    assert_eq!(t.probe(key).expect("still there").score, 300);
+    assert_eq!(t.probe(key).expect("still there").stored().bits(), 300);
     // And a deeper result always replaces.
-    t.store(key, Move::NULL, 400, 12, Bound::Upper);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(400), 0),
+        12,
+        Bound::Upper,
+    );
     assert_eq!(t.probe(key).expect("still there").depth, 12);
     // One position occupies one slot however many times it is stored.
     let other = 0x1111_2222_3333_4444;
-    t.store(other, Move::NULL, 1, 1, Bound::Exact);
+    t.store(
+        other,
+        Move::NULL,
+        StoredScore::at(points(1), 0),
+        1,
+        Bound::Exact,
+    );
     assert!(t.probe(other).is_some());
     assert!(t.probe(key).is_some());
 }
@@ -124,12 +179,24 @@ fn a_shallow_result_takes_one_slot_of_a_deep_bucket_and_no_more() {
     t.new_search();
     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
     for &key in &keys {
-        t.store(key, Move::NULL, 10, 20, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(10), 0),
+            20,
+            Bound::Exact,
+        );
     }
     let mut shallow = Vec::new();
     for i in 0..4u64 {
         let key = 0xAAAA_BBBB_CCCC_DDDD ^ (i * 0x1_0000_0000);
-        t.store(key, Move::NULL, 10, 1, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(10), 0),
+            1,
+            Bound::Exact,
+        );
         shallow.push(key);
         let deep = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
         assert_eq!(
@@ -158,7 +225,13 @@ fn a_new_search_ages_what_is_already_there() {
         t.new_search();
         let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
         for &key in &keys {
-            t.store(key, Move::NULL, 10, 20, Bound::Exact);
+            t.store(
+                key,
+                Move::NULL,
+                StoredScore::at(points(10), 0),
+                20,
+                Bound::Exact,
+            );
         }
         for _ in 0..generations {
             t.new_search();
@@ -167,7 +240,7 @@ fn a_new_search_ages_what_is_already_there() {
             t.store(
                 0xAAAA_BBBB_CCCC_DDDD ^ (i * 0x1_0000_0000),
                 Move::NULL,
-                10,
+                StoredScore::at(points(10), 0),
                 1,
                 Bound::Exact,
             );
@@ -200,7 +273,13 @@ fn clearing_empties_the_table_and_resets_the_generation() {
         .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
         .collect();
     for &key in &keys {
-        t.store(key, Move::NULL, 7, 3, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(7), 0),
+            3,
+            Bound::Exact,
+        );
     }
     let before = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
     assert!(before > 150, "only {before} of 200 results were stored");
@@ -223,7 +302,13 @@ fn a_clear_by_several_threads_leaves_what_a_clear_by_one_does() {
         for threads in [0, 1, 2, 3, 4, 7, 64] {
             t.new_search();
             for &key in &keys {
-                t.store(key, Move::NULL, 7, 3, Bound::Exact);
+                t.store(
+                    key,
+                    Move::NULL,
+                    StoredScore::at(points(7), 0),
+                    3,
+                    Bound::Exact,
+                );
             }
             let before = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
             assert!(before > 3_000, "only {before} of 4,000 results were stored");

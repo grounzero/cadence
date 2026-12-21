@@ -14,7 +14,7 @@ use crate::search::{Play, Search, Settings, StoredInLoop};
 // The call record exists in a debug build alone, so the tests that read it are built there too.
 #[cfg(debug_assertions)]
 use crate::search::{Call, Expected, Via};
-use crate::tt::{Bound, Hit, Table};
+use crate::tt::{Bound, Hit, StoredScore, Table};
 
 const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
 
@@ -375,7 +375,7 @@ fn planted_node<S: Settings>(
     let tt = Table::new(1).expect("a one mebibyte table");
     let board = Board::from_fen(fen).expect("a fen");
     let key = board.key();
-    tt.store(key, planted, 0, 0, Bound::Upper);
+    tt.store(key, planted, StoredScore::at(points(0), 0), 0, Bound::Upper);
     let mut position = Position::new(board);
     let mut search = Search::with_settings(&stop, &tt, settings);
     let score = search.node_window(&mut position, depth, 0, window.0, window.1);
