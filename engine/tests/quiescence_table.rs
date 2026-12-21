@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::Score;
 use cadence_engine::search::{Limits, Search};
-use cadence_engine::tt::{Bound, MOVE_ONLY, Table};
+use cadence_engine::tt::{Bound, StoredScore, Table};
 use support::table;
 
 // Captures on both sides, out of check, and far from any mate.
@@ -33,7 +33,12 @@ fn key(fen: &str) -> u64 {
     support::position(fen).key()
 }
 
-fn planted(fen: &str, score: i16, bound: Bound) -> Table {
+/// A number as the table holds it, read at ply 0 as itself.
+fn at(score: i16) -> StoredScore {
+    StoredScore::at(points(i32::from(score)), 0)
+}
+
+fn planted(fen: &str, score: StoredScore, bound: Bound) -> Table {
     let tt = table();
     tt.store(key(fen), Move::NULL, score, 0, bound);
     tt
@@ -41,12 +46,12 @@ fn planted(fen: &str, score: i16, bound: Bound) -> Table {
 
 #[test]
 fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
-    let lower = planted(MIDDLEGAME, PLANTED, Bound::Lower);
+    let lower = planted(MIDDLEGAME, at(PLANTED), Bound::Lower);
     assert_eq!(
         quiesce(&lower, MIDDLEGAME, points(99), points(100)),
         (points(i32::from(PLANTED)), 1)
     );
-    let upper = planted(MIDDLEGAME, -PLANTED, Bound::Upper);
+    let upper = planted(MIDDLEGAME, at(-PLANTED), Bound::Upper);
     assert_eq!(
         quiesce(&upper, MIDDLEGAME, points(-100), points(-99)),
         (-points(i32::from(PLANTED)), 1)
@@ -65,7 +70,7 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
 fn an_entry_that_keeps_only_its_move_gives_no_cutoff() {
     let (empty, _) = quiesce(&table(), MIDDLEGAME, points(99), points(100));
     for bound in [Bound::Lower, Bound::Upper, Bound::Exact] {
-        let tt = planted(MIDDLEGAME, MOVE_ONLY, bound);
+        let tt = planted(MIDDLEGAME, StoredScore::MOVE_ONLY, bound);
         assert_eq!(
             quiesce(&tt, MIDDLEGAME, points(99), points(100)),
             (empty, 0),
@@ -77,7 +82,7 @@ fn an_entry_that_keeps_only_its_move_gives_no_cutoff() {
 #[test]
 fn a_clock_of_ninety_takes_no_cutoff_from_the_table() {
     let late = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 90 60";
-    let tt = planted(late, PLANTED, Bound::Lower);
+    let tt = planted(late, at(PLANTED), Bound::Lower);
     let (value, cutoffs) = quiesce(&tt, late, points(99), points(100));
     assert_ne!(value, points(i32::from(PLANTED)));
     assert_eq!(cutoffs, 0);
@@ -100,7 +105,10 @@ fn quiescence_stores_a_bound_by_beta_at_depth_0_with_its_evaluation() {
         assert_eq!(hit.depth, 0, "({alpha}, {beta})");
         assert_ne!(hit.bound, Bound::Exact, "({alpha}, {beta})");
         if let Some(bound) = bound {
-            assert_eq!((hit.bound, points(i32::from(hit.score))), (bound, value));
+            assert_eq!(
+                (hit.bound, points(i32::from(hit.stored().bits()))),
+                (bound, value)
+            );
         }
         assert!(
             hit.eval.is_some(),
@@ -141,7 +149,11 @@ fn a_result_that_reaches_the_fifty_move_draw_keeps_only_its_move() {
     for m in generate_legal(&b).iter() {
         b.make_move(m);
         if let Some(hit) = tt.probe(b.key()) {
-            assert_eq!((hit.depth, hit.score), (0, MOVE_ONLY), "after {m:?}");
+            assert_eq!(
+                (hit.depth, hit.stored().bits()),
+                (0, StoredScore::MOVE_ONLY.bits()),
+                "after {m:?}"
+            );
             seen += 1;
         }
         b.unmake_move(m);

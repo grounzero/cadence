@@ -4,7 +4,8 @@
 
 use cadence_core::{Move, generate_legal};
 use cadence_engine::bench;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::score::points;
+use cadence_engine::tt::{self, Bound, StoredScore, Table};
 
 use super::{bench_position, one_bucket, search_with, table};
 use crate::support;
@@ -170,7 +171,13 @@ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
         if let Some(depth) = depth {
             for m in generate_legal(&b).iter() {
                 b.make_move(m);
-                t.store(b.key(), Move::NULL, 0, depth, Bound::Exact);
+                t.store(
+                    b.key(),
+                    Move::NULL,
+                    StoredScore::at(points(0), 0),
+                    depth,
+                    Bound::Exact,
+                );
                 b.unmake_move(m);
             }
         }
@@ -196,11 +203,23 @@ fn a_depth_zero_store_keeps_a_deeper_result_for_the_same_position() {
     let t = one_bucket();
     t.new_search();
     let key = 0x0BAD_C0DE_0BAD_C0DE;
-    t.store(key, Move::NULL, 100, 8, Bound::Exact);
-    t.store(key, Move::NULL, 300, 0, Bound::Exact);
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(100), 0),
+        8,
+        Bound::Exact,
+    );
+    t.store(
+        key,
+        Move::NULL,
+        StoredScore::at(points(300), 0),
+        0,
+        Bound::Exact,
+    );
     let hit = t.probe(key).expect("still there");
     assert_eq!(
-        (hit.depth, hit.score),
+        (hit.depth, hit.stored().bits()),
         (8, 100),
         "the depth-0 store replaced depth 8"
     );
@@ -213,9 +232,21 @@ fn a_depth_zero_store_takes_no_slot_from_a_deep_bucket() {
     t.new_search();
     let keys: Vec<u64> = (1..=4).map(|i| i * 0x0123_4567_89AB_CDEF).collect();
     for &key in &keys {
-        t.store(key, Move::NULL, 10, 20, Bound::Exact);
+        t.store(
+            key,
+            Move::NULL,
+            StoredScore::at(points(10), 0),
+            20,
+            Bound::Exact,
+        );
     }
-    t.store(0xAAAA_BBBB_CCCC_DDDD, Move::NULL, 10, 0, Bound::Exact);
+    t.store(
+        0xAAAA_BBBB_CCCC_DDDD,
+        Move::NULL,
+        StoredScore::at(points(10), 0),
+        0,
+        Bound::Exact,
+    );
     let deep = keys.iter().filter(|&&k| t.probe(k).is_some()).count();
     assert_eq!(deep, 4, "a depth-0 store left {deep} of 4 deep results");
 }

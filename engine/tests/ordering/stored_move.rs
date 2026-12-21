@@ -7,8 +7,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use cadence_core::position::Board;
 use cadence_core::{Move, Square, generate_legal};
 use cadence_engine::position::Position;
+use cadence_engine::score::points;
 use cadence_engine::search::order_first;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::tt::{self, Bound, StoredScore, Table};
 
 use super::{deep_fens, dense_fens, search_with, table};
 use crate::support::{self, board};
@@ -198,7 +199,7 @@ fn poison(b: &mut Position, tt: &Table, pick: impl Fn(&Board) -> Move) {
     for m in generate_legal(b).iter() {
         b.make_move(m);
         let mv = pick(b);
-        tt.store(b.key(), mv, 0, 0, Bound::Upper);
+        tt.store(b.key(), mv, StoredScore::at(points(0), 0), 0, Bound::Upper);
         b.unmake_move(m);
     }
 }

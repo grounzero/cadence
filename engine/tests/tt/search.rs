@@ -9,7 +9,7 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::score::{mate_in, mated_in};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::tt::{self, Bound, StoredScore, Table};
 
 use super::{no_table, search_with, table};
 use crate::support::{self, Rng};
@@ -282,7 +282,7 @@ fn a_probe_after_a_touch_answers_as_one_without() {
         let bound = [Bound::Lower, Bound::Upper, Bound::Exact][rng.below(3)];
         let score = i16::try_from(rng.below(2001)).expect("a score") - 1000;
         let depth = u8::try_from(rng.below(30)).expect("a depth");
-        tt.store(key, mv, score, depth, bound);
+        tt.store(key, mv, StoredScore::from_bits(score), depth, bound);
         keys.push(key);
     }
     keys.extend((0..20_000).map(|_| rng.next_u64()));

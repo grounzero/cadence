@@ -9,7 +9,7 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
-use crate::tt::{Bound, MOVE_ONLY};
+use crate::tt::{Bound, StoredScore};
 
 /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
 /// has since cut short; only the entry's move is kept.
@@ -42,13 +42,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let eval = hit.eval.map(score::eval_from_table);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
-        if hit.score == MOVE_ONLY
-            || clock >= CUTOFF_CLOCK
-            || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
-        {
+        if clock >= CUTOFF_CLOCK || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100 {
             return (hit.mv, None, eval, None);
         }
-        let score = score::from_tt(hit.score, ply);
+        let Some(score) = hit.score(ply) else {
+            return (hit.mv, None, eval, None);
+        };
         let stored = Some((score, hit.bound));
         if u32::from(hit.depth) < depth {
             return (hit.mv, None, eval, stored);
@@ -84,9 +83,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
         // At depth 0 the entry keeps only its move, so its score is one no probe cuts on.
         let (score, stored_bound) = if stored_depth == 0 {
-            (MOVE_ONLY, Bound::Lower)
+            (StoredScore::MOVE_ONLY, Bound::Lower)
         } else {
-            (score::to_tt(best, ply), bound)
+            (StoredScore::at(best, ply), bound)
         };
         self.tt.store_with_eval(
             key,
@@ -123,9 +122,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Upper
         };
         let score = if board.halfmove_clock() >= CUTOFF_CLOCK {
-            MOVE_ONLY
+            StoredScore::MOVE_ONLY
         } else {
-            score::to_tt(best, ply)
+            StoredScore::at(best, ply)
         };
         self.tt
             .store_with_eval(key, mv, score, 0, bound, eval.map(score::value));
