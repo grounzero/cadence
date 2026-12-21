@@ -481,6 +481,19 @@ mod proofs {
         }
     }
 
+    /// A stored score that reads as decided at any ply was decided as written, which a probe's
+    /// refusal of decided scores rests on.
+    #[kani::proof]
+    fn a_score_decided_at_any_ply_was_decided_as_written() {
+        let stored: i16 = kani::any();
+        kani::assume((-INFINITE.0..=INFINITE.0).contains(&i32::from(stored)));
+        let ply: usize = kani::any();
+        kani::assume(ply <= MAX_PLY);
+        if is_decisive(from_tt(stored, ply)) {
+            assert!(is_decisive(from_tt(stored, 0)));
+        }
+    }
+
     /// `from_tt` inverts `to_tt` at every ply, and every stored value fits in an `i16`.
     #[kani::proof]
     fn the_table_scale_round_trips() {
