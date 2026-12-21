@@ -486,7 +486,8 @@ mod proofs {
     #[kani::proof]
     fn an_entry_decodes_to_what_built_it() {
         let mv = Move::from_bits(kani::any());
-        let (score, depth, age) = (kani::any(), kani::any(), kani::any());
+        let score = StoredScore(kani::any());
+        let (depth, age) = (kani::any(), kani::any());
         let eval: i32 = kani::any();
         let bound = bound();
         let plain = Entry::new(mv, score, depth, bound, age);
@@ -495,7 +496,7 @@ mod proofs {
         let held = (-MAX_STORED_EVAL..=MAX_STORED_EVAL).contains(&eval);
         let hit = Hit {
             mv,
-            score,
+            stored: score,
             depth,
             bound,
             eval: held.then_some(eval as i16),
