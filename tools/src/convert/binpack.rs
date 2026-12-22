@@ -15,9 +15,9 @@ use cadence_dataset::filter::{dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex};
 use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
 
-use super::Request;
 use super::counts::{Counts, Kept, KeySet, PIECE_ROWS};
 use super::filter::{Candidate, copy_key, count_dropped, input_key, keep};
+use super::{Request, Scale};
 
 mod format;
 
@@ -26,6 +26,10 @@ use format::{Block, Position};
 /// How a binpack's score is read, for the report and the manifest.
 pub(super) const READ_AS: &str = "read as an expected-score difference scaled to 32,000 and \
      kept as 400 ln((1 + v) / (1 - v)), 400 being the trainer's own score-to-result scale";
+/// The same for a file read on the plain scale.
+pub(super) const READ_PLAIN: &str = "read as the plain conversion's centipawns, \
+     660.6 Q / (1 - 0.9751875 Q^10), undone to the expected-score difference Q and kept as \
+     400 ln((1 + Q) / (1 - Q)), 400 being the trainer's own score-to-result scale";
 
 /// The score field's full scale: an expected-score difference of one, a certain win.
 const FULL: i16 = 32_000;
@@ -33,16 +37,26 @@ const FULL: i16 = 32_000;
 const HOLD_SALT: u64 = 0x6269_6e5f_686f_6c64;
 /// Blocks each thread decodes before the batch is kept in order.
 const BLOCKS_PER_THREAD: usize = 2;
-/// Chess960 starts are the uniform kind; every binpack position is counted as a standard one.
+/// The kind a Chess960 file's positions are counted as, the one Chess960 starts take in the games.
+const UNIFORM: usize = 0;
+/// The kind every other file's positions are counted as.
 const STANDARD: usize = 1;
 /// What a file's scores show of how they were read: decided games' scores leaning to their result
 /// and against it, scores past the full scale, consecutive scores of opposite sign or zero and of
 /// the same sign, and positions holding the skip value.
 const CHECKS: usize = 6;
 
+/// How one file's positions are read: the kind they are counted as and the scale of their scores.
+#[derive(Clone, Copy)]
+struct Reading {
+    kind: usize,
+    scale: Scale,
+}
+
 /// What a conversion read from one binpack file.
 pub(super) struct Read {
     path: PathBuf,
+    chess960: bool,
     sha256: String,
     /// Whole blocks read, the bytes of a block cut short at the file's end, and the chains and
     /// positions walked.
@@ -66,10 +80,11 @@ impl Read {
             "read to its end"
         };
         format!(
-            "binpack {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
+            "{} {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
              positions {}, {end}; scores leaning to a decided result {} and against it {}, \
              past the full scale {}; consecutive scores of opposite sign or zero {} and of the \
              same sign {}; positions holding the skip value {}",
+            self.tag(),
             self.path.display(),
             self.sha256,
             self.bytes,
@@ -87,8 +102,16 @@ impl Read {
 
     /// The manifest's row for this file.
     pub(super) fn manifest_line(&self) -> String {
-        let (path, sha) = (self.path.display(), &self.sha256);
-        format!("binpack\t{path}\t{sha}\t{}\t{}", self.bytes, self.stopped)
+        let (tag, path, sha) = (self.tag(), self.path.display(), &self.sha256);
+        format!("{tag}\t{path}\t{sha}\t{}\t{}", self.bytes, self.stopped)
+    }
+
+    fn tag(&self) -> &'static str {
+        if self.chess960 {
+            "binpack960"
+        } else {
+            "binpack"
+        }
     }
 }
 
@@ -98,14 +121,44 @@ impl Read {
     clippy::cast_possible_truncation,
     reason = "a value one short of the full scale keeps a score under 4,500"
 )]
-pub(super) fn label(raw: i16) -> i16 {
-    score_of(raw).round() as i16
+pub(super) fn label(raw: i16, scale: Scale) -> i16 {
+    score_of(raw, scale).round() as i16
 }
 
-/// The same before rounding, `raw` held one short of the full scale either side.
-fn score_of(raw: i16) -> f64 {
-    let v = f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL);
+/// The same before rounding, the value held one short of the full scale either side.
+fn score_of(raw: i16, scale: Scale) -> f64 {
+    let v = match scale {
+        Scale::Q => f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL),
+        Scale::Plain => plain_q(raw),
+    };
     400.0 * ln((1.0 + v) / (1.0 - v))
+}
+
+/// The plain conversion of Q, which rises with Q, its tenth power by multiplication alone.
+fn plain(q: f64) -> f64 {
+    let q2 = q * q;
+    let q8 = q2 * q2 * q2 * q2;
+    660.6 * q / (1.0 - 0.9751875 * q8 * q2)
+}
+
+/// Q from a plain score by halving its interval, held where the Q scale's ends are held.
+fn plain_q(raw: i16) -> f64 {
+    let target = f64::from(raw).abs();
+    let top = f64::from(FULL - 1) / f64::from(FULL);
+    let (mut low, mut high) = (0.0, top);
+    if plain(top) <= target {
+        low = top;
+    } else {
+        for _ in 0..64 {
+            let mid = f64::midpoint(low, high);
+            if plain(mid) < target {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+    }
+    if raw < 0 { -low } else { low }
 }
 
 /// The natural logarithm by arithmetic alone, the argument halved or doubled into a factor of two
@@ -130,22 +183,25 @@ fn ln(x: f64) -> f64 {
     2.0 * sum + f64::from(k) * LN_2
 }
 
-/// Every binpack's positions through the base filters and kept after the games', in each file's
-/// order, until `want` are kept or the files end.
+/// Each of `files`' positions through the base filters and kept, in each file's order, until
+/// `want` are kept or the files end.
 ///
 /// # Errors
 ///
 /// A file that cannot be read, a block that does not decode, or a record that cannot be written.
 pub(super) fn visit(
     request: &Request,
+    (files, chess960, scale): (&[PathBuf], bool, Scale),
     want: u64,
     counts: &mut Counts,
     kept: &mut Kept,
     seen: &mut KeySet,
 ) -> Result<Vec<Read>, String> {
     let mut reads = Vec::new();
-    for path in &request.binpacks {
-        let read = read_file(request, path, want, counts, kept, seen)?;
+    let kind = if chess960 { UNIFORM } else { STANDARD };
+    let reading = Reading { kind, scale };
+    for path in files {
+        let read = read_file(request, (path, chess960, reading), want, counts, kept, seen)?;
         let stopped = read.stopped;
         reads.push(read);
         if stopped {
@@ -158,7 +214,7 @@ pub(super) fn visit(
 /// One file's positions, read a batch of blocks at a time and kept in order until `want` are kept.
 fn read_file(
     request: &Request,
-    path: &Path,
+    (path, chess960, reading): (&Path, bool, Reading),
     want: u64,
     counts: &mut Counts,
     kept: &mut Kept,
@@ -169,6 +225,7 @@ fn read_file(
     let mut hash = Sha256::new();
     let mut read = Read {
         path: path.to_path_buf(),
+        chess960,
         sha256: String::new(),
         bytes: 0,
         cut: 0,
@@ -199,7 +256,7 @@ fn read_file(
                 }
             }
         }
-        for (local, found, checks) in decode_batch(request, &blocks)? {
+        for (local, found, checks) in decode_batch(request, reading, &blocks)? {
             counts.add(&local);
             read.chains += local.games;
             read.positions += local.visited;
@@ -229,12 +286,16 @@ type Decoded = Result<Found, String>;
 
 /// Each block's candidates and counts, decoded on up to `--threads` threads and returned in the
 /// blocks' order.
-fn decode_batch(request: &Request, blocks: &[Vec<u8>]) -> Result<Vec<Found>, String> {
+fn decode_batch(
+    request: &Request,
+    reading: Reading,
+    blocks: &[Vec<u8>],
+) -> Result<Vec<Found>, String> {
     let per = blocks.len().div_ceil(request.threads.max(1)).max(1);
     let decoded: Vec<std::thread::Result<Vec<Decoded>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = blocks
             .chunks(per)
-            .map(|part| scope.spawn(move || decode_all(request, part)))
+            .map(|part| scope.spawn(move || decode_all(request, reading, part)))
             .collect();
         handles
             .into_iter()
@@ -252,12 +313,12 @@ fn decode_batch(request: &Request, blocks: &[Vec<u8>]) -> Result<Vec<Found>, Str
 }
 
 /// The blocks of one thread's share, each decoded in turn.
-fn decode_all(request: &Request, blocks: &[Vec<u8>]) -> Vec<Decoded> {
-    blocks.iter().map(|b| decode(request, b)).collect()
+fn decode_all(request: &Request, reading: Reading, blocks: &[Vec<u8>]) -> Vec<Decoded> {
+    blocks.iter().map(|b| decode(request, reading, b)).collect()
 }
 
 /// One block's positions through the base filters, with the counts their reading made.
-fn decode(request: &Request, block: &[u8]) -> Decoded {
+fn decode(request: &Request, reading: Reading, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
     let (mut found, mut checks) = (Vec::new(), [0; CHECKS]);
     let (mut held, mut this_chain, mut previous) = (false, BTreeSet::new(), None);
@@ -271,7 +332,7 @@ fn decode(request: &Request, block: &[u8]) -> Decoded {
         }
         check(&mut checks, p, previous);
         previous = (p.score != format::NO_SCORE).then_some(p.score);
-        if let Some(c) = candidate(request, p, held, &mut this_chain, &mut counts) {
+        if let Some(c) = candidate(request, (p, reading), held, &mut this_chain, &mut counts) {
             found.push(c);
         }
     })?;
@@ -296,7 +357,7 @@ fn check(checks: &mut [u64; CHECKS], p: &Position, previous: Option<i16>) {
 /// that dropped it counted.
 fn candidate(
     request: &Request,
-    p: &Position,
+    (p, reading): (&Position, Reading),
     held: bool,
     this_chain: &mut BTreeSet<u64>,
     counts: &mut Counts,
@@ -308,7 +369,7 @@ fn candidate(
     let ply = usize::from(p.ply).saturating_sub(RANDOM_PLIES);
     let band = ply_band(ply);
     let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
-    let label = (p.score != format::NO_SCORE).then(|| label(p.score));
+    let label = (p.score != format::NO_SCORE).then(|| label(p.score, reading.scale));
     let noisy = p.played.is_noisy();
     if let Some(why) = dropped(ply, board.in_check(), noisy, label.map(i32::from)) {
         count_dropped(counts, why, pieces, band);
@@ -340,7 +401,7 @@ fn candidate(
         result,
         mated: false,
         held,
-        kind: STANDARD,
+        kind: reading.kind,
         band,
         pieces,
         gap: None,
@@ -356,7 +417,7 @@ mod tests {
     use cadence_core::position::Board;
 
     use super::format::{NO_SCORE, Position};
-    use super::{CHECKS, FULL, check, label, ln, score_of};
+    use super::{CHECKS, FULL, Scale, check, label, ln, plain, plain_q, score_of};
 
     /// Leaning to the result and against it, past the full scale, consecutive scores of opposite
     /// sign and of the same sign, and a skip value, each counted once where it should be.
@@ -389,7 +450,7 @@ mod tests {
         for raw in (-FULL..=FULL).step_by(97) {
             let v = f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL);
             let library = 400.0 * ((1.0 + v) / (1.0 - v)).ln();
-            assert!((score_of(raw) - library).abs() < 1e-9, "{raw}");
+            assert!((score_of(raw, Scale::Q) - library).abs() < 1e-9, "{raw}");
         }
     }
 
@@ -397,12 +458,27 @@ mod tests {
     /// ends are held one short of certainty.
     #[test]
     fn a_value_is_kept_as_the_score_of_the_same_expected_result() {
-        assert_eq!(label(0), 0);
-        assert_eq!(label(16_000), 439);
-        assert_eq!(label(-16_000), -439);
-        assert_eq!(label(24_000), 778);
-        assert_eq!(label(FULL - 1), 4_427);
-        assert_eq!(label(FULL), 4_427);
-        assert_eq!(label(-FULL), -4_427);
+        assert_eq!(label(0, Scale::Q), 0);
+        assert_eq!(label(16_000, Scale::Q), 439);
+        assert_eq!(label(-16_000, Scale::Q), -439);
+        assert_eq!(label(24_000, Scale::Q), 778);
+        assert_eq!(label(FULL - 1, Scale::Q), 4_427);
+        assert_eq!(label(FULL, Scale::Q), 4_427);
+        assert_eq!(label(-FULL, Scale::Q), -4_427);
+    }
+
+    /// A plain score is undone to the value it was made from, about 1.2 of its centipawns near
+    /// level, and past the plain scale's top it holds the end the other scale holds.
+    #[test]
+    fn a_plain_score_is_undone_to_its_value_before_it_is_kept() {
+        for raw in (-26_000_i16..=26_000).step_by(37) {
+            let q = plain_q(raw);
+            assert!((plain(q) - f64::from(raw)).abs() < 1e-6, "{raw}");
+        }
+        assert_eq!(label(0, Scale::Plain), 0);
+        assert_eq!(label(100, Scale::Plain), 122);
+        assert_eq!(label(-100, Scale::Plain), -122);
+        assert_eq!(label(i16::MAX, Scale::Plain), label(FULL, Scale::Q));
+        assert_eq!(label(i16::MIN, Scale::Plain), label(-FULL, Scale::Q));
     }
 }

@@ -11,21 +11,22 @@ use cadence_dataset::seed::parse_seed;
 use cadence_dataset::sha256::{hex, sha256};
 
 use super::counts::PIECE_ROWS;
-use super::{Adjudication, Request, Take};
+use super::{Adjudication, Request, Scale, Take};
 
-pub(super) const USAGE: &str = "usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR \
+pub(super) const USAGE: &str = "usage: cadence-tools convert [--manifest FILE]... --out DIR \
      --shuffle-seed HEX|fresh [--every 10] [--standard-share P] [--score-cap N] [--swing-cap N] \
      [--dedup] [--max-copies N] [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES \
      [--adjudicate-share P]] [--piece-keep FILE] [--contradiction-skip K] [--mate-score N] \
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
      [--disagreement-copy N]] [--proven DIR] [--researched DIR] [--proven-score N] \
+     [--binpack960 FILE [--binpack960 FILE]... --binpack960-take N --binpack960-scale q|plain] \
      [--binpack FILE [--binpack FILE]... --binpack-take N|matched] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
 
-const BINPACK_ALONE: &str = "--binpack refuses --adjudicate, --swing-cap, --piece-keep, \
-     --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
+const BINPACK_ALONE: &str = "--binpack and --binpack960 refuse --adjudicate, --swing-cap, \
+     --piece-keep, --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
 
 /// A request that asks for nothing yet: no input, no output, and every filter off.
 fn blank() -> Request {
@@ -54,6 +55,9 @@ fn blank() -> Request {
         researched: None,
         binpacks: Vec::new(),
         binpack_take: None,
+        binpacks960: Vec::new(),
+        binpack960_take: None,
+        binpack960_scale: None,
         threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         copy_shards: 1,
     }
@@ -112,6 +116,16 @@ fn paired(request: &Request) -> Result<(), String> {
     if request.binpacks.is_empty() != request.binpack_take.is_none() {
         return Err("--binpack and --binpack-take go together".to_string());
     }
+    let chess960 = [
+        !request.binpacks960.is_empty(),
+        request.binpack960_take.is_some(),
+        request.binpack960_scale.is_some(),
+    ];
+    if chess960.contains(&true) && chess960.contains(&false) {
+        return Err(
+            "--binpack960, --binpack960-take and --binpack960-scale go together".to_string(),
+        );
+    }
     let whole_games = request.adjudicate.is_some()
         || request.swing_cap.is_some()
         || request.piece_keep.is_some()
@@ -120,8 +134,29 @@ fn paired(request: &Request) -> Result<(), String> {
         || request.proven.is_some()
         || request.researched.is_some()
         || request.copy_shards > 1;
-    if !request.binpacks.is_empty() && whole_games {
+    let binpacked = !request.binpacks.is_empty() || !request.binpacks960.is_empty();
+    if binpacked && whole_games {
         return Err(BINPACK_ALONE.to_string());
+    }
+    Ok(())
+}
+
+/// One of the three flags of the Chess960 binpacks.
+fn chess960_flag(request: &mut Request, arg: &str, value: &str) -> Result<(), String> {
+    match arg {
+        "--binpack960" => request.binpacks960.push(PathBuf::from(value)),
+        "--binpack960-take" => match parse_take(value) {
+            Some(Take::Count(n)) => request.binpack960_take = Some(n),
+            _ => return Err(format!("bad {arg} `{value}`: 1 or more")),
+        },
+        _ => {
+            let scale = match value {
+                "q" => Scale::Q,
+                "plain" => Scale::Plain,
+                _ => return Err(format!("bad {arg} `{value}`: q or plain")),
+            };
+            request.binpack960_scale = Some(scale);
+        }
     }
     Ok(())
 }
@@ -198,6 +233,9 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
             "--researched" => request.researched = Some(PathBuf::from(value)),
             "--binpack" => request.binpacks.push(PathBuf::from(value)),
             "--binpack-take" => request.binpack_take = Some(parse_take(value).ok_or_else(bad)?),
+            "--binpack960" | "--binpack960-take" | "--binpack960-scale" => {
+                chess960_flag(&mut request, arg, value)?;
+            }
             "--threads" => request.threads = count(arg, value, usize::MAX)?,
             "--copy-shards" => request.copy_shards = count(arg, value, 4_096)?,
             other => return Err(format!("unknown flag {other}")),
@@ -216,8 +254,8 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     request.disagreement_copy = copy;
     paired(&request)?;
     sharded(&request)?;
-    if request.manifests.is_empty() {
-        return Err("--manifest is required".to_string());
+    if request.manifests.is_empty() && request.binpacks960.is_empty() {
+        return Err("--manifest is required, or --binpack960 in its place".to_string());
     }
     request.out = out.ok_or("--out is required")?;
     request.shuffle_seed =
@@ -283,7 +321,7 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 mod tests {
     use cadence_dataset::constants::DECIDED_BOUND;
 
-    use super::{Take, request_from};
+    use super::{Scale, Take, request_from};
 
     /// The cap is one to 255 copies, and absent unless asked.
     #[test]
@@ -442,9 +480,57 @@ mod tests {
             let mut args = vec!["--binpack", "b", "--binpack-take", "7"];
             args.extend_from_slice(&other);
             assert!(
-                ask(&args).is_err_and(|e| e.contains("--binpack refuses")),
+                ask(&args).is_err_and(|e| e.contains("--binpack960 refuse")),
                 "{other:?}"
             );
         }
+    }
+
+    /// Chess960 binpacks come with a count, refuse the whole-game filters as binpacks do, and may
+    /// stand in for the manifests.
+    #[test]
+    fn chess960_binpacks_come_with_a_count_and_may_stand_in_for_the_games() {
+        fn with<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+            [&["--out", "o", "--shuffle-seed", "1"][..], extra].concat()
+        }
+        let ask = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            request_from(&args)
+        };
+        let base = with(&[]);
+        let read = [
+            "--binpack960",
+            "c",
+            "--binpack960-take",
+            "9",
+            "--binpack960-scale",
+        ];
+        let alone = ask(&with(&[&read[..], &["plain"]].concat())).expect("alone");
+        assert_eq!(alone.binpacks960.len(), 1);
+        assert_eq!(alone.binpack960_take, Some(9));
+        assert_eq!(alone.binpack960_scale, Some(Scale::Plain));
+        assert_eq!(alone.manifests, [] as [std::path::PathBuf; 0]);
+        let beside = [
+            &read[..],
+            &["q", "--binpack", "b", "--binpack-take", "matched"],
+        ]
+        .concat();
+        let both = ask(&with(&beside)).expect("beside the standard ones");
+        assert_eq!(both.binpack960_scale, Some(Scale::Q));
+        assert_eq!(both.binpack_take, Some(Take::Matched));
+        assert!(ask(&base).is_err_and(|e| e.contains("--manifest is required")));
+        for short in 1..read.len() {
+            let args = with(&read[..short]);
+            assert!(ask(&args).is_err(), "{short}");
+        }
+        let without = with(&["--binpack960", "c", "--binpack960-take", "9"]);
+        assert!(ask(&without).is_err_and(|e| e.contains("go together")));
+        for bad in ["0", "matched", "some"] {
+            let args = with(&["--binpack960", "c", "--binpack960-take", bad]);
+            assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");
+        }
+        assert!(ask(&with(&[&read[..], &["cp"]].concat())).is_err_and(|e| e.contains("q or")));
+        let refused = [&read[..], &["q", "--values", "v"]].concat();
+        assert!(ask(&with(&refused)).is_err_and(|e| e.contains("--binpack960 refuse")));
     }
 }
