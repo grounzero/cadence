@@ -60,6 +60,14 @@ pub enum Take {
     Matched,
 }
 
+/// How a binpack's score field is read: Q scaled to 32,000, or the plain conversion's centipawns,
+/// 660.6 Q / (1 - 0.9751875 Q^10), undone to Q.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Q,
+    Plain,
+}
+
 /// What the command line asks.
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -103,6 +111,11 @@ pub struct Request {
     /// Binpack files whose positions are read after the games, and how many of them are kept.
     pub binpacks: Vec<PathBuf>,
     pub binpack_take: Option<Take>,
+    /// Binpack files of Chess960 games, read after the games and before `binpacks`, their
+    /// positions counted with the games' Chess960 starts, and how many of them are kept.
+    pub binpacks960: Vec<PathBuf>,
+    pub binpack960_take: Option<u64>,
+    pub binpack960_scale: Option<Scale>,
     /// Games read at once, each on its own thread; the records and their order are the same at any
     /// count.
     pub threads: usize,
@@ -222,16 +235,33 @@ fn visit(
         }
         Ok(())
     })?;
-    let Some(take) = request.binpack_take else {
+    let (games, rest) = counts.split_at_mut(sets.len());
+    let Some([chess960, standard]) = rest.first_mut() else {
         return Ok((sources, Vec::new()));
     };
-    let (games, rest) = counts.split_at_mut(sets.len());
-    let want = match take {
-        Take::Count(n) => n,
-        Take::Matched => games.iter().flatten().map(|c| c.train + c.holdout).sum(),
-    };
-    let [_, binpacked] = rest.first_mut().ok_or("no counts for the binpacks")?;
-    let read = binpack::visit(request, want, binpacked, kept, &mut seen)?;
+    let mut read = Vec::new();
+    if let (Some(want), Some(scale)) = (request.binpack960_take, request.binpack960_scale) {
+        let files = (request.binpacks960.as_slice(), true, scale);
+        read.extend(binpack::visit(
+            request, files, want, chess960, kept, &mut seen,
+        )?);
+    }
+    if let Some(take) = request.binpack_take {
+        // Matched counts what came before it, the Chess960 files' positions with the games'.
+        let want = match take {
+            Take::Count(n) => n,
+            Take::Matched => games
+                .iter()
+                .flatten()
+                .chain([&*chess960])
+                .map(|c| c.train + c.holdout)
+                .sum(),
+        };
+        let files = (request.binpacks.as_slice(), false, Scale::Q);
+        read.extend(binpack::visit(
+            request, files, want, standard, kept, &mut seen,
+        )?);
+    }
     Ok((sources, read))
 }
 
@@ -374,7 +404,8 @@ fn convert_into(
     steps: &mut dyn Steps,
 ) -> Result<Converted, String> {
     let buckets = staging.join("buckets");
-    let rows = sets.len() + usize::from(!request.binpacks.is_empty());
+    let binpacked = !request.binpacks.is_empty() || !request.binpacks960.is_empty();
+    let rows = sets.len() + usize::from(binpacked);
     let mut counts = vec![[Counts::new(), Counts::new()]; rows];
     let counter = match request.max_copies {
         Some(cap) if request.copy_shards > 1 => Cap::Decided(decide(request, sets, plan, cap)?),
@@ -577,6 +608,9 @@ mod tests {
             researched: None,
             binpacks: Vec::new(),
             binpack_take: None,
+            binpacks960: Vec::new(),
+            binpack960_take: None,
+            binpack960_scale: None,
             threads: 2,
             copy_shards: 1,
         }

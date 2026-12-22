@@ -10,7 +10,7 @@ use std::process::Command;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::position::Board;
 use cadence_core::rng::Rng;
-use cadence_core::{generate_legal, parse_uci};
+use cadence_core::{Square, generate_legal, parse_uci};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
 use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
@@ -1776,6 +1776,86 @@ fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
     assert!(ok, "{text}");
     assert!(
         text.contains(" bytes 44 cut-block-bytes-unread 20 "),
+        "{text}"
+    );
+}
+
+/// A stem of `fen`'s position, no rook coded as holding a right, its move e2 to e3, a score of 100
+/// at ply 20 in a drawn game, and no movetext.
+fn stem960(fen: &str) -> Vec<u8> {
+    let board = Board::from_fen(fen).expect("a start");
+    let (mut occupied, mut nibbles, mut i) = (0_u64, [0_u8; 16], 0);
+    for sq in 0..64_u8 {
+        let Some(piece) = board.piece_at(Square::new(sq)) else {
+            continue;
+        };
+        occupied |= 1 << sq;
+        let plain = "PpNnBbRrQqKk"
+            .find(piece.to_char())
+            .expect("a piece letter");
+        let code = u8::try_from(plain).expect("under 12");
+        nibbles[i / 2] |= if i % 2 == 0 { code } else { code << 4 };
+        i += 1;
+    }
+    let mut bytes = occupied.to_be_bytes().to_vec();
+    bytes.extend(nibbles);
+    bytes.extend([0x0C, 0x50, 0x00, 0xC8, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00]);
+    bytes
+}
+
+/// Chess960 binpack positions stand in for the games as a unit's Chess960 half, counted with the
+/// Chess960 starts, and a standard binpack matched to them is read after them.
+#[test]
+fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() {
+    let dir = scratch("binpack960");
+    let stems: Vec<u8> = (0..24).flat_map(|n| stem960(&dfrc_fen(n, n))).collect();
+    let mut bytes = b"BINP".to_vec();
+    bytes.extend(u32::try_from(stems.len()).expect("small").to_le_bytes());
+    bytes.extend(stems);
+    let chess960 = dir.join("starts.c960.binpack");
+    std::fs::write(&chess960, bytes).expect("writes");
+    let standard = dir.join("example.binpack");
+    std::fs::write(&standard, EXAMPLE_BINPACK).expect("writes");
+    let flags = [
+        "--shuffle-seed",
+        "5",
+        "--every",
+        "2",
+        "--binpack960",
+        chess960.to_str().expect("a path"),
+        "--binpack960-take",
+        "20",
+        "--binpack960-scale",
+        "plain",
+        "--binpack",
+        standard.to_str().expect("a path"),
+        "--binpack-take",
+        "matched",
+    ];
+    let (ok, text, units) = convert(&[], &dir.join("out"), &flags);
+    assert!(ok, "{text}");
+    let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+    let _ = std::fs::remove_dir_all(&dir);
+    let kept = |kind: &str| -> u64 {
+        let row = format!("kept\tbinpack\t{kind}\t");
+        let line = written
+            .lines()
+            .find(|l| l.starts_with(&row))
+            .expect("a kept row");
+        line.split('\t')
+            .skip(3)
+            .map(|n| n.parse::<u64>().expect("a count"))
+            .sum()
+    };
+    assert_eq!(kept("uniform"), 20, "{written}");
+    assert_eq!(kept("standard"), 2, "{written}");
+    assert!(written.contains("\nbinpack960\t"), "{written}");
+    assert!(
+        written.contains("undone to the expected-score difference Q"),
+        "{written}"
+    );
+    assert!(
+        text.contains("chains 24 positions 24, stopped once the count was kept"),
         "{text}"
     );
 }

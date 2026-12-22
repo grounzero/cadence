@@ -15,11 +15,11 @@ use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
-use super::Take;
-use super::binpack::{READ_AS, Read};
+use super::binpack::{READ_AS, READ_PLAIN, Read};
 use super::dataset::Dataset;
 use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
+use super::{Scale, Take};
 
 /// What a unit read beside its games: the digests of its values files and the binpacks it read.
 pub(super) struct Beside<'a> {
@@ -130,8 +130,13 @@ pub(super) fn report(
     for read in beside.binpacks {
         let _ = writeln!(text, "{}", read.line());
     }
-    if let Some([_, c]) = counts.get(sets.len()) {
-        kind_lines(&mut text, "binpack", c, request, (s, &note));
+    if let Some([uniform, standard]) = counts.get(sets.len()) {
+        if !request.binpacks960.is_empty() {
+            kind_lines(&mut text, "binpack960", uniform, request, (s, &note));
+        }
+        if !request.binpacks.is_empty() {
+            kind_lines(&mut text, "binpack", standard, request, (s, &note));
+        }
     }
     if request.max_copies.is_some() {
         let _ = writeln!(
@@ -400,17 +405,7 @@ fn filters(request: &Request, beside: &Beside) -> String {
              {decided}"
         );
     }
-    if let Some(take) = request.binpack_take {
-        let kept = match take {
-            Take::Count(n) => n.to_string(),
-            Take::Matched => "as many as the games gave".to_string(),
-        };
-        let _ = write!(
-            filters,
-            ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
-             shifted by {RANDOM_PLIES} plies"
-        );
-    }
+    filters.push_str(&binpack_filters(request));
     if request.report_sample > 1 {
         let _ = write!(
             filters,
@@ -419,6 +414,39 @@ fn filters(request: &Request, beside: &Beside) -> String {
         );
     }
     filters
+}
+
+/// The binpacks' part of the filters: how many of each are kept and how their scores are read.
+fn binpack_filters(request: &Request) -> String {
+    let mut text = String::new();
+    if let (Some(n), Some(scale)) = (request.binpack960_take, request.binpack960_scale) {
+        let read = match scale {
+            Scale::Q => READ_AS,
+            Scale::Plain => READ_PLAIN,
+        };
+        let _ = write!(
+            text,
+            ", Chess960 binpack positions kept up to {n} before any other binpack, each score \
+             {read}, the ply window shifted by {RANDOM_PLIES} plies"
+        );
+    }
+    if let Some(take) = request.binpack_take {
+        let gave = if request.binpacks960.is_empty() {
+            "the games"
+        } else {
+            "the games and the Chess960 binpacks"
+        };
+        let kept = match take {
+            Take::Count(n) => n.to_string(),
+            Take::Matched => format!("as many as {gave} gave"),
+        };
+        let _ = write!(
+            text,
+            ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
+             shifted by {RANDOM_PLIES} plies"
+        );
+    }
+    text
 }
 
 /// The request, the sources, the filters, the counts and each output's SHA-256.
@@ -469,9 +497,20 @@ pub(super) fn manifest(
     for read in beside.binpacks {
         let _ = writeln!(text, "{}", read.manifest_line());
     }
-    if let Some([_, c]) = counts.get(sets.len()) {
-        let (train, holdout) = (c.train, c.holdout);
-        let _ = writeln!(text, "kept\tbinpack\tstandard\t{train}\t{holdout}");
+    if let Some(kinds) = counts.get(sets.len()) {
+        let read = [
+            !request.binpacks960.is_empty(),
+            !request.binpacks.is_empty(),
+        ];
+        for ((name, c), _) in ["uniform", "standard"]
+            .iter()
+            .zip(kinds)
+            .zip(read)
+            .filter(|r| r.1)
+        {
+            let (train, holdout) = (c.train, c.holdout);
+            let _ = writeln!(text, "kept\tbinpack\t{name}\t{train}\t{holdout}");
+        }
     }
     let _ = writeln!(text, "file\ttrain.bin\t{}\t{}", hex(train_sha), train_len);
     let _ = writeln!(
