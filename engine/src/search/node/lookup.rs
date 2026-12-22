@@ -20,6 +20,16 @@ const CUTOFF_CLOCK: u8 = 90;
 pub(super) const TABLE_DEPTH: u32 = 49;
 const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
 
+/// The plies from the node that stored `written` to the mate it names, where it names one. A value
+/// past the mates, as a node that searched no move stores, names none.
+fn plies_to_mate(written: i16) -> Option<u32> {
+    let magnitude = i32::from(written).abs();
+    let mate = score::value(score::MATE);
+    (score::value(score::MATE_IN_MAX_PLY)..=mate)
+        .contains(&magnitude)
+        .then(|| (mate - magnitude).unsigned_abs())
+}
+
 /// A stored score and its bound, read whatever the entry's depth.
 pub(in crate::search) type Stored = (Score, Bound);
 
@@ -39,13 +49,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(hit) = self.tt.probe(key) else {
             return (Move::NULL, None, None, None);
         };
-        let eval = hit.eval.map(Score::from);
+        let eval = hit.eval.map(score::eval_from_table);
         // A result whose depth reaches the draw may rest on a line the clock now cuts short.
         let clock = board.halfmove_clock();
         if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
         {
+            return (hit.mv, None, eval, None);
+        }
+        // A mate further off than the half-moves the clock has left may be a draw by now, whatever
+        // the depth it was stored at: it cuts nothing and is no evidence, and its move is kept.
+        if plies_to_mate(hit.score).is_some_and(|plies| u32::from(clock) + plies >= 100) {
             return (hit.mv, None, eval, None);
         }
         let score = score::from_tt(hit.score, ply);
@@ -88,8 +103,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             (score::to_tt(best, ply), bound)
         };
-        self.tt
-            .store_with_eval(key, mv, score, stored_depth, stored_bound, eval);
+        self.tt.store_with_eval(
+            key,
+            mv,
+            score,
+            stored_depth,
+            stored_bound,
+            eval.map(score::value),
+        );
     }
 }
 
@@ -121,7 +142,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             score::to_tt(best, ply)
         };
-        self.tt.store_with_eval(key, mv, score, 0, bound, eval);
+        self.tt
+            .store_with_eval(key, mv, score, 0, bound, eval.map(score::value));
     }
 }
 
@@ -163,7 +185,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return Lookup::Cutoff(DRAW);
             }
             // Not where an open window would be left one point wide, since a node's kind reads it.
-            if *beta > DRAW + 1 {
+            if *beta > score::above(DRAW) {
                 *alpha = DRAW;
             }
         }
@@ -242,7 +264,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         // A mate inside the table's territory is still searched for, and found, under the bound.
         Ok(match bound {
-            _ if beta == alpha + 1 => open,
+            _ if score::is_null_window(alpha, beta) => open,
             Bound::Lower => (score, INFINITE),
             _ => (-INFINITE, score),
         })
@@ -261,7 +283,7 @@ pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Scor
     }
     let (low, high) = (alpha.max(worst), beta.min(best));
     // Not where an open window would be left one point wide, since a node's kind reads the width.
-    Ok(if high > low + 1 || beta <= alpha + 1 {
+    Ok(if high > score::above(low) || beta <= score::above(alpha) {
         (low, high)
     } else {
         (alpha, beta)

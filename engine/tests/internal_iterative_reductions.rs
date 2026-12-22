@@ -9,7 +9,7 @@ mod support;
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal};
-use cadence_engine::score::{INFINITE, Score};
+use cadence_engine::score::{INFINITE, Score, points};
 use cadence_engine::search::{Limits, iir_reduction};
 use cadence_engine::tt::Bound;
 use cadence_engine::tune::Tunables;
@@ -31,8 +31,9 @@ use support::MIDDLEGAME;
 
 /// Far above either position's value, so the null move, the margin and the capture probe all pass
 /// the root by and the rule is what the root reads next.
-const NULL_WINDOW: (Score, Score) = (2_000, 2_001);
-const FULL_WINDOW: (Score, Score) = (-INFINITE, INFINITE);
+const NULL_WINDOW: (Score, Score) = (points(2_000), points(2_001));
+// The low bound is `-INFINITE`, which a constant cannot negate.
+const FULL_WINDOW: (Score, Score) = (points(-32_001), INFINITE);
 
 /// The score, the nodes and the count of nodes the rule shortened, for one root searched alone. A
 /// seed is stored at depth zero, so it names the move and answers nothing.

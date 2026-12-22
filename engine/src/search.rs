@@ -14,10 +14,19 @@ use crate::history::History;
 use crate::level;
 use crate::picker::Slot;
 use crate::position::Position;
-use crate::score::{ABORTED, Score};
+use crate::score::{DRAW, Score};
 use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 pub use crate::time::Limits;
+
+/// What a search concluded: the move its last completed iteration chose, that move's score and the
+/// iteration's depth. A stop can leave another move to play, but never another score for this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub mv: Move,
+    pub score: Score,
+    pub depth: u32,
+}
 use crate::time::{self, Budget};
 use crate::tt::{Bound, Table};
 use crate::tune::{Tunable, Tunables};
@@ -359,7 +368,8 @@ struct Run {
     /// Empty without a budget or a ponder's clock, and timed from the run's start through a hit.
     /// Taken from the soft-budget reading, so it adds no clock read.
     iterations: Vec<u64>,
-    /// Kept under every limit: it costs no clock read and decides nothing.
+    /// Kept under every limit: it costs no clock read and decides no move. Its last entry is the
+    /// search's verdict.
     roots: Vec<(Move, Score)>,
     /// The moves the root searches, after `searchmoves` and the root's ranking; zero before it is
     /// read.
@@ -381,7 +391,7 @@ impl Run {
             aborted: false,
             completed_depth: 0,
             best: Move::NULL,
-            score: ABORTED,
+            score: DRAW,
             pv: Vec::with_capacity(MAX_PLY),
             seldepth: 0,
             iterations: Vec::new(),
@@ -399,7 +409,7 @@ impl Run {
         self.aborted = false;
         self.completed_depth = 0;
         self.best = Move::NULL;
-        self.score = ABORTED;
+        self.score = DRAW;
         self.pv.clear();
         self.seldepth = 0;
         self.iterations.clear();

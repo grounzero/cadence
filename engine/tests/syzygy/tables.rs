@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen::game::{Switches, research};
-use cadence_engine::score::{is_decisive, tb_win_in};
+use cadence_engine::score::{self, is_decisive, points, tb_win_in};
 use cadence_engine::search::Limits;
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
@@ -124,8 +124,8 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
     search.set_tables(&tables, ranked.decided);
     search.run(&mut support::position(fen), &mut Vec::new());
     assert!(tables.hits() > 0, "no probe answered");
-    let score = search.score();
-    assert!(score > 0 && is_decisive(score), "{score}");
+    let score = search.reported_score();
+    assert!(score > points(0) && is_decisive(score), "{score}");
     let _ = std::fs::remove_dir_all(wdl_only);
 }
 
@@ -148,7 +148,7 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
         let stop = AtomicBool::new(false);
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);
-        let _ = search.node_window(&mut support::position(fen), 5, 1, 99, 100);
+        let _ = search.node_window(&mut support::position(fen), 5, 1, points(99), points(100));
         let hit = tt.probe(b.key()).expect("the node stored its entry");
         assert_eq!((hit.mv, hit.depth), (m, depth), "{fen}");
     }
@@ -171,10 +171,16 @@ fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it(
     let ask = |clock: u32| {
         let mut search = support::search(Limits::depth(5), &stop, &tt);
         search.set_tables(&tables, false);
-        search.node_window(&mut support::position(&at(clock)), 5, 1, 0, 1)
+        search.node_window(
+            &mut support::position(&at(clock)),
+            5,
+            1,
+            points(0),
+            points(1),
+        )
     };
     let won = ask(0);
-    assert!(won > 0 && is_decisive(won), "at clock 0: {won}");
+    assert!(won > points(0) && is_decisive(won), "at clock 0: {won}");
     let read = ask(41);
     assert!(!is_decisive(read), "at clock 41 the table answered {read}");
     let _ = std::fs::remove_dir_all(only);
@@ -195,7 +201,13 @@ fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
     let tt = table();
     let mut search = support::search(Limits::depth(3), &stop, &tt);
     search.set_tables(&tables, false);
-    let value = search.node_window(&mut support::position(fen), 3, 1, 0, floor + 1);
+    let value = search.node_window(
+        &mut support::position(fen),
+        3,
+        1,
+        points(0),
+        score::above(floor),
+    );
     assert!(value >= floor, "{value} under the floor {floor}");
     let _ = std::fs::remove_dir_all(only);
 }
@@ -297,10 +309,10 @@ fn a_re_search_reads_the_tables_where_its_marks_ask() {
     }
     let _ = std::fs::remove_dir_all(only);
     let [won, behind] = [found[0][0], found[0][1]].map(|s| s.expect("searched"));
-    assert!(won > 0 && is_decisive(won), "{won}");
-    assert!(behind < 0, "{behind}");
+    assert!(won > points(0) && is_decisive(won), "{won}");
+    assert!(behind < points(0), "{behind}");
     assert_eq!(found[1][0], None);
-    assert!(found[1][1].is_some_and(|s| s < 0), "{:?}", found[1]);
+    assert!(found[1][1].is_some_and(|s| s < points(0)), "{:?}", found[1]);
 }
 
 /// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on

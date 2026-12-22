@@ -262,8 +262,8 @@ fn a_net_that_could_overflow_is_refused() {
     let stack = AccumulatorStack::new(&widest, &board);
     let stm = board.side_to_move();
     assert_eq!(
-        widest.evaluate(stack.current(), stm),
-        widest.evaluate_reference(stack.current(), stm)
+        widest.evaluate(stack.current(), stm, 0),
+        widest.evaluate_reference(stack.current(), stm, 0)
     );
 }
 
@@ -343,6 +343,38 @@ fn a_swapping_castle_en_passant_and_a_promotion_update_as_a_refresh() {
     }
 }
 
+/// One move updated from its parent at one width and compared with a refresh, returning how many
+/// rows its dirty pieces take down and add.
+fn updates_as_a_refresh<const H: usize>(net: &Network<H>, fen: &str, uci: &str) -> (usize, usize) {
+    let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+    let legal = generate_legal(&board);
+    let m = parse_uci(&legal, uci).unwrap_or_else(|| panic!("{uci} is not legal in {fen}"));
+    let parent = net.refresh(&board);
+    let dirty = board.make_move(m);
+    let updated = net.update(&parent, &dirty, &board);
+    assert_eq!(updated, net.refresh(&board), "{uci} in {fen} at {H}");
+    let removed = dirty.as_slice().iter().filter(|d| d.from.get().is_some());
+    let added = dirty.as_slice().iter().filter(|d| d.to.get().is_some());
+    (removed.count(), added.count())
+}
+
+/// A quiet move, a capture and a capturing promotion each update as a refresh at every width, and
+/// each has a shape the widest runs in one pass: one row out or two, and one in.
+#[test]
+fn a_quiet_move_a_capture_and_a_capturing_promotion_update_as_a_refresh() {
+    let cases = [
+        ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4", (1, 1)),
+        ("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4d5", (2, 1)),
+        ("3rk3/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7d8q", (2, 1)),
+    ];
+    let (net, wide, wider) = (net(), wide(), wider());
+    for (fen, uci, shape) in cases {
+        assert_eq!(updates_as_a_refresh(&net, fen, uci), shape, "{uci}");
+        assert_eq!(updates_as_a_refresh(&wide, fen, uci), shape, "{uci}");
+        assert_eq!(updates_as_a_refresh(&wider, fen, uci), shape, "{uci}");
+    }
+}
+
 #[test]
 fn the_fast_output_equals_the_reference() {
     let net = net();
@@ -352,7 +384,10 @@ fn the_fast_output_equals_the_reference() {
             let _ = board.make_move(m);
             let acc = net.refresh(&board);
             let stm = board.side_to_move();
-            assert_eq!(net.evaluate(&acc, stm), net.evaluate_reference(&acc, stm));
+            assert_eq!(
+                net.evaluate(&acc, stm, 0),
+                net.evaluate_reference(&acc, stm, 0)
+            );
         }
     }
 }
@@ -403,8 +438,8 @@ fn a_position_and_its_mirror_score_alike() {
             let _ = board.make_move(m);
             let fen = board.to_fen(FenStyle::Shredder);
             let flipped = Board::from_fen(&mirror(&fen)).expect("a mirrored position");
-            let a = net.evaluate(&net.refresh(&board), board.side_to_move());
-            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move());
+            let a = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
+            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move(), 0);
             assert_eq!(a, b, "{fen} against {}", mirror(&fen));
         }
     }
@@ -418,7 +453,7 @@ fn corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }
@@ -531,8 +566,8 @@ fn a_wide_net_whose_output_could_overflow_is_refused() {
     let stack = AccumulatorStack::new(&widest, &board);
     let stm = board.side_to_move();
     assert_eq!(
-        widest.evaluate(stack.current(), stm),
-        widest.evaluate_reference(stack.current(), stm)
+        widest.evaluate(stack.current(), stm, 0),
+        widest.evaluate_reference(stack.current(), stm, 0)
     );
     assert_eq!(
         wide_extreme(65).err(),
@@ -557,8 +592,8 @@ fn a_wide_net_updates_and_scores_as_its_oracles() {
             assert_eq!(*stack.current(), fresh, "after {m:?}");
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
         }
         for &m in moves.iter().rev() {
@@ -583,8 +618,8 @@ fn a_position_and_its_mirror_score_alike_at_the_wide_width() {
             let _ = board.make_move(m);
             let fen = board.to_fen(FenStyle::Shredder);
             let flipped = Board::from_fen(&mirror(&fen)).expect("a mirrored position");
-            let a = net.evaluate(&net.refresh(&board), board.side_to_move());
-            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move());
+            let a = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
+            let b = net.evaluate(&net.refresh(&flipped), flipped.side_to_move(), 0);
             assert_eq!(a, b, "{fen} against {}", mirror(&fen));
         }
     }
@@ -598,7 +633,7 @@ fn wide_corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }
@@ -932,8 +967,8 @@ fn a_bucketed_net_updates_as_a_refresh_through_every_bucket_change() {
             }
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
             boards.push(board.duplicate());
         }
@@ -989,8 +1024,8 @@ fn a_mirrored_net_updates_as_a_refresh_through_every_crossing() {
             }
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
             boards.push(board.duplicate());
         }
@@ -1044,14 +1079,14 @@ fn a_mirrored_net_scores_a_position_and_its_flip_alike() {
             let (here, across) = flipped_pair(&board);
             let stm = here.side_to_move();
             assert_eq!(
-                net.evaluate(&net.refresh(&here), stm),
-                net.evaluate(&net.refresh(&across), stm),
+                net.evaluate(&net.refresh(&here), stm, 0),
+                net.evaluate(&net.refresh(&across), stm, 0),
                 "{}",
                 here.to_fen(FenStyle::Shredder)
             );
             differing += usize::from(
-                plain.evaluate(&plain.refresh(&here), stm)
-                    != plain.evaluate(&plain.refresh(&across), stm),
+                plain.evaluate(&plain.refresh(&here), stm, 0)
+                    != plain.evaluate(&plain.refresh(&across), stm, 0),
             );
             compared += 1;
         }
@@ -1104,8 +1139,8 @@ fn a_wider_net_updates_and_scores_as_its_oracles() {
             assert_eq!(*stack.current(), fresh, "after {m:?}");
             let stm = board.side_to_move();
             assert_eq!(
-                net.evaluate(&fresh, stm),
-                net.evaluate_reference(&fresh, stm)
+                net.evaluate(&fresh, stm, 0),
+                net.evaluate_reference(&fresh, stm, 0)
             );
         }
         for &m in moves.iter().rev() {
@@ -1142,8 +1177,8 @@ fn a_wider_nets_output_is_summed_in_blocks() {
         let acc = net.refresh(&board);
         let stm = board.side_to_move();
         assert!(768 * 64 * 255 * 255 > i64::from(i32::MAX));
-        assert_eq!(net.evaluate(&acc, stm), want);
-        assert_eq!(net.evaluate_reference(&acc, stm), want);
+        assert_eq!(net.evaluate(&acc, stm, 0), want);
+        assert_eq!(net.evaluate_reference(&acc, stm, 0), want);
     }
     assert_eq!(
         wider_extreme(65).err(),
@@ -1183,8 +1218,8 @@ fn a_net_padded_to_the_third_width_scores_as_it_did() {
             board.make_move(m);
             let stm = board.side_to_move();
             assert_eq!(
-                wider.evaluate(&wider.refresh(&board), stm),
-                net.evaluate(&net.refresh(&board), stm)
+                wider.evaluate(&wider.refresh(&board), stm, 0),
+                net.evaluate(&net.refresh(&board), stm, 0)
             );
             compared += 1;
         }
@@ -1200,7 +1235,7 @@ fn wider_corpus_digest() -> u64 {
         let mut board = start.duplicate();
         for &m in &moves {
             let _ = board.make_move(m);
-            let value = net.evaluate(&net.refresh(&board), board.side_to_move());
+            let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
             digest = cadence_core::rng::splitmix64(digest ^ word).0;
         }

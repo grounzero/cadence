@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::shipped_net_sha256;
 use crate::datagen::game::Switches;
 use crate::datagen::{AHEAD, number, split};
 use crate::version;
@@ -20,6 +19,8 @@ pub struct Settings {
     pub standard_share: u8,
     /// `--stand-pat fail-soft` and `--margins table`, each recorded in every chunk's header.
     pub switches: Switches,
+    /// The net file `--net` names, played in place of the one the build ships.
+    pub net: Option<PathBuf>,
     pub host: String,
     /// Games handed out past the next to be written, at least the thread count.
     pub ahead: u32,
@@ -42,8 +43,9 @@ pub struct Build {
 }
 
 impl Build {
+    /// This binary's build, playing the net whose file's SHA-256 is `net_sha256`.
     #[must_use]
-    pub fn this() -> Build {
+    pub fn this(net_sha256: [u8; 32]) -> Build {
         Build {
             commit_full: version::COMMIT_FULL.to_string(),
             modified: version::MODIFIED,
@@ -51,7 +53,7 @@ impl Build {
             target: version::TARGET.to_string(),
             features: version::TARGET_FEATURES.to_string(),
             cfg_features: version::CFG_FEATURES.to_string(),
-            net_sha256: shipped_net_sha256(),
+            net_sha256,
         }
     }
 }
@@ -68,7 +70,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     }
     let (mut dir, mut run_seed, mut threads, mut chunk_games, mut share, mut host) =
         (None, None, 1, 1_000, 50, None);
-    let mut switches = Switches::default();
+    let (mut switches, mut net) = (Switches::default(), None);
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => dir = Some(PathBuf::from(value)),
@@ -84,6 +86,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
                 share = u8::try_from(number(name, value)?).map_err(|_| "bad --standard-share")?;
             }
             "--host" => host = Some(value.clone()),
+            "--net" => net = Some(PathBuf::from(value)),
             flag @ ("--stand-pat" | "--margins") => switches.set(flag, Some(value.as_str()))?,
             other => return Err(format!("unknown flag {other}")),
         }
@@ -102,6 +105,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
         chunk_games,
         standard_share: share,
         switches,
+        net,
         host,
         ahead,
         poll: Duration::from_secs(1),

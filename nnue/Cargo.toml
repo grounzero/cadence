@@ -12,6 +12,7 @@ name = "cadence_nnue"
 
 [dependencies]
 cadence-core = { path = "../core" }
+cadence-unsafe = { path = "../unsafe" }
 
 [lints]
 workspace = true

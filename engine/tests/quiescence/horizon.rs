@@ -9,7 +9,7 @@ use cadence_core::{Move, PieceType, START_FEN, generate_legal, generate_noisy};
 use cadence_engine::corrhist::CorrectionKeys;
 use cadence_engine::eval;
 use cadence_engine::position::Position;
-use cadence_engine::score::{self, Score, mate_in};
+use cadence_engine::score::{self, Score, mate_in, points};
 use cadence_engine::search::{Learned, Limits, Play, Search, Settings};
 use cadence_engine::tune::Tunables;
 
@@ -223,7 +223,7 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
                 .corrhist_mut()
                 .update(&Tunables::HCE, &seed, leaf_side, left, 64);
         }
-        let mut expected = Score::MIN;
+        let mut expected = points(i32::MIN);
         let mut corrections = Vec::new();
         for m in generate_legal(&b).iter() {
             b.make_move(m);
@@ -231,7 +231,7 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
                 .corrhist_mut()
                 .correction(&CorrectionKeys::of(&b), leaf_side);
             corrections.push(correction);
-            expected = expected.max(-(eval::evaluate(&b) + correction));
+            expected = expected.max(-(score::raised_by(eval::evaluate(&b), correction)));
             b.unmake_move(m);
         }
         assert!(
@@ -249,7 +249,7 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
         s.run(&mut b, &mut Vec::new());
         s.swap_learned(&mut learned);
         assert_eq!(
-            s.score(),
+            s.reported_score(),
             expected,
             "{fen}: each leaf's stand pat is its evaluation plus its own correction"
         );
@@ -270,9 +270,13 @@ fn play_s_search_is_the_default_copy_and_its_stand_pat_cut_answers_with_beta() {
             generate_noisy(&b).is_empty(),
             "{fen}: the side to move has a capture"
         );
-        let beta = eval::evaluate(&b) - 100;
+        let beta = score::lowered_by(eval::evaluate(&b), 100);
         let mut s: Search<'_, Play> = Search::new(&stop, &tt);
-        assert_eq!(s.node_window(&mut b, 0, 1, beta - 1, beta), beta, "{fen}");
+        assert_eq!(
+            s.node_window(&mut b, 0, 1, score::below(beta), beta),
+            beta,
+            "{fen}"
+        );
     }
 }
 
@@ -378,7 +382,7 @@ fn half_a_rook() -> Score {
     let table = &eval::WEIGHTS[eval::PST + 64 * rook..eval::PST + 64 * rook + 64];
     let squares: i32 = table.iter().map(|w| w.eg).sum();
     let value = eval::WEIGHTS[eval::MATERIAL + rook].eg + squares / 64;
-    value / 2
+    points(value / 2)
 }
 
 #[test]

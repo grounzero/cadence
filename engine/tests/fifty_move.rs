@@ -7,11 +7,13 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
+use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
 use cadence_engine::eval;
-use cadence_engine::score::{DRAW, INFINITE, Score, mate_in, mated_in};
-use cadence_engine::search::{Limits, reverse_futility_margin};
-use cadence_engine::tt::Table;
+use cadence_engine::position::{Position, shipped_net};
+use cadence_engine::score::{self, DRAW, INFINITE, Score, mate_in, mated_in};
+use cadence_engine::search::{Limits, Search, reverse_futility_margin};
+use cadence_engine::tt::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 
@@ -88,7 +90,7 @@ fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
         (
             "a queen and a pawn move up at 99",
             "7k/8/8/8/8/3Q4/P7/K7 w - - 99 60",
-            DRAW + 1,
+            score::above(DRAW),
             false,
             0,
         ),
@@ -102,7 +104,7 @@ fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
         (
             "a queen to take at 99",
             "3q2k1/5pp1/7p/8/8/8/5PPP/3Q2K1 w - - 99 60",
-            DRAW + 1,
+            score::above(DRAW),
             false,
             0,
         ),
@@ -135,12 +137,12 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
                         wrong.push(format!("{name}, depth {depth}, warm {warm}: open {open}"));
                     }
                 }
-                for alpha in [DRAW - 1, DRAW] {
-                    let got = ask(&fresh(), fen, depth, alpha, alpha + 1);
+                for alpha in [score::below(DRAW), DRAW] {
+                    let got = ask(&fresh(), fen, depth, alpha, score::above(alpha));
                     if (value > alpha) != (got > alpha) {
                         wrong.push(format!(
                             "{name}, depth {depth}, warm {warm}: ({alpha}, {}) returned {got}",
-                            alpha + 1
+                            score::above(alpha)
                         ));
                     }
                 }
@@ -173,7 +175,7 @@ fn exits(
     let stop = AtomicBool::new(false);
     let tt = table();
     let mut search = support::search(Limits::depth(depth), &stop, &tt);
-    let score = search.node_window(&mut board, depth, 1, beta - 1, beta);
+    let score = search.node_window(&mut board, depth, 1, score::below(beta), beta);
     let tries = [
         search.reverse_futility_cutoffs(),
         search.null_attempts(),
@@ -218,12 +220,12 @@ fn answers_only_below_the_hundredth(
 #[test]
 fn no_rule_above_the_draw_answers_at_the_hundredth_half_move() {
     let probe = HCE.unsigned(Tunable::ProbcutDepth);
-    answers_only_below_the_hundredth(0, "reverse futility", QUEEN_UP, 1, |_| DRAW + 1);
+    answers_only_below_the_hundredth(0, "reverse futility", QUEEN_UP, 1, |_| score::above(DRAW));
     answers_only_below_the_hundredth(1, "the null move", QUEEN_UP, 1, |eval| {
-        eval - reverse_futility_margin(HCE, 1) + 1
+        score::above(score::lowered_by(eval, reverse_futility_margin(HCE, 1)))
     });
     answers_only_below_the_hundredth(2, "the capture probe", QUEEN_TO_TAKE, probe, |eval| {
-        eval + 200
+        score::raised_by(eval, 200)
     });
 }
 
@@ -291,4 +293,57 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Kiwipete's placement, side to move, castling and en passant, for a clock to be added.
+const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -";
+
+/// A mate twenty plies off, stored at depth 2, where the clock's guards trust the depth below clock
+/// 90: it cuts at clock 79, where it lands by the hundredth half-move, and not at clock 80.
+#[test]
+fn a_stored_mate_cuts_only_while_the_clock_leaves_it_room() {
+    for mate in [mate_in(21), mated_in(21)] {
+        for (clock, cuts) in [(79, true), (80, false)] {
+            let fen = format!("{KIWIPETE} {clock} 60");
+            let tt = table();
+            let node = position(&fen);
+            let first = generate_legal(&node).as_slice()[0];
+            tt.store(node.key(), first, score::to_tt(mate, 1), 2, Bound::Exact);
+            let v = ask(&tt, &fen, 2, -INFINITE, INFINITE);
+            assert_eq!(v == mate, cuts, "{mate} at clock {clock}: {v}");
+        }
+    }
+}
+
+/// The position scored by the net the build ships.
+fn netted(fen: &str) -> Position {
+    let net = shipped_net()
+        .expect("the shipped net loads")
+        .expect("a shipped net");
+    Position::with_net(Board::from_fen(fen).expect("a position"), net)
+}
+
+/// A depth-2 node at clock 2 takes a mate from its child's deep entry and stores it at its own
+/// depth. Read back at clock 89, where it would land past the hundredth half-move, it is no mate.
+#[test]
+fn a_shallow_parent_cannot_export_a_deep_mate_to_a_late_clock() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut early = netted("7k/8/8/8/2K5/8/8/6R1 b - - 2 120");
+    let mut late = netted("7k/8/8/8/2K5/8/8/6R1 b - - 89 120");
+    let mut child = early.fork();
+    let moves = generate_legal(&child);
+    assert_eq!(moves.len(), 1);
+    child.make_move(parse_uci(&moves, "h8h7").expect("the only move"));
+    let m = parse_uci(&generate_legal(&child), "c4d4").expect("a king move");
+    tt.store(
+        child.key(),
+        m,
+        score::to_tt(score::mate_in(15), 2),
+        16,
+        Bound::Exact,
+    );
+    let _ = Search::new(&stop, &tt).node(&mut early, 2, 1);
+    let v = Search::new(&stop, &tt).node(&mut late, 2, 1);
+    assert!(!score::is_mate(v), "mate across the draw boundary: {v}");
 }

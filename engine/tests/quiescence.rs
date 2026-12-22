@@ -20,6 +20,7 @@ use cadence_core::{Colour, Move, PieceType, generate_legal, parse_uci};
 use cadence_engine::eval;
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
+use cadence_engine::score::points;
 
 fn mv(board: &Board, uci: &str) -> Move {
     parse_uci(&generate_legal(board), uci)
@@ -91,7 +92,7 @@ fn loses_material_to_a_recapture(b: &mut Position, bad: Move) -> bool {
 
 /// The depth-one score of a search whose horizon is quiet.
 fn best_static_reply(b: &mut Position) -> Score {
-    let mut best = Score::MIN;
+    let mut best = points(i32::MIN);
     for m in generate_legal(b).iter() {
         b.make_move(m);
         best = best.max(-eval::evaluate(b));
@@ -104,7 +105,7 @@ fn best_static_reply(b: &mut Position) -> Score {
 /// again in the full one. Sound only where a root move's value is minus the static evaluation it
 /// leads to, which each caller establishes first.
 fn root_re_searches(b: &mut Position) -> u64 {
-    let mut best = Score::MIN;
+    let mut best = points(i32::MIN);
     let mut re_searched = 0;
     for (i, m) in generate_legal(b).iter().enumerate() {
         b.make_move(m);

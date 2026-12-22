@@ -14,7 +14,7 @@ use cadence_engine::eval::evaluate;
 use cadence_engine::picker;
 use cadence_engine::position::{Position, shipped_net};
 use cadence_engine::score::{
-    MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mate_in, mated_in,
+    self, MATE_IN_MAX_PLY, Score, TB_WIN_IN_MAX_PLY, is_decisive, mate_in, mated_in, points,
 };
 use cadence_engine::search::{
     Limits, REDUCTION_INDEX, Search, futility_margin, lmp_count, lmp_index, lmp_skips,
@@ -40,7 +40,7 @@ const QUIET_MATE: &str = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
 
 /// Inside the null window `(alpha, alpha+1)`, with a table of its own.
 fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
-    window_node(fen, depth, alpha, alpha + 1)
+    window_node(fen, depth, alpha, score::above(alpha))
 }
 
 fn window_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u64, u64) {
@@ -95,7 +95,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
             );
             assert!(
                 !lmp_skips(
-                    lmp_index(HCE, false, false, depth, 64, 0),
+                    lmp_index(HCE, false, false, depth, 64, points(0)),
                     quiet,
                     [Move::NULL; 2],
                     index
@@ -130,12 +130,12 @@ fn the_count_is_the_documented_count() {
 #[test]
 fn no_pruning_past_the_depth_limit() {
     assert!(
-        lmp_index(HCE, false, false, 8, 256, 0).is_some(),
+        lmp_index(HCE, false, false, 8, 256, points(0)).is_some(),
         "depth eight"
     );
     for depth in 9..64 {
         assert!(
-            lmp_index(HCE, false, false, depth, 256, 0).is_none(),
+            lmp_index(HCE, false, false, depth, 256, points(0)).is_none(),
             "depth {depth}: the node was admitted past the limit"
         );
     }
@@ -147,7 +147,7 @@ fn a_node_in_check_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, true, false, depth, moves, 0).is_none(),
+                lmp_index(HCE, true, false, depth, moves, points(0)).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -160,7 +160,7 @@ fn a_pv_node_never_gives_a_move_up() {
     for depth in 0..12 {
         for moves in [1, 8, 40, 256] {
             assert!(
-                lmp_index(HCE, false, true, depth, moves, 0).is_none(),
+                lmp_index(HCE, false, true, depth, moves, points(0)).is_none(),
                 "depth {depth} with {moves} moves"
             );
         }
@@ -172,9 +172,9 @@ fn a_pv_node_never_gives_a_move_up() {
 /// returns before the loop.
 #[test]
 fn the_same_node_is_admitted_at_a_null_window_and_not_at_an_open_one() {
-    let (_, null_window, _, _) = one_node(MIDDLEGAME, 1, 1000);
+    let (_, null_window, _, _) = one_node(MIDDLEGAME, 1, points(1000));
     assert_eq!(null_window, 1, "the null-window node was not admitted");
-    let (_, open_window, skipped, _) = window_node(MIDDLEGAME, 1, 1000, 2000);
+    let (_, open_window, skipped, _) = window_node(MIDDLEGAME, 1, points(1000), points(2000));
     assert_eq!(open_window, 0, "the open-window node was admitted");
     assert_eq!(skipped, 0, "the open-window node gave a move up");
 }
@@ -185,11 +185,11 @@ fn a_node_inside_the_count_is_not_admitted() {
     for depth in 1..=8 {
         let count = lmp_count(HCE, depth);
         assert!(
-            lmp_index(HCE, false, false, depth, count, 0).is_none(),
+            lmp_index(HCE, false, false, depth, count, points(0)).is_none(),
             "depth {depth}: a node of exactly the count was admitted"
         );
         assert!(
-            lmp_index(HCE, false, false, depth, count + 1, 0).is_some(),
+            lmp_index(HCE, false, false, depth, count + 1, points(0)).is_some(),
             "depth {depth}: a node one past the count was refused"
         );
     }
@@ -254,8 +254,8 @@ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
         .skip(count)
         .filter(|m| !b.gives_check(*m))
         .count();
-    let alpha = evaluate(&b) + futility_margin(HCE, 1) - 1;
-    let (_, nodes, skipped, _) = window_node(&fen, 1, alpha, alpha + 1);
+    let alpha = score::below(score::raised_by(evaluate(&b), futility_margin(HCE, 1)));
+    let (_, nodes, skipped, _) = window_node(&fen, 1, alpha, score::above(alpha));
     assert_eq!(nodes, 1, "the root was not the one node admitted");
     assert_eq!(
         skipped,
@@ -317,7 +317,7 @@ fn a_quiet_check_survives_the_count_and_the_mate_is_found() {
         lmp_count(HCE, 3)
     );
 
-    let (score, nodes, _, kept) = one_node(QUIET_MATE, 3, 0);
+    let (score, nodes, _, kept) = one_node(QUIET_MATE, 3, points(0));
     assert!(score >= MATE_IN_MAX_PLY, "the mate was not found: {score}");
     assert!(nodes > 0, "the rule admitted no node");
     assert!(
@@ -330,7 +330,7 @@ fn a_quiet_check_survives_the_count_and_the_mate_is_found() {
 /// score.
 #[test]
 fn a_node_that_gives_moves_up_still_has_an_answer() {
-    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 2, 0);
+    let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 2, points(0));
     assert!(nodes > 0, "the rule admitted no node");
     assert!(skipped > 0, "nothing was given up");
     assert!(
@@ -352,7 +352,7 @@ fn a_node_with_alpha_a_decided_loss_gives_no_move_up() {
         }
     }
     assert!(
-        lmp_index(HCE, false, false, 1, 256, -TB_WIN_IN_MAX_PLY + 1).is_some(),
+        lmp_index(HCE, false, false, 1, 256, score::above(-TB_WIN_IN_MAX_PLY)).is_some(),
         "just above the decided loss"
     );
 }
@@ -424,7 +424,8 @@ fn the_only_defence_against_mate_is_not_given_up() {
             at >= lmp_count(HCE, 1),
             "{fen}: {defence} sorts at {at}, inside the count"
         );
-        let (score, _, _, _) = window_node(fen, 1, -MATE_IN_MAX_PLY, -MATE_IN_MAX_PLY + 1);
+        let (score, _, _, _) =
+            window_node(fen, 1, -MATE_IN_MAX_PLY, score::above(-MATE_IN_MAX_PLY));
         assert!(
             score > mated_in(2),
             "{fen}: mated in one, {defence} given up ({score})"
@@ -443,6 +444,6 @@ fn a_node_that_gives_moves_up_returns_no_mate_for_a_position_not_lost() {
     let stop = AtomicBool::new(false);
     let tt = table();
     let mut search = Search::new(&stop, &tt);
-    let got = search.node_window(&mut position, 2, 1, 47, 48);
+    let got = search.node_window(&mut position, 2, 1, points(47), points(48));
     assert!(!is_decisive(got), "the node returned {got}");
 }

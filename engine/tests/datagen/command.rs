@@ -9,6 +9,7 @@ use cadence_core::{generate_legal, parse_uci};
 use cadence_engine::datagen;
 use cadence_engine::datagen::game;
 use cadence_engine::position::Position;
+use cadence_nnue::{AnyNetwork, Network, Provenance};
 
 use super::table;
 use crate::support::{self, board};
@@ -109,8 +110,57 @@ fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
     let mut want = String::new();
     for (ply, (m, s)) in walked.iter().enumerate() {
         use std::fmt::Write as _;
-        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
         writeln!(want, "2 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
+    }
+    assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
+}
+
+/// With `--net`, the walk searches with the named file's net, as `game::walk` does with it; beside
+/// `--handcrafted` it is refused as a command line that does not parse.
+#[test]
+fn the_walk_subcommand_searches_with_a_named_net() {
+    let dir = support::Scratch::new("walk-net");
+    let file = dir.join("net.cdnn");
+    let bytes = Network::seeded(5, Provenance::SelfPlay).to_bytes();
+    std::fs::write(&file, &bytes).expect("writes");
+    let net = AnyNetwork::for_datagen(&bytes).expect("a self-play net");
+    let fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+    let path = file.to_str().expect("a path");
+    let mut child = Command::new(support::binary())
+        .args(["datagen", "walk", "--nodes", "2000", "--net", path])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("runs");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("a stdin");
+        writeln!(stdin, "{fen} moves f1c4").expect("written");
+    }
+    let out = child.wait_with_output().expect("finishes");
+    let both = Command::new(support::binary())
+        .args(["datagen", "walk", "--handcrafted", "--net", path])
+        .output()
+        .expect("runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(both.status.code(), Some(2), "{both:?}");
+    let usage = String::from_utf8_lossy(&both.stderr);
+    assert!(usage.contains("usage:"), "{usage}");
+    let m = parse_uci(&generate_legal(&board(fen)), "f1c4").expect("a legal move");
+    let walked = game::walk(
+        &mut Position::scored_by(board(fen), Some(net)),
+        &[m],
+        2_000,
+        &table(),
+        game::Switches::default(),
+    );
+    let mut want = String::new();
+    for (ply, (m, s)) in walked.iter().enumerate() {
+        use std::fmt::Write as _;
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
+        writeln!(want, "1 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
     }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
 }

@@ -27,8 +27,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
             // Asked as though the window were null, so the counter sees only nodes the window
             // alone refused.
-            if beta != alpha + 1
-                && probcut_bound(&self.tunables, eval, depth, beta - 1, beta).is_some()
+            if !score::is_null_window(alpha, beta)
+                && probcut_bound(&self.tunables, eval, depth, score::below(beta), beta).is_some()
             {
                 self.stats.probcut_refused_window.add_one();
             }
@@ -44,20 +44,21 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let child = probcut_depth(&self.tunables, depth);
         for m in noisy.iter() {
             self.stats.probcut_exchanges.add_one();
-            if !see::see_ge(board, m, raised - eval) {
+            if !see::see_ge(board, m, score::gap(raised, eval)) {
                 continue;
             }
             self.make(board, ply, m);
-            let mut score = -self.quiesce(board, ply + 1, -raised, -raised + 1);
-            if score >= raised {
+            let window = (score::below(raised), raised);
+            let mut score = self.quiescence_child(board, ply, window.0, window.1);
+            if score.is_some_and(|s| s >= raised) {
                 self.stats.probcut_searches.add_one();
                 let flipped = self.derive(kind, Via::Null);
-                score = -self.negamax(board, child, ply + 1, -raised, -raised + 1, flipped);
+                score = self.child(board, child, ply, window.0, window.1, flipped);
             }
             board.unmake_move(m);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return Some(ABORTED);
-            }
+            };
             if score >= raised {
                 self.stats.probcut_cutoffs.add_one();
                 return Some(if score::is_decisive(score) {

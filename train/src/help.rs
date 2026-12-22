@@ -22,7 +22,8 @@ usage: cadence-train run --data FILE... --manifest FILE... --holdout FILE --out 
            [--validation-positions N] [--hidden 256|512|768]
            [--lr-schedule cosine|step]
            [--result-share-end F] [--from CHECKPOINT] [--lr-start F]
-           [--inputs plain|mirrored|bucketed] [--threads N] [--verify stamp|full]
+           [--inputs plain|mirrored|bucketed] [--outputs one|pieces]
+           [--threads N] [--verify stamp|full]
 
 Trains the network on the trainer's position records with bullet. It needs a
 GPU and the cuda feature.
@@ -69,6 +70,10 @@ target half result and half score, 256 units a perspective. The shipped net is
                              are added in when a checkpoint is saved; the
                              validation then writes each checkpoint's
                              folded.bin, its raw weights with them added
+  --outputs one|pieces       one output layer, or one for each band of four
+                             pieces on the board (pieces, with --inputs
+                             bucketed only); recorded and checked as the input
+                             layout is, and written into the net's header
   --threads N                the data loader's threads, 1 to 64, 2 unless named;
                              the log prints the count, and a line for each stage
                              with the seconds since the run started

@@ -8,7 +8,7 @@ use super::Search;
 use crate::corrhist::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
-use crate::score::Score;
+use crate::score::{self, Score};
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// The static evaluation, with the corrected one written to the node's row, read before the
@@ -33,7 +33,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let correction = self.heuristics.corrhist.correction(keys, side);
         self.stats.corrhist_applied.add_if(correction != 0);
-        self.heuristics.evals[ply] = Some(raw + correction);
+        self.heuristics.evals[ply] = Some(score::corrected_by(raw, correction));
         Some(raw)
     }
 

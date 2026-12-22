@@ -11,7 +11,7 @@ use cadence_core::{Colour, Move, generate_legal};
 
 use crate::position::Position;
 use crate::score::Score;
-use crate::search::{Learned, Limits, Search, Settings, sealed};
+use crate::search::{Learned, Limits, Search, Settings, Verdict, sealed};
 use crate::syzygy::Tables;
 use crate::tt::Table;
 
@@ -128,13 +128,49 @@ pub fn ending(board: &Board) -> Option<(Ending, Outcome)> {
     None
 }
 
-/// Scores from the side to move's point of view, `None` where the search did not finish depth 1.
-/// Such a search's score is a fallback of 0 or a partial bound, so it labels nothing.
+/// Each move played with its label, `None` where the search did not finish depth 1. Such a search's
+/// score is a fallback of 0 or a partial bound, so it labels nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Played {
-    pub moves: Vec<(Move, Option<Score>)>,
+    pub moves: Vec<(Move, Option<Label>)>,
     pub ending: Ending,
     pub outcome: Outcome,
+}
+
+/// A completed iteration's score from the side to move's point of view, with the move it scored and
+/// its depth. After a stop the move played can be a later root move, which this still does not name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Label {
+    score: Score,
+    mv: Move,
+    depth: u32,
+}
+
+impl Label {
+    #[must_use]
+    pub const fn score(self) -> Score {
+        self.score
+    }
+
+    #[must_use]
+    pub const fn mv(self) -> Move {
+        self.mv
+    }
+
+    #[must_use]
+    pub const fn depth(self) -> u32 {
+        self.depth
+    }
+}
+
+impl From<Verdict> for Label {
+    fn from(verdict: Verdict) -> Label {
+        Label {
+            score: verdict.score,
+            mv: verdict.mv,
+            depth: verdict.depth,
+        }
+    }
 }
 
 /// From an empty table; what screens a start, `None` if the search did not finish depth 1.
@@ -144,7 +180,7 @@ pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
     let mut search = Search::new(&stop, tt);
     search.set_limits(node_limit(nodes));
     search.run(board, &mut io::sink());
-    label(&search)
+    label(&search).map(Label::score)
 }
 
 /// The same board and node count give the same game, whatever `tt` or an earlier game left behind.
@@ -248,7 +284,7 @@ pub fn walk(
     nodes: u64,
     tt: &Table,
     switches: Switches,
-) -> Vec<(Move, Option<Score>)> {
+) -> Vec<(Move, Option<Label>)> {
     with_copy!(switches, |settings| walk_with(
         board, moves, nodes, tt, settings
     ))
@@ -289,7 +325,7 @@ fn research_with<S: Settings>(
     for (ply, &m) in moves.iter().enumerate() {
         let score = if wanted.get(ply).copied().unwrap_or(false) {
             search.run(board, &mut io::sink());
-            label(&search)
+            label(&search).map(Label::score)
         } else {
             None
         };
@@ -325,7 +361,7 @@ fn walk_with<S: Settings>(
     nodes: u64,
     tt: &Table,
     settings: S,
-) -> Vec<(Move, Option<Score>)> {
+) -> Vec<(Move, Option<Label>)> {
     with_search(tt, nodes, settings, |search| {
         let mut found = Vec::new();
         for ply in 0..=moves.len() {
@@ -366,8 +402,8 @@ fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings
     })
 }
 
-fn label<S: Settings>(search: &Search<'_, S>) -> Option<Score> {
-    (search.completed_depth() > 0).then_some(search.score())
+fn label<S: Settings>(search: &Search<'_, S>) -> Option<Label> {
+    search.verdict().map(Label::from)
 }
 
 fn node_limit(nodes: u64) -> Limits {
@@ -379,6 +415,7 @@ fn node_limit(nodes: u64) -> Limits {
 
 #[cfg(test)]
 mod tests {
+    use crate::score;
     use cadence_core::generate_noisy;
 
     use super::*;
@@ -427,6 +464,13 @@ mod tests {
             );
             for (ply, (&(m, got), &(p, want))) in walked.iter().zip(&plain).enumerate() {
                 assert_eq!(got, want, "{fen}, ply {ply}");
+                if let Some(named) = got.map(Label::mv).filter(|&named| named != m) {
+                    assert_eq!(
+                        named.is_noisy(),
+                        m.is_noisy(),
+                        "{fen}, ply {ply}, its label"
+                    );
+                }
                 if m != p {
                     kept += 1;
                     assert_eq!(m.is_noisy(), p.is_noisy(), "{fen}, ply {ply}");
@@ -441,7 +485,7 @@ mod tests {
         let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
         let mut board = Position::new(Board::from_fen(STAND_PAT).expect("a fen"));
         let mut search = Search::with_settings(&stop, &tt, settings);
-        search.node_window(&mut board, 0, 1, beta - 1, beta)
+        search.node_window(&mut board, 0, 1, score::below(beta), beta)
     }
 
     /// Asked with a window far below its stand pat, play's copy answers with beta and datagen's
@@ -454,7 +498,7 @@ mod tests {
             "the side to move can take"
         );
         let stand_pat = eval::evaluate(&board);
-        let beta = stand_pat - 100;
+        let beta = score::lowered_by(stand_pat, 100);
         assert_eq!(cut(Play, beta), beta, "play's copy");
         assert_eq!(
             cut(Datagen::<true, false>(()), beta),

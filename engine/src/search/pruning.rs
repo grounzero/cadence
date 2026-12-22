@@ -63,11 +63,22 @@ pub fn lmp_skips(from: Option<usize>, m: Move, killers: [Move; 2], index: usize)
 }
 
 #[must_use]
-pub fn futility_margin(tunables: &Tunables, depth: u32) -> Score {
+pub fn futility_margin(tunables: &Tunables, depth: u32) -> i32 {
     // Saturating, so the function is total and a gate can pin it; [`futile_node`]'s saturating add
     // keeps the pair from overflowing at any depth.
     let per_ply = tunables.get(Tunable::FutilityMargin);
-    per_ply.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX))
+    per_ply.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX))
+}
+
+/// The margins' evaluation, which `margin_eval` keeps off the decided scale so a margin can take it
+/// as it stands. A debug build checks it, since a decided one would need the refusing margins.
+#[inline]
+fn evaluation(eval: Score) -> Score {
+    debug_assert!(
+        !score::is_decisive(eval),
+        "a decided score where an evaluation belongs"
+    );
+    eval
 }
 
 /// Alpha on the decided scale refuses it; in check `eval` is `None`, so it cannot fire.
@@ -78,7 +89,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     };
     depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
-        && eval.saturating_add(futility_margin(tunables, depth)) <= alpha
+        && score::raised_by(evaluation(eval), futility_margin(tunables, depth)) <= alpha
 }
 
 /// The evaluation the margins read: the table's score where its bound says the static one is too
@@ -104,10 +115,10 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
 }
 
 #[must_use]
-pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> Score {
+pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> i32 {
     // Saturating, for [`futility_margin`]'s reason.
     let per_ply = tunables.get(Tunable::ReverseFutilityMargin);
-    per_ply.saturating_mul(Score::try_from(depth).unwrap_or(Score::MAX))
+    per_ply.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX))
 }
 
 /// Returns `beta`, not the evaluation: that is an unverified guess, and as a fail-soft score it
@@ -119,7 +130,7 @@ pub fn reverse_futile(
     depth: u32,
     beta: Score,
 ) -> Option<Score> {
-    let bound = eval?.saturating_sub(reverse_futility_margin(tunables, depth));
+    let bound = score::lowered_by(evaluation(eval?), reverse_futility_margin(tunables, depth));
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
 
@@ -133,10 +144,10 @@ pub fn probcut_bound(
     beta: Score,
 ) -> Option<Score> {
     eval?;
-    let raised = beta.saturating_add(tunables.get(Tunable::ProbcutMargin));
+    // Nothing where `beta` is decided, so only the raised bound is tested here.
+    let raised = score::margin_above(beta, tunables.get(Tunable::ProbcutMargin))?;
     (depth >= tunables.unsigned(Tunable::ProbcutDepth)
-        && beta == alpha + 1
-        && !score::is_decisive(beta)
+        && score::is_null_window(alpha, beta)
         && !score::is_decisive(raised))
     .then_some(raised)
 }
@@ -195,7 +206,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
             return None;
         }
-        if beta != alpha + 1 {
+        if !score::is_null_window(alpha, beta) {
             self.stats.reverse_futility_refused_window.add_one();
             return None;
         }
@@ -217,7 +228,8 @@ mod proofs {
         let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
         let scores = -score::INFINITE..=score::INFINITE;
         kani::assume(scores.contains(&alpha) && scores.contains(&beta));
-        kani::assume(eval.is_none_or(|e| scores.contains(&e)));
+        // An evaluation as `margin_eval` makes it, which is never on the decided scale.
+        kani::assume(eval.is_none_or(|e| scores.contains(&e) && !score::is_decisive(e)));
         if futile_node(&tunables, eval, depth, alpha) {
             assert!(eval.is_some() && !score::is_decisive(alpha));
         }

@@ -5,7 +5,7 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal};
-use cadence_engine::score::{self, Score};
+use cadence_engine::score::{self, Score, points};
 use cadence_engine::search::Limits;
 use cadence_engine::tt::{Bound, Table};
 
@@ -44,15 +44,15 @@ fn a_window_that_brackets_the_value_returns_the_value() {
                 &mut b,
                 depth,
                 0,
-                full - 1,
-                full + 1,
+                score::below(full),
+                score::above(full),
             );
             assert_eq!(
                 open,
                 full,
                 "{fen}: depth {depth}, the window ({}, {}) did not agree with the full one",
-                full - 1,
-                full + 1
+                score::below(full),
+                score::above(full)
             );
         }
     }
@@ -78,7 +78,7 @@ fn a_null_window_beside_the_value_returns_the_value_in_check() {
             b.make_move(m);
             let tt = no_table();
             let full = support::search(Limits::default(), &stop, &tt).node(&mut b, 1, 0);
-            for (alpha, beta) in [(full - 1, full), (full, full + 1)] {
+            for (alpha, beta) in [(score::below(full), full), (full, score::above(full))] {
                 let got = support::search(Limits::default(), &stop, &tt)
                     .node_window(&mut b, 1, 0, alpha, beta);
                 assert_eq!(
@@ -123,13 +123,13 @@ fn a_stored_bound_holds_against_the_full_window_value_in_check() {
             }
             let windows = [
                 (-score::INFINITE, score::INFINITE),
-                (v - 50, v + 50),
-                (v - 301, v - 300),
-                (v - 2, v - 1),
-                (v - 1, v),
-                (v, v + 1),
-                (v + 1, v + 2),
-                (v + 300, v + 301),
+                (score::lowered_by(v, 50), score::raised_by(v, 50)),
+                (score::lowered_by(v, 301), score::lowered_by(v, 300)),
+                (score::lowered_by(v, 2), score::below(v)),
+                (score::below(v), v),
+                (v, score::above(v)),
+                (score::above(v), score::raised_by(v, 2)),
+                (score::raised_by(v, 300), score::raised_by(v, 301)),
             ];
             for (alpha, beta) in windows {
                 let tt = Table::new(1).expect("a one mebibyte table");
@@ -138,7 +138,7 @@ fn a_stored_bound_holds_against_the_full_window_value_in_check() {
                 let Some(hit) = tt.probe(b.key()) else {
                     continue;
                 };
-                let stored = Score::from(hit.score);
+                let stored = points(i32::from(hit.score));
                 let ctx = format!(
                     "{fen} after {}, window ({alpha}, {beta}): {:?} {stored} against {v}",
                     m.to_uci_chess960(),
@@ -180,7 +180,7 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
             let mut b = support::position(fen);
             let mut s = support::search(Limits::depth(WINDOW_DEPTH), &stop, &tt);
             let best = s.run(&mut b, &mut Vec::new());
-            (best.to_uci_chess960(), s.score())
+            (best.to_uci_chess960(), s.reported_score())
         })
         .collect();
     println!("depth {WINDOW_DEPTH}, no table: {got:?}");
@@ -196,20 +196,20 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 
 /// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", 17),
-    ("d5e6", -25),
-    ("b4f4", 53),
-    ("c4c5", -332),
-    ("d7c8q", 510),
-    ("c3d5", 80),
-    ("e2e3", 17),
-    ("c2c4", 47),
-    ("g2g3", 15),
-    ("b2b3", 107),
-    ("h1h7", 513),
-    ("f1f5", 541),
-    ("g1g3", 541),
-    ("a1a7", 543),
+    ("e2e3", points(17)),
+    ("d5e6", points(-25)),
+    ("b4f4", points(53)),
+    ("c4c5", points(-332)),
+    ("d7c8q", points(510)),
+    ("c3d5", points(80)),
+    ("e2e3", points(17)),
+    ("c2c4", points(47)),
+    ("g2g3", points(15)),
+    ("b2b3", points(107)),
+    ("h1h7", points(513)),
+    ("f1f5", points(541)),
+    ("g1g3", points(541)),
+    ("a1a7", points(543)),
 ];
 
 /// With no table, the window is the only thing that can move the count. The ceiling is the

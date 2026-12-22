@@ -13,7 +13,7 @@ use crate::bench::positions;
 use crate::datagen::NODES;
 use crate::datagen::game::ending;
 use crate::position::Position;
-use crate::score::{INFINITE, Score};
+use crate::score::{self, INFINITE, Score};
 use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 use crate::tt::Table;
 
@@ -142,7 +142,7 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
     // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
     let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
     if let Some(winner) = cut.1 {
-        candidates.push((cut.0.saturating_add(1), 0, winner));
+        candidates.push((score::raised_by(cut.0, 1), 0, winner));
     }
     if let Some(mv) = row {
         candidates.push((cut.0, 1, mv));
@@ -205,7 +205,7 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
             let plain = off.run(&mut board, &mut io::sink());
             let at = format!("{fen}, ply {ply}");
             assert_eq!(on.iteration_roots(), off.iteration_roots(), "{at}");
-            assert_eq!(on.score(), off.score(), "{at}");
+            assert_eq!(on.reported_score(), off.reported_score(), "{at}");
             assert_eq!(on.run.nodes, off.run.nodes, "{at}");
             let &(completed, _) = on.iteration_roots().last().expect("a completed iteration");
             assert_eq!(plain, completed, "{at}: without the switch");

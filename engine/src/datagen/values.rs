@@ -23,9 +23,8 @@ use cadence_dataset::values::{
 use cadence_nnue::AnyNetwork;
 
 use super::game::{self, Switches};
-use super::packed::{shipped_net, shipped_net_sha256};
 use super::verify::{built_here, chunk_paths};
-use super::{Failure, HASH_MB, MAX_THREADS, number, panic_text, split};
+use super::{Failure, HASH_MB, MAX_THREADS, Played, number, panic_text, played_by, split};
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, Score};
@@ -49,7 +48,7 @@ const WHAT: &str = "--what takes handcrafted, proven or researched";
 pub enum What<'a> {
     Handcrafted,
     Proven(&'a Tables),
-    Researched(&'a Tables, Option<&'a AnyNetwork>),
+    Researched(&'a Tables, &'a Played),
 }
 
 impl What<'_> {
@@ -86,7 +85,7 @@ fn each_position(
 /// A start, a random ply or a move the rules do not allow.
 pub fn handcrafted(record: &GameRecord) -> Result<Vec<i16>, String> {
     each_position(record, |board| {
-        i16::try_from(eval::evaluate(board))
+        i16::try_from(score::value(eval::evaluate(board)))
             .map_err(|_| "an evaluation past a stored score's range".to_string())
     })
 }
@@ -168,17 +167,16 @@ pub fn researched(
     Ok(found.into_iter().map(stored).collect())
 }
 
-/// A chunk this build made, by `datagen verify`'s reading of its header, with this build's own net,
-/// since a search with any other would not be the chunk's search again.
-fn researchable(header: &Header) -> Result<(), String> {
-    let shipped = shipped_net_sha256();
-    built_here(header, shipped)?;
-    if header.net_sha256 == shipped {
+/// A chunk this build made, by `datagen verify`'s reading of its header, played by the net whose
+/// file's SHA-256 is `net`, since a search with any other would not be the chunk's search again.
+fn researchable(header: &Header, net: [u8; 32]) -> Result<(), String> {
+    built_here(header, net)?;
+    if header.net_sha256 == net {
         return Ok(());
     }
-    let (named, ships) = (hex(&header.net_sha256), hex(&shipped));
+    let (named, loaded) = (hex(&header.net_sha256), hex(&net));
     Err(format!(
-        "the chunk's network is {named} and this build's {ships}"
+        "the chunk's network is {named} and the one loaded {loaded}"
     ))
 }
 
@@ -189,8 +187,8 @@ fn researchable(header: &Header) -> Result<(), String> {
 /// A chunk that does not read, or a game that does not replay.
 pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, String> {
     let read = Chunk::read(chunk)?;
-    if matches!(what, What::Researched(..)) {
-        researchable(&read.header)?;
+    if let What::Researched(_, played) = what {
+        researchable(&read.header, played.sha256)?;
     }
     let switches = Switches {
         stand_pat_fail_soft: read.header.stand_pat_fail_soft == 1,
@@ -202,8 +200,9 @@ pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, 
         let values = match what {
             What::Handcrafted => handcrafted(record),
             What::Proven(tables) => proven(record, tables),
-            What::Researched(tables, net) => {
+            What::Researched(tables, played) => {
                 let tt = tt.ok_or("no table for the re-search")?;
+                let net = played.net.as_ref();
                 researched(record, (tables, net), (nodes, switches), tt)
             }
         };
@@ -319,9 +318,11 @@ fn loaded(paths: &str) -> Result<Tables, String> {
 pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
     let (flags, paths) = split(args).map_err(Failure::Usage)?;
     let (mut out, mut what, mut threads, mut syzygy) = (None, None, 1, None);
+    let mut net: Option<PathBuf> = None;
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => out = Some(PathBuf::from(value)),
+            "--net" => net = Some(PathBuf::from(value)),
             "--what" => what = Some(value.as_str()),
             "--syzygy" => syzygy = Some(value.as_str()),
             "--threads" => {
@@ -341,19 +342,26 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
             "--syzygy DIR goes with --what proven or researched and nothing else".to_string(),
         ));
     }
+    let researching = what == Some("researched");
+    if net.is_some() && !researching {
+        return Err(Failure::Usage(
+            "--net FILE goes with --what researched and nothing else".to_string(),
+        ));
+    }
     let Some(out) = out else {
         return Err(Failure::Usage("name --out DIR".to_string()));
     };
     if paths.is_empty() {
         return Err(Failure::Usage("name a chunk or a directory".to_string()));
     }
-    let tables = syzygy.map(loaded).transpose().map_err(Failure::Usage)?;
-    let net = match what {
-        Some("researched") => shipped_net().map_err(Failure::Work)?,
-        _ => None,
+    let played = if researching {
+        played_by(net.as_deref()).map_err(Failure::Work)?
+    } else {
+        Played::handcrafted()
     };
+    let tables = syzygy.map(loaded).transpose().map_err(Failure::Usage)?;
     let what = match (what, tables.as_ref()) {
-        (Some("researched"), Some(tables)) => What::Researched(tables, net.as_ref()),
+        (Some("researched"), Some(tables)) => What::Researched(tables, &played),
         (_, Some(tables)) => What::Proven(tables),
         _ => What::Handcrafted,
     };
@@ -376,12 +384,12 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
             "  not examined: the table files against their published checksums"
         );
     }
-    if matches!(what, What::Researched(..)) {
-        let net = hex(&shipped_net_sha256());
+    if researching {
+        let net = hex(&played.sha256);
         let _ = writeln!(
             stdout,
-            "re-searched positions of {FEWEST} to {MOST} pieces with the shipped net {net}, at \
-             each chunk's own node count and switches"
+            "re-searched positions of {FEWEST} to {MOST} pieces with the net {net}, at each \
+             chunk's own node count and switches"
         );
     }
     let _ = writeln!(
@@ -403,7 +411,7 @@ mod tests {
 
     use super::{handcrafted, proven_by, stored, to_search};
     use crate::eval;
-    use crate::score::{mate_in, mated_in, tb_loss_in, tb_win_in};
+    use crate::score::{self, mate_in, mated_in, points, tb_loss_in, tb_win_in};
     use crate::syzygy::Wdl;
 
     /// A standard start and four moves, with the key and the evaluation of the position each move
@@ -415,7 +423,8 @@ mod tests {
         for text in ["e2e4", "c7c5", "g1f3", "d7d6"] {
             let m = parse_uci(&generate_legal(&board), text).expect("legal");
             keys.push(board.key());
-            evaluations.push(i16::try_from(eval::evaluate(&board)).expect("in range"));
+            evaluations
+                .push(i16::try_from(score::value(eval::evaluate(&board))).expect("in range"));
             moves.push((encode_move(m), 0));
             board.play(m);
         }
@@ -486,8 +495,8 @@ mod tests {
     #[test]
     fn a_re_searched_score_is_stored_by_what_it_decides() {
         assert_eq!(stored(None), UNSEARCHED);
-        assert_eq!(stored(Some(150)), 150);
-        assert_eq!(stored(Some(-80)), -80);
+        assert_eq!(stored(Some(points(150))), 150);
+        assert_eq!(stored(Some(points(-80))), -80);
         assert_eq!(stored(Some(tb_win_in(3))), DECIDED_WIN);
         assert_eq!(stored(Some(mate_in(5))), DECIDED_WIN);
         assert_eq!(stored(Some(tb_loss_in(3))), DECIDED_LOSS);

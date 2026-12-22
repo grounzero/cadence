@@ -56,7 +56,7 @@ fn searched_with(board: &mut Position, tt: &Table) -> Searched {
     Searched {
         best,
         depth: search.completed_depth(),
-        score: search.score(),
+        score: search.reported_score(),
         nodes: search.nodes(),
         roots: search.iteration_roots().to_vec(),
     }

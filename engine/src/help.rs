@@ -71,11 +71,12 @@ usage: cadence datagen run --out DIR --run-seed HEX|fresh [--threads N]
                            [--chunk-games N] [--standard-share P]
                            [--stand-pat fail-hard|fail-soft]
                            [--margins static|table] [--host NAME]
+                           [--net FILE]
 
 Writes packed chunks of games into DIR until a STOP file appears there; a PAUSE
-file pauses it. The games are played with the network built into the engine,
-and every chunk's header names that network's SHA-256. Built only with the
-packed-datagen feature.
+file pauses it. The games are played with the network built into the engine, or
+the one --net names, and every chunk's header names that network's SHA-256.
+Built only with the packed-datagen feature.
 
   --run-seed HEX|fresh   the run's seed, or a fresh one that is recorded
   --threads N            games played at once
@@ -89,7 +90,10 @@ packed-datagen feature.
                          bound beats the static evaluation; recorded in each
                          chunk's header, and off (static) by default
   --host NAME            the machine name recorded with the run, by default
-                         the hostname";
+                         the hostname
+  --net FILE             the network file to play with in place of the built-in
+                         one; either is refused unless its header says
+                         self-play";
 
 const DATAGEN_REPAIR: &str = "\
 usage: cadence datagen repair CHUNK.tmp
@@ -99,7 +103,8 @@ with the packed-datagen feature.";
 
 const DATAGEN_VALUES: &str = "\
 usage: cadence datagen values PATH... --what handcrafted|proven|researched
-                              [--syzygy DIR] --out DIR [--threads N]
+                              [--syzygy DIR] [--net FILE] --out DIR
+                              [--threads N]
 
 Writes one value for every stored move of each chunk into DIR, in a file named
 for the chunk and tied to it by the chunk's SHA-256, which the converter reads
@@ -113,27 +118,33 @@ packed-datagen feature.
                        or none where they do not settle it
   --what researched    datagen's search again, the tables probed in it, at each
                        kept position of 6 to 9 pieces, at the chunk's own node
-                       count and switches with the shipped net: the mover's
-                       score, a mate or table result found, or none
+                       count and switches with the chunk's own network: the
+                       mover's score, a mate or table result found, or none
   --syzygy DIR         the tables --what proven or researched reads, as
                        SyzygyPath takes them
+  --net FILE           the network file --what researched searches with, in
+                       place of the built-in one
   --out DIR            where the files go, made if it is not there
   --threads N          threads to use";
 
 const DATAGEN_VERIFY: &str = "\
 usage: cadence datagen verify PATH... [--replay 1/N] [--threads N] [--manifest]
+                              [--net FILE]
 
-Checks chunks against their sidecars, this build's settings and network, and
-the rules, and refuses a chunk that names another network. Built only with the
-packed-datagen feature.
+Checks chunks against their sidecars, this build's settings, the network built
+into the engine or the one --net names, and the rules, and refuses a chunk that
+names another network. Built only with the packed-datagen feature.
 
   --replay 1/N   regenerate every Nth game and compare it move for move
   --threads N    threads to use
-  --manifest     write a directory's MANIFEST.tsv once every chunk in it passes";
+  --manifest     write a directory's MANIFEST.tsv once every chunk in it passes
+  --net FILE     the network file the chunks were played with, in place of the
+                 built-in one";
 
 const DATAGEN_WALK: &str = "\
 usage: cadence datagen walk [--nodes N] [--stand-pat fail-hard|fail-soft]
-                            [--margins static|table] [--handcrafted]
+                            [--margins static|table]
+                            [--handcrafted | --net FILE]
 
 Reads lines from standard input, each a FEN optionally followed by `moves` and
 a line of moves, and searches every position of the line with datagen's own
@@ -148,7 +159,9 @@ taking its rook, and the score `none` where no depth finished.
                        default
   --margins table      datagen's margins reading the table's score, off
                        (static) by default
-  --handcrafted        the handcrafted evaluation, not the shipped network";
+  --handcrafted        the handcrafted evaluation, not the shipped network
+  --net FILE           this network file in place of the shipped one, refused
+                       unless its header says self-play";
 
 #[cfg(test)]
 mod tests {

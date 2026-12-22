@@ -7,7 +7,7 @@
 use cadence_core::position::Board;
 use cadence_core::{Colour, PieceType};
 
-use crate::score::{self, Score};
+use crate::score;
 use crate::tune::{Tunable, Tunables};
 
 /// Enough that a game's pawn keys rarely collide, small enough to sit in cache beside the history.
@@ -22,11 +22,13 @@ const WEIGHT_UNIT: i32 = 256;
 
 /// Keeps a corrected evaluation off the decided scale, below the mates and the tablebase band. It
 /// bounds each table and their sum.
-pub const MAX_CORRECTION: Score = 256;
-const _: () = assert!(score::MAX_EVAL + MAX_CORRECTION < score::TB_WIN_IN_MAX_PLY);
+pub const MAX_CORRECTION: i32 = 256;
+const _: () = assert!(
+    score::value(score::MAX_EVAL) + MAX_CORRECTION < score::value(score::TB_WIN_IN_MAX_PLY)
+);
 
 /// Holds [`fold`]'s products inside an `i32` at any weight up to [`WEIGHT_UNIT`].
-const DELTA_CEILING: Score = 4096;
+const DELTA_CEILING: i32 = 4096;
 const _: () = assert!(
     (LIMIT as i64 + DELTA_CEILING as i64 * GRAIN as i64) * (WEIGHT_UNIT as i64) < i32::MAX as i64
 );
@@ -105,13 +107,13 @@ impl CorrectionHistory {
     /// For the gates: the correction a position reads, from its own keys and side to move.
     #[cfg(feature = "counters")]
     #[must_use]
-    pub fn correction_at(&self, board: &Board) -> Score {
+    pub fn correction_at(&self, board: &Board) -> i32 {
         self.correction(&CorrectionKeys::of(board), board.side_to_move())
     }
 
     /// For the gates: an update at a position, from its own keys and side to move.
     #[cfg(feature = "counters")]
-    pub fn update_at(&mut self, tunables: &Tunables, board: &Board, delta: Score, depth: u32) {
+    pub fn update_at(&mut self, tunables: &Tunables, board: &Board, delta: i32, depth: u32) {
         self.update(
             tunables,
             &CorrectionKeys::of(board),
@@ -123,7 +125,7 @@ impl CorrectionHistory {
 
     /// The tables' sum, so a structure seen before still corrects a new set of pieces in part.
     #[must_use]
-    pub fn correction(&self, keys: &CorrectionKeys, side: Colour) -> Score {
+    pub fn correction(&self, keys: &CorrectionKeys, side: Colour) -> i32 {
         read(
             Self::indices(keys, side)
                 .iter()
@@ -139,7 +141,7 @@ impl CorrectionHistory {
         tunables: &Tunables,
         keys: &CorrectionKeys,
         side: Colour,
-        delta: Score,
+        delta: i32,
         depth: u32,
     ) {
         for i in Self::indices(keys, side) {
@@ -168,7 +170,7 @@ impl Default for CorrectionHistory {
 }
 
 /// A weighted mean of the slot and the delta, whose weight grows with depth up to the ceiling.
-fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
+fn fold(tunables: &Tunables, slot: i32, delta: i32, depth: u32) -> i32 {
     let widest = tunables
         .get(Tunable::CorrectionMaxDelta)
         .clamp(0, DELTA_CEILING);
@@ -184,7 +186,7 @@ fn fold(tunables: &Tunables, slot: i32, delta: Score, depth: u32) -> i32 {
     next.clamp(-LIMIT, LIMIT)
 }
 
-fn read(sum: i32) -> Score {
+fn read(sum: i32) -> i32 {
     (sum / GRAIN).clamp(-MAX_CORRECTION, MAX_CORRECTION)
 }
 
@@ -203,9 +205,9 @@ mod proofs {
         };
         let correction = read(slot() + slot() + slot());
         assert!(correction.abs() <= MAX_CORRECTION);
-        let eval: Score = kani::any();
+        let eval: score::Score = kani::any();
         kani::assume(eval > -score::MAX_EVAL && eval < score::MAX_EVAL);
-        assert!(!score::is_decisive(eval + correction));
+        assert!(!score::is_decisive(score::corrected_by(eval, correction)));
     }
 
     /// An update keeps its slot within the limit, for any delta and depth.
