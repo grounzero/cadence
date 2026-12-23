@@ -64,9 +64,16 @@ const _: () = assert!(MAX_EVAL.0 < TB_WIN_IN_MAX_PLY.0);
 /// A drawn position's score, at every draw rule.
 pub const DRAW: Score = Score(0);
 
-/// What an aborted search returns, and what is reported before any line finishes. Every caller
-/// discards an aborted value, so it never judges the position and need not follow `DRAW`.
-pub const ABORTED: Score = Score(0);
+/// What a stopped search returns, outside every score's range so no reader can take it for one.
+/// Only the stop's own path carries it, and a debug build refuses it anywhere a score is classified.
+pub const ABORTED: Score = Score(INFINITE.0 + 1);
+
+/// Whether `score` is a score at all, as `ABORTED` and its negation are not.
+#[inline]
+#[must_use]
+const fn is_real(score: Score) -> bool {
+    score.0 <= INFINITE.0 && score.0 >= -INFINITE.0
+}
 
 /// # Panics
 ///
@@ -107,6 +114,7 @@ pub const fn tb_loss_in(ply: usize) -> Score {
 #[inline]
 #[must_use]
 pub const fn is_mate(score: Score) -> bool {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     score.0 >= MATE_IN_MAX_PLY.0 || score.0 <= -MATE_IN_MAX_PLY.0
 }
 
@@ -115,6 +123,7 @@ pub const fn is_mate(score: Score) -> bool {
 #[inline]
 #[must_use]
 pub const fn is_decisive(score: Score) -> bool {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     score.0 >= TB_WIN_IN_MAX_PLY.0 || score.0 <= -TB_WIN_IN_MAX_PLY.0
 }
 
@@ -151,6 +160,7 @@ pub fn uci(score: Score) -> String {
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "asserted in range below")]
 pub const fn to_tt(score: Score, ply: usize) -> i16 {
+    debug_assert!(is_real(score), "not a score: a stopped search's marker");
     let stored = if score.0 >= TB_WIN_IN_MAX_PLY.0 {
         score.0 + ply_score(ply)
     } else if score.0 <= -TB_WIN_IN_MAX_PLY.0 {
@@ -226,6 +236,30 @@ pub const fn raised_by(score: Score, margin: i32) -> Score {
 #[must_use]
 pub const fn lowered_by(score: Score, margin: i32) -> Score {
     Score(score.0.saturating_sub(margin))
+}
+
+/// A pruning margin added to `score`, or nothing where `score` is decided: a mate or a table's
+/// result is not on the scale a margin is measured in.
+#[inline]
+#[must_use]
+pub const fn margin_above(score: Score, margin: i32) -> Option<Score> {
+    if is_decisive(score) {
+        None
+    } else {
+        Some(raised_by(score, margin))
+    }
+}
+
+/// A pruning margin taken from `score`, or nothing where `score` is decided, for
+/// [`margin_above`]'s reason.
+#[inline]
+#[must_use]
+pub const fn margin_below(score: Score, margin: i32) -> Option<Score> {
+    if is_decisive(score) {
+        None
+    } else {
+        Some(lowered_by(score, margin))
+    }
 }
 
 /// An evaluation with its correction added. Both are bounded far inside the integer, so the sum is
@@ -431,6 +465,34 @@ impl kani::Arbitrary for Score {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    /// A margin refuses exactly the decided scores, and on any other moves the score as the plain
+    /// offset does.
+    #[kani::proof]
+    fn a_margin_refuses_exactly_the_decided_scores() {
+        let score: Score = kani::any();
+        kani::assume((-INFINITE..=INFINITE).contains(&score));
+        let margin: i32 = kani::any();
+        assert_eq!(margin_above(score, margin).is_none(), is_decisive(score));
+        assert_eq!(margin_below(score, margin).is_none(), is_decisive(score));
+        if !is_decisive(score) {
+            assert_eq!(margin_above(score, margin), Some(raised_by(score, margin)));
+            assert_eq!(margin_below(score, margin), Some(lowered_by(score, margin)));
+        }
+    }
+
+    /// A stored score that reads as decided at any ply was decided as written, which a probe's
+    /// refusal of decided scores rests on.
+    #[kani::proof]
+    fn a_score_decided_at_any_ply_was_decided_as_written() {
+        let stored: i16 = kani::any();
+        kani::assume((-INFINITE.0..=INFINITE.0).contains(&i32::from(stored)));
+        let ply: usize = kani::any();
+        kani::assume(ply <= MAX_PLY);
+        if is_decisive(from_tt(stored, ply)) {
+            assert!(is_decisive(from_tt(stored, 0)));
+        }
+    }
 
     /// `from_tt` inverts `to_tt` at every ply, and every stored value fits in an `i16`.
     #[kani::proof]

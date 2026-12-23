@@ -39,9 +39,8 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
 }
 
-/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
-/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
-/// re-searched.
+/// Refused in check and with alpha a decided loss, where a wrong skip loses a mate defence, and at
+/// PV nodes, whose line is the one reported. Unlike a reduction, a skip is never re-searched.
 #[must_use]
 pub fn lmp_index(
     tunables: &Tunables,
@@ -53,8 +52,8 @@ pub fn lmp_index(
 ) -> Option<usize> {
     let count = lmp_count(tunables, depth);
     let deepest = tunables.unsigned(Tunable::LmpDepth);
-    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
-        .then_some(count)
+    let lost = alpha <= -score::TB_WIN_IN_MAX_PLY;
+    (!in_check && !pv && !lost && depth <= deepest && moves > count).then_some(count)
 }
 
 /// The check exemption is the caller's.
@@ -71,6 +70,17 @@ pub fn futility_margin(tunables: &Tunables, depth: u32) -> i32 {
     per_ply.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX))
 }
 
+/// The margins' evaluation, which `margin_eval` keeps off the decided scale so a margin can take it
+/// as it stands. A debug build checks it, since a decided one would need the refusing margins.
+#[inline]
+fn evaluation(eval: Score) -> Score {
+    debug_assert!(
+        !score::is_decisive(eval),
+        "a decided score where an evaluation belongs"
+    );
+    eval
+}
+
 /// Alpha on the decided scale refuses it; in check `eval` is `None`, so it cannot fire.
 #[must_use]
 pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: Score) -> bool {
@@ -79,7 +89,7 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     };
     depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
-        && score::raised_by(eval, futility_margin(tunables, depth)) <= alpha
+        && score::raised_by(evaluation(eval), futility_margin(tunables, depth)) <= alpha
 }
 
 /// The evaluation the margins read: the table's score where its bound says the static one is too
@@ -120,7 +130,7 @@ pub fn reverse_futile(
     depth: u32,
     beta: Score,
 ) -> Option<Score> {
-    let bound = score::lowered_by(eval?, reverse_futility_margin(tunables, depth));
+    let bound = score::lowered_by(evaluation(eval?), reverse_futility_margin(tunables, depth));
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
 
@@ -134,10 +144,10 @@ pub fn probcut_bound(
     beta: Score,
 ) -> Option<Score> {
     eval?;
-    let raised = score::raised_by(beta, tunables.get(Tunable::ProbcutMargin));
+    // Nothing where `beta` is decided, so only the raised bound is tested here.
+    let raised = score::margin_above(beta, tunables.get(Tunable::ProbcutMargin))?;
     (depth >= tunables.unsigned(Tunable::ProbcutDepth)
         && score::is_null_window(alpha, beta)
-        && !score::is_decisive(beta)
         && !score::is_decisive(raised))
     .then_some(raised)
 }
@@ -218,7 +228,8 @@ mod proofs {
         let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
         let scores = -score::INFINITE..=score::INFINITE;
         kani::assume(scores.contains(&alpha) && scores.contains(&beta));
-        kani::assume(eval.is_none_or(|e| scores.contains(&e)));
+        // An evaluation as `margin_eval` makes it, which is never on the decided scale.
+        kani::assume(eval.is_none_or(|e| scores.contains(&e) && !score::is_decisive(e)));
         if futile_node(&tunables, eval, depth, alpha) {
             assert!(eval.is_some() && !score::is_decisive(alpha));
         }
@@ -231,7 +242,7 @@ mod proofs {
     }
 
     /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
-    /// nor with alpha on the decided scale.
+    /// nor with alpha a decided loss.
     #[kani::proof]
     #[kani::unwind(24)]
     fn late_move_pruning_keeps_its_exemptions() {
@@ -242,7 +253,7 @@ mod proofs {
         kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
         if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
-            assert!(!in_check && !pv && !score::is_decisive(alpha));
+            assert!(!in_check && !pv && alpha > -score::TB_WIN_IN_MAX_PLY);
             assert!(count >= REDUCTION_INDEX && moves > count);
         }
     }

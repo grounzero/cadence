@@ -20,6 +20,16 @@ const CUTOFF_CLOCK: u8 = 90;
 pub(super) const TABLE_DEPTH: u32 = 49;
 const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
 
+/// The plies from the node that stored `written` to the mate it names, where it names one. A value
+/// past the mates, as a node that searched no move stores, names none.
+fn plies_to_mate(written: i16) -> Option<u32> {
+    let magnitude = i32::from(written).abs();
+    let mate = score::value(score::MATE);
+    (score::value(score::MATE_IN_MAX_PLY)..=mate)
+        .contains(&magnitude)
+        .then(|| (mate - magnitude).unsigned_abs())
+}
+
 /// A stored score and its bound, read whatever the entry's depth.
 pub(in crate::search) type Stored = (Score, Bound);
 
@@ -49,6 +59,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             || clock >= CUTOFF_CLOCK
             || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
         {
+            return (hit.mv, None, eval, None);
+        }
+        // A mate further off than the half-moves the clock has left may be a draw by now, whatever
+        // the depth it was stored at: it cuts nothing and is no evidence, and its move is kept.
+        if plies_to_mate(hit.score).is_some_and(|plies| u32::from(clock) + plies >= 100) {
             return (hit.mv, None, eval, None);
         }
         let score = score::from_tt(hit.score, ply);

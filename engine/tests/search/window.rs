@@ -180,7 +180,7 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
             let mut b = support::position(fen);
             let mut s = support::search(Limits::depth(WINDOW_DEPTH), &stop, &tt);
             let best = s.run(&mut b, &mut Vec::new());
-            (best.to_uci_chess960(), s.score())
+            (best.to_uci_chess960(), s.reported_score())
         })
         .collect();
     println!("depth {WINDOW_DEPTH}, no table: {got:?}");

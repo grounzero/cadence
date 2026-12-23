@@ -175,10 +175,10 @@ fn a_mate_first_found_behind_the_aspiration_window_is_exact() {
             "{fen}: depth {depth} played {found:?}, mates are {keys:?}"
         );
         assert_eq!(
-            s.score(),
+            s.reported_score(),
             mate_in(5),
             "{fen}: final {}",
-            score::uci(s.score())
+            score::uci(s.reported_score())
         );
         assert!(
             keys.contains(&best),

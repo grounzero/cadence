@@ -10,7 +10,7 @@ use cadence_core::attacks::{
 };
 use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
-use cadence_core::{Bitboard, CastleSide, Colour, Move, PieceType, Square, generate_legal};
+use cadence_core::{Bitboard, Colour, Move, PieceType, Square, generate_legal};
 
 /// The score a minimised file gives a position that joins two chains and is not data.
 pub(super) const NO_SCORE: i16 = 32_002;
@@ -109,10 +109,12 @@ pub(super) fn walk(block: &[u8], each: &mut dyn FnMut(&Position)) -> Result<(), 
 fn chain(bytes: &[u8], each: &mut dyn FnMut(&Position)) -> Result<usize, String> {
     let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let (mut ply, mut result) = (word(28) & 0x3fff, result_of(word(28) >> 14)?);
-    let mut board = unpack(&bytes[..24], bytes[31], ply)?;
+    let raw = word(24);
+    let castle_to = (raw >> 14 == 2).then_some(usize::from((raw >> 2) & 63));
+    let (mut board, mut coded) = unpack(&bytes[..24], bytes[31], ply, castle_to)?;
     let count = word(32);
     let mut score = unmap(word(26));
-    let Some(mut played) = stem_move(&board, word(24))? else {
+    let Some(mut played) = stem_move(&board, raw)? else {
         if count > 0 {
             return Err("a stem with no move and a movetext".to_string());
         }
@@ -121,17 +123,21 @@ fn chain(bytes: &[u8], each: &mut dyn FnMut(&Position)) -> Result<usize, String>
         each(&p);
         return Ok(SMALLEST);
     };
+    if count > 0 && misplayed(played) {
+        return Err("a movetext after a castle the format plays on the other side".to_string());
+    }
     each(&position(&board, played, score, ply, result, true));
     let mut bits = Bits {
         bytes: &bytes[SMALLEST..],
         at: 0,
     };
     for _ in 0..count {
+        coded.drop(played);
         board.play(played);
         let passed = passed_after(&board, played);
         ply = ply.wrapping_add(1);
         result = -result;
-        played = coded_move(&board, passed, &mut bits)?;
+        played = coded_move(&board, coded, passed, &mut bits)?;
         score = next_score(varint(&mut bits)?, score);
         each(&position(&board, played, score, ply, result, false));
     }
@@ -179,9 +185,53 @@ fn next_score(stored: u16, previous: i16) -> i16 {
     unmap(stored).wrapping_sub(previous)
 }
 
+/// The rights the format's codec holds, K, Q, k and q: set by a coded rook's corner and dropped
+/// by square alone, so in a Chess960 game they count a king's choices and are not its rights.
+#[derive(Clone, Copy)]
+struct Coded([bool; 4]);
+
+impl Coded {
+    /// A move from or to e1 drops both of white's, h1 its short and a1 its long, as rank 8 does
+    /// black's.
+    fn drop(&mut self, played: Move) {
+        for sq in [played.from_sq().index(), played.to_sq().index()] {
+            let gone: &[usize] = match sq {
+                4 => &[0, 1],
+                7 => &[0],
+                0 => &[1],
+                60 => &[2, 3],
+                63 => &[2],
+                56 => &[3],
+                _ => &[],
+            };
+            for &i in gone {
+                self.0[i] = false;
+            }
+        }
+    }
+
+    /// Whether `us` holds its long right and its short one.
+    fn held(self, us: Colour) -> (bool, bool) {
+        let at = if us == Colour::White { 0 } else { 2 };
+        (self.0[at + 1], self.0[at])
+    }
+}
+
+/// Whether the format plays this stem castle wrongly: it castles short only with the rook on the
+/// h-file, so a short castle whose rook stands elsewhere lands on the long side.
+fn misplayed(played: Move) -> bool {
+    let (king, rook) = (played.from_sq().index() % 8, played.to_sq().index() % 8);
+    played.is_castle() && rook > king && rook != 7
+}
+
 /// The 24 packed bytes as a board, with the counter and ply the stem gives and the en-passant
-/// square they hold as it stands.
-fn unpack(packed: &[u8], counter: u8, ply: u16) -> Result<Board, String> {
+/// square they hold as it stands, and the codec's rights beside it.
+fn unpack(
+    packed: &[u8],
+    counter: u8,
+    ply: u16,
+    castle_to: Option<usize>,
+) -> Result<(Board, Coded), String> {
     let occupied = u64::from_be_bytes(packed[..8].try_into().map_err(|_| "a short stem")?);
     if occupied.count_ones() > 32 {
         return Err("more than 32 pieces".to_string());
@@ -189,6 +239,7 @@ fn unpack(packed: &[u8], counter: u8, ply: u16) -> Result<Board, String> {
     let mut grid = ['.'; 64];
     // The rights in the order a placement names them: K, Q, k, q.
     let (mut black, mut rights, mut passed) = (false, [false; 4], None);
+    let mut coded = 0_u64;
     let mut rest = occupied;
     let mut i = 0;
     while rest != 0 {
@@ -209,10 +260,12 @@ fn unpack(packed: &[u8], counter: u8, ply: u16) -> Result<Board, String> {
             }
             13 => {
                 rights[usize::from(sq == 0)] = true;
+                coded |= 1 << sq;
                 'R'
             }
             14 => {
                 rights[2 + usize::from(sq == 56)] = true;
+                coded |= 1 << sq;
                 'r'
             }
             _ => {
@@ -221,11 +274,28 @@ fn unpack(packed: &[u8], counter: u8, ply: u16) -> Result<Board, String> {
             }
         };
     }
+    // The board holds only rights it can be shown to play: king on e1 or e8 with its coded rook in
+    // the corner, as the codec's own castle is, or the rook the stem's castle names.
+    let corners = [
+        (4, 'K', 7, 'R'),
+        (4, 'K', 0, 'R'),
+        (60, 'k', 63, 'r'),
+        (60, 'k', 56, 'r'),
+    ];
     let mut castling: String = "KQkq"
         .chars()
-        .zip(rights)
-        .filter_map(|(letter, on)| on.then_some(letter))
+        .zip(corners)
+        .filter(|&(_, (king, k, rook, r))| {
+            grid[king] == k && grid[rook] == r && coded & (1 << rook) != 0
+        })
+        .map(|(letter, _)| letter)
         .collect();
+    let file = |to: usize| b'a' + (to % 8) as u8;
+    match castle_to.map(|to| (grid[to], file(to))) {
+        Some(('R', f)) => castling.push(char::from(f.to_ascii_uppercase())),
+        Some(('r', f)) => castling.push(char::from(f)),
+        _ => {}
+    }
     if castling.is_empty() {
         castling.push('-');
     }
@@ -236,7 +306,8 @@ fn unpack(packed: &[u8], counter: u8, ply: u16) -> Result<Board, String> {
         placement(&grid),
         ply / 2 + 1
     );
-    Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))
+    let board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
+    Ok((board, Coded(rights)))
 }
 
 /// The pieces of a 64-square grid, a1 first, as a placement field from rank 8 down.
@@ -401,7 +472,12 @@ fn varint(bits: &mut Bits) -> Result<u16, String> {
 }
 
 /// The next move of a movetext, read against `board` before it is played.
-fn coded_move(board: &Board, passed: Option<Square>, bits: &mut Bits) -> Result<Move, String> {
+fn coded_move(
+    board: &Board,
+    coded: Coded,
+    passed: Option<Square>,
+    bits: &mut Bits,
+) -> Result<Move, String> {
     let us = board.side_to_move();
     let own = board.by_colour(us);
     let from = nth(own, bits.index(own.count())?).ok_or("no such piece")?;
@@ -433,9 +509,7 @@ fn coded_move(board: &Board, passed: Option<Square>, bits: &mut Bits) -> Result<
         }
         PieceType::King => {
             let candidates = to_squares(king_attacks(from));
-            let rights = board.castling_rights();
-            let long = rights.has(us, CastleSide::Queen);
-            let short = rights.has(us, CastleSide::King);
+            let (long, short) = coded.held(us);
             let count = candidates.count();
             let value = bits.index(count + u32::from(long) + u32::from(short))?;
             if value < count {
@@ -484,8 +558,119 @@ mod tests {
 
     use cadence_core::fen::START_FEN;
     use cadence_core::position::Board;
+    use cadence_core::{Colour, Square};
 
     use super::{Bits, Block, NO_SCORE, next_block, next_score, unmap, varint, walk, width};
+
+    /// A stem of `fen`'s position with the rooks on `coded` holding a right, its move `raw`, a score
+    /// of zero at ply 20 in a drawn game, and `count` moves of movetext to follow.
+    fn stem(fen: &str, coded: &[usize], raw: u16, count: u16) -> Vec<u8> {
+        let board = Board::from_fen(fen).expect("a position");
+        let black = board.side_to_move() == Colour::Black;
+        let (mut occupied, mut codes) = (0_u64, Vec::new());
+        for sq in 0..64_u8 {
+            let Some(piece) = board.piece_at(Square::new(sq)) else {
+                continue;
+            };
+            occupied |= 1 << sq;
+            let letter = piece.to_char();
+            let plain = "PpNnBbRrQqKk".find(letter).expect("a piece letter");
+            let code = match letter {
+                'R' if coded.contains(&usize::from(sq)) => 13,
+                'r' if coded.contains(&usize::from(sq)) => 14,
+                'k' if black => 15,
+                _ => u8::try_from(plain).expect("under 12"),
+            };
+            codes.push(code);
+        }
+        let mut nibbles = [0_u8; 16];
+        for (i, code) in codes.into_iter().enumerate() {
+            nibbles[i / 2] |= if i % 2 == 0 { code } else { code << 4 };
+        }
+        let mut bytes = occupied.to_be_bytes().to_vec();
+        bytes.extend(nibbles);
+        bytes.extend(raw.to_be_bytes());
+        bytes.extend([0, 0, 0, 20, 0, 0]);
+        bytes.extend(count.to_be_bytes());
+        bytes
+    }
+
+    /// `chains` as one block.
+    fn block(chains: &[Vec<u8>]) -> Vec<u8> {
+        let body = chains.concat();
+        let mut bytes = b"BINP".to_vec();
+        bytes.extend(u32::try_from(body.len()).expect("small").to_le_bytes());
+        bytes.extend(body);
+        bytes
+    }
+
+    /// Four Chess960 castles as stem moves, king to rook, each followed by one reply: the three the
+    /// format plays rightly go on, and the short one with its rook off the h-file stands alone but
+    /// is refused with a movetext after it.
+    #[test]
+    fn a_chess960_castle_in_a_stem_is_played_and_one_the_format_misplays_ends_its_chain() {
+        let cases = [
+            (
+                "4k3/8/8/8/8/8/8/RK6 w - - 0 1",
+                0,
+                0x8100,
+                0b0010_0000,
+                "4k3/8/8/8/8/8/8/2KR4 b",
+            ),
+            (
+                "4k3/8/8/8/8/8/8/5K1R w - - 0 1",
+                7,
+                0x851C,
+                0,
+                "4k3/8/8/8/8/8/8/5RK1 b",
+            ),
+            (
+                "5k1r/8/8/8/8/8/8/4K3 b - - 0 1",
+                63,
+                0xBDFC,
+                0,
+                "5rk1/8/8/8/8/8/8/4K3 w",
+            ),
+        ];
+        for (fen, rook, raw, reply, after) in cases {
+            let bytes = block(&[[stem(fen, &[rook], raw, 1), vec![reply]].concat()]);
+            let mut seen = Vec::new();
+            walk(&bytes, &mut |p| {
+                seen.push((p.board.key(), p.played.is_castle()));
+            })
+            .expect(fen);
+            let after = Board::from_fen(&format!("{after} - - 1 1"))
+                .expect("after")
+                .key();
+            assert_eq!(seen.len(), 2, "{fen}");
+            assert!(seen[0].1, "{fen}");
+            assert_eq!(seen[1].0, after, "{fen}");
+        }
+        let fen = "4k3/8/8/8/8/8/8/5KR1 w - - 0 1";
+        assert!(walk(&block(&[stem(fen, &[6], 0x8518, 0)]), &mut |_| {}).is_ok());
+        let on = block(&[[stem(fen, &[6], 0x8518, 1), vec![0]].concat()]);
+        assert!(walk(&on, &mut |_| {}).is_err_and(|e| e.contains("on the other side")));
+    }
+
+    /// A rook coded beside a king off the e-file gives the board no right, yet the codec counts it
+    /// among the king's choices after the king has moved, which only the codec's own rule keeps.
+    #[test]
+    fn the_codec_s_rights_count_a_king_s_choices_where_the_board_holds_none() {
+        let fen = "4k3/8/8/8/8/8/8/5K1R w - - 0 1";
+        // Black's king e8 to d7, the first of five, then White's king f2 to f1, the second of nine.
+        let movetext = vec![0b0000_0000, 0b1000_1000, 0b0000_0000];
+        let bytes = block(&[[stem(fen, &[7], 0x0534, 2), movetext].concat()]);
+        let mut seen = Vec::new();
+        walk(&bytes, &mut |p| {
+            let m = p.played;
+            seen.push((p.board.key(), m.from_sq().index(), m.to_sq().index()));
+        })
+        .expect("decodes");
+        let none = Board::from_fen("4k3/8/8/8/8/8/8/5K1R w - - 0 11").expect("no rights");
+        let moves: Vec<_> = seen.iter().map(|&(_, from, to)| (from, to)).collect();
+        assert_eq!(moves, vec![(5, 13), (60, 51), (13, 5)]);
+        assert_eq!(seen[0].0, none.key());
+    }
 
     /// The format note's worked example: the start, e2 to e4 scored 30 in a game White won, then
     /// e7 to e5 scored -25 from Black's side.

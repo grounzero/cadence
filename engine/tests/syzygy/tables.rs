@@ -125,7 +125,7 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
     search.set_tables(&tables, ranked.decided);
     search.run(&mut support::position(fen), &mut Vec::new());
     assert!(tables.hits() > 0, "no probe answered");
-    let score = search.score();
+    let score = search.reported_score();
     assert!(score > points(0) && is_decisive(score), "{score}");
     let _ = std::fs::remove_dir_all(wdl_only);
 }

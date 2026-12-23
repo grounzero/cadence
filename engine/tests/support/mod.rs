@@ -197,7 +197,7 @@ pub fn searched(
     let best = s.run(board, &mut sink);
     Searched {
         best,
-        score: s.score(),
+        score: s.reported_score(),
         nodes: s.nodes(),
         depth: s.completed_depth(),
         pv: s.pv().to_vec(),

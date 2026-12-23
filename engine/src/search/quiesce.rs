@@ -36,6 +36,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.static_eval(board)
     }
 
+    /// A capture's reply from this node's side, searched over this node's `alpha` to `beta`, or
+    /// nothing once the search has stopped. The quiescence search's one way to read a child.
+    #[inline(always)]
+    pub(super) fn quiescence_child(
+        &mut self,
+        board: &mut Position,
+        ply: usize,
+        alpha: Score,
+        beta: Score,
+    ) -> Option<Score> {
+        let score = -self.quiesce(board, ply + 1, -beta, -alpha);
+        (!self.run.aborted).then_some(score)
+    }
+
     /// Stands pat only out of check: a side in check must answer it.
     pub(super) fn quiesce(
         &mut self,
@@ -133,11 +147,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // As in the main search's `make`: the child's bucket is read before the accumulator.
             let tt = self.tt;
             board.make_move_then(m, |key| tt.touch(key));
-            let score = -self.quiesce(board, ply + 1, -beta, -alpha);
+            let score = self.quiescence_child(board, ply, alpha, beta);
             board.unmake_move(m);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return ABORTED;
-            }
+            };
             if score > best {
                 best = score;
                 if score > alpha {

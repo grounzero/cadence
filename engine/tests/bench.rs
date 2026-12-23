@@ -187,9 +187,9 @@ fn the_count_equals_bench_txt() {
     );
 }
 
-/// The net's count with the singular question off: the bench of the build the question was added
-/// to, `0.7.2+1`, whose search the off switch must give back node for node.
-const WITHOUT_THE_QUESTION: u64 = 7_577_422;
+/// The net's count with the singular question off: the bench of the tag the question is merged
+/// onto, whose search the off switch must give back node for node.
+const WITHOUT_THE_QUESTION: u64 = 7_576_696;
 
 /// A guard of the off switch, which the fixes leave as it was: with the question off, the net's
 /// search on every position is the one the question was added to.
