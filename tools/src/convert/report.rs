@@ -56,11 +56,16 @@ fn kind_lines(
          score-cap {} swing-cap {} repeated-dropped {}",
         c.outside, c.in_check, c.noisy, c.no_score, c.mate, c.capped, c.swung, c.repeated_dropped
     );
+    // Deduplication reads every key, so the count across games is exact then and is not scaled.
+    let (across, across_note) = if request.dedup {
+        (c.across_games, "")
+    } else {
+        (c.across_games * s as u64, note)
+    };
     let _ = writeln!(
         text,
-        "  {name} repeated positions within-game {} across-games {}{note}",
-        c.within_game,
-        c.across_games * s as u64
+        "  {name} repeated positions within-game {} across-games {across}{across_note}",
+        c.within_game
     );
     if let Some(cap) = request.max_copies {
         let _ = writeln!(

@@ -978,6 +978,36 @@ fn a_report_sample_leaves_the_records_as_they_were() {
     );
 }
 
+#[test]
+fn deduplication_counts_the_repeats_across_games_whole_under_a_sample() {
+    let dir = scratch("dedup-sample");
+    let mut all = games(98, 40, |_| 1);
+    // A game cut short is not the same game, so its positions repeat across games.
+    for (i, index) in (40..50).enumerate() {
+        let mut shorter = all[i].clone();
+        shorter.moves.truncate(shorter.moves.len() / 2);
+        shorter.index = index;
+        shorter.seed ^= 1;
+        all.push(shorter);
+    }
+    let manifest = dataset(&dir.join("data"), 98, &[all]);
+    let across = |out: &str, extra: &[&str]| {
+        let mut args = vec!["--shuffle-seed", "7", "--dedup"];
+        args.extend_from_slice(extra);
+        let (ok, text, _) = convert(&[&manifest], &dir.join(out), &args);
+        assert!(ok, "{text}");
+        text.lines()
+            .find(|l| l.starts_with("  standard repeated positions"))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no repeats line in\n{text}"))
+    };
+    let whole = across("whole", &[]);
+    let sampled = across("sampled", &["--report-sample", "16"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!whole.ends_with("across-games 0"), "{whole}");
+    assert_eq!(sampled, whole);
+}
+
 fn label(record: &[u8]) -> (i16, u8) {
     (i16::from_le_bytes([record[24], record[25]]), record[26])
 }
