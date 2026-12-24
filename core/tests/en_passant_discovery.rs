@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An en passant capture removes a pawn from a square the move never touches, so a check it
-//! discovers through that square is the one `gives_check` must compute without making the move.
+//! An en passant capture also empties the square of the pawn it takes, which is neither where the
+//! move starts nor where it ends. `gives_check` must see a check opened through that square without
+//! making the move.
 
 use cadence_core::position::Board;
 use cadence_core::{FenStyle, Move, generate_legal};
 
-/// Each side's capture opens its rook's rank to the enemy king, one for each colour's square.
+/// Each capture takes both pawns off the rank between the capturing side's rook and the enemy king.
 const DISCOVERIES: [(&str, &str); 2] = [
     ("8/8/8/k2pP2R/8/8/8/4K3 w - d6 0 1", "e5d6"),
     ("4k3/8/8/8/r2pP2K/8/8/8 b - e3 0 1", "d4e3"),

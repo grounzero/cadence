@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! No reference to a position.
+//! The squares a piece attacks from a given square. Nothing here looks at a position, so the caller
+//! passes the occupied squares and takes its own pieces out of the answer.
 
 use crate::bitboard::Bitboard;
 use crate::magic::{self, BISHOP_DIRS, ROOK_DIRS};
 use crate::types::{Colour, Square};
-
-// ---------------------------------------------------------------------------
-// Leapers
-// ---------------------------------------------------------------------------
 
 const fn knight_from(bb: Bitboard) -> u64 {
     let ns = bb.north().north().0 | bb.south().south().0;
@@ -22,7 +19,7 @@ const fn king_from(bb: Bitboard) -> u64 {
     ew | row.north().0 | row.south().0
 }
 
-/// Function pointers are not const-callable, hence the flag.
+/// A flag and not a function pointer, because a `const fn` cannot call through one.
 const fn build_leapers(knight: bool) -> [u64; 64] {
     let mut out = [0u64; 64];
     let mut sq = 0;
@@ -67,7 +64,7 @@ pub fn king_attacks(sq: Square) -> Bitboard {
     Bitboard(KING[sq.index()])
 }
 
-/// A pawn on its promotion rank attacks nothing.
+/// The squares a pawn captures on, not those it pushes to. A pawn on its last rank has none.
 #[inline]
 #[must_use]
 pub fn pawn_attacks(c: Colour, sq: Square) -> Bitboard {
@@ -83,18 +80,14 @@ pub fn pawn_attacks_bb(c: Colour, pawns: Bitboard) -> Bitboard {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sliders
-// ---------------------------------------------------------------------------
-
-/// The first blocker in each direction included.
+/// Includes the first piece met in each direction, whichever side it belongs to.
 #[inline]
 #[must_use]
 pub fn rook_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     magic::rook_attacks(sq, occ)
 }
 
-/// The first blocker in each direction included.
+/// Includes the first piece met in each direction, whichever side it belongs to.
 #[inline]
 #[must_use]
 pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
@@ -107,14 +100,10 @@ pub fn queen_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     rook_attacks(sq, occ) | bishop_attacks(sq, occ)
 }
 
-// ---------------------------------------------------------------------------
-// BETWEEN and RAY
-// ---------------------------------------------------------------------------
-// Derived from empty-board rays: aligned if one attacks the other on an empty board.
-
+/// Two squares share a line if a rook or a bishop on one attacks the other on an empty board.
 #[expect(
     clippy::large_stack_arrays,
-    reason = "only ever const-evaluated; the arrays land in .rodata, not on a stack"
+    reason = "this runs only at compile time, so the arrays end up in the binary, not on a stack"
 )]
 const fn build_lines() -> ([[u64; 64]; 64], [[u64; 64]; 64]) {
     let mut rays = [[0u64; 64]; 2];
@@ -152,14 +141,14 @@ const fn build_lines() -> ([[u64; 64]; 64], [[u64; 64]; 64]) {
 
 static LINES: ([[u64; 64]; 64], [[u64; 64]; 64]) = build_lines();
 
-/// Open: neither end included.
+/// The squares strictly between the two. Empty if they share no line.
 #[inline]
 #[must_use]
 pub fn between(a: Square, b: Square) -> Bitboard {
     Bitboard(LINES.0[a.index()][b.index()])
 }
 
-/// Edge to edge, both ends included.
+/// The whole line through both squares, from edge to edge. Empty if they share no line.
 #[inline]
 #[must_use]
 pub fn ray(a: Square, b: Square) -> Bitboard {

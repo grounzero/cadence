@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The UCI plumbing is tested as a subprocess or not at all: nothing linking the crate as a library
-//! exercises it. The handlers are tested as functions in `position_handler.rs` and `bestmove.rs`.
+//! The UCI loop is tested by running the binary, because nothing that links the engine as a library
+//! goes through it. Its handlers are tested as functions in `position_handler.rs` and
+//! `bestmove.rs`.
 
 mod support;
 
@@ -24,11 +25,6 @@ use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci, to_uci};
 use support::bestmove;
 
-// ---------------------------------------------------------------------------
-// go / stop / bestmove
-// ---------------------------------------------------------------------------
-
-/// Spelled the way `to_uci` spells it under `chess960`.
 fn assert_bestmove_legal(out: &str, fen: &str, chess960: bool) {
     let mv = bestmove(out);
     let board = Board::from_fen(fen).expect("fen parses");
@@ -42,18 +38,15 @@ fn assert_bestmove_legal(out: &str, fen: &str, chess960: bool) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The info fields a watcher reads
-// ---------------------------------------------------------------------------
-
-/// By token position, as a GUI reads it, so a field can be inserted without moving the others.
+/// Found by name, as a GUI finds it, so that a field can be added without moving the others.
 fn field<T: std::str::FromStr>(line: &str, name: &str) -> Option<T> {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let at = toks.iter().position(|t| *t == name)?;
     toks.get(at + 1)?.parse().ok()
 }
 
-/// Both are wall-clock readings of the run, not the tree.
+/// `nps` and `time` depend on the machine and not on the tree, so they are taken out before two
+/// searches are compared.
 fn iteration_lines(out: &[String]) -> Vec<String> {
     out.iter()
         .filter(|l| l.starts_with("info depth "))

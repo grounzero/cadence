@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! go, stop and bestmove.
+//! Every `go` must be answered by exactly one legal `bestmove`, whatever arrives while it runs.
 
 use std::fmt::Write as _;
 
@@ -32,8 +32,8 @@ fn multicore_go_yields_one_legal_bestmove() {
     );
 }
 
-/// Each search thread reports what its own search holds as it starts, in a test build: every helper
-/// holds the primary's limits and the tunable set over UCI.
+/// In a test build each search thread prints what its search was given. Every helper must hold the
+/// first thread's limits and the tunable values set over UCI.
 #[test]
 fn every_search_thread_is_given_the_primary_s_limits_and_tunables() {
     let (_, lines) = Engine::go_within(
@@ -66,8 +66,8 @@ fn every_search_thread_is_given_the_primary_s_limits_and_tunables() {
     }
 }
 
-/// The one-thread path sets its search up as a group's primary is set up: the same options,
-/// position and `go` give thread 0 the same report with one thread and with four.
+/// A search on one thread and the first search of a group must be given the same settings, so
+/// thread 0 must print the same line for both.
 #[test]
 fn one_thread_s_search_is_given_what_a_group_s_primary_is() {
     let given = |threads: &str| {
@@ -106,13 +106,13 @@ fn multicore_infinite_search_stops_cleanly() {
     assert!(out.lines().any(|line| line == "readyok"), "{out:?}");
 }
 
-/// Strictly greater, not a ratio: a group that contributed nothing reports exactly the
-/// single-thread count. The summation is asserted deterministically in `search.rs`; this half
-/// depends on the helpers being scheduled.
+/// Only more nodes are asked for and not some multiple, because how much the helpers do depends on
+/// how the machine schedules them. A group whose helpers did nothing would report exactly the
+/// one-thread count, and the adding up is tested exactly in `search/counters.rs`.
 #[test]
 fn four_threads_out_node_one_at_a_fixed_depth() {
-    // The first depth whose single-thread tree passes the floor, so a search that prunes more
-    // cannot shrink the tree under the helpers; depth eight had fallen to about 30,000 nodes.
+    // Takes the first depth whose tree on one thread is large enough, so that a search which prunes
+    // more does not leave the helpers nothing to do.
     let (depth, one) = (8..=20)
         .map(|depth| (depth, nodes_at_fixed_depth(1, depth)))
         .find(|&(_, nodes)| nodes >= THREAD_TREE_NODES)
@@ -125,20 +125,25 @@ fn four_threads_out_node_one_at_a_fixed_depth() {
     );
 }
 
-/// About the tree Kiwipete's depth eight searched when four threads read 3.7 times one; the start
-/// position's tree was too small to separate them on a three-core runner.
+/// About the size of the tree over which four threads counted 3.7 times the nodes of one. The start
+/// position's tree was too small to tell them apart on a three-core machine.
 const THREAD_TREE_NODES: u64 = 200_000;
 
-/// Kiwipete, whose tree at the depth the floor picks leaves the helpers room to contribute.
+/// Kiwipete, whose tree at the depth chosen leaves the helpers room to contribute.
 const THREAD_POSITION: &str =
     "position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-/// Fixed depth rather than time, because duplicated work scales with the workers however few
-/// cores they share.
+/// The singular question is turned off, because entries stored by the other threads can make it cut
+/// so much that the group counts fewer nodes than one thread. The depth is fixed and not the time,
+/// because the threads then repeat each other's work however few cores they share.
 fn nodes_at_fixed_depth(threads: usize, depth: u32) -> u64 {
     let option = format!("setoption name Threads value {threads}");
     let (_, lines) = Engine::go_within(
-        &[&option, THREAD_POSITION],
+        &[
+            &option,
+            "setoption name singular_depth value 0",
+            THREAD_POSITION,
+        ],
         &format!("go depth {depth}"),
         std::time::Duration::from_secs(60),
     );
@@ -174,14 +179,13 @@ fn go_with_a_clock_yields_a_legal_bestmove() {
     assert_bestmove_legal(&out, fen, false);
     let out = talk(&format!("position fen {fen}\ngo movetime 50\nquit\n"));
     assert_bestmove_legal(&out, fen, false);
-    // Bare `go`: no limit applies; `stop` ends it.
+    // A bare `go` has no limit, so `stop` ends it.
     let out = talk(&format!("position fen {fen}\ngo\nstop\nquit\n"));
     assert_bestmove_legal(&out, fen, false);
 }
 
 #[test]
 fn go_after_a_moves_list_searches_the_position_reached() {
-    // After 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6, it is White to move in the Ruy Lopez.
     let out = talk("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5 a7a6\ngo depth 1\nquit\n");
     assert_bestmove_legal(
         &out,
@@ -190,7 +194,6 @@ fn go_after_a_moves_list_searches_the_position_reached() {
     );
 }
 
-/// `isready` is answered without ending the search.
 #[test]
 fn go_infinite_then_stop_yields_a_bestmove_and_isready_is_answered_meanwhile() {
     let out = talk("position startpos\ngo infinite\nisready\nstop\nquit\n");
@@ -210,10 +213,10 @@ fn go_infinite_then_stop_yields_a_bestmove_and_isready_is_answered_meanwhile() {
 
 #[test]
 fn quit_during_an_infinite_search_exits() {
-    // The subprocess helper fails the test if the process does not come back.
+    // `talk` fails the test if the process does not exit.
     let out = talk("position startpos\ngo infinite\nquit\n");
-    // Whether a bestmove is printed on quit is not specified; if one is, it
-    // is legal.
+    // UCI does not say whether `quit` brings a `bestmove`, so one is allowed and must then be
+    // legal.
     if !bestmoves(&out).is_empty() {
         assert_bestmove_legal(&out, START_FEN, false);
     }
@@ -240,8 +243,7 @@ fn ucinewgame_is_accepted_and_the_next_go_works() {
     assert_bestmove_legal(&out, START_FEN, false);
 }
 
-/// Each `bestmove` in `out`, in order, is legal in the position its `go` searched. So a `go` that
-/// answered twice, or not at all, fails the count.
+/// The counts must match too, so a `go` that answers twice, or not at all, fails.
 fn assert_each_legal(out: &str, fens: &[&str]) {
     let moves = bestmoves(out);
     assert_eq!(moves.len(), fens.len(), "one bestmove per go: {out:?}");
@@ -254,8 +256,8 @@ fn assert_each_legal(out: &str, fens: &[&str]) {
     }
 }
 
-/// `ucinewgame` stops a running search before it empties the table, so that search answers once,
-/// before `readyok`. At four threads the stop joins every helper first.
+/// `ucinewgame` must stop a running search before it empties the table, so that search answers
+/// before `readyok`. At four threads every helper must have finished first.
 #[test]
 fn ucinewgame_during_a_search_answers_it_once_and_the_next_go_is_legal() {
     let kiwipete = support::standard_fen("kiwipete");
@@ -281,8 +283,8 @@ fn ucinewgame_during_a_search_answers_it_once_and_the_next_go_is_legal() {
     }
 }
 
-/// `position` stops a running search before it replaces the board, as `go` and `ucinewgame` do, so
-/// the old search answers before `readyok` and no answer for it follows the new position.
+/// `position` must stop a running search before it replaces the board. An answer that came after
+/// the new position would be taken for its own.
 #[test]
 fn position_during_a_search_answers_it_before_the_board_changes() {
     let kiwipete = support::standard_fen("kiwipete");
@@ -308,8 +310,7 @@ fn position_during_a_search_answers_it_before_the_board_changes() {
     }
 }
 
-/// Sent all at once, so many a `stop` arrives before its search has started. Each `go` still
-/// answers exactly once, for the position it was given.
+/// Everything is sent at once, so many a `stop` arrives before its search has started.
 #[test]
 fn a_burst_of_go_and_stop_answers_every_go_once() {
     let fens = [
@@ -340,8 +341,8 @@ fn a_burst_of_go_and_stop_answers_every_go_once() {
     }
 }
 
-/// The opponent did not play the move pondered on: the ponder answers `stop`, and the next search
-/// answers for the position actually reached.
+/// The opponent did not play the move pondered on, so the GUI sends `stop` and then the real
+/// position. The ponder must still answer, and each answer must be legal in its own position.
 #[test]
 fn a_ponder_miss_answers_the_stop_and_then_the_position_reached() {
     const PONDERED: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
@@ -353,8 +354,8 @@ fn a_ponder_miss_answers_the_stop_and_then_the_position_reached() {
     assert_each_legal(&out, &[PONDERED, REACHED]);
 }
 
-/// A new table is allocated only once the running search has stopped, so its `bestmove` comes
-/// before the `readyok` that follows, with no `stop` sent and never two tables resident.
+/// A new size stops the running search first, so that its `bestmove` does not wait while a large
+/// table is filled. The answer therefore comes before `readyok`, with no `stop` sent.
 #[test]
 fn setting_hash_during_a_search_stops_it_first() {
     const SEARCHED: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
@@ -372,8 +373,8 @@ fn setting_hash_during_a_search_stops_it_first() {
     assert_bestmove_legal(&during, SEARCHED, false);
 }
 
-/// The running search holds its own tablebases, so a path set while it runs waits for the next
-/// search: both answers are legal where the search started.
+/// A running search keeps the tablebases it was given, so a new path must wait for the next search
+/// and not disturb this one.
 #[test]
 fn a_tablebase_path_set_during_a_search_waits_for_the_next_one() {
     const SEARCHED: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
@@ -409,8 +410,8 @@ fn bestmove_on_a_position_with_no_legal_move_is_the_null_move() {
     }
 }
 
-/// A root with no move to search still says how it stands before `bestmove 0000`, so a GUI that
-/// reads the score from the last `info` line reads this one.
+/// A GUI that reads the score from the last `info` line must find one even where there is no move
+/// to search.
 #[test]
 fn a_root_with_no_legal_move_reports_its_score() {
     for (fen, score) in [
@@ -426,8 +427,8 @@ fn a_root_with_no_legal_move_reports_its_score() {
     }
 }
 
-/// The path is the value as the GUI sent it, so one holding a run of spaces names its own
-/// directory and not another.
+/// The path is taken exactly as the GUI sent it, so that one with two spaces in a row still names
+/// its own directory.
 #[test]
 fn a_syzygy_path_keeps_its_own_spacing() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("syzygy  two spaces");
@@ -449,9 +450,9 @@ fn a_syzygy_path_keeps_its_own_spacing() {
     );
 }
 
-/// A castle is what exercises the branch, so at least one castling bestmove is required. It sits at
-/// its threshold, four of four, and the search is deterministic, so a failure on every machine is a
-/// king-table change and one on some runners a race.
+/// The spelling is tested only where the move is a castle, and at least four of the moves must be
+/// castles. The search repeats exactly, so a failure on every machine means the king's table of
+/// square values changed, and a failure on some means a race.
 #[test]
 fn castling_bestmove_is_spelled_per_the_option() {
     let fens = [
@@ -463,8 +464,8 @@ fn castling_bestmove_is_spelled_per_the_option() {
         "4k2r/8/8/8/8/8/8/4K3 b k - 0 1",
         "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
         "r3k2r/8/8/8/8/8/8/4K3 b kq - 0 1",
-        // With enough material that castling is what the search chooses, standard and DFRC, both
-        // colours.
+        // Enough material that castling can be the move chosen, in standard chess and in DFRC, for
+        // both colours.
         "r2qk2r/pppppppp/2n2n2/8/8/2N2N2/PPPPPPPP/R2QK2R w Kk - 0 1",
         "r2qk2r/pppppppp/2n2n2/8/8/2N2N2/PPPPPPPP/R2QK2R b Kk - 0 1",
         "nnrkqbbr/pppppppp/8/8/8/8/PPPPPPPP/NNRKQBBR w HChc - 0 1",
@@ -474,11 +475,12 @@ fn castling_bestmove_is_spelled_per_the_option() {
     for chess960 in [false, true] {
         for fen in fens {
             let value = if chess960 { "true" } else { "false" };
-            // Read to the bestmove before quitting: `quit` stops a running search, so the move
-            // would turn on whether depth one had finished.
+            // Waits for `bestmove` before quitting, because `quit` stops the search, and the move
+            // would then depend on whether depth 1 had finished.
             let option = format!("setoption name UCI_Chess960 value {value}");
             let position = format!("position fen {fen}");
-            // The handcrafted king table is what makes these castles the choice at depth one.
+            // The handcrafted evaluation's table for the king is what makes castling the choice at
+            // depth 1.
             let (_, lines) = Engine::go_within(
                 &[
                     "setoption name Use NNUE value false",
@@ -504,8 +506,6 @@ fn castling_bestmove_is_spelled_per_the_option() {
     );
 }
 
-/// A `searchmoves` list none of whose moves is legal names nothing to search, so the answer is the
-/// null move rather than a search of every move.
 #[test]
 fn searchmoves_with_no_legal_move_answers_the_null_move() {
     for go in [
@@ -527,8 +527,8 @@ fn searchmoves_with_no_legal_move_answers_the_null_move() {
     }
 }
 
-/// Ruled: a `position` command that fails is remembered, and every `go` until a valid one answers
-/// `bestmove 0000`, saying why in an info string and searching nothing.
+/// After a failed `position` a `go` must not search the board an earlier command left. It answers
+/// `bestmove 0000` and says why, until a valid `position` comes.
 #[test]
 fn go_after_a_failed_position_searches_nothing_until_a_valid_one() {
     const FAILED: &str = "info string go: the last position command failed";
@@ -562,16 +562,17 @@ fn go_after_a_failed_position_searches_nothing_until_a_valid_one() {
     }
 }
 
-/// The side not to move in check once made generation offer the king capture and abort the process
-/// mid-search. `Engine::go_within`, because `talk`'s piped `quit` stops the search before the
-/// fault, and the deadline because the unfixed engine hangs rather than fails in the test profile.
+/// With the side not to move in check, a generated move that took the king would stop the process
+/// in the middle of the search. `go_within` is needed because `talk` ends the input at once, which
+/// ends the search too soon, and because in the test build such a fault leaves the engine silent
+/// and not ended.
 #[test]
 fn go_on_a_position_with_the_side_not_to_move_in_check_returns_a_move() {
     for fen in [
         "k7/8/8/8/8/8/8/R6K w - - 0 1",
         "4k3/8/8/8/8/8/8/4R2K w - - 0 1",
-        // Adjacent kings: the same abort reached through the checkers rather
-        // than through the target sets.
+        // Kings side by side reach the same fault another way, through the pieces giving check and
+        // not through the squares a move may go to.
         "kK6/8/8/8/8/8/8/8 w - - 0 1",
     ] {
         let (_, lines) = Engine::go_within(

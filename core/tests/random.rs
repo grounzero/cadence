@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The gate for `rng`. The known answers are splitmix64's published reference outputs for seed
-//! zero, so the stream is pinned to the algorithm and not only to itself.
+//! The expected values are splitmix64's published reference outputs for seed zero, so the generator
+//! is held to the algorithm and not only to its own past output.
 
-use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::random::{Rng, splitmix64};
 
 #[test]
 fn seed_zero_gives_the_reference_outputs() {
@@ -42,7 +42,8 @@ fn below_stays_in_range_and_reaches_every_value() {
             assert!(d < n, "below({n}) gave {d}");
             seen[d] += 1;
         }
-        // Two hundred expected per value, so under fifty is a skew and not chance.
+        // Each value should come up about 200 times, so 50 or fewer means that the draws are uneven
+        // and not just unlucky.
         assert!(seen.iter().all(|&c| c > 50), "below({n}): {seen:?}");
     }
 }

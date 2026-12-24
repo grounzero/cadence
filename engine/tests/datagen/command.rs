@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line: the packed writer, the usage and the walk subcommand.
+//! The `cadence datagen` command line, run as a separate process.
 
 use std::process::{Command, Stdio};
 
@@ -14,7 +14,8 @@ use cadence_nnue::{AnyNetwork, Network, Provenance};
 use super::table;
 use crate::support::{self, board};
 
-/// A build without the feature carries none of the packed writer, and says so.
+/// The packed writer, which writes games to training-data files, is compiled only with the
+/// `packed-datagen` feature. Without it, each of its commands must fail and say why.
 #[cfg(not(feature = "packed-datagen"))]
 #[test]
 fn the_packed_writer_is_off_by_default() {
@@ -35,7 +36,6 @@ fn the_packed_writer_is_off_by_default() {
     }
 }
 
-/// The usage answers a command line that does not parse, not work that failed.
 #[test]
 fn the_usage_is_printed_only_for_an_argument_error() {
     let stderr = |args: &[&str], lines: &str| {
@@ -64,10 +64,9 @@ fn the_usage_is_printed_only_for_an_argument_error() {
 }
 
 // The walk
-// ---------------------------------------------------------------------------
 
-/// The subcommand prints, for each line read, one line a search of `game::walk`: the line's number,
-/// the ply, the move and the score.
+/// Each printed line holds the input line's number, the ply, the move and the score. The number is
+/// 2 here because the comment sent first still counts as a line.
 #[test]
 fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
     let fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
@@ -110,14 +109,14 @@ fn the_walk_subcommand_prints_what_datagen_s_search_finds_along_a_line() {
     let mut want = String::new();
     for (ply, (m, s)) in walked.iter().enumerate() {
         use std::fmt::Write as _;
-        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
         writeln!(want, "2 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
     }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
 }
 
-/// With `--net`, the walk searches with the named file's net, as `game::walk` does with it; beside
-/// `--handcrafted` it is refused as a command line that does not parse.
+/// `--net` names a net to search with and `--handcrafted` asks for none, so giving both is an error
+/// in the command line.
 #[test]
 fn the_walk_subcommand_searches_with_a_named_net() {
     let dir = support::Scratch::new("walk-net");
@@ -159,14 +158,12 @@ fn the_walk_subcommand_searches_with_a_named_net() {
     let mut want = String::new();
     for (ply, (m, s)) in walked.iter().enumerate() {
         use std::fmt::Write as _;
-        let score = s.map_or_else(|| "none".to_string(), |s| s.to_string());
+        let score = s.map_or_else(|| "none".to_string(), |l| l.score().to_string());
         writeln!(want, "1 {ply} {} {score}", m.to_uci_chess960()).expect("a string");
     }
     assert_eq!(String::from_utf8(out.stdout).expect("utf-8"), want);
 }
 
-/// A count of no nodes is refused with the usage, as any datagen command line that does not
-/// parse is.
 #[test]
 fn the_walk_subcommand_refuses_a_count_of_no_nodes() {
     let out = Command::new(support::binary())

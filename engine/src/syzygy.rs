@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Syzygy tables, probed through `shakmaty-syzygy` on a copy of the board in that crate's types.
-//! Nothing is loaded until a path is set, so a search without one is the search it always was.
+//! The endgame tables, which hold the exact result of every position with few pieces, read through
+//! the `shakmaty-syzygy` crate. Nothing is loaded until the user sets a path, so without one the
+//! search is unaffected.
 
 mod files;
 mod rank;
@@ -22,11 +23,12 @@ use crate::sync::lock;
 use files::OpenOnce;
 pub use rank::{Rank, Ranked};
 
-/// The largest tables published, so the highest `SyzygyProbeLimit` that means anything.
+/// The largest tables published have seven pieces, so a higher `SyzygyProbeLimit` would mean
+/// nothing.
 pub const MAX_PROBE_LIMIT: usize = 7;
 
-/// From the side to move's point of view, a cursed win and a blessed loss read as the draws the
-/// fifty-move rule makes them.
+/// The result for the side to move. A win or a loss that the fifty-move rule turns into a draw
+/// counts as a draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wdl {
     Loss,
@@ -34,38 +36,39 @@ pub enum Wdl {
     Win,
 }
 
-/// The most table files a set holds open at once, below the 256 a process may open by default on
-/// macOS; past it, the file read longest ago is closed and opened again when next read.
+/// How many table files may be open at once, below the 256 that macOS lets a process open by
+/// default. Past it, the file read longest ago is closed, and opened again when it is next read.
 pub const OPEN_FILES: usize = 128;
 
-/// Names a table a probe failed on, the line given whole.
+/// Called with one whole line that names a table a probe failed on.
 type Notify = Box<dyn Fn(&str) + Send + Sync>;
 
-/// One set, shared by every search thread a `go` starts.
+/// One set, shared by all the search threads.
 pub struct Tables {
     tablebase: Tablebase<Chess>,
     filesystem: Arc<OpenOnce>,
     files: usize,
-    /// The smaller of the limit and the largest table added; zero turns probing off.
+    /// The most pieces a position may have and still be looked up: the smaller of the user's limit
+    /// and the largest table loaded. Zero turns the tables off.
     cardinality: usize,
     hits: AtomicU64,
     failures: AtomicU64,
-    /// The tables a probe has failed on, each named once.
+    /// The tables already reported as failing, so that each is reported only once.
     named: Mutex<BTreeSet<String>>,
-    /// Where a failed table is named, nowhere until a caller gives one.
+    /// `None` until a caller asks to be told of failing tables.
     notify: Option<Notify>,
 }
 
 impl Tables {
-    /// Every directory in `paths`, separated as UCI separates them: `;` on Windows and `:`
-    /// elsewhere. A directory or a file that cannot be read is named in the second value and the
-    /// rest are kept.
+    /// `paths` lists directories separated as UCI asks, by `;` on Windows and by `:` elsewhere. The
+    /// second value names each directory or file that could not be read, and the others are still
+    /// used.
     #[must_use]
     pub fn load(paths: &str, limit: usize) -> (Tables, Vec<String>) {
         Tables::load_with_open_limit(paths, limit, OPEN_FILES)
     }
 
-    /// The same, holding at most `open_files` table files open at once.
+    /// As [`Tables::load`], with at most `open_files` table files open at once.
     #[must_use]
     pub fn load_with_open_limit(
         paths: &str,
@@ -82,7 +85,8 @@ impl Tables {
             .map(str::trim)
             .filter(|d| !d.is_empty())
         {
-            // File by file, since the crate's own scan of a directory stops at its first bad file.
+            // The files are added one by one, because the crate's own function for a whole
+            // directory stops at the first bad file.
             let mut entries = match filesystem.read_dir(Path::new(dir)) {
                 Ok(entries) => entries,
                 Err(e) => {
@@ -113,7 +117,7 @@ impl Tables {
         (tables, problems)
     }
 
-    /// Each table a probe fails on is named through `notify`, once.
+    /// `notify` is called once for each table that a probe fails on.
     pub fn notify_with(&mut self, notify: impl Fn(&str) + Send + Sync + 'static) {
         self.notify = Some(Box::new(notify));
     }
@@ -123,7 +127,6 @@ impl Tables {
         self.files
     }
 
-    /// The table files held open now.
     #[must_use]
     pub fn open_files(&self) -> usize {
         self.filesystem.pool.held()
@@ -134,31 +137,34 @@ impl Tables {
         self.cardinality
     }
 
-    /// Every probe answered since the last [`Tables::reset_hits`], by every thread.
+    /// Probes answered since the last [`Tables::reset_hits`], by all threads together.
     #[must_use]
     pub fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
     }
 
-    /// A missing table, an unreadable file or a corrupt one: each is no result and nothing else.
+    /// Probes that found their table missing, unreadable or corrupt. Such a probe gives no result,
+    /// and the first one on each table is reported through `notify`.
     #[must_use]
     pub fn failures(&self) -> u64 {
         self.failures.load(Ordering::Relaxed)
     }
 
-    /// At each `go`, so `tbhits` counts that search's probes.
+    /// Must be called at each `go`, so that the `tbhits` it prints counts only that search's
+    /// probes.
     pub fn reset_hits(&self) {
         self.hits.store(0, Ordering::Relaxed);
     }
 
-    /// No castling right and no more pieces than the cardinality: a position a table can hold.
+    /// Whether a loaded table could hold the position. The tables leave out every position where a
+    /// side may still castle.
     #[must_use]
     pub fn covers(&self, board: &Board) -> bool {
         board.castling_rights().is_empty() && board.occupied().count() as usize <= self.cardinality
     }
 
-    /// As though the position followed a capture or a pawn move, which the fifty-move rule makes
-    /// exact only where it did.
+    /// The answer assumes a fifty-move count of zero, so a win or a loss is exact only right after
+    /// a capture or a pawn move. A draw is exact at any count.
     #[must_use]
     pub fn probe_wdl(&self, board: &Board) -> Option<Wdl> {
         let wdl = self.answered(Tablebase::probe_wdl_after_zeroing, board)?;
@@ -169,17 +175,18 @@ impl Tables {
         })
     }
 
-    /// Distance to zeroing in plies, negative where the side to move loses; a rounded distance may be
-    /// one ply longer than it reads.
+    /// The distance to zeroing (DTZ): how many plies until a capture or a pawn move sets the
+    /// fifty-move count back to zero, negative when the side to move loses. Some tables round it,
+    /// and then the true distance may be one ply more.
     #[must_use]
     pub fn probe_dtz(&self, board: &Board) -> Option<i32> {
         let found = self.answered(Tablebase::probe_dtz, board)?;
         Some(found.ignore_rounding().0)
     }
 
-    /// The side to move's own outcome under its fifty-move counter, where the tables prove it:
-    /// `None` outside them, where a probe fails, or where a rounded distance leaves the counter's
-    /// verdict open.
+    /// The side to move's certain result, given the fifty-move count as it stands. `None` where the
+    /// tables do not hold the position, where a probe fails, or where a rounded distance leaves
+    /// open whether the fifty-move draw comes first.
     #[must_use]
     pub fn proven(&self, board: &Board) -> Option<Wdl> {
         if !self.covers(board) {
@@ -187,11 +194,12 @@ impl Tables {
         }
         let outcome = self.probe_wdl(board)?;
         let counter = u32::from(board.halfmove_clock());
-        // A counter run part-way can turn a win into a draw and never a draw into anything else.
+        // The fifty-move count can turn a win or a loss into a draw, but never a draw into anything
+        // else.
         if outcome == Wdl::Draw || counter == 0 {
             return Some(outcome);
         }
-        // A rank is the side's that moved into the position, so it reads the other way round here.
+        // A `Rank` is for the side that moved into the position, so it is turned round here.
         match Rank::from_distance(self.answered(Tablebase::probe_dtz, board)?, counter) {
             Rank::Win => Some(Wdl::Loss),
             Rank::Loss => Some(Wdl::Win),
@@ -200,16 +208,17 @@ impl Tables {
         }
     }
 
-    /// The moves of `candidates`, or every legal move where it is empty, that a table ranks best,
-    /// and of a win ranked by distance only the fastest to zeroing. `None` where the root is outside
-    /// the tables or a probe fails.
+    /// Picks from `candidates`, or from every legal move when that is empty, the moves with the
+    /// best result and, when they win for certain, only those that reach a capture or a pawn move
+    /// soonest. `None` where the tables do not hold the position or a probe fails.
     #[must_use]
     pub fn rank_root(&self, board: &mut Board, candidates: &[Move]) -> Option<Ranked> {
         self.rank_root_while(board, candidates, &|| true)
     }
 
-    /// The same, asking `go_on` before each probe and giving up, `None`, once it says no. A probe
-    /// already blocked in a read finishes that read first.
+    /// As [`Tables::rank_root`], but asks `go_on` before each probe and gives up with `None` if it
+    /// returns false before every move is ranked. A probe that is already waiting for the disk
+    /// finishes its read first.
     #[must_use]
     pub fn rank_root_while(
         &self,
@@ -226,14 +235,14 @@ impl Tables {
             .collect();
         let (ranks, decided) = match self.ranks(board, &moves, true, go_on) {
             Ok(ranks) => (ranks, true),
-            // Without a distance the ranking cannot settle the fifty-move rule, so the search keeps
-            // probing.
+            // Without the distance the fifty-move rule stays open, so the moves are ranked by
+            // result alone and the search goes on asking the tables.
             Err(Missing::Dtz) => (self.ranks(board, &moves, false, go_on).ok()?, false),
             Err(Missing::Other | Missing::Stopped) => return None,
         };
         let best = ranks.iter().map(|&(rank, _)| rank).max()?;
-        // Every win kept brings zeroing nearer, so the search cannot spend the fifty-move counter
-        // choosing among them.
+        // Only the wins that reach a capture or a pawn move soonest are kept. Otherwise the search
+        // could go back and forth between winning moves until the fifty-move draw.
         let fastest = ranks
             .iter()
             .filter(|&&(rank, _)| decided && rank == Rank::Win)
@@ -245,7 +254,8 @@ impl Tables {
             .filter(|&(_, &(rank, plies))| rank == best && fastest.is_none_or(|f| plies == f))
             .map(|(&m, _)| m)
             .collect();
-        // A root at a zeroed counter is read exactly by the WDL files, where its quiet moves are not.
+        // When the root's own fifty-move count is zero, the table of results is exact for the root,
+        // though not for the quiet moves out of it.
         let unsettled = matches!(best, Rank::MaybeWin | Rank::MaybeLoss) && go_on();
         let verdict = if unsettled && candidates.is_empty() && board.halfmove_clock() == 0 {
             self.answered(Tablebase::probe_wdl_after_zeroing, board)
@@ -281,8 +291,9 @@ impl Tables {
         Ok(ranks)
     }
 
-    /// `board` is the position after the move, so its side to move is the one that did not play it.
-    /// With the rank, the move's own distance to zeroing in plies, which the WDL files leave at 0.
+    /// `board` is the position after the move, so its side to move is the opponent of the side
+    /// being ranked. The second value is the move's distance in plies to a capture or a pawn move,
+    /// which means something only when `dtz` is true.
     fn rank_after(&self, board: &Board, dtz: bool) -> Result<(Rank, u32), Missing> {
         if generate_legal(board).is_empty() {
             return Ok(if board.in_check() {
@@ -298,8 +309,8 @@ impl Tables {
         let counter = u32::from(board.halfmove_clock());
         Ok(if dtz {
             let found = self.counted(self.tablebase.probe_dtz(&pos))?;
-            // A capture or a pawn move zeroes the counter itself, so like a mate it is one ply from
-            // zeroing whatever follows it.
+            // The move was itself a capture or a pawn move, so its distance is one ply, as for a
+            // move that mates.
             let plies = if counter == 0 {
                 1
             } else {
@@ -312,7 +323,7 @@ impl Tables {
         })
     }
 
-    /// Converted, probed and counted; a position the conversion refuses is no result.
+    /// `None` also when the crate refuses the position.
     fn answered<T>(
         &self,
         probe: impl FnOnce(&Tablebase<Chess>, &Chess) -> Result<T, SyzygyError>,
@@ -342,8 +353,7 @@ impl Tables {
         }
     }
 
-    /// An `info string` the first time a probe fails on a table, from whichever thread it was,
-    /// through the writer every UCI line takes.
+    /// Reports each failing table once, whichever thread met it first.
     fn name_once(&self, e: &SyzygyError) {
         let table = match e {
             SyzygyError::MissingTable { metric, material }
@@ -361,16 +371,18 @@ impl Tables {
     }
 }
 
-/// Why a ranking stopped: a missing distance table falls back to the outcome alone.
+/// Why a ranking stopped. After a missing distance table, and only then, the moves can still be
+/// ranked by result alone.
 enum Missing {
     Dtz,
     Other,
-    /// The caller said not to go on.
+    /// The caller's `go_on` returned false.
     Stopped,
 }
 
-/// No castling rights: the caller has refused any position that keeps one. The crate validates
-/// the rest, so an impossible position from a FEN is no result rather than a panic.
+/// Castling rights are not copied, so a position that still has one must be refused first, as
+/// [`Tables::covers`] does. `None` when the crate finds the position impossible, as one from a FEN
+/// may be.
 fn to_chess(board: &Board) -> Option<Chess> {
     let bits = |pt| shakmaty::Bitboard(board.by_type(pt).0);
     let by_role = shakmaty::ByRole {
@@ -409,7 +421,7 @@ mod tests {
 
     use super::to_chess;
 
-    /// The move counter is left out: the conversion never carries it, since no table reads it.
+    /// Leaves out the move number, which the conversion does not copy because no table needs it.
     fn first_five(fen: &str) -> String {
         fen.split_whitespace().take(5).collect::<Vec<_>>().join(" ")
     }
@@ -433,8 +445,8 @@ mod tests {
         }
     }
 
-    /// The crate validates more than the FEN parser does: two knights cannot both have given the
-    /// last check, and that position is no result rather than a panic.
+    /// The crate is stricter than the FEN parser: two knights cannot both have given the last
+    /// check, so it refuses this position.
     #[test]
     fn a_position_the_crate_refuses_is_no_result_and_no_panic() {
         let board = Board::from_fen("4k3/8/8/8/8/2n1n3/8/3K4 w - - 0 1").unwrap();

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The harness the subprocess tests share, so CI's run against the release binary reaches every one
-//! of them.
+//! Checks on how the subprocess tests start the engine. CI runs those tests against the release
+//! binary, which it names in `CADENCE_BIN`.
 
 mod support;
 
 use std::path::Path;
 
-/// `--help` is asked for, so its text is the output and goes to stdout, where a pager or a grep reads
-/// it; only a usage error goes to stderr.
+/// Help that was asked for is output, so it goes to stdout, where a pager or a search can read it.
+/// Only a usage error goes to stderr.
 #[test]
 fn help_is_printed_to_stdout() {
     for flag in ["--help", "-h"] {
@@ -27,7 +27,7 @@ fn help_is_printed_to_stdout() {
     }
 }
 
-/// A mistyped path in CI must fail the tests rather than pass them on some other binary.
+/// A mistyped path in CI must fail the tests and not run them against some other binary.
 #[test]
 #[should_panic(expected = "CADENCE_BIN names no file")]
 fn a_cadence_bin_naming_no_file_is_refused() {
@@ -35,8 +35,8 @@ fn a_cadence_bin_naming_no_file_is_refused() {
     support::resolve(Some(missing.into_os_string()));
 }
 
-/// `support::binary` is the one place `CADENCE_BIN` is read, so a test that names the test build
-/// itself is never run against the release binary.
+/// Only `support::binary` reads `CADENCE_BIN`, so a test that named the test build itself would
+/// never be run against the release binary.
 #[test]
 fn every_test_starts_the_engine_through_the_support_module() {
     let built = concat!("CARGO_BIN", "_EXE_cadence");

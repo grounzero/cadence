@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The number cannot reach the search unless the boolean is on, a level changes the move, and the
-//! choice is reproducible from the position. Inertness is stated as a node count, because a move
-//! can agree by accident and a node count cannot.
+//! `UCI_Elo` sets a strength level and `UCI_LimitStrength` switches it on. With the switch off the
+//! tests compare node counts as well as moves, because two different searches can choose the same
+//! move by chance.
 
 mod support;
 
 use cadence_engine::level::{self, MAX_ELO, MIN_ELO};
 use support::{Engine, talk};
 
-/// Middlegames, so each root holds enough moves for a candidate set and enough spread for a margin
-/// to bind.
+/// Middlegames, so that each has enough moves for a level to choose among and some of them are
+/// clearly worse than the best.
 const FENS: [&str; 4] = [
     "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
     "r2q1rk1/1b1nbppp/pp1ppn2/8/2PNP3/1PN1B3/P2QBPPP/R4RK1 w - - 0 12",
@@ -18,8 +18,9 @@ const FENS: [&str; 4] = [
     "rn1qkbnr/pp2pppp/2p5/3pPb2/3P4/8/PPP2PPP/RNBQKBNR w KQkq - 1 4",
 ];
 
-/// Four more for the sampling gate alone, taken from the bench list by a rule that reads no
-/// evaluation: the first four in file order off the check, with 30 legal moves and most material.
+/// Four more positions for the sampling test: the first four in the bench list that are not in
+/// `FENS` or in check and have at least 30 legal moves and most of their material. No evaluation
+/// had a part in choosing them.
 const SAMPLING_FENS: [&str; 4] = [
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
@@ -27,18 +28,19 @@ const SAMPLING_FENS: [&str; 4] = [
     "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
 ];
 
-/// Deep enough that the root lines separate, a fraction of a second in debug.
+/// Deep enough for the root's lines to have different scores, and still quick in a debug build.
 const GATE_DEPTH: u32 = 7;
 
-/// Several iterations and never enough to finish the one it cuts off, as every limit but fixed
-/// depth does.
+/// Enough for several iterations, and it stops the search in the middle of one, as the clock or a
+/// `stop` can in a real game.
 const GATE_NODES: u64 = 300_000;
 
 fn rungs() -> Vec<u32> {
     level::LADDER.iter().map(|rung| rung.elo).collect()
 }
 
-/// Line at a time, because a `quit` queued behind a `go` stops the search before it reports.
+/// Sends one line at a time, because a `quit` waiting behind the `go` would stop the search before
+/// it reports.
 fn search(fen: &str, setup: &[&str]) -> Vec<String> {
     let mut lines: Vec<&str> = setup.to_vec();
     let position = format!("position fen {fen}");
@@ -61,7 +63,6 @@ fn played(out: &[String]) -> String {
         .to_string()
 }
 
-/// Which aborts its last iteration.
 fn search_to_node_limit(fen: &str, setup: &[&str]) -> Vec<String> {
     let mut lines: Vec<&str> = setup.to_vec();
     let position = format!("position fen {fen}");
@@ -81,7 +82,7 @@ fn level_on(elo: u32) -> [String; 2] {
     ]
 }
 
-/// Changes the sampler's draw and nothing about the search.
+/// The move number changes which candidate is drawn and nothing about the search.
 fn with_later_move_number(fen: &str, later: u32) -> String {
     let mut fields: Vec<String> = fen.split_whitespace().map(str::to_string).collect();
     let number: u32 = fields[5].parse().expect("a move number");
@@ -93,7 +94,6 @@ fn as_refs(lines: &[String]) -> Vec<&str> {
     lines.iter().map(String::as_str).collect()
 }
 
-/// The whole search's count.
 fn nodes(out: &[String]) -> u64 {
     out.iter()
         .filter(|l| l.starts_with("info depth"))
@@ -106,7 +106,7 @@ fn nodes(out: &[String]) -> u64 {
         .unwrap_or_else(|| panic!("no nodes field in {out:?}"))
 }
 
-/// The candidate set a level reports once its search ends, best first.
+/// The moves the level chose among, best first.
 fn candidate_moves(out: &[String]) -> Vec<String> {
     out.iter()
         .filter_map(|l| l.strip_prefix("info string candidate "))
@@ -115,7 +115,6 @@ fn candidate_moves(out: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A boolean gate and a number, deliberately different kinds of thing.
 #[test]
 fn uci_advertises_the_strength_pair() {
     let out = talk("uci\nquit\n");
@@ -133,7 +132,6 @@ fn uci_advertises_the_strength_pair() {
     );
 }
 
-/// With the boolean false no value of the number may move the node count or the move.
 #[test]
 fn the_number_is_inert_at_every_value_while_the_gate_is_off() {
     for fen in FENS {
@@ -155,7 +153,8 @@ fn the_number_is_inert_at_every_value_while_the_gate_is_off() {
     }
 }
 
-/// The number defaults to the top of the ladder, which samples the fewest lines of any rung.
+/// `UCI_Elo` starts at the highest level, so the switch alone must use that level. Every level has
+/// the same number of candidates, so this shows only that a level is on.
 #[test]
 fn the_gate_alone_takes_the_top_of_the_ladder() {
     let out = search(FENS[0], &["setoption name UCI_LimitStrength value true"]);
@@ -167,8 +166,8 @@ fn the_gate_alone_takes_the_top_of_the_ladder() {
     );
 }
 
-/// A level engages whichever order the options arrive in, and searches on one thread with its own
-/// candidates, so it spends the nodes and plays the move it does with both options at one.
+/// A level always searches on one thread and with its own number of lines, whatever `Threads` and
+/// `MultiPV` say. So the result must match the level alone, whichever option comes first.
 #[test]
 fn a_level_engages_beside_more_lines_or_threads_in_either_order() {
     let on = level_on(MIN_ELO);
@@ -200,7 +199,7 @@ fn a_level_engages_beside_more_lines_or_threads_in_either_order() {
     }
 }
 
-/// The options a level overrides are kept, so turning it off brings them back.
+/// A level must override `MultiPV` without changing the value that was set.
 #[test]
 fn turning_a_level_off_restores_the_lines_it_overrode() {
     let mut setup = level_on(MIN_ELO).to_vec();
@@ -214,7 +213,7 @@ fn turning_a_level_off_restores_the_lines_it_overrode() {
     );
 }
 
-/// An option accepted and ignored passes every other gate here.
+/// A level that always played its best line would pass most of the other tests here.
 #[test]
 fn the_lowest_level_plays_a_move_the_search_did_not_prefer() {
     let on = level_on(MIN_ELO);
@@ -228,7 +227,7 @@ fn the_lowest_level_plays_a_move_the_search_did_not_prefer() {
     );
 }
 
-/// The seed is the position, not the process, so a complaint about a move is reproducible.
+/// The choice is seeded from the position, so that a move someone asks about can be reproduced.
 #[test]
 fn the_same_position_and_level_yield_the_same_move() {
     let on = level_on(MIN_ELO);
@@ -244,7 +243,7 @@ fn the_same_position_and_level_yield_the_same_move() {
     }
 }
 
-/// The candidate count bounds how bad the choice can be.
+/// Drawing only from the reported lines is what limits how bad a level's move can be.
 #[test]
 fn a_sampled_move_is_always_one_of_the_reported_candidates() {
     for fen in FENS {
@@ -264,9 +263,10 @@ fn a_sampled_move_is_always_one_of_the_reported_candidates() {
     }
 }
 
-/// Every limit a game is played under aborts, and a sampler reading a half-finished iteration would
-/// pass every fixed-depth gate. Four move numbers per position give thirty-two draws, since eight
-/// once left level 1600 on its best line by a chance under one in a hundred.
+/// In a real game the search is stopped in the middle of an iteration, and a level that read its
+/// unfinished lines would still pass every test at a fixed depth. Eight positions at four move
+/// numbers give 32 draws, because with only eight a level can play its best line every time by
+/// chance.
 #[test]
 fn a_level_samples_under_a_node_limit_as_well_as_a_fixed_depth() {
     for elo in rungs() {
@@ -299,8 +299,8 @@ fn a_level_samples_under_a_node_limit_as_well_as_a_fixed_depth() {
     }
 }
 
-/// The board shows the candidates and marks the one taken, and a truncated set is not the set the
-/// move came from.
+/// A program that shows the board can list these candidates and mark the one played, so the list
+/// must be whole even when the search is cut short.
 #[test]
 fn a_level_reports_its_full_candidate_set_under_a_node_limit() {
     for elo in rungs() {
@@ -316,8 +316,9 @@ fn a_level_reports_its_full_candidate_set_under_a_node_limit() {
     }
 }
 
-/// A level searches its candidates where the GUI asked for one line, so it prints one an iteration
-/// and the candidates as text, and the last main line it prints is the move it plays.
+/// A level searches several lines although the GUI asked for one, so it prints one line for each
+/// iteration and gives the candidates as text. The last line printed must start with the move
+/// played.
 #[test]
 fn a_level_prints_the_lines_asked_for_and_the_move_it_plays() {
     let on = level_on(MIN_ELO);
@@ -346,8 +347,8 @@ fn a_level_prints_the_lines_asked_for_and_the_move_it_plays() {
     }
 }
 
-/// Deliberately not monotone in the halving constant: the ladder's monotone quantity is expected
-/// centipawn loss.
+/// `halving` is checked only to be above zero, because the levels are spaced by the loss expected
+/// of a move and `halving` is worked out from that.
 #[test]
 fn the_policy_table_is_monotone_in_the_level() {
     let rungs = rungs();
@@ -376,7 +377,7 @@ fn the_policy_table_is_monotone_in_the_level() {
     }
 }
 
-/// The interface takes one number and the table holds five, so every value has to land somewhere.
+/// A GUI may send any value in the range, while the table holds only five levels.
 #[test]
 fn every_value_in_the_declared_range_resolves_to_a_rung() {
     for elo in (MIN_ELO..=MAX_ELO).step_by(50) {

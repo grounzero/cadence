@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Binpack files as a source beside the games: each block's chains walked on threads, every
-//! position through the base filters, and its record kept in the file's order.
+//! Reads binpack files, another format for training positions, as a source beside the games. A file
+//! holds chains, each a starting position and the moves and scores that follow it.
 
 use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, SQRT_2};
@@ -9,56 +9,66 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use cadence_core::Colour;
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::constants::RANDOM_PLIES;
 use cadence_dataset::filter::{dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex};
 use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
 
-use super::Request;
 use super::counts::{Counts, Kept, KeySet, PIECE_ROWS};
 use super::filter::{Candidate, copy_key, count_dropped, input_key, keep};
+use super::{Request, Scale};
 
 mod format;
 
 use format::{Block, Position};
 
-/// How a binpack's score is read, for the report and the manifest.
 pub(super) const READ_AS: &str = "read as an expected-score difference scaled to 32,000 and \
      kept as 400 ln((1 + v) / (1 - v)), 400 being the trainer's own score-to-result scale";
+pub(super) const READ_PLAIN: &str = "read as the plain conversion's centipawns, \
+     660.6 Q / (1 - 0.9751875 Q^10), undone to the expected-score difference Q and kept as \
+     400 ln((1 + Q) / (1 - Q)), 400 being the trainer's own score-to-result scale";
 
-/// The score field's full scale: an expected-score difference of one, a certain win.
+/// On the `Q` scale, a score of this size is an expected score of one, a certain win.
 const FULL: i16 = 32_000;
-/// Set apart from the shuffle seed to draw each chain's side of the holdout.
+/// Mixed into the shuffle seed, so that which chains the holdout takes is independent of the other
+/// seeded choices.
 const HOLD_SALT: u64 = 0x6269_6e5f_686f_6c64;
-/// Blocks each thread decodes before the batch is kept in order.
 const BLOCKS_PER_THREAD: usize = 2;
-/// Chess960 starts are the uniform kind; every binpack position is counted as a standard one.
+/// The index the games' Chess960 starts are counted under, so that a Chess960 file's positions join
+/// them.
+const UNIFORM: usize = 0;
 const STANDARD: usize = 1;
-/// What a file's scores show of how they were read: decided games' scores leaning to their result
-/// and against it, scores past the full scale, consecutive scores of opposite sign or zero and of
-/// the same sign, and positions holding the skip value.
+/// The number of counts that show whether a file's scores were read correctly. In order they are
+/// scores that agree with a decided game's result, scores that disagree, scores past the full
+/// scale, neighbouring scores of opposite sign or zero, neighbouring scores of the same sign, and
+/// positions with the skip value.
 const CHECKS: usize = 6;
 
-/// What a conversion read from one binpack file.
+#[derive(Clone, Copy)]
+struct Reading {
+    kind: usize,
+    scale: Scale,
+}
+
 pub(super) struct Read {
     path: PathBuf,
+    chess960: bool,
     sha256: String,
-    /// Whole blocks read, the bytes of a block cut short at the file's end, and the chains and
-    /// positions walked.
+    /// `bytes` counts whole blocks only. `cut` counts the bytes of a last block that the file ends
+    /// inside, which is not read.
     bytes: u64,
     cut: u64,
     chains: u64,
     positions: u64,
-    /// Whether reading ended because the count asked for was kept, before the file's end.
+    /// Set when enough positions were kept, even if the file ended at the same time.
     stopped: bool,
-    /// The checks, in `CHECKS`'s order: a score difference read with the wrong sign shows in the
-    /// second and fifth and past the full scale, and a skip value read wrongly past it too.
+    /// In the order `CHECKS` gives. Score differences read with the wrong sign raise the second,
+    /// the third and the fifth, and a skip value taken for a score raises the third.
     checks: [u64; CHECKS],
 }
 
 impl Read {
-    /// The report's line for this file.
     pub(super) fn line(&self) -> String {
         let end = if self.stopped {
             "stopped once the count was kept"
@@ -66,10 +76,11 @@ impl Read {
             "read to its end"
         };
         format!(
-            "binpack {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
+            "{} {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
              positions {}, {end}; scores leaning to a decided result {} and against it {}, \
              past the full scale {}; consecutive scores of opposite sign or zero {} and of the \
              same sign {}; positions holding the skip value {}",
+            self.tag(),
             self.path.display(),
             self.sha256,
             self.bytes,
@@ -85,31 +96,72 @@ impl Read {
         )
     }
 
-    /// The manifest's row for this file.
     pub(super) fn manifest_line(&self) -> String {
-        let (path, sha) = (self.path.display(), &self.sha256);
-        format!("binpack\t{path}\t{sha}\t{}\t{}", self.bytes, self.stopped)
+        let (tag, path, sha) = (self.tag(), self.path.display(), &self.sha256);
+        format!("{tag}\t{path}\t{sha}\t{}\t{}", self.bytes, self.stopped)
+    }
+
+    fn tag(&self) -> &'static str {
+        if self.chess960 {
+            "binpack960"
+        } else {
+            "binpack"
+        }
     }
 }
 
-/// The score a binpack value of `raw` is kept as: the one whose win chance at the trainer's slope
-/// of 400 is the expected score the value names.
+/// Returns the score whose expected result, at the trainer's slope of 400, is the one that `raw`
+/// stands for.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a value one short of the full scale keeps a score under 4,500"
 )]
-pub(super) fn label(raw: i16) -> i16 {
-    score_of(raw).round() as i16
+pub(super) fn label(raw: i16, scale: Scale) -> i16 {
+    score_of(raw, scale).round() as i16
 }
 
-/// The same before rounding, `raw` held one short of the full scale either side.
-fn score_of(raw: i16) -> f64 {
-    let v = f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL);
+/// The value is held one step short of a certain win or loss, because certainty has no finite
+/// score.
+fn score_of(raw: i16, scale: Scale) -> f64 {
+    let v = match scale {
+        Scale::Q => f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL),
+        Scale::Plain => plain_q(raw),
+    };
     400.0 * ln((1.0 + v) / (1.0 - v))
 }
 
-/// The natural logarithm by arithmetic alone, the argument halved or doubled into a factor of two
-/// around one and then a short series. A library's `ln` may differ in its last bit between hosts.
+/// Rises with `q`, which `plain_q` relies on. The tenth power uses multiplication alone, so that
+/// every host computes the same bits.
+fn plain(q: f64) -> f64 {
+    let q2 = q * q;
+    let q8 = q2 * q2 * q2 * q2;
+    660.6 * q / (1.0 - 0.9751875 * q8 * q2)
+}
+
+/// Finds the `q` that `plain` turns into this score, by halving an interval. It never goes past the
+/// ends the `Q` scale is held at.
+fn plain_q(raw: i16) -> f64 {
+    let target = f64::from(raw).abs();
+    let top = f64::from(FULL - 1) / f64::from(FULL);
+    let (mut low, mut high) = (0.0, top);
+    if plain(top) <= target {
+        low = top;
+    } else {
+        for _ in 0..64 {
+            let mid = f64::midpoint(low, high);
+            if plain(mid) < target {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+    }
+    if raw < 0 { -low } else { low }
+}
+
+/// The natural logarithm by plain arithmetic, because a library's `ln` may differ in its last bit
+/// between hosts. The argument is halved or doubled until it is near one, where a short series is
+/// enough.
 fn ln(x: f64) -> f64 {
     let (mut m, mut k) = (x, 0_i32);
     while m >= SQRT_2 {
@@ -130,22 +182,24 @@ fn ln(x: f64) -> f64 {
     2.0 * sum + f64::from(k) * LN_2
 }
 
-/// Every binpack's positions through the base filters and kept after the games', in each file's
-/// order, until `want` are kept or the files end.
+/// Keeps positions in each file's order, until `want` are kept or the files end.
 ///
 /// # Errors
 ///
-/// A file that cannot be read, a block that does not decode, or a record that cannot be written.
+/// Fails if a file cannot be read, a block does not decode or a record cannot be written.
 pub(super) fn visit(
     request: &Request,
+    (files, chess960, scale): (&[PathBuf], bool, Scale),
     want: u64,
     counts: &mut Counts,
     kept: &mut Kept,
     seen: &mut KeySet,
 ) -> Result<Vec<Read>, String> {
     let mut reads = Vec::new();
-    for path in &request.binpacks {
-        let read = read_file(request, path, want, counts, kept, seen)?;
+    let kind = if chess960 { UNIFORM } else { STANDARD };
+    let reading = Reading { kind, scale };
+    for path in files {
+        let read = read_file(request, (path, chess960, reading), want, counts, kept, seen)?;
         let stopped = read.stopped;
         reads.push(read);
         if stopped {
@@ -155,10 +209,9 @@ pub(super) fn visit(
     Ok(reads)
 }
 
-/// One file's positions, read a batch of blocks at a time and kept in order until `want` are kept.
 fn read_file(
     request: &Request,
-    path: &Path,
+    (path, chess960, reading): (&Path, bool, Reading),
     want: u64,
     counts: &mut Counts,
     kept: &mut Kept,
@@ -169,6 +222,7 @@ fn read_file(
     let mut hash = Sha256::new();
     let mut read = Read {
         path: path.to_path_buf(),
+        chess960,
         sha256: String::new(),
         bytes: 0,
         cut: 0,
@@ -199,7 +253,7 @@ fn read_file(
                 }
             }
         }
-        for (local, found, checks) in decode_batch(request, &blocks)? {
+        for (local, found, checks) in decode_batch(request, reading, &blocks)? {
             counts.add(&local);
             read.chains += local.games;
             read.positions += local.visited;
@@ -223,18 +277,21 @@ fn read_file(
     Ok(read)
 }
 
-/// A block's counts, its candidates in order, and its checks.
 type Found = (Counts, Vec<Candidate>, [u64; CHECKS]);
 type Decoded = Result<Found, String>;
 
-/// Each block's candidates and counts, decoded on up to `--threads` threads and returned in the
-/// blocks' order.
-fn decode_batch(request: &Request, blocks: &[Vec<u8>]) -> Result<Vec<Found>, String> {
+/// Returns the blocks in the order they were given, so the records are the same at any thread
+/// count.
+fn decode_batch(
+    request: &Request,
+    reading: Reading,
+    blocks: &[Vec<u8>],
+) -> Result<Vec<Found>, String> {
     let per = blocks.len().div_ceil(request.threads.max(1)).max(1);
     let decoded: Vec<std::thread::Result<Vec<Decoded>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = blocks
             .chunks(per)
-            .map(|part| scope.spawn(move || decode_all(request, part)))
+            .map(|part| scope.spawn(move || decode_all(request, reading, part)))
             .collect();
         handles
             .into_iter()
@@ -251,13 +308,11 @@ fn decode_batch(request: &Request, blocks: &[Vec<u8>]) -> Result<Vec<Found>, Str
     Ok(all)
 }
 
-/// The blocks of one thread's share, each decoded in turn.
-fn decode_all(request: &Request, blocks: &[Vec<u8>]) -> Vec<Decoded> {
-    blocks.iter().map(|b| decode(request, b)).collect()
+fn decode_all(request: &Request, reading: Reading, blocks: &[Vec<u8>]) -> Vec<Decoded> {
+    blocks.iter().map(|b| decode(request, reading, b)).collect()
 }
 
-/// One block's positions through the base filters, with the counts their reading made.
-fn decode(request: &Request, block: &[u8]) -> Decoded {
+fn decode(request: &Request, reading: Reading, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
     let (mut found, mut checks) = (Vec::new(), [0; CHECKS]);
     let (mut held, mut this_chain, mut previous) = (false, BTreeSet::new(), None);
@@ -271,14 +326,14 @@ fn decode(request: &Request, block: &[u8]) -> Decoded {
         }
         check(&mut checks, p, previous);
         previous = (p.score != format::NO_SCORE).then_some(p.score);
-        if let Some(c) = candidate(request, p, held, &mut this_chain, &mut counts) {
+        if let Some(c) = candidate(request, (p, reading), held, &mut this_chain, &mut counts) {
             found.push(c);
         }
     })?;
     Ok((counts, found, checks))
 }
 
-/// One position's part in its file's checks, `previous` the scored position before it in its chain.
+/// `previous` is the score just before this one in the chain, or `None` if that position had none.
 fn check(checks: &mut [u64; CHECKS], p: &Position, previous: Option<i16>) {
     let scored = p.score != format::NO_SCORE;
     if scored && p.score != 0 && p.result != 0 {
@@ -292,23 +347,21 @@ fn check(checks: &mut [u64; CHECKS], p: &Position, previous: Option<i16>) {
     checks[5] += u64::from(!scored);
 }
 
-/// A position that passes every filter, as the record it is kept as, or `None` with the filter
-/// that dropped it counted.
 fn candidate(
     request: &Request,
-    p: &Position,
+    (p, reading): (&Position, Reading),
     held: bool,
     this_chain: &mut BTreeSet<u64>,
     counts: &mut Counts,
 ) -> Option<Candidate> {
     let board = p.board;
     counts.visited += 1;
-    // A binpack counts plies from the game's start, which Cadence's window counts after its
-    // random plies.
+    // A binpack counts plies from the start of the game, but the filters count them from after the
+    // random opening plies of Cadence's own games.
     let ply = usize::from(p.ply).saturating_sub(RANDOM_PLIES);
     let band = ply_band(ply);
     let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
-    let label = (p.score != format::NO_SCORE).then(|| label(p.score));
+    let label = (p.score != format::NO_SCORE).then(|| label(p.score, reading.scale));
     let noisy = p.played.is_noisy();
     if let Some(why) = dropped(ply, board.in_check(), noisy, label.map(i32::from)) {
         count_dropped(counts, why, pieces, band);
@@ -340,7 +393,7 @@ fn candidate(
         result,
         mated: false,
         held,
-        kind: STANDARD,
+        kind: reading.kind,
         band,
         pieces,
         gap: None,
@@ -356,10 +409,8 @@ mod tests {
     use cadence_core::position::Board;
 
     use super::format::{NO_SCORE, Position};
-    use super::{CHECKS, FULL, check, label, ln, score_of};
+    use super::{CHECKS, FULL, Scale, check, label, ln, plain, plain_q, score_of};
 
-    /// Leaning to the result and against it, past the full scale, consecutive scores of opposite
-    /// sign and of the same sign, and a skip value, each counted once where it should be.
     #[test]
     fn a_file_s_checks_count_each_sign_scale_and_skip_value() {
         let board = Board::from_fen(START_FEN).expect("the start");
@@ -380,7 +431,6 @@ mod tests {
         assert_eq!(checks, [2, 1, 1, 1, 1, 1]);
     }
 
-    /// The arithmetic logarithm agrees with the library's to well under a rounding of the score.
     #[test]
     fn the_arithmetic_logarithm_agrees_with_the_library_s() {
         for x in [1e-4, 0.25, 0.7, 1.0, 1.5, 2.0, 10.0, 63_999.0] {
@@ -389,20 +439,35 @@ mod tests {
         for raw in (-FULL..=FULL).step_by(97) {
             let v = f64::from(raw.clamp(1 - FULL, FULL - 1)) / f64::from(FULL);
             let library = 400.0 * ((1.0 + v) / (1.0 - v)).ln();
-            assert!((score_of(raw) - library).abs() < 1e-9, "{raw}");
+            assert!((score_of(raw, Scale::Q) - library).abs() < 1e-9, "{raw}");
         }
     }
 
-    /// No value is level, half the full scale is three to one, the sign is the value's, and the
-    /// ends are held one short of certainty.
+    /// Half the full scale is an expected result of 3 to 1, and 400 ln 3 is 439. The ends are held
+    /// one step short of certainty.
     #[test]
     fn a_value_is_kept_as_the_score_of_the_same_expected_result() {
-        assert_eq!(label(0), 0);
-        assert_eq!(label(16_000), 439);
-        assert_eq!(label(-16_000), -439);
-        assert_eq!(label(24_000), 778);
-        assert_eq!(label(FULL - 1), 4_427);
-        assert_eq!(label(FULL), 4_427);
-        assert_eq!(label(-FULL), -4_427);
+        assert_eq!(label(0, Scale::Q), 0);
+        assert_eq!(label(16_000, Scale::Q), 439);
+        assert_eq!(label(-16_000, Scale::Q), -439);
+        assert_eq!(label(24_000, Scale::Q), 778);
+        assert_eq!(label(FULL - 1, Scale::Q), 4_427);
+        assert_eq!(label(FULL, Scale::Q), 4_427);
+        assert_eq!(label(-FULL, Scale::Q), -4_427);
+    }
+
+    /// Near zero, one centipawn on the plain scale is worth about 1.2 on the trainer's. A score
+    /// past the plain scale's top is held where the `Q` scale ends.
+    #[test]
+    fn a_plain_score_is_undone_to_its_value_before_it_is_kept() {
+        for raw in (-26_000_i16..=26_000).step_by(37) {
+            let q = plain_q(raw);
+            assert!((plain(q) - f64::from(raw)).abs() < 1e-6, "{raw}");
+        }
+        assert_eq!(label(0, Scale::Plain), 0);
+        assert_eq!(label(100, Scale::Plain), 122);
+        assert_eq!(label(-100, Scale::Plain), -122);
+        assert_eq!(label(i16::MAX, Scale::Plain), label(FULL, Scale::Q));
+        assert_eq!(label(i16::MIN, Scale::Plain), label(-FULL, Scale::Q));
     }
 }

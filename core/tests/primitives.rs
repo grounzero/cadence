@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every claim is checked for every square, piece and direction, against `(file, rank)` arithmetic
-//! in plain integers.
+//! Checks every square, piece and direction against file and rank arithmetic in plain integers,
+//! which shares no code with the bit operations.
 
 use cadence_core::bitboard::Bitboard;
 use cadence_core::types::{Colour, File, OptSquare, Piece, PieceType, PromoPiece, Rank, Square};
-
-// ---------------------------------------------------------------------------
-// Square <-> (File, Rank), the LERF invariant
-// ---------------------------------------------------------------------------
 
 #[test]
 fn square_index_is_rank_major_with_a1_at_zero() {
@@ -91,7 +87,6 @@ fn flip_vertical_is_xor_56() {
     assert_eq!(Square::H4.flip_vertical(), Square::H5);
 }
 
-/// So LSB = A1 and MSB = H8.
 #[test]
 fn square_bitboard_is_its_own_bit() {
     for i in 0..64u8 {
@@ -104,10 +99,6 @@ fn square_bitboard_is_its_own_bit() {
     assert_eq!(Square::A1.bb().0, 1);
     assert_eq!(Square::H8.bb().0, 1 << 63);
 }
-
-// ---------------------------------------------------------------------------
-// File and Rank
-// ---------------------------------------------------------------------------
 
 #[test]
 fn file_and_rank_round_trip_through_index_and_char() {
@@ -157,10 +148,6 @@ fn rank_relative_is_the_identity_for_white_and_the_mirror_for_black() {
     assert_eq!(Rank::Two.relative(Colour::Black), Rank::Seven);
 }
 
-// ---------------------------------------------------------------------------
-// Colour, PieceType, Piece, PromoPiece
-// ---------------------------------------------------------------------------
-
 #[test]
 fn colour_flip_is_an_involution_and_index_is_the_discriminant() {
     assert_eq!(Colour::White.flip(), Colour::Black);
@@ -170,7 +157,6 @@ fn colour_flip_is_an_involution_and_index_is_the_discriminant() {
     assert_eq!(Colour::ALL, [Colour::White, Colour::Black]);
 }
 
-/// `Piece::new(c, pt)` is `c * 6 + pt`.
 #[test]
 fn piece_is_colour_major_and_dense() {
     let mut seen = Vec::new();
@@ -240,10 +226,6 @@ fn promo_piece_maps_onto_the_four_promotable_types() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// OptSquare
-// ---------------------------------------------------------------------------
-
 #[test]
 fn opt_square_round_trips_and_none_is_distinct_from_every_square() {
     assert_eq!(OptSquare::NONE.get(), None);
@@ -261,10 +243,6 @@ fn opt_square_round_trips_and_none_is_distinct_from_every_square() {
     }
     assert_eq!(format!("{:?}", OptSquare::NONE), "-");
 }
-
-// ---------------------------------------------------------------------------
-// Bitboard: set / clear / pop round-trips
-// ---------------------------------------------------------------------------
 
 #[test]
 fn set_then_clear_is_the_identity_for_every_square() {
@@ -324,10 +302,9 @@ fn pop_lsb_drains_in_ascending_order() {
         assert_eq!(popped.len(), set.count() as usize, "{set:?}");
         let expected: Vec<Square> = Square::all().filter(|sq| set.contains(*sq)).collect();
         assert_eq!(popped, expected, "{set:?}");
-        // Iteration is the same sequence, and the sizes agree.
         assert_eq!(set.into_iter().collect::<Vec<_>>(), expected);
         assert_eq!(set.into_iter().len(), expected.len());
-        // pop_lsb on the empty set is None, forever.
+        // Asked twice, because popping an empty set must leave it empty.
         assert_eq!(bb.pop_lsb(), None);
         assert_eq!(bb.pop_lsb(), None);
     }
@@ -380,11 +357,8 @@ fn operators_are_the_underlying_bit_operations() {
     assert_eq!(!Bitboard::EMPTY, Bitboard::FULL);
 }
 
-// ---------------------------------------------------------------------------
-// Bitboard: shifts, against (file, rank) arithmetic
-// ---------------------------------------------------------------------------
-
-/// In file/rank integers, so it cannot share a wrap bug with the shift tested.
+/// Works in files and ranks, so it cannot make the same mistake at the edge of the board as the
+/// shift it checks.
 fn naive_shift(bb: Bitboard, df: i8, dr: i8) -> Bitboard {
     let mut out = 0u64;
     for i in 0..64u8 {
@@ -400,7 +374,7 @@ fn naive_shift(bb: Bitboard, df: i8, dr: i8) -> Bitboard {
     Bitboard(out)
 }
 
-/// A named shift and the `(df, dr)` it claims to be.
+/// A shift's name, the shift, and how many files and ranks it should move.
 type Shift = (&'static str, fn(Bitboard) -> Bitboard, i8, i8);
 
 #[test]
@@ -431,7 +405,7 @@ fn shifts_never_wrap_across_the_board_edge() {
             assert_eq!(shift(*set), naive_shift(*set, df, dr), "{name} of\n{set:?}");
         }
     }
-    // The wrap cases by name, so a failure reads as chess rather than hex.
+    // The edges of the board again by square name, so a failure is easy to read.
     assert_eq!(Square::H1.bb().east(), Bitboard::EMPTY);
     assert_eq!(Square::A1.bb().west(), Bitboard::EMPTY);
     assert_eq!(Square::H4.bb().north_east(), Bitboard::EMPTY);
@@ -451,12 +425,8 @@ fn forward_is_north_for_white_and_south_for_black() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Layout guards
-// ---------------------------------------------------------------------------
-
-/// The crate's `const` guards already refuse to compile on drift; restated so a change is a named
-/// failure, not a build error in an unrelated file.
+/// The crate checks these sizes when it is compiled, so this test fails only if someone changes
+/// those checks.
 #[test]
 fn layouts_are_the_sizes_the_design_measured() {
     use core::mem::{align_of, size_of};

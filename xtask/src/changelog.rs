@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `check-changelog`: every version tag and the workspace version have an entry, in order and
-//! dated.
+//! `check-changelog`: every release tag and the workspace version must have an entry, and the
+//! entries must be dated and in order.
 
 use std::process::ExitCode;
 
 use crate::repo_root;
 use crate::tree::git;
 
-/// What `check-changelog` leaves unread, printed after its verdict whatever the verdict.
 pub(crate) const CHANGELOG_NOT_EXAMINED: &[&str] = &[
     "what an entry says (its presence and its heading's shape are checked)",
     "tags this clone has not fetched (the tags are the local clone's)",
@@ -20,7 +19,8 @@ struct Heading {
     date: Option<String>,
 }
 
-/// Digits only, so `+1` or an empty part is not a version; a candidate is `-rc.` and a fourth run.
+/// Each part must be digits only, so that `+1` or an empty part is refused. A release candidate
+/// ends in `-rc.` and a number.
 fn parse_version(s: &str) -> Option<Version> {
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
     let (release, candidate) = match s.split_once("-rc.") {
@@ -40,13 +40,12 @@ fn parse_version(s: &str) -> Option<Version> {
     ))
 }
 
-/// Major, minor, patch and the candidate's number.
+/// Major, minor, patch and the release candidate's number.
 type Version = (u64, u64, u64, u64);
 
-/// The fourth part of a release's version, so a candidate, `x.y.z-rc.N`, sorts below it.
+/// Takes the place of a candidate's number in a release, so that `x.y.z-rc.N` sorts below `x.y.z`.
 const RELEASE: u64 = u64::MAX;
 
-/// A month and a day that can exist, not only the shape.
 fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     let shaped = b.len() == 10
@@ -73,7 +72,7 @@ fn workspace_version(manifest: &str) -> Option<String> {
     None
 }
 
-/// `[Unreleased]` is checked against nothing, being ahead of every tag.
+/// `[Unreleased]` is not compared with the tags, because it is ahead of all of them.
 fn changelog_problems(changelog: &str, tags: &[String], version: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut headings = Vec::new();
@@ -155,7 +154,7 @@ fn changelog_problems(changelog: &str, tags: &[String], version: &str) -> Vec<St
     }
 
     let has = |label: &str| headings.iter().any(|h| h.label == label);
-    // A candidate's entry is renamed by the release after it, so only a release's tag needs one.
+    // A release renames its candidate's entry, so only a release's tag needs one.
     for tag in tags
         .iter()
         .filter(|t| matches!(parse_version(t), Some((.., RELEASE))))
@@ -172,7 +171,7 @@ fn changelog_problems(changelog: &str, tags: &[String], version: &str) -> Vec<St
     out
 }
 
-/// No tags is a failure, because a shallow checkout fetches none.
+/// Finding no tags is an error, because a shallow clone fetches none and would otherwise pass.
 pub(crate) fn check_changelog() -> ExitCode {
     let root = repo_root();
     let read =
@@ -310,7 +309,6 @@ mod tests {
         );
     }
 
-    /// A candidate's own heading, `## [0.3.0-rc.1]`, while it is the workspace version.
     const CANDIDATE: &str = "\
 # Changelog
 
@@ -344,7 +342,6 @@ mod tests {
         );
     }
 
-    /// The release after its candidates renames their one entry, so no candidate's tag needs one.
     #[test]
     fn the_release_after_its_candidates_needs_no_entry_for_them() {
         let released = CANDIDATE.replace("0.3.0-rc.1", "0.3.0");

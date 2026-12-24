@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every node's table and tablebase reads, made before any move is generated, and the stores.
+//! What the transposition table and the tablebases say about a node, asked before any move is
+//! generated, and what a node stores.
 
 use cadence_core::Move;
 use cadence_core::position::Board;
@@ -9,24 +10,36 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
-use crate::tt::{Bound, MOVE_ONLY};
+use crate::transposition_table::{Bound, Hit, MOVE_ONLY};
 
-/// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
-/// has since cut short; only the entry's move is kept.
+/// The table does not know the fifty-move count. From this count on, a stored score may rest on a
+/// line that the draw now cuts short, so only the stored move is used.
 const CUTOFF_CLOCK: u8 = 90;
 
-/// A table's win or loss holds at the zero clock it was probed at and may be a draw at a later one,
-/// so it is stored at the depth the clock's guard refuses at every clock above zero.
+/// A tablebase win or loss is certain only when the fifty-move count is zero, and may be a draw
+/// later. At this depth the check in `probe` refuses the score at any other count.
 pub(super) const TABLE_DEPTH: u32 = 49;
 const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
 
-/// A stored score and its bound, read whatever the entry's depth.
+/// `None` when the score is not a mate. Values past the mates, which a node that searched no move
+/// can store, count as not a mate.
+fn plies_to_mate(written: i16) -> Option<u32> {
+    let magnitude = i32::from(written).abs();
+    let mate = score::value(score::MATE);
+    (score::value(score::MATE_IN_MAX_PLY)..=mate)
+        .contains(&magnitude)
+        .then(|| (mate - magnitude).unsigned_abs())
+}
+
+/// A stored score and its bound, whatever depth they came from.
 pub(in crate::search) type Stored = (Score, Bound);
 
+pub(in crate::search) type Read = (Stored, Hit);
+
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// The move comes back whatever the depth says, so the two halves return separately, and the
-    /// hit's static evaluation and score beside them. The score is held to the clock's guards but
-    /// not the depth's.
+    /// The move and the evaluation are useful at any depth, so they are returned even when the
+    /// score is not. The stored score and its entry are held to the fifty-move checks but not to
+    /// `depth`.
     pub(in crate::search) fn probe(
         &self,
         board: &Board,
@@ -35,12 +48,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
-    ) -> (Move, Option<Score>, Option<Score>, Option<Stored>) {
+    ) -> (Move, Option<Score>, Option<Score>, Option<Read>) {
         let Some(hit) = self.tt.probe(key) else {
             return (Move::NULL, None, None, None);
         };
         let eval = hit.eval.map(score::eval_from_table);
-        // A result whose depth reaches the draw may rest on a line the clock now cuts short.
+        // The stored search may have looked past the point where the fifty-move draw now comes.
         let clock = board.halfmove_clock();
         if hit.score == MOVE_ONLY
             || clock >= CUTOFF_CLOCK
@@ -48,8 +61,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             return (hit.mv, None, eval, None);
         }
+        // A mate that needs more half-moves than are left before the draw may be a draw by now,
+        // however deep the search that found it. Only its move is used.
+        if plies_to_mate(hit.score).is_some_and(|plies| u32::from(clock) + plies >= 100) {
+            return (hit.mv, None, eval, None);
+        }
         let score = score::from_tt(hit.score, ply);
-        let stored = Some((score, hit.bound));
+        let stored = Some(((score, hit.bound), hit));
         if u32::from(hit.depth) < depth {
             return (hit.mv, None, eval, stored);
         }
@@ -63,11 +81,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// The one store; `eval` is the node's static evaluation before any correction, where it read
-    /// one.
+    /// `eval` must be the static evaluation before any correction, because the correction may have
+    /// changed by the time it is read back.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the node's own values, passed as the store before it took them"
+        reason = "all of these are the node's own values"
     )]
     pub(super) fn store(
         &mut self,
@@ -79,10 +97,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         eval: Option<Score>,
     ) {
-        // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
+        // With a move left out, the score is not the score of this position, and nothing in the
+        // entry would show that.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
+        // A stopped node returns `ABORTED`, which is not a score, so it must never be stored.
         debug_assert!(!self.run.aborted, "a store after the stop");
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
-        // At depth 0 the entry keeps only its move, so its score is one no probe cuts on.
+        // At depth 0 only the move is kept, with a score that no probe will use.
         let (score, stored_bound) = if stored_depth == 0 {
             (MOVE_ONLY, Bound::Lower)
         } else {
@@ -100,11 +123,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// A quiescence node's result, at depth 0 and as a bound by beta, never exact. From a clock of
-    /// `CUTOFF_CLOCK` a line of evasions can reach the draw, so the entry keeps only its move.
+    /// Stored at depth 0 and never as exact. Close to the fifty-move draw a line of quiet replies
+    /// to check can reach it, so then only the move is kept.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the node's own values, as the main search's store takes them"
+        reason = "all of these are the node's own values"
     )]
     pub(in crate::search) fn store_quiescence(
         &self,
@@ -132,27 +155,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 }
 
-/// What the table and tablebase reads say about a node before its moves are generated.
 pub(super) enum Lookup {
-    /// The node's value, which the search returns at once.
+    /// The node's value; no search is needed.
     Cutoff(Score),
-    /// What the node's search starts from.
     Search(Found),
 }
 
-/// The table's move to try first, the floor and ceiling the node keeps, and the static evaluation
-/// and score the table holds for it.
+/// `bounds` is the lowest and highest value the tablebases allow the node. `hit` is the whole entry
+/// that `stored` was read from.
 pub(super) struct Found {
     pub(super) tt_move: Move,
     pub(super) bounds: (Score, Score),
     pub(super) eval: Option<Score>,
     pub(super) stored: Option<Stored>,
+    pub(super) hit: Option<Hit>,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// A move that repeats and the mate bounds, which narrow the window in place, then the table
-    /// and the tablebases. The node's value when one of them answers it, and otherwise what its
-    /// search starts from.
+    /// The order matters. A repetition and the nearest possible mate narrow the window first, then
+    /// the transposition table is asked, and the tablebases last, because a probe is slow.
     pub(super) fn lookup(
         &mut self,
         board: &Board,
@@ -162,14 +183,26 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: &mut Score,
         beta: &mut Score,
     ) -> Lookup {
-        // The node is worth at least the draw, and takes no cutoff from a score stored under an
-        // earlier history.
+        // With a move left out, the answer in the table, in the tablebases or from a repetition may
+        // depend on that very move, so none of them is asked.
+        if !self.excluded[ply].is_null() {
+            return Lookup::Search(Found {
+                tt_move: Move::NULL,
+                bounds: (-INFINITE, INFINITE),
+                eval: None,
+                stored: None,
+                hit: None,
+            });
+        }
+        // The side to move can force a repetition, so the node is worth at least a draw. A stored
+        // score may come from a game where it could not, so it must not end the node.
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
         if repeats {
             if DRAW >= *beta {
                 return Lookup::Cutoff(DRAW);
             }
-            // Not where an open window would be left one point wide, since a node's kind reads it.
+            // Not if that would leave an open window one point wide: a node's kind is read from its
+            // width.
             if *beta > score::above(DRAW) {
                 *alpha = DRAW;
             }
@@ -183,14 +216,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if let Some(score) = cutoff.filter(|_| !repeats) {
             return Lookup::Cutoff(score);
         }
-        // After the table, so a hit saves the probe, and before the static readings, which an
-        // ending the tables decide makes moot.
+        // After the transposition table, so that a hit there saves the slower probe, and before the
+        // static evaluation, which means nothing once the tablebases have answered.
         match self.tablebase(board, key, depth, ply, alpha, beta, tt_move) {
             Ok(bounds) => Lookup::Search(Found {
                 tt_move,
                 bounds,
                 eval,
-                stored: stored.filter(|_| !repeats),
+                stored: stored.filter(|_| !repeats).map(|(stored, _)| stored),
+                hit: stored.filter(|_| !repeats).map(|(_, hit)| hit),
             }),
             Err(score) => Lookup::Cutoff(score),
         }
@@ -198,11 +232,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `Err` is the node's value. Otherwise the floor and the ceiling a PV node keeps, unbounded at
-    /// every other node and wherever no table answers.
+    /// `Err` holds the node's value when the tablebases settle it. `Ok` holds the lowest and
+    /// highest value it can have, which are limits only at a PV node.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing these separately measured +0.21% faster than a shared node type (pull request 233 timing, 2026-11-08)"
+        reason = "passing these as separate values measured 0.21% faster than grouping them in a shared type"
     )]
     fn tablebase(
         &mut self,
@@ -218,8 +252,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(tables) = self.probing else {
             return Ok(open);
         };
-        // Only after a capture or a pawn move, where the answer is exact as to the fifty-move rule:
-        // a later quiet move's position is reached through the entry this one stores.
+        // Tablebases assume a fifty-move count of zero, so they are asked only right after a
+        // capture or a pawn move.
         if board.halfmove_clock() != 0 || !tables.covers(board) {
             return Ok(open);
         }
@@ -237,8 +271,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Upper => score <= alpha,
         };
         if cuts {
-            // The table's move stays, so a later visit that does not cut still tries it first.
-            // A draw stays one at any later clock.
+            // Keep the stored move, so that a later visit that does not cut still tries it first. A
+            // draw stays a draw at any fifty-move count, so it can be stored at full depth.
             let held = if bound == Bound::Exact {
                 depth
             } else {
@@ -247,7 +281,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.store(key, ply, held, score, tt_move, bound, None);
             return Err(score);
         }
-        // A mate inside the table's territory is still searched for, and found, under the bound.
+        // A win here may still hide a quicker mate, so the node is searched on with the tablebase
+        // result as a limit.
         Ok(match bound {
             _ if score::is_null_window(alpha, beta) => open,
             Bound::Lower => (score, INFINITE),
@@ -256,8 +291,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 }
 
-/// No score at `ply` beats mating at the next ply or falls below being mated there, so `Err` is a
-/// bound that already answers the window, and otherwise the window is narrowed to that range.
+/// No line from here can be better than mating next move or worse than being mated now. `Err` holds
+/// that limit when it already answers the window.
 pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Score, Score), Score> {
     let (worst, best) = (mated_in(ply), score::mate_in(ply + 1));
     if worst >= beta {
@@ -267,7 +302,7 @@ pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Scor
         return Err(best);
     }
     let (low, high) = (alpha.max(worst), beta.min(best));
-    // Not where an open window would be left one point wide, since a node's kind reads the width.
+    // Not if that would leave an open window one point wide: a node's kind is read from its width.
     Ok(if high > score::above(low) || beta <= score::above(alpha) {
         (low, high)
     } else {

@@ -1,35 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The boundary rules and the scan that applies them to one file. `check-boundary` does not read
-//! this file, since it spells out the shapes it refuses.
+//! The rules of `check-boundary`, and the scan that applies them to one file. The scan does not
+//! read this file, because it spells out what the rules refuse.
 
 use std::path::Path;
 
-// The rules are shapes, so nothing private is named here:
+// What the rules refuse is described by patterns and never by exact names, because a list of names
+// here would show what is kept private:
 //
-//   * a `docs/...` path must exist;
-//   * the only capitals `NAME.md` are [`ROOT_DOCUMENTS`], and any other `.md` path must exist;
-//   * a `.md` file is one of [`PUBLIC_MARKDOWN`];
-//   * no home directory's absolute path, [`HOME_PATHS`];
-//   * ASCII outside [`ALLOWED_NON_ASCII`] and [`ALLOWED_IN_PLACE`];
-//   * no planning noun with a number;
-//   * no first-person plural in a Markdown file, [`FIRST_PERSON`];
-//   * no `ADR` citation;
-//   * no `F` with two or three digits in a comment, squares and `noqa:` codes aside.
+// - a `docs/...` path must exist;
+// - a capitalised `NAME.md` must be one of [`ROOT_DOCUMENTS`], and any other `.md` path must exist;
+// - a `.md` file must be on [`PUBLIC_MARKDOWN`];
+// - no absolute path of a home directory, [`HOME_PATHS`];
+// - only ASCII, apart from [`ALLOWED_NON_ASCII`] and [`ALLOWED_IN_PLACE`];
+// - no planning word with a number, [`PLANNING_WORDS`];
+// - no first-person plural in a Markdown file, [`FIRST_PERSON`];
+// - no `ADR` citation;
+// - no `F` with two or three digits in a comment, apart from a `noqa:` code.
 //
-// It cannot see a wrong use of an allowed character, a hyphen standing in for a
-// dash, or a planning reference with no number.
+// They cannot see a wrong use of an allowed character, a hyphen that stands in for a dash, or a
+// reference to a plan with no number.
 
-/// A character allowed only in named places.
+/// A character that is allowed only in some places.
 struct InPlace {
     c: char,
-    /// Prefixes, so a directory works.
+    /// Each is a prefix, so that a directory works too.
     paths: &'static [&'static str],
-    /// Completes "allowed only in...", so the author reads where it may go.
+    /// Completes the sentence "allowed only in ..." in the report.
     allowed_only: &'static str,
 }
 
-/// Empty; a row needs a character whose every ASCII spelling is worse.
+/// Empty now. Add a row only for a character whose every ASCII spelling is worse.
 const ALLOWED_IN_PLACE: &[InPlace] = &[];
 
 fn in_place_allowances(rel: &str) -> Vec<char> {
@@ -44,8 +45,8 @@ fn in_place_entry(c: char) -> Option<&'static InPlace> {
     ALLOWED_IN_PLACE.iter().find(|entry| entry.c == c)
 }
 
-/// Notation, and the whole list: anything else non-ASCII fails. `µ` is the micro sign, not
-/// Greek mu.
+/// Notation, and the only non-ASCII characters allowed anywhere. The micro sign is on the list, but
+/// Greek mu, which looks the same, is not.
 const ALLOWED_NON_ASCII: &[char] = &[
     '\u{d7}',   // × dimensions and products
     '\u{b1}',   // ± error bars on an Elo estimate
@@ -69,8 +70,8 @@ const ALLOWED_NON_ASCII: &[char] = &[
     '\u{2514}', // └
 ];
 
-/// A numbered plan step means nothing without the plan. Not searched: `step` (a loop stride),
-/// `gate` with a letter (test prose), and references with no number.
+/// A numbered step of a plan means nothing to a reader without the plan. The word `step` is not
+/// searched for, because a loop has steps too.
 pub(crate) const PLANNING_WORDS: &[&str] = &[
     "phase",
     "item",
@@ -82,21 +83,22 @@ pub(crate) const PLANNING_WORDS: &[&str] = &[
     "review",
 ];
 
-/// The evaluation's game phase is a number here, so a plan reference in these files is not
-/// caught.
+/// The evaluation gives the game a numbered phase, so these files may use the word. A plan's phase
+/// named in one of them is therefore not caught.
 const PLANNING_ALLOWED: &[(&str, &str)] = &[
     ("engine/src/eval.rs", "phase"),
     ("engine/tests/eval.rs", "phase"),
 ];
 
-/// These spell the citation rules out to enforce them; every other rule still reads them.
+/// This hook has to spell the citation rules out to enforce them. Every other rule still reads it.
 const CITATION_RULE_FILES: &[&str] = &[".githooks/check-message-metadata"];
 
-/// The paths on [`PUBLIC_MARKDOWN`] at the root, the capitalised names prose may cite.
+/// The paths of [`PUBLIC_MARKDOWN`] at the root, which are the only capitalised names that prose
+/// may cite.
 const ROOT_DOCUMENTS: &[&str] = &["README.md", "CHANGELOG.md", "CONTRIBUTING.md"];
 
-/// Every Markdown file the tree may hold, by its path from the root. Adding a path publishes a
-/// document, so the list is changed only for that document.
+/// Every Markdown file the tree may hold. Adding a path publishes a document, so change the list
+/// only to publish that document.
 pub(crate) const PUBLIC_MARKDOWN: &[&str] = &[
     "README.md",
     "CHANGELOG.md",
@@ -105,31 +107,29 @@ pub(crate) const PUBLIC_MARKDOWN: &[&str] = &[
     "docs/calibration/strength.md",
 ];
 
-/// A file ending `.md` in any case.
 fn is_markdown(rel: &str) -> bool {
     Path::new(rel)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 
-/// A file ending `.md` in any case whose path is not on [`PUBLIC_MARKDOWN`].
 pub(crate) fn unlisted_markdown(rel: &str) -> bool {
     is_markdown(rel) && !PUBLIC_MARKDOWN.contains(&rel)
 }
 
-/// The words a public document and a public message do not use for their authors, in lower case.
-/// Code is not read for them, since there the word names the side to move.
+/// Words that a public document or message may not use for its authors. Code is not checked for
+/// them, because there they name the side to move.
 pub(crate) const FIRST_PERSON: &[&str] = &["we", "us", "our", "ours", "ourselves"];
 
-/// "Let us" contracted, matched whole because its stem is an ordinary verb.
+/// Compared whole, because `let` alone is an ordinary verb.
 pub(crate) const LET_US: &str = "let's";
 
 const fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The first word of [`FIRST_PERSON`] a line uses, as written, with any contraction it carries.
-/// A word alone between double quotes or backquotes names the word and passes, and so does `US`.
+/// Returns the first such word as it was written, with any contraction it carries. A word alone
+/// between double quotes or backquotes is being named and not used, so it passes, and so does `US`.
 pub(crate) fn first_person(line: &str) -> Option<&str> {
     let mut from = 0;
     while let Some(offset) = line[from..].find(is_word_char) {
@@ -156,7 +156,6 @@ pub(crate) fn first_person(line: &str) -> Option<&str> {
     None
 }
 
-/// The report for a Markdown line that speaks as its authors.
 fn authors_voice(line: &str, rel: &str) -> Option<String> {
     if !is_markdown(rel) {
         return None;
@@ -168,7 +167,7 @@ fn authors_voice(line: &str, rel: &str) -> Option<String> {
     ))
 }
 
-/// Where a machine's home directories live, compared without case, so none is published.
+/// Where home directories are kept on each platform, compared without case.
 const HOME_PATHS: &[&str] = &["/Users/", "/home/", "C:\\Users\\"];
 
 fn home_path(line: &str) -> Option<&'static str> {
@@ -183,11 +182,11 @@ const fn is_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
 }
 
-/// Sentence punctuation is trimmed from the end.
+/// Punctuation that ends a sentence is trimmed off the path.
 fn docs_tokens(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for (start, _) in line.match_indices("docs/") {
-        // `cadence/docs/` is rooted here; `xyzdocs/` is another name.
+        // `cadence/docs/` counts as this tree's own, but `xyzdocs/` is another name.
         if line[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             continue;
         }
@@ -217,8 +216,8 @@ fn caps_md_tokens(line: &str) -> Vec<&str> {
     out
 }
 
-/// Every `.md` name with the path written before it, so one that names no file here is caught
-/// whatever its case.
+/// Returns each name that ends in a lower-case `.md`, with the path written before it, so that one
+/// which names no file here is caught. The name itself may be in any case.
 fn md_paths(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for (at, _) in line.match_indices(".md") {
@@ -235,8 +234,7 @@ fn md_paths(line: &str) -> Vec<&str> {
     out
 }
 
-/// `path` read from the directory `dir`, its `.` and `..` folded away; `None` where it climbs
-/// out of the tree.
+/// Returns `None` if the path climbs out of the tree.
 fn within_tree(dir: &str, path: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
     for part in path.split('/') {
@@ -251,8 +249,9 @@ fn within_tree(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// A root document's name under a directory names a file, here or in a tree beside this one.
-/// It stands only where it is a file from the root or from the directory of `rel`, which cites it.
+/// A root document's name after a directory may mean a file in another repository beside this one.
+/// It passes only if it is a file here, seen from the root or from the directory of `rel`, the file
+/// that cites it.
 fn names_a_root_document_elsewhere(
     rel: &str,
     named: &str,
@@ -275,7 +274,7 @@ fn c_len(s: &str, i: usize) -> usize {
     s[i..].chars().next().map_or(1, char::len_utf8)
 }
 
-/// Named rather than quoted, and told to go: it stands in for nothing.
+/// An invisible character is reported by its name, because quoting it would show nothing.
 struct Invisible {
     name: &'static str,
     advice: &'static str,
@@ -287,7 +286,8 @@ const DELETE: &str = "nothing: delete it. It is invisible and stands in for noth
 const PLAIN_SPACE: &str = "an ordinary space. This one is invisible and is not one, \
                            which is why it survived being read";
 
-/// Ranges, because std has no Unicode categories and a chore merits no dependency.
+/// Listed by hand, because the standard library has no Unicode categories and this crate takes no
+/// dependency.
 fn invisible(c: char) -> Option<Invisible> {
     let (name, advice) = match c {
         '\u{a0}' => ("a no-break space", PLAIN_SPACE),
@@ -326,7 +326,7 @@ fn invisible(c: char) -> Option<Invisible> {
     Some(Invisible { name, advice })
 }
 
-/// The code point is the part that survives a terminal.
+/// Gives the code point too, because a terminal may not show the character.
 fn describe(c: char) -> String {
     match invisible(c) {
         Some(i) => format!("{} (U+{:04X})", i.name, c as u32),
@@ -334,7 +334,7 @@ fn describe(c: char) -> String {
     }
 }
 
-/// Naming the replacement spares a guess, and for a dash the guess is a hyphen.
+/// Naming the replacement saves the author a guess, which for a dash would be a hyphen.
 fn replacement_for(c: char) -> &'static str {
     match c {
         '\u{2014}' => {
@@ -363,7 +363,7 @@ fn replacement_for(c: char) -> &'static str {
     }
 }
 
-/// Once each; `in_place` is resolved once per file.
+/// Returns each character once, however often the line holds it.
 fn stray_non_ascii(line: &str, in_place: &[char]) -> Vec<char> {
     let mut out: Vec<char> = Vec::new();
     for c in line.chars() {
@@ -377,12 +377,13 @@ fn stray_non_ascii(line: &str, in_place: &[char]) -> Vec<char> {
     out
 }
 
-/// Not a full stop: "the phase. 3 of them" is a sentence.
+/// A full stop is not one, because "the phase. 3 of them" is a sentence.
 const fn is_label_gap(c: char) -> bool {
     matches!(c, ' ' | '\t' | '-' | '_' | ':' | '#')
 }
 
-/// Sliced from `line`, so the report quotes the author; ASCII lowercasing keeps offsets.
+/// Returns a part of `line` itself, so that the report quotes the author. Lower-casing only ASCII
+/// keeps every offset the same.
 pub(crate) fn planning_label<'a>(line: &'a str, rel: &str) -> Option<&'a str> {
     let lower = line.to_ascii_lowercase();
     for word in PLANNING_WORDS {
@@ -393,7 +394,7 @@ pub(crate) fn planning_label<'a>(line: &'a str, rel: &str) -> Option<&'a str> {
             continue;
         }
         for (at, _) in lower.match_indices(word) {
-            // A word boundary before, so `delegate 3` is not `gate 3`.
+            // The word must begin here, so that `delegate 3` is not read as `gate 3`.
             if lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
                 continue;
             }
@@ -417,7 +418,8 @@ pub(crate) fn planning_label<'a>(line: &'a str, rel: &str) -> Option<&'a str> {
     None
 }
 
-/// `ADR` bare, or with its number in any case, since a lower-case `adr` alone is a name in code.
+/// Finds `ADR` alone, or with a number in any case. A lower-case `adr` with no number is a name in
+/// code.
 fn record_citation(line: &str) -> Option<&str> {
     let lower = line.to_ascii_lowercase();
     for (at, _) in lower.match_indices("adr") {
@@ -447,7 +449,7 @@ fn record_citation(line: &str) -> Option<&str> {
     None
 }
 
-/// A Markdown or text file is all comment.
+/// Every line of a Markdown or text file counts as comment.
 fn comment_of<'a>(line: &'a str, rel: &str) -> Option<(usize, &'a str)> {
     let ext = Path::new(rel)
         .extension()
@@ -487,7 +489,6 @@ fn finding_citation<'a>(line: &'a str, rel: &str) -> Option<&'a str> {
     None
 }
 
-/// Separate from [`check_boundary`] because clippy refuses one function that long.
 pub(crate) fn scan(
     rel: &str,
     text: &str,
@@ -577,7 +578,7 @@ pub(crate) fn scan(
     out
 }
 
-/// A path no rule makes an exception for, for the tests here and the hooks' beside them.
+/// A path that no rule makes an exception for.
 #[cfg(test)]
 pub(crate) const NOT_ALLOWED: &str = "core/src/lib.rs";
 
@@ -592,7 +593,6 @@ mod tests {
         replacement_for, scan, stray_non_ascii, unlisted_markdown, within_tree,
     };
 
-    /// The root documents are exactly the public list's paths at the root, so neither moves alone.
     #[test]
     fn root_documents_are_the_public_markdown_at_the_root() {
         let at_root: Vec<&str> = PUBLIC_MARKDOWN
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(ROOT_DOCUMENTS, at_root.as_slice());
     }
 
-    /// The list is exact paths, so a listed name elsewhere or in another case is refused.
+    /// Paths are compared exactly, so a listed name elsewhere or in another case is refused.
     #[test]
     fn only_the_listed_markdown_paths_pass() {
         for path in PUBLIC_MARKDOWN {
@@ -641,7 +641,8 @@ mod tests {
         }
     }
 
-    /// A character on both lists would make its paths dead text.
+    /// A character on both lists would be allowed everywhere, and the places named for it would
+    /// mean nothing.
     #[test]
     fn a_character_is_allowed_everywhere_or_in_named_places_and_not_both() {
         for entry in ALLOWED_IN_PLACE {
@@ -670,7 +671,7 @@ mod tests {
     fn exempt_notation_passes_and_typography_does_not() {
         let notation: String = ALLOWED_NON_ASCII.iter().collect();
         assert_eq!(stray_non_ascii(&notation, &[]), [] as [char; 0]);
-        // The usual arrivals, and Greek mu.
+        // The characters that most often arrive by accident, and Greek mu.
         for bad in [
             "a dash \u{2014}",
             "a \u{201c}quote\u{201d}",
@@ -681,7 +682,8 @@ mod tests {
         }
     }
 
-    /// Over the paths that used to admit something, so it says something once a row exists.
+    /// The table is empty, so no path may allow anything. Adding a row for one of these paths must
+    /// fail here.
     #[test]
     fn an_empty_table_admits_nothing_anywhere() {
         let retired = ["\u{a7}", "\u{2014}"];
@@ -707,7 +709,7 @@ mod tests {
         }
     }
 
-    /// The refused name is invented: a real one would inventory what is withheld.
+    /// The refused name is made up, because a real one would show what is kept private.
     #[test]
     fn root_documents_pass_and_other_capitals_md_do_not() {
         for name in ROOT_DOCUMENTS {
@@ -719,7 +721,7 @@ mod tests {
         assert!(out[0].1.contains("is not a document"), "{}", out[0].1);
     }
 
-    /// The report's advice is what makes refusing the sign no loss.
+    /// The report must say what to write in place of the sign.
     #[test]
     fn the_citation_sign_is_now_refused_everywhere_and_told_to_be_a_word() {
         for path in ["core/src/movegen.rs", "docs/testing/perft.md"] {
@@ -752,7 +754,7 @@ mod tests {
         ] {
             let named = invisible(c).unwrap_or_else(|| panic!("U+{:04X} unnamed", c as u32));
             assert!(named.name.contains(expected), "U+{:04X}", c as u32);
-            // Named, not quoted: an author cannot see the character itself.
+            // An author cannot see the character itself, so it is named and not quoted.
             let shown = describe(c);
             assert!(shown.contains(expected) && !shown.contains('`'), "{shown}");
             assert!(shown.contains(&format!("U+{:04X}", c as u32)), "{shown}");
@@ -761,19 +763,19 @@ mod tests {
 
     #[test]
     fn an_invisible_character_is_told_to_go_and_a_visible_one_to_be_replaced() {
-        // Standing in for nothing: delete it.
+        // These stand in for nothing, so the advice is to delete them.
         for c in ['\u{200b}', '\u{200d}', '\u{ad}', '\u{2060}'] {
             assert!(replacement_for(c).starts_with("nothing: delete it"));
         }
-        // Standing in for a space: write the space.
+        // This one stands in for a space, so the advice is to write a space.
         assert!(replacement_for('\u{a0}').starts_with("an ordinary space"));
-        // Visible, so an ASCII spelling is the right ask, and it is quoted.
+        // These can be seen, so each is quoted and given an ASCII spelling.
         assert!(describe('\u{201c}').contains('`'));
         assert!(replacement_for('\u{201c}').contains("ASCII quote"));
         assert!(describe('\u{2014}').contains('`'));
     }
 
-    /// An allowed character with no glyph would say nothing.
+    /// An invisible character on a list would pass with no one seeing it.
     #[test]
     fn nothing_on_either_allowed_list_is_invisible() {
         for c in ALLOWED_NON_ASCII {
@@ -869,7 +871,7 @@ mod tests {
     #[test]
     fn squares_lint_codes_and_code_are_not_finding_citations() {
         for (rel, line) in [
-            // Squares are one digit.
+            // A square has only one digit.
             (
                 "core/src/types.rs",
                 "    A1 = 0, B1 = 1, C1 = 2, D1 = 3, E1 = 4, F1 = 5,",
@@ -883,10 +885,10 @@ mod tests {
                 "openbench/overlay/CadenceSite/settings.py",
                 "from OpenSite.settings import *  # noqa: F403",
             ),
-            // Code, and a hex constant, are not comments.
+            // The first is code, and the second is a hex constant.
             ("engine/src/x.rs", "let f = Square::F906;"),
             ("engine/src/x.rs", "// the mask is 0xF16"),
-            // A file whose comments this check cannot find.
+            // The check does not know how this file marks a comment.
             ("engine/bench_positions.txt.json", "F916"),
         ] {
             assert_eq!(finding_citation(line, rel), None, "{rel}: {line}");
@@ -940,15 +942,15 @@ mod tests {
     #[test]
     fn ordinary_prose_and_this_tree_s_own_vocabulary_pass() {
         for line in [
-            // The word boundary: both of these end in `gate`.
+            // Both words end in `gate`, but `gate` does not begin a word there.
             "// delegate 3 things",
             "// aggregate 5 rows",
-            // `gate` is this tree's commonest test noun.
+            // `gate` with no number is a common word in this tree's tests.
             "//! The gate for `features`: the train/play contract, stated as data.",
             "// the sign-off gate is recorded against these two values",
-            // Why `step` is not searched at all.
+            // This is why `step` is not on the list.
             "// Step 2: the side to move is in the key",
-            // A planning noun with no number: invisible, and stated as such.
+            // A planning word with no number is not caught.
             "// the next phase, once something reads it",
             "// the review said so",
             "// revisit when the TT lands",
@@ -967,7 +969,8 @@ mod tests {
         assert!(planning_label(line, NOT_ALLOWED).is_some());
         assert_eq!(planning_label(line, "engine/tests/eval.rs"), None);
         assert_eq!(planning_label(line, "engine/src/eval.rs"), None);
-        // The exemption is per word, not per file: the file is still checked.
+        // Only the word is exempt and not the file, so the other planning words are still refused
+        // in it.
         assert!(planning_label("// item 8", "engine/src/eval.rs").is_some());
     }
 
@@ -1030,7 +1033,7 @@ mod tests {
         assert_eq!(within_tree("", "../beside/README.md"), None);
     }
 
-    /// The tree beside this one is invented: a real one would inventory what is withheld.
+    /// The neighbouring tree is made up, because a real one would show what is kept private.
     #[test]
     fn a_root_document_named_under_a_directory_must_be_a_file_here() {
         let resolves = |t: &str| t == "README.md" || t == "docs/README.md";
@@ -1064,7 +1067,7 @@ mod tests {
             ("Let's try the wider window.", "Let's"),
             ("the work was done by ourselves", "ourselves"),
             ("(us)", "us"),
-            // Quoted speech is still speech: only a word alone in its quotes is a name.
+            // Quoted speech is still speech. Only a word alone in its quotes is being named.
             ("\"we said so\"", "we"),
             ("tell-us more", "us"),
         ] {
@@ -1096,8 +1099,7 @@ mod tests {
         assert!(code.is_empty(), "{code:?}");
     }
 
-    /// The message gate and the file check spell the authors' words twice, so the gate is held to
-    /// this file's list.
+    /// The message hook has a copy of these words, so this test keeps the two the same.
     #[test]
     fn the_message_gate_s_words_are_this_file_s_list() {
         let gate = std::fs::read_to_string(repo_root().join(".githooks/check-message-metadata"))
@@ -1110,8 +1112,8 @@ mod tests {
         assert!(gate.contains("\"let\" q \"s\""), "the contraction");
     }
 
-    /// The message hook and the file check spell one rule twice, so the hook's pattern is held to
-    /// this file's words and to the characters it lets stand between a word and its number.
+    /// The message hook has a copy of this rule too, so its pattern must hold the same words and
+    /// allow the same characters before the number.
     #[test]
     fn the_hook_s_planning_pattern_is_this_file_s_word_list() {
         let hook = std::fs::read_to_string(repo_root().join(".githooks/commit-msg"))

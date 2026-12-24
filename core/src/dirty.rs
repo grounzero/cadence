@@ -5,7 +5,8 @@ use core::mem::{align_of, size_of};
 
 pub const MAX_DIRTY: usize = 4;
 
-/// Moving piece, capture, castling rook; the fourth slot is headroom.
+/// Reached by a capture that promotes: the captured piece and the pawn leave, and the new piece
+/// arrives. That leaves one of the `MAX_DIRTY` slots spare.
 pub const MAX_DIRTY_REACHABLE: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,7 +27,8 @@ impl DirtyPiece {
         }
     }
 
-    /// A capture victim, or a pawn that promoted.
+    /// For a captured piece, and for a pawn that promotes, because the piece that arrives is a
+    /// different one.
     #[inline]
     #[must_use]
     pub const fn removed(piece: Piece, from: Square) -> DirtyPiece {
@@ -37,7 +39,6 @@ impl DirtyPiece {
         }
     }
 
-    /// The promoted piece.
     #[inline]
     #[must_use]
     pub const fn added(piece: Piece, to: Square) -> DirtyPiece {
@@ -49,7 +50,8 @@ impl DirtyPiece {
     }
 }
 
-/// Every `from` subtraction before any `to` addition: in DFRC castling one square can be both.
+/// What a move changed on the board. Take off every `from` before putting on any `to`: in a
+/// Chess960 castle one square can be both, and would otherwise hold two pieces for a moment.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DirtyPieces {
     entries: [DirtyPiece; MAX_DIRTY],
@@ -68,8 +70,8 @@ impl DirtyPieces {
 
     /// # Panics
     ///
-    /// If the delta already holds `MAX_DIRTY` entries; bounds-checked so it names the line rather
-    /// than overwriting.
+    /// If it already holds `MAX_DIRTY` entries. The index is checked and never masked, because a
+    /// masked one would overwrite another entry without anyone noticing.
     #[inline]
     pub fn push(&mut self, entry: DirtyPiece) {
         self.entries[usize::from(self.len)] = entry;
@@ -88,7 +90,8 @@ impl DirtyPieces {
         self.len == 0
     }
 
-    /// Emission order, which is not application order.
+    /// In the order the move recorded them, which is not the order to apply them in: see
+    /// [`DirtyPieces`].
     #[inline]
     #[must_use]
     pub fn as_slice(&self) -> &[DirtyPiece] {
@@ -96,8 +99,7 @@ impl DirtyPieces {
     }
 }
 
-// --- layout guards --------------------------------------------------------
-// At most 16 bytes, so both ABIs return it in registers from `make_move`.
+// At most 16 bytes, so that `make_move` returns it in registers on both x86-64 and 64-bit ARM.
 const _: () = assert!(size_of::<DirtyPiece>() == 3);
 const _: () = assert!(align_of::<DirtyPiece>() == 1);
 const _: () = assert!(size_of::<DirtyPieces>() == 13);

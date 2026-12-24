@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a round trip catches is an emitter that loses information, as `KQkq` for a DFRC array with
-//! rooks off the a- and h-files does. Compared on the full fingerprint, so the same text from a
-//! different board does not pass.
+//! Writing a position as a FEN and reading it back must not lose anything. The whole position is
+//! compared and not only the text, because writing `KQkq` where another rook stands outside the
+//! castling rook gives a FEN that reads back as a different position.
 
 mod support;
 
@@ -33,8 +33,6 @@ fn round_trip(label: &str, fen: &str) {
         );
     }
 
-    // The two notations describe the same position, so each must parse to a
-    // board the other can emit unchanged.
     let from_xfen = cadence_core::Board::from_fen(&original.to_fen(FenStyle::XFen))
         .expect("X-FEN emitted above parses");
     let from_shredder = cadence_core::Board::from_fen(&original.to_fen(FenStyle::Shredder))

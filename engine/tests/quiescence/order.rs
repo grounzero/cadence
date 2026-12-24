@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The order the noisy moves and the check evasions are tried in.
+//! The order in which the quiescence search tries captures, promotions and replies to a check.
 
 use std::sync::atomic::AtomicBool;
 
@@ -14,12 +14,8 @@ use super::{DEFENDED_BLOCKER, both_colours, loses_material_to_a_recapture, mv};
 use crate::support::{self, board, searched as search, table};
 use cadence_engine::score::points;
 
-// ---------------------------------------------------------------------------
-// The order the noisy moves are tried in
-// ---------------------------------------------------------------------------
-
-/// Pawn, knight, bishop, rook, queen, the king an attacker only. The quiescence sort reads this
-/// key, so its order is part of what the bench number depends on.
+/// The king is only ever an attacker. This order decides which moves the quiescence search looks at
+/// first, so changing it changes the bench count.
 #[test]
 fn the_capture_key_ranks_the_victim_first_and_the_attacker_second() {
     let victims = [
@@ -37,7 +33,6 @@ fn the_capture_key_ranks_the_victim_first_and_the_attacker_second() {
         PieceType::Queen,
         PieceType::King,
     ];
-    // A more valuable victim beats a less valuable one whoever takes it.
     for (i, &v) in victims.iter().enumerate() {
         for &w in &victims[..i] {
             for &a in &attackers {
@@ -50,7 +45,6 @@ fn the_capture_key_ranks_the_victim_first_and_the_attacker_second() {
             }
         }
     }
-    // Among equal victims, the cheaper attacker first.
     for &v in &victims {
         for (i, &a) in attackers.iter().enumerate() {
             for &b in &attackers[..i] {
@@ -63,11 +57,10 @@ fn the_capture_key_ranks_the_victim_first_and_the_attacker_second() {
     }
 }
 
-/// En passant is a pawn taking a pawn; a promotion that captures keeps the capture's order within
-/// its class.
+/// En passant counts as a pawn taking a pawn. A promotion that also captures comes before the same
+/// promotion without a capture.
 #[test]
 fn the_noisy_key_reads_the_board() {
-    // Kiwipete's eight captures, each named.
     let b = board(&support::standard_fen("kiwipete"));
     for (uci, attacker, victim) in [
         ("e5g6", PieceType::Knight, PieceType::Pawn),
@@ -83,7 +76,6 @@ fn the_noisy_key_reads_the_board() {
         assert!(m.is_capture(), "{uci}");
         assert_eq!(noisy_key(&b, m), capture_key(attacker, victim), "{uci}");
     }
-    // Promotions with and without capture, and en passant.
     let b = board("r3k3/1P6/8/3pP3/8/8/6K1/8 w - d6 0 1");
     let ep = mv(&b, "e5d6");
     assert!(ep.is_en_passant());
@@ -108,7 +100,8 @@ fn the_noisy_key_reads_the_board() {
     }
 }
 
-/// In Kiwipete the sorted order is written out, because there the generated order is not it.
+/// Kiwipete's order is also written out in full, because there the sort has to change the order the
+/// moves were generated in.
 #[test]
 fn the_noisy_moves_are_sorted_by_key_stably() {
     let mut differs = 0;
@@ -166,13 +159,9 @@ fn the_noisy_moves_are_sorted_by_key_stably() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The order the check evasions are tried in
-// ---------------------------------------------------------------------------
-
-/// Taken from the corpus, not constructed, because what the sort is worth depends on how often a
-/// horizon check has a noisy answer. A check that is mate generates nothing and is not one of
-/// these.
+/// The corpus is used and not positions made for this test, because what the sort is worth depends
+/// on how often a check just past the horizon can be answered by a capture. A check that is mate
+/// has no replies and is left out.
 fn for_each_in_check_child(mut f: impl FnMut(&str, Move, &Board, &[Move])) {
     for fen in support::corpus_fens() {
         let mut b = support::position(&fen);
@@ -189,8 +178,8 @@ fn for_each_in_check_child(mut f: impl FnMut(&str, Move, &Board, &[Move])) {
     }
 }
 
-/// `i32::MIN` rather than `picker::QUIET`, so the assertion says below all of them and not the
-/// implementation's number.
+/// `i32::MIN` puts the quiet moves below every noisy one without repeating the picker's own number
+/// for them.
 fn evasion_rank(b: &Board, m: Move) -> i32 {
     if m.is_noisy() {
         noisy_key(b, m)
@@ -199,8 +188,9 @@ fn evasion_rank(b: &Board, m: Move) -> i32 {
     }
 }
 
-/// The premise, read off the generator: king moves come first, so capturing the checker is tried
-/// after every retreat.
+/// The generator puts the king's moves first, so without a sort a capture of the checking piece by
+/// another piece would be tried after every retreat. This checks that it still does, because that
+/// is the main reason for the sort.
 #[test]
 fn the_check_evasions_are_generated_king_first() {
     let (mut lists, mut with_noisy, mut king_first, mut noisy_behind_a_king_move) = (0, 0, 0, 0);
@@ -237,7 +227,7 @@ fn the_check_evasions_are_generated_king_first() {
     );
 }
 
-/// The one place quiescence sorts a list holding quiet moves.
+/// Only in check does the quiescence search sort a list that holds quiet moves too.
 #[test]
 fn the_check_evasions_sort_noisy_first_and_keep_generation_order() {
     let mut reordered = 0;
@@ -322,8 +312,8 @@ fn the_defended_blocker_is_what_it_claims() {
     }
 }
 
-/// Quiescence's sort keeps the losing capture of the blocker ahead of the seven king moves, where the
-/// main search's sort tries it last.
+/// The main search tries this losing capture last. The quiescence search has no history to rank the
+/// quiet replies by, so its sort leaves the capture ahead of them.
 #[test]
 fn the_evasion_sort_keeps_a_losing_capture_ahead_of_the_quiet_evasions() {
     for (fen, key) in both_colours(DEFENDED_BLOCKER, "h3g1") {
@@ -352,8 +342,8 @@ fn the_evasion_sort_keeps_a_losing_capture_ahead_of_the_quiet_evasions() {
     }
 }
 
-/// The noisy evasion tried first loses a queen, so a search stopping at the head would score this
-/// the other way round. Eleven nodes in either order: a claim about value, not cost.
+/// One of Black's replies, taking the knight, loses the queen, so a search that settled for it
+/// would take White to be winning. This is a test of the score and not of the number of nodes.
 #[test]
 fn a_noisy_evasion_that_loses_is_not_the_answer() {
     for (fen, key) in both_colours(DEFENDED_BLOCKER, "h3g1") {
@@ -371,9 +361,8 @@ fn a_noisy_evasion_that_loses_is_not_the_answer() {
     }
 }
 
-/// Gated on counters, not nodes: lists prepared says the in-check horizon is reached, lists
-/// reordered says the sort ran in the search. A node ceiling had stopped separating the builds, and
-/// asserting the sorted order directly passes with the sort deleted from `quiesce`.
+/// A test of the sorted order alone would pass even if `quiesce` never sorted. So this counts the
+/// lists a real search prepared, and those whose first move the sort changed.
 #[test]
 fn ordering_the_check_evasions_reaches_the_head_of_the_list() {
     let (mut lists, mut reordered) = (0u64, 0u64);

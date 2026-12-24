@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A clock and go's arguments turned into a budget: the increment, the overhead, moves to go.
+//! How a `go` line's clock becomes the time this move may take. The search stops at `hard` wherever
+//! it is, and `soft` is the share that the rules tested in `soft_budget.rs` shrink or stretch to
+//! decide when no new iteration starts.
 
 use std::time::{Duration, Instant};
 
@@ -11,28 +13,27 @@ use cadence_engine::time::{Budget, MOVE_OVERHEAD_MS, budget};
 use super::{INCS, MTG, TIMES, clock, limits};
 use crate::support;
 
-/// Nothing means no clock named at all; a clock for the other side alone is the next test's case.
+/// Nothing here names a clock. A clock for the other side alone is the next test's case.
 #[test]
 fn no_constraint_means_no_budget() {
     for s in ["", "depth 6", "nodes 1000", "infinite", "depth 3 nodes 5"] {
         assert_eq!(budget(&limits(s), Colour::White), None, "{s:?}");
         assert_eq!(budget(&limits(s), Colour::Black), None, "{s:?}");
     }
-    // Fixed depth is what `bench` runs under, and it must never consult a
-    // clock; this is the contract at the allocation.
+    // The bench runs at a fixed depth, where the clock must decide nothing.
     assert_eq!(budget(&Limits::depth(7), Colour::White), None);
 }
 
-/// A clock we were not told reads as zero, the rule `Limits::parse` already applies to a negative
-/// one: the first iteration and no more. `None` here once let `go wtime 1000 winc 10` with Black to
-/// move run until `stop`.
+/// When only the other side's clock is given, this side's time is taken as zero, so the search ends
+/// with its first iteration or at its first look at the clock, whichever comes first. With no
+/// budget at all it would run until `stop`.
 #[test]
 fn a_clock_for_the_other_side_only_is_a_budget_of_zero() {
     for (line, us) in [
         ("wtime 1000 winc 10", Colour::Black),
         ("btime 1000 binc 10", Colour::White),
-        // Neither clock, but an increment: still a clocked `go`, still
-        // nothing said about our own time.
+        // An increment or a count of moves alone still makes this a game on a clock, and says
+        // nothing of this side's time.
         ("winc 10", Colour::Black),
         ("movestogo 40", Colour::White),
     ] {
@@ -42,16 +43,15 @@ fn a_clock_for_the_other_side_only_is_a_budget_of_zero() {
             "go {line} for {us:?}"
         );
     }
-    // `movetime` and `infinite` are not clocks and are unaffected: the first
-    // governs, and the second is refused a budget by the search itself.
+    // `movetime` is not a clock, so it is read as usual where this side has none.
     assert_eq!(
         budget(&limits("movetime 300 wtime 1000"), Colour::Black),
         budget(&limits("movetime 300"), Colour::Black)
     );
 }
 
-/// A clock value that is no integer reads as zero and never as no clock: `go wtime 1000.0` once
-/// searched until `stop`. A keyword where the value belongs is still read as itself.
+/// A clock value that is not a whole number reads as zero, because reading it as no clock would
+/// leave the search without a limit. A keyword in the value's place is still read as a keyword.
 #[test]
 fn a_clock_value_that_is_no_integer_reads_as_zero() {
     let l = limits("wtime 1000.0 btime 1000.0 winc 0.0 binc 0.0");
@@ -61,8 +61,8 @@ fn a_clock_value_that_is_no_integer_reads_as_zero() {
     assert_eq!((l.movestogo, l.movetime), (Some(0), Some(0)));
 }
 
-/// Token lists drawn from the keywords and from good and bad values: every one holding a clock
-/// keyword budgets both sides within that side's clock less the overhead, and none panics.
+/// However broken the line, one that names a clock must give each side a budget inside its own
+/// clock.
 #[test]
 fn any_go_holding_a_clock_keyword_is_budgeted() {
     const CLOCKS: &str = "wtime btime winc binc movestogo movetime";
@@ -95,8 +95,8 @@ fn any_go_holding_a_clock_keyword_is_budgeted() {
     }
 }
 
-/// Random `go` lines of every keyword, good and bad values and stray tokens, for a fixed time. A
-/// line naming a clock budgets both sides within that side's clock, and a ponder only once its hit.
+/// As above, with more values and with `ponder`, for a fixed time and not a fixed count. A ponder
+/// gets a budget only once it is hit.
 #[test]
 fn random_go_lines_naming_a_clock_are_budgeted_for_a_fixed_time() {
     const BUDGET: Duration = Duration::from_secs(2);
@@ -168,11 +168,10 @@ fn movetime_is_the_budget_less_the_overhead() {
     let b = budget(&limits("movetime 500"), Colour::White).expect("budget");
     assert_eq!(b.soft, 500 - MOVE_OVERHEAD_MS);
     assert_eq!(b.hard, 500 - MOVE_OVERHEAD_MS);
-    // Under the overhead: nothing to spend, but still a budget -- the search
-    // returns its first iteration and no more.
+    // No more than the overhead leaves nothing to spend, so the search ends at the first iteration
+    // or sooner.
     let b = budget(&limits("movetime 5"), Colour::Black).expect("budget");
     assert_eq!(b, Budget { soft: 0, hard: 0 });
-    // movetime is the same for either side.
     assert_eq!(
         budget(&limits("movetime 300"), Colour::White),
         budget(&limits("movetime 300"), Colour::Black)
@@ -200,7 +199,6 @@ fn a_clock_gives_a_budget_bounded_by_half_of_what_is_left() {
             }
         }
     }
-    // And Black's clock is read for Black.
     let l = limits("wtime 100 btime 8000 winc 0 binc 80");
     let w = budget(&l, Colour::White).expect("w");
     let b = budget(&l, Colour::Black).expect("b");
@@ -235,8 +233,8 @@ fn more_time_or_increment_never_shortens_the_budget() {
     }
 }
 
-/// A clock or increment near the limit a `go` can carry saturates rather than overflowing, which
-/// panics in a debug build and wraps in a release one.
+/// The arithmetic must saturate. An overflow panics in a debug build, and in a release build it
+/// wraps to a wrong budget.
 #[test]
 fn a_clock_near_the_limit_still_gives_a_bounded_budget() {
     let max = i64::MAX.to_string();
@@ -275,7 +273,7 @@ fn clock_with_overhead(time: u64, inc: u64, overhead: u64) -> Budget {
     budget(&l, Colour::White).expect("a clock gives a budget")
 }
 
-/// Every move pays the overhead, so an increment no larger than it adds nothing to a move's budget.
+/// Every move pays the overhead, so an increment no larger than it gains nothing.
 #[test]
 fn only_the_increment_past_the_overhead_is_spent() {
     for overhead in [0, 20, 500] {
@@ -289,8 +287,8 @@ fn only_the_increment_past_the_overhead_is_spent() {
     }
 }
 
-/// Charged on every move, the default overhead takes no more than 5 ms from a move's budget, so a
-/// fast control keeps nearly all of its increment.
+/// The overhead is charged on every move, so the default must be small beside the increment of a
+/// fast game.
 #[test]
 fn the_default_overhead_takes_little_from_a_fast_increment() {
     for (time, inc) in [(1000, 10), (8000, 80), (60_000, 600)] {
@@ -303,7 +301,6 @@ fn the_default_overhead_takes_little_from_a_fast_increment() {
     }
 }
 
-/// With no `Move Overhead` set the default is charged, and the budget is the arithmetic by hand.
 #[test]
 fn the_default_overhead_is_five_milliseconds_with_exact_budgets() {
     assert_eq!(MOVE_OVERHEAD_MS, 5);
@@ -319,9 +316,9 @@ fn the_default_overhead_is_five_milliseconds_with_exact_budgets() {
     );
 }
 
-/// An increment of 4, 5 or 6 ms against the default overhead gains at most 1 ms, and three quarters
-/// of that rounds to zero, so each row holds for all three. The cap at half of what is left binds
-/// the hard budget at 5 moves to go and both budgets at 1, and never at 20 or in sudden death.
+/// These increments gain at most 1 ms over the default overhead, and three quarters of that rounds
+/// to zero, so each row holds for all three. The cap, half of the time left, cuts the hard budget
+/// at 5 moves to go and both budgets at 1.
 #[test]
 fn increments_about_the_default_overhead_give_exact_budgets() {
     // (time, movestogo, soft, hard); avail is time - 5 and cap is avail / 2.
@@ -354,8 +351,8 @@ fn increments_about_the_default_overhead_give_exact_budgets() {
     }
 }
 
-/// Where every move also costs the overhead outside the search, a game spending each soft budget
-/// settles well above the floor the cap at half the clock would hold it to.
+/// Each move also loses the overhead outside the search. A game that spends every soft budget must
+/// settle with time in hand, and not down where only the cap of half the clock holds it.
 #[test]
 fn a_game_paying_the_overhead_every_move_settles_above_the_cap() {
     let (overhead, inc) = (600, 2000);
@@ -381,7 +378,7 @@ fn few_moves_to_go_means_more_per_move() {
     assert!(one.hard >= forty.hard, "{one:?} vs {forty:?}");
 }
 
-/// Including latency up to the overhead per move, covered by an increment.
+/// The second loop also loses the overhead on every move, which its increment just covers.
 #[test]
 fn a_game_that_spends_every_hard_budget_does_not_run_out() {
     for &start in &[21u64, 100, 1000, 8000, 60_000] {

@@ -1,39 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The fifty-move rule at its boundary, and the table's guard against a stored result that rests on
-//! it. The key does not carry the clock, so both are asked of cold and warmed tables.
+//! A game is drawn after a hundred half-moves without a capture or a pawn move. The transposition
+//! table's key leaves that count out, so these tests also ask with results stored at another count.
 
 mod support;
 
 use std::sync::atomic::AtomicBool;
 
+use cadence_core::position::Board;
 use cadence_core::{generate_legal, parse_uci};
 use cadence_engine::eval;
+use cadence_engine::position::{Position, shipped_net};
 use cadence_engine::score::{self, DRAW, INFINITE, Score, mate_in, mated_in};
-use cadence_engine::search::{Limits, reverse_futility_margin};
-use cadence_engine::tt::Table;
+use cadence_engine::search::{Limits, Search, reverse_futility_margin};
+use cadence_engine::transposition_table::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 
-/// The handcrafted set, which every search here reads.
+/// The handcrafted evaluation's parameters, which every search here reads except those of a
+/// position that `netted` makes.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// One node at ply one with the window given, on the table given.
 fn ask(tt: &Table, fen: &str, depth: u32, alpha: Score, beta: Score) -> Score {
     let stop = AtomicBool::new(false);
     let mut search = support::search(Limits::depth(depth.max(1)), &stop, tt);
     search.node_window(&mut position(fen), depth, 1, alpha, beta)
 }
 
-/// The same placement at a zero clock.
+/// The same position with the half-move count at zero.
 fn at_zero(fen: &str) -> String {
     let mut fields: Vec<&str> = fen.split(' ').collect();
     fields[4] = "0";
     fields.join(" ")
 }
 
-/// Each position's name and FEN, then its value at ply one, whether that is exact or a lower
-/// bound, and the shallowest depth that sees it.
+/// Each row is a name, a FEN, the score at ply one, whether that score is exact or only a lower
+/// bound, and the shallowest depth that can find it.
 fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
     [
         (
@@ -109,12 +111,12 @@ fn boundary() -> [(&'static str, &'static str, Score, bool, u32); 10] {
     ]
 }
 
-/// Each position's value is the game's: mate on the hundredth half-move is mate, any other position
-/// there is drawn, and at the ninety-ninth a move that neither mates nor resets the count draws.
-/// Asked from depth 0 to one past the capture probe's shallowest, open and null windows about the
-/// draw, cold and warmed at clock 0.
+/// Mate on the hundredth half-move is still mate, and every other position there is drawn. At the
+/// ninety-ninth, a move draws unless it mates, captures or moves a pawn.
 #[test]
 fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
+    // One past the depth where `ProbCut` starts, so that every rule that can answer a node early is
+    // asked.
     let deepest = HCE.unsigned(Tunable::ProbcutDepth) + 1;
     let mut wrong = Vec::new();
     for (name, fen, value, exact, shallowest) in boundary() {
@@ -122,8 +124,8 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
             for depth in shallowest..=deepest {
                 let fresh = || {
                     let tt = table();
-                    // A ply deeper than the question from depth 3 up, so a stored result could
-                    // answer it.
+                    // Stored deeper than the question, so that the table could answer it if nothing
+                    // stopped it.
                     if warm {
                         let _ = ask(&tt, &at_zero(fen), depth.max(3) + 1, -INFINITE, INFINITE);
                     }
@@ -150,16 +152,15 @@ fn the_fifty_move_boundary_scores_each_position_as_the_game_does() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A queen ahead, one move before the question with Black to move, and the reply that reaches it.
-/// A position set up from a FEN counts no ply since a null move, which refuses the null move.
+/// White is a queen up after Black's reply. The node is reached by a move because the search
+/// refuses a null move straight after a FEN is set up.
 const QUEEN_UP: (&str, &str) = ("6k1/8/8/8/8/3Q4/8/K7 b", "g8h8");
 
-/// A queen each with Black's undefended, set up the same way.
+/// White can take an undefended queen after Black's reply.
 const QUEEN_TO_TAKE: (&str, &str) = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b", "h8g8");
 
-/// The node `reply` reaches at `clock`, asked at ply one below the beta `bound` reads from its
-/// static evaluation. Returns that beta, the answer, and the tries and the cuts of reverse
-/// futility, the null move and the capture probe.
+/// Returns the beta that `bound` chose, the score, and how often reverse futility, the null move
+/// and `ProbCut` were tried and how often each cut the node.
 fn exits(
     (placement, reply): (&str, &str),
     clock: u32,
@@ -187,8 +188,9 @@ fn exits(
     (beta, score, tries, cuts)
 }
 
-/// The rule at place `rule` of the counts alone cuts its node at a low clock. At the hundredth
-/// half-move no rule is tried there and the node is drawn.
+/// `rule` is the rule's place in the counts that `exits` returns. At a low count only that rule
+/// cuts the node, which shows that it would also answer at the hundredth half-move if it were asked
+/// there.
 fn answers_only_below_the_hundredth(
     rule: usize,
     name: &str,
@@ -212,9 +214,8 @@ fn answers_only_below_the_hundredth(
     );
 }
 
-/// Reverse futility, the null move and the capture probe each answer a node before the fifty-move
-/// draw is read. Their betas are the least above the draw, a point above what reverse futility
-/// returns at, and one only the capture clears.
+/// These three rules run before the search checks for the fifty-move draw, so each must leave a
+/// drawn node alone by itself. Each beta is chosen so that only one of them can cut the node.
 #[test]
 fn no_rule_above_the_draw_answers_at_the_hundredth_half_move() {
     let probe = HCE.unsigned(Tunable::ProbcutDepth);
@@ -227,8 +228,8 @@ fn no_rule_above_the_draw_answers_at_the_hundredth_half_move() {
     });
 }
 
-/// The highest half-move count any node of a traced search stood at, by replaying each recorded
-/// call's line from the node searched.
+/// Replays the recorded calls move by move, to find the highest half-move count that any of their
+/// nodes reached.
 #[cfg(debug_assertions)]
 fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: usize) -> u8 {
     let mut b = support::board(fen);
@@ -257,9 +258,10 @@ fn highest_clock(fen: &str, calls: &[cadence_engine::search::Call], root_ply: us
     highest
 }
 
-/// A node whose table entry keeps its full depth must have searched no line to the hundredth
-/// half-move, or a later visit at a lower clock reads a draw that is not there. Checks extend a
-/// line past its depth, so the queen and the two rooks are asked at clocks up to the guard's edge.
+/// A score that rests on the fifty-move draw is wrong when the position comes up again at a lower
+/// count, so it must not be stored at a depth where a later search would use it. The queen and the
+/// two rooks can keep giving check, and a reply to check in the quiescence search makes a line
+/// longer than its depth.
 #[cfg(debug_assertions)]
 #[test]
 fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move() {
@@ -291,4 +293,58 @@ fn a_node_stored_at_its_full_depth_searched_no_line_to_the_hundredth_half_move()
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The Kiwipete position without its last two fields, so that a test can add a half-move count.
+const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -";
+
+/// The stored mate is twenty plies away, so a count of 79 leaves room for it before the hundredth
+/// half-move and a count of 80 does not. Its stored depth of 2 passes the check on depth, so only
+/// the check on the mate's own distance can refuse it.
+#[test]
+fn a_stored_mate_cuts_only_while_the_clock_leaves_it_room() {
+    for mate in [mate_in(21), mated_in(21)] {
+        for (clock, cuts) in [(79, true), (80, false)] {
+            let fen = format!("{KIWIPETE} {clock} 60");
+            let tt = table();
+            let node = position(&fen);
+            let first = generate_legal(&node).as_slice()[0];
+            tt.store(node.key(), first, score::to_tt(mate, 1), 2, Bound::Exact);
+            let v = ask(&tt, &fen, 2, -INFINITE, INFINITE);
+            assert_eq!(v == mate, cuts, "{mate} at clock {clock}: {v}");
+        }
+    }
+}
+
+fn netted(fen: &str) -> Position {
+    let net = shipped_net()
+        .expect("the shipped net loads")
+        .expect("a shipped net");
+    Position::with_net(Board::from_fen(fen).expect("a position"), net)
+}
+
+/// The first search takes a mate from a deep entry and stores it again at depth 2, which does not
+/// show how far away the mate is. At a count of 89 the draw comes first, so the second search must
+/// not report the mate.
+#[test]
+fn a_shallow_parent_cannot_export_a_deep_mate_to_a_late_clock() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut early = netted("7k/8/8/8/2K5/8/8/6R1 b - - 2 120");
+    let mut late = netted("7k/8/8/8/2K5/8/8/6R1 b - - 89 120");
+    let mut child = early.fork();
+    let moves = generate_legal(&child);
+    assert_eq!(moves.len(), 1);
+    child.make_move(parse_uci(&moves, "h8h7").expect("the only move"));
+    let m = parse_uci(&generate_legal(&child), "c4d4").expect("a king move");
+    tt.store(
+        child.key(),
+        m,
+        score::to_tt(score::mate_in(15), 2),
+        16,
+        Bound::Exact,
+    );
+    let _ = Search::new(&stop, &tt).node(&mut early, 2, 1);
+    let v = Search::new(&stop, &tt).node(&mut late, 2, 1);
+    assert!(!score::is_mate(v), "mate across the draw boundary: {v}");
 }

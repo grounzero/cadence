@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Feeds the Zobrist keys and self-play openings, so its first outputs are pinned by a test.
+//! The random numbers behind the Zobrist keys and the self-play openings. A change here would
+//! change both, so a test holds the first numbers to their known values.
 
-/// A bijection of a counter, so draws are distinct until it wraps.
+/// Returns a random number and the next state. The state only counts up in fixed steps and each
+/// value of it gives a different number, so none repeats before the count goes all the way round.
 #[must_use]
 pub const fn splitmix64(state: u64) -> (u64, u64) {
     let state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -12,7 +14,7 @@ pub const fn splitmix64(state: u64) -> (u64, u64) {
     (z ^ (z >> 31), state)
 }
 
-/// The same seed gives the same stream on every target.
+/// The same seed gives the same numbers on every machine.
 #[derive(Clone, Debug)]
 pub struct Rng {
     state: u64,
@@ -30,14 +32,14 @@ impl Rng {
         out
     }
 
-    /// Bias under `n` in 2^64.
+    /// Not perfectly even: some values are more likely than others, by less than `n` in 2^64.
     ///
     /// # Panics
     ///
     /// If `n` is zero.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "the high half of a product with a usize is below that usize"
+        reason = "the upper half of the product is always below `n`, which is a usize"
     )]
     pub fn below(&mut self, n: usize) -> usize {
         assert!(n > 0, "below(0)");

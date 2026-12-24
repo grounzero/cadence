@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Quiescence has no perft: a slightly wrong stand-pat or noisy set plays legal chess and passes
-//! every test that does not know the answer. These pin, at depth one and in both colours, the
-//! behaviours that define it, each constructed position checked for what it claims first.
+//! The quiescence search settles captures, promotions and checks where the main search ends. A
+//! small mistake in it still plays legal chess, so these tests use positions whose answer is known,
+//! in both colours, and first check that each one is what it claims to be.
 
 mod support;
 
@@ -27,7 +27,6 @@ fn mv(board: &Board, uci: &str) -> Move {
         .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
 }
 
-/// The ranks flip, the files stay.
 fn mirror_uci(uci: &str) -> String {
     uci.chars()
         .map(|c| match c {
@@ -44,7 +43,7 @@ fn both_colours(fen: &str, uci: &str) -> [(String, String); 2] {
     ]
 }
 
-/// For the in-test material arithmetic only.
+/// The usual piece values, written out here so that the tests do not rest on the engine's own.
 fn value(pt: PieceType) -> i32 {
     match pt {
         PieceType::Pawn => 1,
@@ -72,7 +71,6 @@ fn captures(b: &Board) -> Vec<Move> {
         .collect()
 }
 
-/// The mover's balance after the worst recapture is below its balance before the capture.
 fn loses_material_to_a_recapture(b: &mut Position, bad: Move) -> bool {
     assert!(bad.is_capture(), "{bad:?} is not a capture");
     let us = b.side_to_move();
@@ -90,7 +88,8 @@ fn loses_material_to_a_recapture(b: &mut Position, bad: Move) -> bool {
     worst < before
 }
 
-/// The depth-one score of a search whose horizon is quiet.
+/// What a search to depth 1 must score when no root move gives check and no reply is a capture or a
+/// promotion.
 fn best_static_reply(b: &mut Position) -> Score {
     let mut best = points(i32::MIN);
     for m in generate_legal(b).iter() {
@@ -101,9 +100,9 @@ fn best_static_reply(b: &mut Position) -> Score {
     best
 }
 
-/// A root move strictly better than everything before it is searched twice, in the null window and
-/// again in the full one. Sound only where a root move's value is minus the static evaluation it
-/// leads to, which each caller establishes first.
+/// How many root moves a search to depth 1 visits twice: each one that beats all before it is
+/// searched again with an open window. This holds only where a root move scores the static
+/// evaluation it leads to, which each caller checks first.
 fn root_re_searches(b: &mut Position) -> u64 {
     let mut best = points(i32::MIN);
     let mut re_searched = 0;
@@ -119,25 +118,14 @@ fn root_re_searches(b: &mut Position) -> u64 {
     re_searched
 }
 
-// ---------------------------------------------------------------------------
-// Standing pat
-// ---------------------------------------------------------------------------
-
-/// After each of White's three king moves Black's only capture, Qxb3, loses the queen. The side to
-/// move is never obliged to capture, so the depth-one score is the best static reply.
+/// After each of White's three king moves, Black's only capture, Qxb3, loses the queen. A side that
+/// is not in check may decline to capture and stand on its evaluation (it "stands pat"), so White
+/// scores the best static evaluation it can reach.
 const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
 
-// ---------------------------------------------------------------------------
-// The order the check evasions are tried in
-// ---------------------------------------------------------------------------
-
-/// Ng1, White's only move, blocks and gives check from a defended square, so Qxg1 loses the queen
-/// while the seven king moves keep it. The sort puts the losing capture first.
+/// White's only move, Ng1, blocks the check and gives one back. Taking the knight loses Black's
+/// queen and its seven king moves do not, but the sort puts the capture first.
 const DEFENDED_BLOCKER: &str = "8/8/8/8/8/7N/4k1PP/q6K w - - 0 1";
-
-// ---------------------------------------------------------------------------
-// Losing captures are not searched
-// ---------------------------------------------------------------------------
 
 fn fen(b: &Board) -> String {
     b.to_fen(cadence_core::fen::FenStyle::Shredder)

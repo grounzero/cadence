@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Mates and draws.
+//! Mates and draws. Each expected mate is proved from the move generator alone before the search is
+//! asked for it.
 
 use std::sync::atomic::AtomicBool;
 
@@ -18,10 +19,6 @@ fn mv(board: &Board, uci: &str) -> Move {
         .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
 }
 
-// ---------------------------------------------------------------------------
-// Mates
-// ---------------------------------------------------------------------------
-
 fn is_mated(b: &Board) -> bool {
     b.in_check() && generate_legal(b).is_empty()
 }
@@ -38,7 +35,8 @@ fn mates_in_one(b: &mut Position) -> Vec<Move> {
     out
 }
 
-/// Brute force from `generate_legal` alone, three plies, sharing nothing with the search.
+/// Brute force from `generate_legal` alone, so the board and its move generator are all it shares
+/// with the search it checks.
 fn mates_in_two(b: &mut Position) -> Vec<Move> {
     let mut out = Vec::new();
     for m in generate_legal(b).iter() {
@@ -59,15 +57,13 @@ fn mates_in_two(b: &mut Position) -> Vec<Move> {
     out
 }
 
-/// Each key is verified by the brute force above before the engine is asked: a mate in two, and no
-/// mate in one.
 const MATES_IN_TWO: &[(&str, &str)] = &[
     // Two rooks, the ladder: Rb7+ and Ra8#.
     ("8/7k/R7/8/8/8/8/1R4K1 w - - 0 1", "b1b7"),
     // Queen and king: the quiet Qa7, then Qg7#.
     ("7k/8/5K2/8/8/8/8/Q7 w - - 0 1", "a1a7"),
-    // Queen and bishop against a castled king: Qxf7+ Kh8 Qxe8#. Without the rook on e8, Qd8# mates
-    // in one through the vacated g8.
+    // Queen and bishop against a castled king: Qxf7+ Kh8, then Qxe8#. The rook is on e8 because
+    // without it Qd8 mates in one.
     ("4r1k1/5ppp/8/3Q4/2B5/8/8/6K1 w - - 0 1", "d5f7"),
     // The same three, for Black, by mirror.
     ("1r4k1/8/8/8/8/r7/7K/8 b - - 0 1", "b8b2"),
@@ -94,7 +90,7 @@ fn mate_in_two_is_found_with_the_score_mate_2() {
     for (fen, _) in MATES_IN_TWO {
         let mut b = support::position(fen);
         let keys = mates_in_two(&mut b);
-        // Depth 4: mate in two is three plies, and a leaf does not generate the mated side's moves.
+        // A mate in two is three plies, so depth 4 leaves one to spare.
         let r = search(&mut b, Limits::depth(4));
         assert!(
             keys.contains(&r.best),
@@ -107,7 +103,6 @@ fn mate_in_two_is_found_with_the_score_mate_2() {
     }
 }
 
-/// Brute force, five plies: every reply leaves a mate in one or two.
 fn mates_in_three(b: &mut Position) -> Vec<Move> {
     let mut out = Vec::new();
     for m in generate_legal(b).iter() {
@@ -128,15 +123,15 @@ fn mates_in_three(b: &mut Position) -> Vec<Move> {
     out
 }
 
-/// The window opens from depth four around a previous score that is not a mate, so a mate first
-/// seen at or past that depth arrives as a fail high through it. Its distance and move must still
-/// be exact.
+/// From depth 4 the root searches a narrow window around the last score, so a mate first seen there
+/// comes back only as a score above that window. The wider search that follows must still give the
+/// exact distance and move.
 #[test]
 fn a_mate_first_found_behind_the_aspiration_window_is_exact() {
     for fen in [
-        // Two rooks against a bare king: no iteration scores the mate in three before depth six.
+        // Two rooks against a bare king.
         "R7/8/8/2K5/8/1R6/8/3k4 w - - 0 1",
-        // The same material elsewhere on the board, first scored at depth five.
+        // The same pieces elsewhere on the board.
         "5R2/8/8/8/5K2/k7/8/7R w - - 0 1",
     ] {
         let mut b = support::position(fen);
@@ -175,10 +170,10 @@ fn a_mate_first_found_behind_the_aspiration_window_is_exact() {
             "{fen}: depth {depth} played {found:?}, mates are {keys:?}"
         );
         assert_eq!(
-            s.score(),
+            s.reported_score(),
             mate_in(5),
             "{fen}: final {}",
-            score::uci(s.score())
+            score::uci(s.reported_score())
         );
         assert!(
             keys.contains(&best),
@@ -189,7 +184,7 @@ fn a_mate_first_found_behind_the_aspiration_window_is_exact() {
 
 #[test]
 fn mate_in_one_and_being_mated_in_one_are_scored_by_distance() {
-    // Rb8# for White to move; Black to move can only walk into it.
+    // White to move mates with Rb8, and Black to move can only walk into it.
     let mut w = support::position("7k/8/6K1/8/8/8/8/1R6 w - - 0 1");
     let mates = mates_in_one(&mut w);
     assert_eq!(mates, vec![mv(&w, "b1b8")]);
@@ -203,7 +198,7 @@ fn mate_in_one_and_being_mated_in_one_are_scored_by_distance() {
     let r = search(&mut b, Limits::depth(3));
     assert_eq!(r.score, mated_in(2), "score {}", r.score);
     assert_eq!(score::uci(r.score), "mate -1");
-    // Deeper does not change a forced mate's distance.
+    // A deeper search must not change the distance of a forced mate.
     let r = search(&mut b, Limits::depth(5));
     assert_eq!(r.score, mated_in(2), "score {}", r.score);
 }
@@ -224,16 +219,12 @@ fn a_mated_or_stalemated_root_returns_null_with_the_terminal_score() {
     assert_eq!(r.score, DRAW);
 }
 
-// ---------------------------------------------------------------------------
-// Draws
-// ---------------------------------------------------------------------------
-
-/// Black's only save is Qe1+ Kg2, whose position is already twice in the game history. The search
-/// must see the threefold two plies in; without the history it sees only the material.
+/// Black's only save is Qe1+ Kg2, a position already twice in the game history, so the search must
+/// see the draw by repetition two plies in. Without the history it sees only that Black is lost.
 #[test]
 fn a_threefold_against_the_game_history_is_a_draw_in_the_tree() {
-    // P_b, Black to move, with Qe1 and Kg2 -- then the cycle is played to
-    // bring the root back to Qe3 / Kg1 with P_b twice in the history.
+    // The position to be repeated has the queen on e1 and the king on g2. The moves below reach it
+    // a second time and stop two plies short of the third.
     let fen = "7k/RQ4p1/8/8/8/8/5PKP/4q3 b - - 10 40";
     let mut b = support::position(fen);
     for u in ["e1e3", "g2g1", "e3e1", "g1g2", "e1e3", "g2g1"] {
@@ -242,7 +233,7 @@ fn a_threefold_against_the_game_history_is_a_draw_in_the_tree() {
     }
     assert_eq!(b.game_history().len(), 6);
     let root = b.to_fen(cadence_core::FenStyle::Shredder);
-    // Kg2 is the only reply to Qe1+: the construction, checked.
+    // The test rests on Kg2 being the only reply to Qe1+, so that is checked first.
     {
         let mut probe = b.duplicate();
         let check = mv(&probe, "e3e1");
@@ -266,20 +257,18 @@ fn a_threefold_against_the_game_history_is_a_draw_in_the_tree() {
         );
         assert_eq!(r.score, DRAW, "depth {depth}: score {}", r.score);
     }
-    // Without the history: the same position is simply lost.
+    // Without the history the same position is lost.
     let mut fresh = support::position(&root);
     let r = search(&mut fresh, Limits::depth(3));
     assert!(r.score < points(-500), "without history, score {}", r.score);
 }
 
-/// Whatever Black plays, White's reply reaches a fifty-move draw: neither side has a capture, a
-/// pawn move or a mate in one.
+/// Black cannot avoid the draw: neither side has a capture, a pawn move or a mate in one to play
+/// before the hundredth half-move.
 #[test]
 fn the_fifty_move_rule_is_a_draw_in_the_tree() {
     let fen = "8/8/8/3k4/8/8/8/QQQ1K3 b - - 98 70";
     let mut b = support::position(fen);
-    // The construction, checked: after every Black move, White has no mate
-    // in one, and neither side has a capture or a pawn move.
     for m in generate_legal(&b).iter() {
         assert!(!m.is_capture());
         b.make_move(m);
@@ -291,22 +280,20 @@ fn the_fifty_move_rule_is_a_draw_in_the_tree() {
     }
     let r = search(&mut b, Limits::depth(3));
     assert_eq!(r.score, DRAW, "score {}", r.score);
-    // One ply earlier it is a draw too: from the leaf at 99 every move reaches 100 without a mate.
+    // The leaf is at half-move 99, where every move reaches 100 without a mate, so this is a draw
+    // too.
     let mut earlier = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 97 70");
     let r = search(&mut earlier, Limits::depth(2));
     assert_eq!(r.score, DRAW, "score {}", r.score);
-    // Two plies earlier the leaf reads 98, short of the draw, so the evaluation stands.
+    // The leaf is at half-move 98, still short of the draw, so the evaluation stands.
     let mut sooner = support::position("8/8/8/3k4/8/8/8/QQQ1K3 b - - 96 70");
     let r = search(&mut sooner, Limits::depth(2));
     assert!(r.score < points(-1000), "score {}", r.score);
 }
 
-/// A stalemate is a draw, and a draw scores below a won position.
 #[test]
 fn a_stalemate_is_a_draw_and_is_not_chosen_when_winning() {
-    // Black's queen on f4; Qf2 would leave White's king on h1, its three
-    // squares covered by the queen and the pawns, with no move and not in
-    // check.
+    // Qf2 would take every square from White's king without giving check.
     let fen = "7k/8/8/8/5q2/6pp/8/7K b - - 0 1";
     let mut b = support::position(fen);
     let qf2 = mv(&b, "f4f2");
@@ -323,8 +310,8 @@ fn a_stalemate_is_a_draw_and_is_not_chosen_when_winning() {
     }
 }
 
-/// Quiescence stands pat out of check, so without its own test a stalemate there scores the
-/// evaluation, and a cut on it, rather than a draw.
+/// Quiescence lets a side that is not in check take its evaluation as the score. Without a check
+/// for stalemate it would do so here, and not return a draw.
 #[test]
 fn quiescence_scores_a_stalemate_as_a_draw() {
     let stop = AtomicBool::new(false);
@@ -350,12 +337,14 @@ fn quiescence_scores_a_stalemate_as_a_draw() {
     }
 }
 
-/// A stalemated side far enough ahead passes reverse futility's margin and the null move's, so a
-/// main-search node has to find its empty move list before either rule is asked.
+/// A stalemated side that is far enough ahead passes the margins of reverse futility and of the
+/// null move. Both can answer before the moves are generated, so each has to look for a stalemate
+/// first.
 #[test]
 fn a_stalemate_in_the_main_search_is_a_draw_whatever_the_window() {
-    // Black's four rooks are pinned on the diagonals and every other Black piece is blocked; it is
-    // reached by a move, so the null move is not refused for following a null.
+    // Black's four rooks are pinned on the diagonals and every other Black piece is blocked. The
+    // position is reached by playing a move, because the null move is refused in a position just
+    // set up, as it is right after another null move.
     let mut b = support::position("KB5B/8/3rpr2/3pkp2/3rpr2/8/4P2B/B7 w - - 0 1");
     let e3 = mv(&b, "e2e3");
     b.make_move(e3);
@@ -384,8 +373,8 @@ fn a_stalemate_in_the_main_search_is_a_draw_whatever_the_window() {
     }
 }
 
-/// No sequence of moves mates in these, so every search of them is a draw however much material
-/// the evaluation counts.
+/// No sequence of moves mates in these, so every search of them is a draw however much material the
+/// evaluation counts.
 #[test]
 fn a_position_neither_side_can_win_is_a_draw() {
     for fen in [
@@ -403,9 +392,8 @@ fn a_position_neither_side_can_win_is_a_draw() {
     }
 }
 
-/// The last ply the stack holds scores a position without a move made: mate and stalemate as they
-/// are, the fifty-move draw after them, and a quiet position by its evaluation. Quiescence is asked
-/// at depth 0 and the main search at depth 1.
+/// The arrays kept for each ply end at `MAX_PLY`, so a position there is scored without a move
+/// being made. Depth 0 asks the quiescence search and depth 1 the main search.
 #[test]
 fn the_last_ply_scores_mate_stalemate_and_the_fifty_move_draw() {
     use cadence_core::MAX_PLY;

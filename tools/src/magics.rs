@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Shares no code with `core`'s magic module or the gate's oracle, so the three ray-walks cannot be
-//! wrong the same way, and it can regenerate numbers that module will not compile without. The seed
-//! is printed in the output header, so it reproduces the same numbers.
+//! Searches for the magic numbers `core` uses to look up sliding attacks. It shares no attack code
+//! with `core` or with the reference generator in `core`'s tests, so one mistake cannot make all
+//! three wrong in the same way.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 
 const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 
 const DEFAULT_SEED: u64 = 0x00CA_DE7C_E5EE_D001;
 
-/// The AND of three draws leaves about one bit in eight set, the density that tends to hash well.
+/// The AND of three random numbers has about one bit in eight set, and numbers that sparse are more
+/// often good magics.
 fn sparse(rng: &mut Rng) -> u64 {
     rng.next_u64() & rng.next_u64() & rng.next_u64()
 }
@@ -25,7 +26,8 @@ fn bit(f: i32, r: i32) -> Option<u64> {
         .then(|| 1u64 << (u8::try_from(r * 8 + f).expect("in range")))
 }
 
-/// The first occupied square included.
+/// Includes the first occupied square in each direction, because the slider attacks that square
+/// too.
 fn attacks(sq: u32, occ: u64, dirs: &[(i32, i32)]) -> u64 {
     let (f0, r0) = (
         i32::try_from(sq % 8).expect("fits"),
@@ -46,7 +48,8 @@ fn attacks(sq: u32, occ: u64, dirs: &[(i32, i32)]) -> u64 {
     out
 }
 
-/// Edge squares dropped: a blocker there changes nothing.
+/// Leaves out the edge squares: a blocker there changes nothing, and each square left out halves
+/// the table.
 fn mask(sq: u32, dirs: &[(i32, i32)]) -> u64 {
     let (f0, r0) = (
         i32::try_from(sq % 8).expect("fits"),
@@ -87,16 +90,16 @@ fn search(sq: u32, dirs: &[(i32, i32)], rng: &mut Rng) -> Found {
         }
     }
 
-    // `epoch` marks which slots the current candidate has written, so the
-    // table is not cleared between candidates.
+    // Marks which slots the current candidate has written, so the table need not be cleared between
+    // candidates.
     let mut table = vec![0u64; size];
     let mut epoch = vec![0u64; size];
     let mut tries = 0u64;
     loop {
         tries += 1;
         let magic = sparse(rng);
-        // Cheap reject: a candidate whose product with the mask has too few
-        // high bits cannot spread the index well.
+        // A cheap first test: when the product of the mask and the candidate has few high bits set,
+        // the index cannot be spread well.
         if (mask.wrapping_mul(magic) >> 56).count_ones() < 6 {
             continue;
         }
@@ -131,7 +134,8 @@ fn emit(out: &mut String, name: &str, found: &[Found]) {
     let _ = writeln!(out, "];");
 }
 
-/// An error is a usage error; an output that cannot be written is said here and exits 1.
+/// Returns only a usage error as `Err`, because `main` prints the usage text after one. A failed
+/// write is reported here instead and exits 1.
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let seed = match args.first() {
         None => DEFAULT_SEED,
@@ -146,7 +150,6 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The numbers for `seed`, as the Rust source `core`'s magic module holds.
 fn generate(seed: u64) -> String {
     let mut rng = Rng::new(seed);
 
@@ -187,7 +190,6 @@ fn parse_seed(s: &str) -> Result<u64, String> {
 mod tests {
     use super::{BISHOP_DIRS, DEFAULT_SEED, ROOK_DIRS, attacks, generate, mask, parse_seed};
 
-    /// The `0x` numbers of the array `name` in Rust source.
     fn numbers(source: &str, name: &str) -> Vec<u64> {
         let head = format!("const {name}: [u64; 64] = [");
         let start = source.find(&head).unwrap_or_else(|| panic!("no {name}")) + head.len();
@@ -200,8 +202,6 @@ mod tests {
             .collect()
     }
 
-    /// `core` compiles the numbers this search finds for the seed its source names, so the tool
-    /// still reproduces the tables the engine ships.
     #[test]
     fn the_default_seed_regenerates_the_numbers_core_compiles() {
         let core = include_str!("../../core/src/magic.rs");
@@ -217,8 +217,8 @@ mod tests {
         }
     }
 
-    /// Masks drop the edge squares, so a rook in a corner sees twelve and a bishop in the centre
-    /// nine, and a slide stops on its first blocker.
+    /// With the edge squares left out, a rook in a corner has twelve mask squares and a bishop in
+    /// the centre has nine.
     #[test]
     fn masks_and_slides_follow_the_rules() {
         assert_eq!(mask(0, &ROOK_DIRS).count_ones(), 12);

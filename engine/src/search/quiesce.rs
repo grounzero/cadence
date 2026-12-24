@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Out of check only noisy moves, in check every evasion. The table is read before the stand pat
-//! and written as a bound by beta at depth 0.
+//! The quiescence search plays out captures, or every reply to a check, so that no position is
+//! judged in the middle of an exchange. It stores its results at depth 0, and never as exact.
 
 use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, PieceType, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
-use crate::see;
+use crate::static_exchange;
 use crate::tune::Tunable;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
-        !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+        !static_exchange::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
     }
 
-    /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static
-    /// evaluation: the last ply the stack holds is scored without a move made.
+    /// The arrays kept for each ply end here, so the position is scored without making another
+    /// move. Mate and stalemate must be checked first, because the evaluation cannot see either.
     pub(super) fn last_ply(&mut self, board: &Position, ply: usize) -> Score {
         if !has_legal_move(board) {
             return if board.in_check() {
@@ -36,7 +35,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.static_eval(board)
     }
 
-    /// Stands pat only out of check: a side in check must answer it.
+    /// Read every child's score through this. It turns the score round to this side's view, and
+    /// gives nothing once the search has been stopped, so that a meaningless score cannot be used.
+    #[inline(always)]
+    pub(super) fn quiescence_child(
+        &mut self,
+        board: &mut Position,
+        ply: usize,
+        alpha: Score,
+        beta: Score,
+    ) -> Option<Score> {
+        let score = -self.quiesce(board, ply + 1, -beta, -alpha);
+        (!self.run.aborted).then_some(score)
+    }
+
+    /// Only a side that is not in check may stand pat, that is, keep the static evaluation instead
+    /// of making a move.
     pub(super) fn quiesce(
         &mut self,
         board: &mut Position,
@@ -56,7 +70,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return self.last_ply(board, ply);
         }
 
-        // Before the stand pat, so a hit saves its evaluation too; a PV node takes no cutoff.
+        // Must come before the static evaluation, so that a hit saves the cost of it. A PV node
+        // never returns the stored score here, although it may in the main search.
         let key = board.key();
         let pv = beta > score::above(alpha);
         let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
@@ -71,17 +86,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if evasions.is_empty() {
                 return mated_in(ply);
             }
-            // After the mate check: a mate on the hundredth half-move is a mate.
+            // Must come after the mate check: checkmate on the hundredth half-move is still
+            // checkmate.
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // No killers and no history for the quiet evasions: whether they help is unmeasured.
+            // Quiet replies are not ordered by killers or history; whether that would help has not
+            // been measured.
             let generated_first = evasions.as_slice()[0];
-            // The sort reads each noisy evasion's exchange once.
             let noisy = evasions.iter().filter(|m| m.is_noisy()).count();
             self.stats.evasion_exchanges.add(noisy as u64);
             picker::sort_evasions(board, &mut evasions);
-            // The head is what a cutoff here is bought with.
+            // The tests count how often the sort changes the first move, because the first move is
+            // the one most likely to cause a cutoff.
             self.stats.evasion_lists.add_one();
             if evasions.as_slice()[0] != generated_first {
                 self.stats.evasion_lists_reordered.add_one();
@@ -91,7 +108,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if board.halfmove_clock() >= 100 {
                 return DRAW;
             }
-            // Corrected as the main search's evaluation is, by all three keys and the side to move.
             let correction = self
                 .heuristics
                 .corrhist
@@ -103,7 +119,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             };
             let stand_pat = stand_pat_at(board, score::corrected_by(raw, correction));
             if stand_pat >= beta {
-                // A stand-pat cut on a stalemate would score it as the evaluation.
+                // Without this check a stalemate would be scored as if the game went on.
                 if !has_legal_move(board) {
                     return DRAW;
                 }
@@ -115,7 +131,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 alpha = stand_pat;
             }
             let mut noisy = generate_noisy(board);
-            // A position with no legal move has no noisy one, so only an empty list is asked.
+            // Asking whether any move is legal is slow, and it can only be false if there is no
+            // capture either.
             if noisy.is_empty() && !has_legal_move(board) {
                 return DRAW;
             }
@@ -126,18 +143,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let mut best_move = Move::NULL;
         for m in moves.iter() {
             self.stats.quiescence_exchanges.add_if(!in_check);
-            // Out of check only: in check every move answers the check.
+            // Never skip a reply to a check: any of them might be the only one that saves the game.
             if !in_check && self.loses_too_much(board, m) {
                 continue;
             }
-            // As in the main search's `make`: the child's bucket is read before the accumulator.
+            // Start fetching the child's table entry now, while the network's sums are updated,
+            // because the child reads it first.
             let tt = self.tt;
             board.make_move_then(m, |key| tt.touch(key));
-            let score = -self.quiesce(board, ply + 1, -beta, -alpha);
+            let score = self.quiescence_child(board, ply, alpha, beta);
             board.unmake_move(m);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return ABORTED;
-            }
+            };
             if score > best {
                 best = score;
                 if score > alpha {
@@ -149,7 +167,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
             }
         }
-        // A node that raised nothing keeps the move the table already held.
+        // If no move beat alpha, keep the stored move: it is still the best guess for next time.
         let mv = if best_move.is_null() {
             tt_move
         } else {
@@ -160,8 +178,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 }
 
-/// At the ninety-ninth half-move a quiet move draws unless a pawn makes it, which resets the count:
-/// the stand pat is the draw, or the evaluation where a pawn can move and it is higher.
+/// One half-move before the fifty-move draw, any quiet move but a pawn's ends the game as a draw.
+/// Standing pat is then worth a draw, unless a pawn move is there to keep a better score alive.
 fn stand_pat_at(board: &Board, stand_pat: Score) -> Score {
     if board.halfmove_clock() != 99 {
         return stand_pat;

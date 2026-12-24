@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Output layers by pieces: the bucket a board reads, the file round trip and its refusals, and the
-//! fast output against the reference in every layer. A net of one output reads alike in each.
+//! Nets with an output layer for each range of piece counts: the layer a board picks, the file and
+//! its refusals, and the fast output against the reference.
 
 use cadence_core::position::Board;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN};
@@ -10,7 +10,6 @@ use cadence_nnue::{
     WIDER, output_bucket,
 };
 
-/// The header's byte naming the output layers.
 const OUTPUTS_AT: usize = 19;
 
 const PIECES: Layout = Layout {
@@ -18,7 +17,7 @@ const PIECES: Layout = Layout {
     outputs: Outputs::ByPieces,
 };
 
-/// Boards from the full set of pieces down to a bare ending, so every band of pieces comes.
+/// From the full set of pieces down to bare kings.
 const FENS: [&str; 8] = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     "r1bq1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9",
@@ -40,8 +39,8 @@ fn pieces_net() -> Network<WIDER> {
     Network::<WIDER>::generate_shaped(0x0b0c, PIECES, Provenance::SelfPlay)
 }
 
-/// Four pieces a band from two, as the trainer's material count with eight buckets reads them,
-/// and the last band holding thirty to thirty-two.
+/// These are the buckets the trainer's material count gives with eight buckets, and the two must
+/// agree.
 #[test]
 fn a_board_reads_the_band_of_its_piece_count() {
     for (pieces, bucket) in [
@@ -60,8 +59,6 @@ fn a_board_reads_the_band_of_its_piece_count() {
     assert_eq!(output_bucket(u32::MAX), OUTPUT_BUCKETS - 1);
 }
 
-/// An eight-layer net names its layers in the header, is as long as its layout says, and loads
-/// back to the same bytes.
 #[test]
 fn a_net_of_output_layers_round_trips_through_its_file() {
     let net = pieces_net();
@@ -76,7 +73,8 @@ fn a_net_of_output_layers_round_trips_through_its_file() {
     assert_eq!(any.outputs(), Outputs::ByPieces);
 }
 
-/// A file from before the byte was read names one layer there, and is the same length as before.
+/// A file written by a trainer that does not know byte 19 holds zero there, so zero must go on
+/// meaning one layer at the length a one-layer file has.
 #[test]
 fn a_one_output_file_names_one_layer_and_keeps_its_length() {
     let net = Network::seeded(0xc0de, Provenance::SelfPlay);
@@ -87,8 +85,6 @@ fn a_one_output_file_names_one_layer_and_keeps_its_length() {
     assert_eq!(loaded.outputs(), Outputs::One);
 }
 
-/// A byte naming a count of layers this build does not read is refused by name, and a file whose
-/// length is a one-layer net's for a header naming eight is refused for its length.
 #[test]
 fn an_unknown_count_or_a_short_file_is_refused() {
     let mut bytes = Network::seeded(0xc0de, Provenance::SelfPlay).to_bytes();
@@ -102,8 +98,7 @@ fn an_unknown_count_or_a_short_file_is_refused() {
     assert_eq!(short, Some(LoadError::Length { want, got }));
 }
 
-/// In every layer, at every board, the fast output equals the reference, and the layers differ,
-/// so the bucket picks among real weights.
+/// The layers must also differ somewhere, or reading the wrong one would go unnoticed.
 #[test]
 fn every_layer_s_fast_output_equals_the_reference() {
     let net = pieces_net();
@@ -123,8 +118,6 @@ fn every_layer_s_fast_output_equals_the_reference() {
     assert!(differ, "every layer gave the same value");
 }
 
-/// A one-layer net holds its layer in every bucket's place, so the bucket a board names changes
-/// nothing.
 #[test]
 fn a_one_output_net_reads_alike_in_every_bucket() {
     let net = Network::<WIDER>::generate_as(0x0b0c, Inputs::Bucketed, Provenance::SelfPlay);

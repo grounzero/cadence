@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A game: the rules that end it, its seed, its histories and its start.
+//! Datagen plays every game until the rules of chess end it, and never stops one early on its
+//! score.
 
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::chess960::dfrc_fen;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen;
-use cadence_engine::datagen::game::{self, Ending, Outcome, Played, ending};
+use cadence_engine::datagen::game::{self, Ending, Label, Outcome, Played, ending};
 use cadence_engine::datagen::opening::{self, RANDOM_PLIES, WINDOW};
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::search::{Learned, Limits};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::table;
 use crate::support::{self, board};
 use cadence_engine::score;
 
 // Endings
-// ---------------------------------------------------------------------------
 
 #[test]
 fn each_rule_ends_the_game_with_its_result() {
@@ -50,7 +50,7 @@ fn each_rule_ends_the_game_with_its_result() {
             Ending::InsufficientMaterial,
             Outcome::Draw,
         ),
-        // A mate on the hundredth quiet ply is a mate and not a draw.
+        // Mate comes before the fifty-move rule, even on the hundredth half-move.
         (
             "7k/6Q1/6K1/8/8/8/8/8 b - - 100 90",
             Ending::Mate,
@@ -78,10 +78,9 @@ fn the_third_occurrence_ends_the_game_and_the_second_does_not() {
 }
 
 // Reproducibility
-// ---------------------------------------------------------------------------
 
-/// The start `seed` draws behind the packed writer's screen and the game played from it: the
-/// arrays, the random plies and the game.
+/// Draws the start as the packed writer does, refusing one that a quick search finds already
+/// decided, and plays the game from it.
 fn seeded(seed: u64, tt: &Table) -> ((u32, u32), Vec<Move>, Played) {
     let screen = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
     let (mut start, _) = opening::next_of_kind(&mut Rng::new(seed), tt, false, &screen, None);
@@ -98,7 +97,6 @@ fn a_game_is_a_function_of_its_seed_and_number_alone() {
     assert_ne!(seeded(datagen::game_seed(12, 3), &dirty), fresh);
 }
 
-/// No move of a game is played after its end, and its moves end it as it says.
 #[test]
 fn a_game_replays_to_the_ending_it_names() {
     let tt = table();
@@ -119,7 +117,8 @@ fn a_game_from_a_position_ignores_what_the_table_held() {
     let fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
     let fresh = game::play(&mut Position::new(board(fen)), datagen::NODES, &table());
     let dirty = table();
-    // The same game played deeper leaves entries for the very positions the game will reach.
+    // A longer search of the same game leaves entries for the very positions the next game reaches,
+    // so a table that was not cleared would change it.
     let _ = game::play(&mut Position::new(board(fen)), 4 * datagen::NODES, &dirty);
     assert_eq!(
         game::play(&mut Position::new(board(fen)), datagen::NODES, &dirty),
@@ -128,15 +127,12 @@ fn a_game_from_a_position_ignores_what_the_table_held() {
 }
 
 // Histories
-// ---------------------------------------------------------------------------
 
-/// Past the opening moves, so no reply is forced and the histories have quiet moves to learn from.
+/// No reply is forced here, so the searches have quiet moves for the histories to learn from.
 const OPEN_GAME: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
 
-/// A game searched move by move as the generator plays one, the table cleared at its start,
-/// `learned` lent to every search where given, and `follow`'s moves played in place of the search's
-/// own, since a generator's kept later root move is not one play's search chooses. Also returns
-/// which tables the search held written after the first move, in the order `learned_written` gives.
+/// Plays a game move by move with play's search, as datagen does with its own. `follow` gives the
+/// moves to play, because after a stop datagen's search may play a different root move from play's.
 fn by_hand(
     fen: &str,
     mut learned: Option<&mut Learned>,
@@ -164,10 +160,7 @@ fn by_hand(
         if moves.is_empty() {
             first = search.learned_written();
         }
-        moves.push((
-            best,
-            (search.completed_depth() > 0).then_some(search.score()),
-        ));
+        moves.push((best, search.verdict().map(Label::from)));
         pos.play(
             follow
                 .and_then(|line| line.get(moves.len() - 1).copied())
@@ -185,15 +178,20 @@ fn by_hand(
     (played, first)
 }
 
-/// Each move's label and the game's end, which searches along the same line give alike whichever
-/// move a stop plays.
+/// Leaves out the moves themselves, since after a stop datagen's search may play a different one
+/// with the same scores.
 fn labels(game: &Played) -> (Vec<Option<Score>>, Ending, Outcome) {
-    let scores = game.moves.iter().map(|&(_, score)| score).collect();
+    let scores = game
+        .moves
+        .iter()
+        .map(|&(_, label)| label.map(Label::score))
+        .collect();
     (scores, game.ending, game.outcome)
 }
 
-/// The first move is searched from empty tables either way, and every later one from what the
-/// moves before it wrote, which the generator's game must match along its own line.
+/// A game's searches share what they learn, the quiet-move histories and the correction history.
+/// The game is searched again with and without sharing, to show that sharing changes the labels and
+/// that datagen shares.
 #[test]
 fn a_games_searches_carry_one_set_of_histories_from_move_to_move() {
     let played = game::play(
@@ -224,8 +222,8 @@ fn a_games_searches_carry_one_set_of_histories_from_move_to_move() {
     );
 }
 
-/// A game played after another on the same table plays as a first game does, which an earlier
-/// game's histories would change.
+/// The last part lends an earlier game's histories on purpose, to show that the test would notice
+/// them.
 #[test]
 fn each_game_starts_from_empty_histories() {
     let tt = table();
@@ -254,7 +252,6 @@ fn each_game_starts_from_empty_histories() {
 }
 
 // Openings
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_start_that_passes_is_inside_the_window_after_its_random_plies() {
@@ -272,7 +269,8 @@ fn a_start_that_passes_is_inside_the_window_after_its_random_plies() {
     }
 }
 
-/// A search that cannot finish depth 1 leaves no score, never a 0 that reads as a balanced position.
+/// A 0 recorded for an unfinished search would read as a balanced position, so such a move carries
+/// no score at all.
 #[test]
 fn a_move_whose_search_did_not_finish_carries_no_score() {
     let start = || Position::new(board(cadence_core::START_FEN));
@@ -281,7 +279,7 @@ fn a_move_whose_search_did_not_finish_carries_no_score() {
     let scored: Vec<_> = starved.moves.iter().filter(|(_, s)| s.is_some()).collect();
     assert_eq!(
         scored,
-        [] as [&(Move, Option<score::Score>); 0],
+        [] as [&(Move, Option<Label>); 0],
         "scored at one node"
     );
     let fed = game::play(&mut start(), datagen::NODES, &table());

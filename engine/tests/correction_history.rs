@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a gate can pin is the arithmetic and the refusals: a weighted mean at the stated weights,
-//! saturation, a fresh slot correcting by nothing, separate sides, no clock and no float. Whether
-//! it makes the engine stronger is the SPRT's question.
+//! Correction history adjusts the static evaluation by how wrong it was in earlier positions with
+//! the same pawns or pieces. These tests check its arithmetic and its limits, and only games can
+//! show whether it makes the engine stronger.
 
 use cadence_core::Colour;
-use cadence_engine::corrhist::{CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION};
+use cadence_engine::correction_history::{
+    CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION,
+};
 use cadence_engine::tune::{Tunable, Tunables};
 
-/// The frozen set, so a gate here reads the constants the rules were written with.
+/// The handcrafted evaluation's parameters, which are never tuned, so the exact figures below stay
+/// true.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// The frozen set's bound on one update, which a net's default no longer equals.
 fn max_delta() -> i32 {
     HCE.get(Tunable::CorrectionMaxDelta)
 }
 
-/// The frozen set's ceiling on one observation's weight, in 256ths.
+/// The most weight one observation can have, in 256ths.
 fn max_weight() -> i32 {
     HCE.get(Tunable::CorrectionMaxWeight)
 }
 
-/// A key that is not any other key used here, so a test that means "a
-/// structure nobody has seen" gets one.
 const KEY_A: u64 = 0x1234_5678_9abc_def0;
 const KEY_B: u64 = 0x0fed_cba9_8765_4321;
 
-/// A position's keys, its pieces drawn from its pawn key so each name is one position.
+/// The piece keys are made from the pawn key, so that `A` and `B` each stand for one position.
 const A: CorrectionKeys = CorrectionKeys {
     pawn: KEY_A,
     non_pawn: [KEY_A.rotate_left(1), KEY_A.rotate_left(2)],
@@ -36,8 +36,8 @@ const B: CorrectionKeys = CorrectionKeys {
     non_pawn: [KEY_B.rotate_left(1), KEY_B.rotate_left(2)],
 };
 
-/// A grain of one would round a small correction away, and a correction reaching the mate scale
-/// could imply a mate that is not there.
+/// With a grain of 1 a small correction would round away to nothing. A very large correction could
+/// make an ordinary score look like a forced mate.
 const _: () = assert!(GRAIN > 1);
 const _: () = assert!(MAX_CORRECTION < 1000);
 
@@ -50,14 +50,14 @@ fn a_fresh_table_corrects_by_nothing() {
 
 #[test]
 fn one_observation_moves_the_entry_by_its_weight_and_no_further() {
-    // The fold is `entry * (UNIT - w) + delta * GRAIN * w`, over `UNIT`, from an entry of zero.
-    // Each of the three tables takes it, so the correction moves three times as far; at depth 0
-    // the weight is 1 of 256.
+    // An entry becomes `(entry * (256 - weight) + error * GRAIN * weight) / 256`, and here it
+    // starts at zero with a weight of 1. Three tables each take the update, so the correction moves
+    // three times as far.
     let mut t = CorrectionHistory::new();
     t.update(HCE, &A, Colour::White, 256, 0);
     assert_eq!(t.correction(&A, Colour::White), 3);
 
-    // At the weight ceiling each table moves a sixteenth of the way.
+    // At the largest weight, each table moves a sixteenth of the way to the error.
     let mut t = CorrectionHistory::new();
     t.update(HCE, &A, Colour::White, 256, 64);
     assert_eq!(
@@ -137,8 +137,8 @@ fn clearing_returns_it_to_fresh() {
 
 #[test]
 fn the_correction_is_reported_in_centipawns_and_the_grain_is_internal() {
-    // GRAIN buys resolution below a centipawn inside the slot; nothing outside the table ever
-    // sees it.
+    // `GRAIN` splits a centipawn into smaller units so that small errors add up inside the table,
+    // and only whole centipawns leave it.
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
         t.update(HCE, &A, Colour::White, 10, 64);
@@ -152,9 +152,9 @@ fn the_correction_is_reported_in_centipawns_and_the_grain_is_internal() {
 
 #[test]
 fn the_fold_truncates_toward_zero_and_that_is_deliberate() {
-    // Both divisions floor, so a converged entry sits short of its target and the three read one
-    // unit short of thirty. Kept identical to the arm the shadow measured, since the measurement
-    // transfers only to what was measured.
+    // Both divisions round toward zero, so each entry settles just short of ten and the three
+    // together read 29 and not 30. The rule was measured with this rounding, so changing it would
+    // need a new measurement.
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
         t.update(HCE, &A, Colour::White, 10, 64);
@@ -166,8 +166,8 @@ fn the_fold_truncates_toward_zero_and_that_is_deliberate() {
     );
 }
 
-/// The same pawns behind different pieces are a different evaluation, so an error learned with
-/// knights is not read whole with rooks in their place.
+/// The pawns and the kings are the same here but the other pieces are not, so the position with
+/// rooks must not read back the whole of the error learned with knights.
 #[test]
 fn an_error_learned_with_one_set_of_pieces_is_not_read_whole_with_another() {
     let knights = Board::from_fen("4k3/pp3ppp/2n5/8/8/2N5/PP3PPP/4K3 w - - 0 1").expect("a fen");
@@ -186,7 +186,6 @@ fn an_error_learned_with_one_set_of_pieces_is_not_read_whole_with_another() {
     );
 }
 
-/// Each side's key reads that side's pieces other than pawns, and nothing else.
 #[test]
 fn a_side_s_key_moves_with_its_own_pieces_and_not_with_pawns_or_the_other_side() {
     let keys = |fen: &str| CorrectionKeys::of(&Board::from_fen(fen).expect("a fen"));
@@ -209,7 +208,6 @@ fn a_side_s_key_moves_with_its_own_pieces_and_not_with_pawns_or_the_other_side()
     assert_ne!(white.non_pawn[w], base.non_pawn[w], "the white king moved");
 }
 
-/// The keys are read from the pieces where they stand, so two move orders to one position agree.
 #[test]
 fn two_move_orders_to_one_position_read_the_same_keys() {
     let reach = |moves: &[&str]| {
@@ -226,10 +224,6 @@ fn two_move_orders_to_one_position_read_the_same_keys() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The rule in the search, which is a different question from the table.
-// ---------------------------------------------------------------------------
-
 mod support;
 
 use std::sync::atomic::AtomicBool;
@@ -240,8 +234,8 @@ use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 use support::table;
 
-/// Deep enough that the table has been written and read many times over,
-/// shallow enough to stay a gate rather than a benchmark.
+/// Deep enough that the search writes and reads the table many times, and shallow enough to stay
+/// quick.
 const DEPTH: u32 = 8;
 
 fn search_to(fen: &str, depth: u32) -> (u64, u64, u64) {
@@ -266,8 +260,8 @@ fn the_search_both_writes_and_reads_the_table() {
 
 #[test]
 fn a_search_is_still_a_function_of_the_position_and_the_depth() {
-    // Per-thread state, so two searches from fresh state agree to the node, the property `bench`
-    // rests on.
+    // Each search starts from empty tables of its own, so the two must agree to the node, as two
+    // runs of `bench` must.
     let a = search_to(START_FEN, DEPTH);
     let b = search_to(START_FEN, DEPTH);
     assert_eq!(a, b, "same position, same depth, same everything");
@@ -275,7 +269,7 @@ fn a_search_is_still_a_function_of_the_position_and_the_depth() {
 
 #[test]
 fn a_node_in_check_contributes_nothing() {
-    // A node in check has no static reading to take a difference against.
+    // A node in check has no static evaluation, so there is no error to record.
     let (_, updates, _) = search_to("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", 2);
     let (_, deep, _) = search_to("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", DEPTH);
     assert!(
@@ -286,8 +280,7 @@ fn a_node_in_check_contributes_nothing() {
 
 #[test]
 fn the_correction_is_bounded_where_the_search_reads_it() {
-    // Whatever the table holds, a margin test sees a correction inside the bound, off the mate
-    // scale.
+    // A larger correction could push an ordinary score in among the mate scores.
     let mut t = CorrectionHistory::new();
     let deepest = max_weight().unsigned_abs();
     for _ in 0..100_000 {

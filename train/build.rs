@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The recipe's own commit and whether its tree was modified: a net names the commit that trained
-//! it, so a run refuses a tree that names none.
+//! Stamps the trainer with its commit and whether its tree was modified, because a net's file names
+//! the commit that trained it. `cadence-train run` refuses a build that has no commit or a modified
+//! tree.
 
 include!("../build_facts.rs");
 

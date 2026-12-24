@@ -2,7 +2,6 @@
 
 //! Each subcommand's `--help` text, kept here so the README can stay a summary.
 
-/// The help for the subcommand `name`, or `None` for one this binary does not have.
 #[must_use]
 pub fn text(name: &str) -> Option<&'static str> {
     match name {
@@ -20,7 +19,7 @@ Searches for the sliding-attack magic numbers and prints them as Rust, from the
 seed given or a fixed one.";
 
 const CONVERT: &str = "\
-usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
+usage: cadence-tools convert [--manifest FILE]... --out DIR
            --shuffle-seed HEX|fresh [--every N] [--standard-share P]
            [--score-cap N] [--swing-cap N] [--dedup] [--max-copies N]
            [--report-sample N] [--adjudicate WIN,PLIES,DRAW,PLIES
@@ -28,6 +27,8 @@ usage: cadence-tools convert --manifest FILE [--manifest FILE]... --out DIR
            [--mate-score N] [--values DIR [--values-scale PERMILLE]
            [--disagreement-keep FLOOR,FULL] [--disagreement-copy N]]
            [--proven DIR] [--researched DIR] [--proven-score N]
+           [--binpack960 FILE [--binpack960 FILE]... --binpack960-take N
+           --binpack960-scale q|plain]
            [--binpack FILE [--binpack FILE]... --binpack-take N|matched]
            [--threads N] [--copy-shards N]
 
@@ -140,7 +141,24 @@ files refuse the filters that read a whole game or values beside it.
       read FILE's positions, block by block; a block cut short at the file's end
       is left unread and counted
   --binpack-take N|matched
-      keep at most N binpack positions, or as many as the games gave";
+      keep at most N binpack positions, or as many as the games and any Chess960
+      binpacks gave
+
+Chess960 binpack files are read the same way, after the games and before the
+other binpacks, and their positions are counted with the games' Chess960 starts.
+They may stand in for the manifests, as the Chess960 half of a unit. A castling
+right is kept on a position only where the format's own castle plays it: the
+king on e1 or e8 with the rook in its corner, or the castle a chain starts with.
+A chain that goes on after a castle the format plays on the wrong side is
+refused.
+
+  --binpack960 FILE
+      read FILE's positions as Chess960 games
+  --binpack960-take N
+      keep at most N of them
+  --binpack960-scale q|plain
+      read each score as Q scaled to 32,000, as --binpack does, or as the plain
+      conversion's centipawns, 660.6 Q / (1 - 0.9751875 Q^10), undone to Q";
 
 const FORWARD: &str = "\
 usage: cadence-tools forward --net FILE [--raw FILE [--against FILE]

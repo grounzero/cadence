@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! When a search stops: the clock and node limits, a ponder hit and the decision whether another iteration starts.
+//! When a search stops: node and time limits, a `ponderhit`, and whether there is time for another
+//! iteration.
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -12,7 +13,7 @@ use super::{CLOCK_INTERVAL, Search};
 use crate::score::{DRAW, Score};
 use crate::time;
 
-/// A `ponderhit` to a search already running: that it came, and when it was read.
+/// Tells a search that is already running that the opponent played the expected move, and when.
 #[derive(Debug, Default)]
 pub struct PonderHit {
     at: OnceLock<Instant>,
@@ -24,17 +25,16 @@ impl PonderHit {
         PonderHit::default()
     }
 
-    /// Read now; a second hit changes nothing.
+    /// Only the first call counts.
     pub fn hit(&self) {
         self.hit_at(Instant::now());
     }
 
-    /// Read at `at`, for a caller that took the time when the line arrived.
+    /// For a caller that noted the time when the command arrived.
     pub fn hit_at(&self, at: Instant) {
         let _ = self.at.set(at);
     }
 
-    /// `None` until a hit.
     #[must_use]
     pub fn received(&self) -> Option<Instant> {
         self.at.get().copied()
@@ -42,8 +42,6 @@ impl PonderHit {
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// The limits and stop flag at every node; the clock only every `CLOCK_INTERVAL` nodes, and
-    /// only with a budget.
     pub(super) fn out_of_time(&mut self) -> bool {
         if self.run.aborted {
             return true;
@@ -63,9 +61,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return true;
         }
         if self.run.nodes & (CLOCK_INTERVAL - 1) == 0 {
-            // On the existing interval, so a hit does not wait for the iteration's end. Where a fresh
-            // search with the same times would not have started the iteration running, its last
-            // completed one answers.
+            // A `ponderhit` is acted on here and not at the end of the iteration, which could be a
+            // long wait. If a fresh search would have stopped by now, stop, and the last completed
+            // iteration's move is played.
             if self.absorb_ponder_hit() && !self.would_have_started() {
                 self.run.aborted = true;
                 return true;
@@ -80,14 +78,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         false
     }
 
-    /// Helpers can spend a group's node count before its primary has a line, so the primary answers
-    /// from its first completed iteration whatever the count says.
+    /// Other threads can use up the shared node limit before the main one has finished its first
+    /// iteration. It must finish that, or there would be no move to play.
     fn owes_first_line(&self) -> bool {
         self.shared_nodes.is_some() && self.worker_index == 0 && self.run.completed_depth == 0
     }
 
-    /// The clock and the record are kept and the deadlines move by the time pondered, so every
-    /// decision after the hit is a fresh search's over the same times. True when it absorbs one.
+    /// The clock keeps running and the deadlines move later by the time spent pondering, so that
+    /// every later decision is the one a fresh search would make. True if this call took in a
+    /// `ponderhit`.
     pub(super) fn absorb_ponder_hit(&mut self) -> bool {
         if !self.clock.pondering {
             return false;
@@ -102,15 +101,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         true
     }
 
-    /// The decisions skipped while pondering, taken in order at each completed iteration as a
-    /// fresh search with the same times takes them, so the first refusal stops it. With none, the
-    /// iteration running is the first and goes on.
+    /// While pondering, nobody asked whether to start another iteration. This asks for each one in
+    /// turn, as a search that had not pondered would have, and the first no ends the search.
     pub(super) fn would_have_started(&self) -> bool {
         let Some(b) = self.clock.budget else {
             return true;
         };
         let (times, roots) = (&self.run.iterations, &self.run.roots);
-        // Matched from the last: each time has its iteration's root, which may follow older ones.
+        // `roots` can be longer than `times`, so the two are lined up from the end.
         let older = roots.len().saturating_sub(times.len());
         (1..=times.len()).all(|k| {
             let roots = &roots[..older + k];
@@ -125,23 +123,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         })
     }
 
-    /// Completed iterations in a row ending on the last one's move, counting it. Derived from
-    /// [`Search::iteration_roots`], so the two cannot disagree.
     #[must_use]
     pub fn stable_iterations(&self) -> usize {
         run_of(&self.run.roots)
     }
 
-    /// Thousandths of the soft budget the iteration scores earn, read in place from the tail of
-    /// [`Search::iteration_roots`] the rule compares. A root with one move to search has no other
-    /// move to find, so it is not stretched.
+    /// How far a falling score stretches the time for this move, in thousandths. With only one move
+    /// to play there is nothing better to find, so it is never stretched.
     #[must_use]
     pub fn drop_scale(&self) -> u64 {
         self.drop_scale_of(&self.run.roots)
     }
 
-    /// The same for the first iterations only, as the rule read them when the last of these
-    /// completed.
     fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
         if self.run.root_count == 1 {
             return 1000;
@@ -154,8 +147,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         time::drop_scale(&scores[..tail.len()])
     }
 
-    /// Under `infinite` or an unhit ponder, both of which mean do not answer until told. A hit is a
-    /// telling too: a ponder that ran out of iterations before it would otherwise never move.
+    /// UCI allows no answer to `go infinite` or `go ponder` until the GUI asks for one, even if the
+    /// search has finished. A `ponderhit` counts as asking.
     pub(super) fn wait_if_open_ended(&mut self) {
         while (self.limits.infinite || self.clock.pondering) && !self.stop_requested() {
             self.absorb_ponder_hit();
@@ -164,7 +157,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 }
 
-/// Completed iterations in a row ending on the last one's move, counting it.
 fn run_of(roots: &[(Move, Score)]) -> usize {
     let Some(&(last, _)) = roots.last() else {
         return 0;
@@ -181,7 +173,7 @@ mod tests {
     use crate::score::points;
     use crate::search::{CLOCK_INTERVAL, Limits, Search};
     use crate::time::{self, Budget};
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
     use cadence_core::position::Board;
     use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -202,8 +194,6 @@ mod tests {
         search
     }
 
-    /// A third worker has spent the limit; only the primary still owes a line, and the hard
-    /// deadline and the stop flag end it all the same.
     #[test]
     fn a_spent_node_limit_holds_back_only_a_primary_without_a_line() {
         let stop = AtomicBool::new(false);
@@ -238,16 +228,15 @@ mod tests {
         assert!(stopped.out_of_time(), "so does stop");
     }
 
-    /// Five completed iterations on one move, the last 100 centipawns under the four before it.
+    /// The last score is 100 centipawns below the four before it.
     const FALLING: [Score; 5] = [points(30), points(30), points(30), points(30), points(-70)];
 
-    /// The same run with nothing lost.
     const STEADY: [Score; 5] = [points(30); 5];
 
-    /// The king's one move takes the queen giving check.
+    /// The king can only take the queen that checks it, so there is one legal move.
     const ONE_MOVE: &str = "k7/8/8/8/8/8/1q6/K7 w - - 0 1";
 
-    /// Sudden death, whose hard budget is three times the soft one, so a stretch has room under it.
+    /// With no increment the hard budget is three times the soft one, which leaves room to stretch.
     fn clock() -> Limits {
         Limits::parse("wtime 6000 btime 6000".split_whitespace())
     }
@@ -256,21 +245,18 @@ mod tests {
         time::budget(&clock(), Colour::White).expect("a clock gives a budget")
     }
 
-    /// What the five-iteration run is allowed before any stretch.
     fn steady_soft(b: Budget) -> u64 {
         time::soft_for_run(&clock(), b, FALLING.len())
     }
 
-    /// As if the completed iterations scored `scores` on one move and ended at `ladder`, under
-    /// `b`.
     fn record(search: &mut Search<'_>, scores: &[Score], ladder: &[u64], b: Budget) {
         search.run.roots = scores.iter().map(|&s| (Move::NULL, s)).collect();
         search.run.iterations = ladder.to_vec();
         search.clock.budget = Some(b);
     }
 
-    /// Searched to depth two with `only` the root's one move where given, then given a falling
-    /// score at the steady soft budget.
+    /// The search runs first so that it counts the root's moves, which decides whether a fall may
+    /// stretch the time.
     fn searched_then_fallen<'a>(
         stop: &'a AtomicBool,
         tt: &'a Table,
@@ -290,8 +276,6 @@ mod tests {
         search
     }
 
-    /// The steady run has spent its soft budget and stops; the same times after a falling score go
-    /// on, the next iteration predicted inside the hard budget.
     #[test]
     fn a_falling_score_starts_an_iteration_a_steady_one_does_not() {
         let stop = AtomicBool::new(false);
@@ -325,8 +309,6 @@ mod tests {
         );
     }
 
-    /// However far the score has fallen, an iteration predicted to pass the hard budget is not
-    /// started, even inside the soft budget.
     #[test]
     fn the_prediction_stops_a_falling_score() {
         let stop = AtomicBool::new(false);
@@ -354,7 +336,6 @@ mod tests {
         );
     }
 
-    /// The scores of the last search are gone when the next begins, so it starts with no drop.
     #[test]
     fn a_reused_search_starts_with_no_drop() {
         let stop = AtomicBool::new(false);
@@ -380,8 +361,8 @@ mod tests {
         );
     }
 
-    /// The scores pondered survive the hit on purpose, and the decision taken at it stretches the
-    /// budget by them.
+    /// The scores seen while pondering must survive the `ponderhit`, because they decide how much
+    /// time the move gets.
     #[test]
     fn a_hit_decides_on_the_scores_pondered() {
         let stop = AtomicBool::new(false);
@@ -404,7 +385,7 @@ mod tests {
             FALLING.len(),
             "the hit kept the scores"
         );
-        // Spent to the steady soft budget after the time pondered, where a steady score stops.
+        // Exactly the time at which a steady score would stop.
         let ladder = [steady_soft(b) + search.clock.hit_at];
         search.run.iterations = ladder.to_vec();
         assert!(
@@ -419,8 +400,6 @@ mod tests {
         );
     }
 
-    /// Each worker of a group decides on its own scores, so a helper's steady run neither stops the
-    /// primary's falling one nor is stretched by it.
     #[test]
     fn the_primary_decides_on_its_own_scores() {
         let stop = AtomicBool::new(false);
@@ -444,7 +423,6 @@ mod tests {
         );
     }
 
-    /// With one legal move there is no other move to find, so a falling score earns no stretch.
     #[test]
     fn one_legal_move_is_not_stretched() {
         let stop = AtomicBool::new(false);
@@ -460,8 +438,6 @@ mod tests {
         assert!(!search.would_have_started(), "one legal move went on");
     }
 
-    /// `searchmoves` with one move leaves the root one move to search, so it is not stretched
-    /// either; with every move the same fall is.
     #[test]
     fn one_searchmoves_move_is_not_stretched() {
         let stop = AtomicBool::new(false);
@@ -482,7 +458,6 @@ mod tests {
         assert!(!one.would_have_started(), "one searchmoves move went on");
     }
 
-    /// A hit is timed from when its line was read, however late the search reads it.
     #[test]
     fn a_hit_is_timed_from_when_it_was_received() {
         let stop = AtomicBool::new(false);
@@ -502,8 +477,8 @@ mod tests {
         );
     }
 
-    /// The third iteration's prediction is past the moved hard deadline, so a fresh search stops
-    /// there, though the last completed iteration alone would go on.
+    /// Looking only at the last completed iteration would let the search go on. A fresh search
+    /// would have stopped an iteration earlier, so every iteration has to be asked about.
     #[test]
     fn a_hit_replays_every_completed_iteration() {
         let stop = AtomicBool::new(false);
@@ -530,8 +505,8 @@ mod tests {
         assert!(search.would_have_started(), "every iteration of {steady:?}");
     }
 
-    /// The fresh search a hit stands for, stepped iteration by iteration over the same times, its
-    /// deadlines moved by the time pondered: whether it starts the iteration after the last.
+    /// What a search that had not pondered would decide, worked out here separately, one iteration
+    /// after another, so that the test does not rely on the code it checks.
     fn fresh_goes_on(
         limits: &Limits,
         b: Budget,
@@ -550,8 +525,6 @@ mod tests {
         })
     }
 
-    /// Every hit is checked against that fresh search: at a boundary, inside an iteration, past the
-    /// soft budget and near the hard one, under each kind of clock.
     #[test]
     fn a_hit_decides_as_a_fresh_search_stepping_through_the_same_iterations() {
         let stop = AtomicBool::new(false);

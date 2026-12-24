@@ -1,36 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The packed writer: chunks of games under a run seed, closed whole, paused or stopped by files in
-//! its directory. A kill leaves a `.tmp` of whole records that `repair` closes.
+//! Writes games into packed chunks, and is paused or stopped by files placed in the run's
+//! directory. A chunk gets its final name only when it is whole, and a run that is killed leaves a
+//! `.tmp` whose complete records `repair` can still save.
 
 mod chunk;
 mod repair;
 mod run;
 mod settings;
 
-use cadence_core::rng::Rng;
+use cadence_core::Move;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{
     GameRecord, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, SCORE_LIMIT, encode_move,
 };
 use cadence_nnue::AnyNetwork;
 
-use super::game::{self, Switches};
+use super::game::{self, Label, Switches};
 use super::opening::{self, Probe};
 use super::{NODES, game_seed};
-use crate::score::{self, Score};
-use crate::tt::Table;
+use crate::score;
+use crate::transposition_table::Table;
 pub use repair::{repair, repair_with};
 pub use run::{Player, Written, run, utc};
 pub use settings::{Build, Settings, build_refusal, parse_seed, settings_from_args};
 
-/// The chunk index's seed is the run seed's game seed at that index.
 #[must_use]
 pub fn chunk_seed(run_seed: u64, chunk_index: u32) -> u64 {
     game_seed(run_seed, u64::from(chunk_index))
 }
 
-/// The first draw of a game's stream, made whatever the share so the rest of the stream does not
-/// depend on it.
+/// Must be the first number drawn for a game, and is drawn whatever the share is, so that changing
+/// the share does not change the numbers that follow.
 pub fn start_kind(rng: &mut Rng, share: u8) -> u8 {
     if rng.below(100) < usize::from(share) {
         KIND_STANDARD
@@ -39,8 +40,8 @@ pub fn start_kind(rng: &mut Rng, share: u8) -> u8 {
     }
 }
 
-/// A function of the chunk seed, the index, the share and the net alone, whatever `tt` held before;
-/// the handcrafted evaluation plays where `net` is `None`.
+/// Every argument but `tt` decides the game, and what `tt` held before never matters, so that
+/// `verify` can play any game again.
 #[must_use]
 pub fn play(
     chunk_seed: u64,
@@ -54,8 +55,8 @@ pub fn play(
     play_with(chunk_seed, index, share, switches, tt, &probe, net)
 }
 
-/// `probe` screens a start, so a test can refuse some. The switches reach the game's searches and
-/// not the screen's, so every setting draws the same starts.
+/// `switches` reach the game's searches and not the screen's, so that every setting draws the same
+/// starts. `probe` screens a start and is passed in so that a test can refuse some.
 ///
 /// # Panics
 ///
@@ -85,7 +86,7 @@ pub fn play_with(
         moves: played
             .moves
             .iter()
-            .map(|&(m, s)| (encode_move(m), stored_score(s)))
+            .map(|&(m, label)| (encode_move(m), stored_score(m, label)))
             .collect(),
         outcome: played.outcome.code(),
         ending: played.ending.code(),
@@ -93,14 +94,20 @@ pub fn play_with(
     }
 }
 
-/// A search's score as a record holds it, and `NO_SCORE` where the search finished no depth.
+/// The dataset's filter leaves out a position by whether the move played is noisy, a capture or a
+/// promotion. The score belongs to the label's move, so the two moves must agree in that.
 ///
 /// # Panics
 ///
-/// If the score lies outside the record's range, or is decided and not a mate. The dataset's filter
-/// drops a table's result as it drops a mate, and no search of a game loads a table.
-fn stored_score(score: Option<Score>) -> i16 {
-    score.map_or(NO_SCORE, |s| {
+/// If the two moves differ in noisiness, if the score is outside the range a record holds, or if it
+/// is a tablebase result, which cannot come up because no search of a game loads the tables.
+fn stored_score(played: Move, label: Option<Label>) -> i16 {
+    label.map_or(NO_SCORE, |label| {
+        let (named, s) = (label.mv(), label.score());
+        assert!(
+            named == played || named.is_noisy() == played.is_noisy(),
+            "a label for {named:?} beside {played:?}, which differs from it in noisiness"
+        );
         let number = score::value(s);
         assert!(
             score::is_mate(s) || !score::is_decisive(s),
@@ -116,32 +123,67 @@ fn stored_score(score: Option<Score>) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::score::points;
+    use cadence_core::Square;
+
+    use crate::score::{Score, points};
+    use crate::search::Verdict;
+
+    const QUIET: Move = Move::new_quiet(Square::E2, Square::E4);
+    const OTHER_QUIET: Move = Move::new_quiet(Square::G1, Square::F3);
+    const CAPTURE: Move = Move::new_capture(Square::D4, Square::E5);
+
+    fn named(mv: Move, score: Score) -> Label {
+        Label::from(Verdict {
+            mv,
+            score,
+            depth: 1,
+        })
+    }
+
+    fn stored(score: Score) -> i16 {
+        stored_score(QUIET, Some(named(QUIET, score)))
+    }
 
     #[test]
     fn a_record_holds_an_evaluation_a_mate_and_an_unfinished_search() {
-        assert_eq!(stored_score(None), NO_SCORE);
-        assert_eq!(stored_score(Some(points(-37))), -37);
-        assert_eq!(stored_score(Some(score::below(score::MAX_EVAL))), 29_999);
-        assert_eq!(stored_score(Some(score::mate_in(3))), 31_997);
-        assert_eq!(stored_score(Some(score::mated_in(0))), -32_000);
+        assert_eq!(stored_score(QUIET, None), NO_SCORE);
+        assert_eq!(stored(points(-37)), -37);
+        assert_eq!(stored(score::below(score::MAX_EVAL)), 29_999);
+        assert_eq!(stored(score::mate_in(3)), 31_997);
+        assert_eq!(stored(score::mated_in(0)), -32_000);
+    }
+
+    /// A stopped search may play a later move than the one its score belongs to, so a record must
+    /// take the pair where both moves are of one kind.
+    #[test]
+    fn a_label_for_another_move_of_the_same_kind_is_held_beside_the_move_played() {
+        assert_eq!(
+            stored_score(OTHER_QUIET, Some(named(QUIET, points(12)))),
+            12
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "which differs from it in noisiness")]
+    fn a_label_for_a_quiet_move_beside_a_capture_is_refused() {
+        let _ = stored_score(CAPTURE, Some(named(QUIET, points(12))));
     }
 
     #[test]
     #[should_panic(expected = "a decided score of 31743 that is not a mate")]
     fn a_table_s_win_is_refused() {
-        let _ = stored_score(Some(score::tb_win_in(0)));
+        let _ = stored(score::tb_win_in(0));
     }
 
     #[test]
     #[should_panic(expected = "that is not a mate")]
     fn a_table_s_loss_at_the_band_s_edge_is_refused() {
-        let _ = stored_score(Some(-score::TB_WIN_IN_MAX_PLY));
+        let _ = stored(-score::TB_WIN_IN_MAX_PLY);
     }
 
     #[test]
     #[should_panic(expected = "outside the record's range")]
     fn a_score_past_the_mate_is_refused() {
-        let _ = stored_score(Some(score::INFINITE));
+        let _ = stored(score::INFINITE);
     }
 }

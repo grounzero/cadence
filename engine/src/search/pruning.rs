@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A skipped move is never looked at again; reductions, which a re-search can undo, are in `depth`.
+//! Rules that skip a move, or a whole node, on a static judgement. Nothing checks them afterwards;
+//! the reductions in `depth` are different, because a second search can undo them.
 
 use cadence_core::position::Board;
 use cadence_core::{Move, PieceType};
@@ -8,27 +9,27 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::{REDUCTION_INDEX, line_plies};
 use crate::score::{self, Score};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
-/// Whether the table refuses a pass: an entry whose score bounds the node from above below beta
-/// says it scored under beta when last searched, at whatever depth, so a pass is unlikely to cut.
+/// An earlier search, at whatever depth, found that this position scores below beta. Passing the
+/// move is then unlikely to do better, so the null move is not worth trying.
 #[must_use]
 pub fn pass_refused(stored: Option<(Score, Bound)>, beta: Score) -> bool {
     stored
         .is_some_and(|(score, bound)| matches!(bound, Bound::Upper | Bound::Exact) && score < beta)
 }
 
-/// The zugzwang guard: passing is what a side in zugzwang wants and may not have, so the null
-/// move's evidence is inverted exactly there.
+/// With only king and pawns, the side to move is sometimes better off passing. A good score after a
+/// pass then proves nothing, so the null move is not tried.
 #[must_use]
 pub fn has_non_pawn_material(board: &Board) -> bool {
     let us = board.side_to_move();
     (board.by_colour(us) & !(board.by_type(PieceType::Pawn) | board.by_type(PieceType::King))).any()
 }
 
-/// Total: the products saturate, and a multiplier of zero gives [`REDUCTION_INDEX`] rather than a
-/// division by zero.
+/// Safe for any tuned value: nothing overflows, and a multiplier of zero gives [`REDUCTION_INDEX`]
+/// instead of dividing by zero.
 #[must_use]
 pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     let multiplier = u64::try_from(tunables.get(Tunable::LmpMultiplier)).unwrap_or(0);
@@ -39,9 +40,8 @@ pub fn lmp_count(tunables: &Tunables, depth: u32) -> usize {
     REDUCTION_INDEX.saturating_add(usize::try_from(counted).unwrap_or(usize::MAX))
 }
 
-/// Refused in check and with alpha on the decided scale, where a wrong skip loses a mate defence or
-/// a mate, and at PV nodes, whose line is the one reported. Unlike a reduction, a skip is never
-/// re-searched.
+/// Not used in check or when alpha is a decided loss, where a skipped move may be the only defence
+/// to a mate, nor at a PV node, whose line is reported. Nothing searches a skipped move again.
 #[must_use]
 pub fn lmp_index(
     tunables: &Tunables,
@@ -53,8 +53,8 @@ pub fn lmp_index(
 ) -> Option<usize> {
     let count = lmp_count(tunables, depth);
     let deepest = tunables.unsigned(Tunable::LmpDepth);
-    (!in_check && !pv && !score::is_decisive(alpha) && depth <= deepest && moves > count)
-        .then_some(count)
+    let lost = alpha <= -score::TB_WIN_IN_MAX_PLY;
+    (!in_check && !pv && !lost && depth <= deepest && moves > count).then_some(count)
 }
 
 /// The check exemption is the caller's.
@@ -65,13 +65,24 @@ pub fn lmp_skips(from: Option<usize>, m: Move, killers: [Move; 2], index: usize)
 
 #[must_use]
 pub fn futility_margin(tunables: &Tunables, depth: u32) -> i32 {
-    // Saturating, so the function is total and a gate can pin it; [`futile_node`]'s saturating add
-    // keeps the pair from overflowing at any depth.
+    // Saturating, so that no depth can make it overflow.
     let per_ply = tunables.get(Tunable::FutilityMargin);
     per_ply.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX))
 }
 
-/// Alpha on the decided scale refuses it; in check `eval` is `None`, so it cannot fire.
+/// A margin can be added to this without a check only because [`margin_eval`] keeps mate and
+/// tablebase scores out. Debug builds make sure that it did.
+#[inline]
+fn evaluation(eval: Score) -> Score {
+    debug_assert!(
+        !score::is_decisive(eval),
+        "a decided score where an evaluation belongs"
+    );
+    eval
+}
+
+/// Never in check, where `eval` is `None`, and never when alpha is a mate or tablebase score,
+/// beside which a margin means nothing.
 #[must_use]
 pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: Score) -> bool {
     let Some(eval) = eval else {
@@ -79,11 +90,12 @@ pub fn futile_node(tunables: &Tunables, eval: Option<Score>, depth: u32, alpha: 
     };
     depth <= tunables.unsigned(Tunable::FutilityDepth)
         && !score::is_decisive(alpha)
-        && score::raised_by(eval, futility_margin(tunables, depth)) <= alpha
+        && score::raised_by(evaluation(eval), futility_margin(tunables, depth)) <= alpha
 }
 
-/// The evaluation the margins read: the table's score where its bound says the static one is too
-/// low or too high, unless it is decisive. The correction keeps the static one.
+/// A stored score is a better guess than the static evaluation when its bound shows the evaluation
+/// to be too low or too high. Mate and tablebase scores are left out, because a margin means
+/// nothing beside one.
 #[must_use]
 pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Option<Score> {
     let eval = eval?;
@@ -106,13 +118,13 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
 
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> i32 {
-    // Saturating, for [`futility_margin`]'s reason.
+    // Saturating, for the same reason as [`futility_margin`].
     let per_ply = tunables.get(Tunable::ReverseFutilityMargin);
     per_ply.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX))
 }
 
-/// Returns `beta`, not the evaluation: that is an unverified guess, and as a fail-soft score it
-/// loosened every bound above it.
+/// Returns `beta` and not the evaluation, because no search has checked the evaluation here and a
+/// higher score would mislead the nodes above.
 #[must_use]
 pub fn reverse_futile(
     tunables: &Tunables,
@@ -120,11 +132,11 @@ pub fn reverse_futile(
     depth: u32,
     beta: Score,
 ) -> Option<Score> {
-    let bound = score::lowered_by(eval?, reverse_futility_margin(tunables, depth));
+    let bound = score::lowered_by(evaluation(eval?), reverse_futility_margin(tunables, depth));
     (!score::is_decisive(beta) && bound >= beta).then_some(beta)
 }
 
-/// In check `eval` is `None`, so the rule never runs there.
+/// Never in check, where `eval` is `None`.
 #[must_use]
 pub fn probcut_bound(
     tunables: &Tunables,
@@ -134,23 +146,24 @@ pub fn probcut_bound(
     beta: Score,
 ) -> Option<Score> {
     eval?;
-    let raised = score::raised_by(beta, tunables.get(Tunable::ProbcutMargin));
+    // This already gives `None` when `beta` is a mate or tablebase score, so only the raised target
+    // is checked below.
+    let raised = score::margin_above(beta, tunables.get(Tunable::ProbcutMargin))?;
     (depth >= tunables.unsigned(Tunable::ProbcutDepth)
         && score::is_null_window(alpha, beta)
-        && !score::is_decisive(beta)
         && !score::is_decisive(raised))
     .then_some(raised)
 }
 
-/// What the probe's reduced search is given, floored at zero, where quiescence takes over.
+/// At zero the quiescence search takes over.
 #[must_use]
 pub fn probcut_depth(tunables: &Tunables, depth: u32) -> u32 {
     depth.saturating_sub(tunables.unsigned(Tunable::ProbcutReduction))
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `gives_check` last: it is the only expensive question, and only a move about to be skipped
-    /// has to answer it.
+    /// Whether the move gives check is asked last: it is slow to work out, and only a move about to
+    /// be skipped needs it.
     pub(super) fn futile(&mut self, board: &Board, futile: bool, m: Move, index: usize) -> bool {
         if !futility_skips(futile, m, index) {
             return false;
@@ -163,7 +176,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         true
     }
 
-    /// `gives_check` last, as in [`Search::futile`].
+    /// Whether the move gives check is asked last, as in [`Search::futile`].
     pub(super) fn given_up(
         &mut self,
         board: &Board,
@@ -192,7 +205,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
     ) -> Option<Score> {
         let bound = reverse_futile(&self.tunables, eval, depth, beta)?;
-        // Where a line can reach the fifty-move draw, the evaluation is not what the moves keep.
+        // Near the fifty-move draw a good evaluation may still end in a draw, so it must not end
+        // the node.
         if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
             return None;
         }
@@ -209,16 +223,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
 mod proofs {
     use super::*;
 
-    /// No margin rule fires on a decided bound or in check, and none overflows near a mate.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn no_margin_fires_on_a_decided_bound() {
         let tunables = Tunables::any();
         let (eval, depth): (Option<Score>, u32) = (kani::any(), kani::any());
         let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
         let scores = -score::INFINITE..=score::INFINITE;
         kani::assume(scores.contains(&alpha) && scores.contains(&beta));
-        kani::assume(eval.is_none_or(|e| scores.contains(&e)));
+        // What [`margin_eval`] can return: never a mate or tablebase score.
+        kani::assume(eval.is_none_or(|e| scores.contains(&e) && !score::is_decisive(e)));
         if futile_node(&tunables, eval, depth, alpha) {
             assert!(eval.is_some() && !score::is_decisive(alpha));
         }
@@ -230,10 +244,8 @@ mod proofs {
         }
     }
 
-    /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
-    /// nor with alpha on the decided scale.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn late_move_pruning_keeps_its_exemptions() {
         let tunables = Tunables::any();
         let (in_check, pv) = (kani::any(), kani::any());
@@ -242,7 +254,7 @@ mod proofs {
         kani::assume((-score::INFINITE..=score::INFINITE).contains(&alpha));
         assert!(lmp_count(&tunables, depth) >= REDUCTION_INDEX);
         if let Some(count) = lmp_index(&tunables, in_check, pv, depth, moves, alpha) {
-            assert!(!in_check && !pv && !score::is_decisive(alpha));
+            assert!(!in_check && !pv && alpha > -score::TB_WIN_IN_MAX_PLY);
             assert!(count >= REDUCTION_INDEX && moves > count);
         }
     }

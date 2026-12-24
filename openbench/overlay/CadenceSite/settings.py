@@ -37,9 +37,9 @@ DATABASES = {
 MEDIA_ROOT = str(required_path("OPENBENCH_MEDIA_ROOT"))
 STATIC_ROOT = str(required_path("OPENBENCH_STATIC_ROOT"))
 
-# OpenBench currently imports MEDIA_ROOT directly from OpenSite.settings in
-# its upload and network paths. Mirror every production override into that
-# module so direct imports cannot bypass the external state or security values.
+# OpenBench reads MEDIA_ROOT straight from OpenSite.settings, so it is copied into that module too,
+# and the five values beside it are copied in case other code reads them there. The CSRF, proxy and
+# cookie settings after them are set here alone.
 upstream_settings.SECRET_KEY = SECRET_KEY
 upstream_settings.DEBUG = DEBUG
 upstream_settings.ALLOWED_HOSTS = ALLOWED_HOSTS

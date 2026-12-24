@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The result share a run trained with, recorded beside its checkpoints and read back by
-//! validation in place of a default.
+//! A run records its result share beside its checkpoints, and validation reads it from there
+//! instead of assuming a default.
 
 mod common;
 
@@ -9,8 +9,6 @@ use cadence_train::data::{record_result_share, run_result_share};
 use cadence_train::validate::{score_note, score_share};
 use common::scratch;
 
-/// Validation reads the share its run recorded; a run that recorded none, or a share given that
-/// differs from the recorded one, is refused.
 #[test]
 fn validation_reads_the_result_share_its_run_recorded() {
     let run = scratch("result-share");
@@ -34,8 +32,8 @@ fn validation_reads_the_result_share_its_run_recorded() {
     assert!(given.is_err(), "a given share stood in for a run's record");
 }
 
-/// A loss may be scored at a share other than the run's, as comparing nets trained at different
-/// blends needs, and each line says which share it was scored at and whether that is the run's.
+/// Nets trained with different shares can be compared only at one share, so a loss may be scored at
+/// another than the run's. Each line must then say which one it used.
 #[test]
 fn a_loss_may_be_scored_at_another_share_and_says_which() {
     assert_eq!(

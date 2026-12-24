@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The positions every reader of a game leaves out, and the ply bands it counts them by, so the
-//! writer's extraction and the converter cannot count them differently.
+//! Which positions of a game are left out of training, and the bands of plies they are counted in.
+//! The engine and the converter both use this, so that they cannot count differently.
 
 use crate::chunk::NO_SCORE;
 use crate::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND};
 
-/// Plies of the game proper in one band of the counts.
+/// How many plies one band covers. The random plies are not counted.
 pub const PLY_BAND: usize = 10;
 
-/// The last band holds every ply past it.
+/// The last band also holds every ply after it.
 pub const PLY_BANDS: usize = 30;
 
-/// Why a position is left out: the first reason that holds, in this order.
+/// Why a position is left out. When several reasons hold, only the first in this order is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
     Outside,
@@ -22,27 +22,25 @@ pub enum Dropped {
     Decided,
 }
 
-/// The band a ply is counted in.
 #[must_use]
 pub fn ply_band(ply: usize) -> usize {
     (ply / PLY_BAND).min(PLY_BANDS - 1)
 }
 
-/// A score at or past the bound, of either sign.
 #[must_use]
 pub fn is_mate(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(MATE_BOUND.unsigned_abs())
 }
 
-/// A mate or a table's result, of either sign: past every evaluation.
+/// Whether a score is a mate or a tablebase result, for either side. No evaluation is that large.
 #[must_use]
 pub fn is_decided(score: i32) -> bool {
     score.unsigned_abs() >= u32::from(DECIDED_BOUND.unsigned_abs())
 }
 
-/// The longest run among a game's last `window` labels that each show one side ahead by `win` or
-/// more in White's view, a mate past any bound and a move with no score breaking it. `white_first`
-/// says who makes the first of `moves`, each labelled from its mover's side.
+/// The most moves in a row, among the last `window`, whose scores all put the same side ahead by
+/// `win` or more. Each score is as its mover sees it, so `white_first` is needed to tell which side
+/// that is, and a move with no score ends the run.
 #[must_use]
 pub fn longest_won_run(moves: &[(u16, i16)], white_first: bool, win: i16, window: usize) -> usize {
     let from = moves.len().saturating_sub(window);
@@ -73,8 +71,9 @@ pub fn longest_won_run(moves: &[(u16, i16)], white_first: bool, win: i16, window
     longest
 }
 
-/// Why the position before the move at `ply` is left out, `None` where it may train. `score` is
-/// the one a mate is read from, `None` where the move was not searched.
+/// `None` means that the position before the move at `ply` may be used for training. It is dropped
+/// where `score` is `None`, a mate or a tablebase result, and a caller may pass a label in place of
+/// the move's own score.
 #[must_use]
 pub fn dropped(ply: usize, in_check: bool, noisy: bool, score: Option<i32>) -> Option<Dropped> {
     if !(FIRST_PLY..=LAST_PLY).contains(&ply) {
@@ -127,8 +126,7 @@ mod tests {
         assert!(is_mate(bound) && is_mate(-bound) && !is_mate(1 - bound));
     }
 
-    /// Each label is its mover's, so a side ahead reads with alternating signs: White moves at even
-    /// plies when it moves first.
+    /// Each score is as its mover sees it, so while one side stays ahead the signs alternate.
     #[test]
     fn a_won_run_is_the_longest_stretch_of_one_side_ahead_in_the_window() {
         let run = |scores: &[i16], white_first: bool, window: usize| {

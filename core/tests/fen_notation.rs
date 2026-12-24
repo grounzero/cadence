@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The castling field is the only part of a FEN whose meaning depends on where the rooks are.
+//! The letters in a FEN's castling field can mean different rooks in different positions. In X-FEN,
+//! `K` is the outermost rook on the king's side, and in Shredder notation each letter is the rook's
+//! file.
 
 mod support;
 
-// ---------------------------------------------------------------------------
-// X-FEN versus Shredder
-// ---------------------------------------------------------------------------
-
 macro_rules! fen_notation_tests {
     ($( $name:ident => $selector:literal; )*) => { $(
-        /// A parser reading `K` as the h-file rook drops the right silently: a legal-looking
-        /// position with the wrong move list.
+        /// A parser that took `K` to mean the rook on the h-file would drop the right without an
+        /// error and give the position the wrong moves.
         #[test]
         fn $name() {
             let f = support::fen_notation($selector);
@@ -31,8 +29,8 @@ fen_notation_tests! {
     xfen_falls_back_to_the_file_letter    => "THE FALLBACK";
 }
 
-/// A Shredder emitter that always writes `KQkq` loses the rook files; an X-FEN emitter that never
-/// falls back writes an ambiguous field.
+/// Shredder must always name the rook's file, and X-FEN must do so only where another rook stands
+/// outside the castling rook.
 #[test]
 fn fen_round_trips_in_both_notations() {
     for f in support::fen_notations() {
@@ -48,15 +46,11 @@ fn fen_round_trips_in_both_notations() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Castling rights removed by a capture
-// ---------------------------------------------------------------------------
-
 macro_rules! rights_capture_tests {
     ($( $name:ident => $selector:literal; )*) => { $(
-        /// Perft barely exercises the capture cases of the update mask, and under DFRC no
-        /// compile-time table exists. Asserted on the emitted FEN, so it cannot pass by agreeing
-        /// with itself.
+        /// Ordinary perft seldom captures a castling rook, so the loss of its right is tested here.
+        /// The right is read from the FEN that the board writes and not from the table that removed
+        /// it.
         #[test]
         fn $name() {
             let r = support::rights_capture($selector);
@@ -98,7 +92,8 @@ fn castling_field(fen: &str) -> String {
         .to_string()
 }
 
-/// `{:?}` is the Shredder spelling, so a board in a failing assertion names itself unambiguously.
+/// Shredder notation names each castling rook, so a board printed by a failing test is never
+/// ambiguous.
 #[test]
 fn a_board_debugs_as_its_shredder_fen() {
     let b = cadence_core::position::Board::from_fen(cadence_core::START_FEN)

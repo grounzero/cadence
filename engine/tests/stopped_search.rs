@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a search stopped by its node limit reports: the last finished iteration's score, or zero
-//! where no root move finished. A stopped node hands back a value no rule may read as a score.
+//! What a search stopped by its node limit reports: the score of the last finished iteration, or
+//! zero where no root move finished. The value a stopped node hands back is not a score and must
+//! never reach the report.
 
 mod support;
 
@@ -10,7 +11,7 @@ use cadence_engine::score::points;
 use cadence_engine::search::Limits;
 use support::searched;
 
-/// The deepest iteration a stop is aimed past.
+/// A stop is aimed inside the iteration after each depth up to this one.
 const DEPTH: u32 = 4;
 
 fn limited(nodes: u64) -> Limits {
@@ -20,8 +21,7 @@ fn limited(nodes: u64) -> Limits {
     }
 }
 
-/// The stop lands halfway into the next iteration, whose half-searched moves score nothing. So the
-/// score is the finished iteration's at every depth, in a middlegame, an ending and a check.
+/// The stop lands halfway into the next iteration, whose unfinished result must not be reported.
 #[test]
 fn a_stop_inside_an_iteration_reports_the_last_finished_one() {
     for fen in support::standard_fens() {
@@ -43,8 +43,8 @@ fn a_stop_inside_an_iteration_reports_the_last_finished_one() {
     }
 }
 
-/// One node is spent before any root move's reply returns, so no move has a score. The report is
-/// then zero and the line is the first move alone.
+/// The one node is spent before any root move has a score, so the first move is all there is to
+/// report, with a score of zero.
 #[test]
 fn a_stop_before_any_move_finishes_reports_zero() {
     for fen in support::standard_fens() {

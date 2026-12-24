@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Checks a commit message, which check-boundary does not read. A closing line
-# that is neither a trailer nor a link is left to the writer.
+# Checks a commit message, which check-boundary does not read, because it reads only files.
 
 set -eu
 
-# --record is the exception, so a caller that forgets it gets the stricter rule. --stored reads a
-# message git has already stored, where a `#` line is part of it.
+# Without --record the message gets the stricter rules for a public one, so a caller that forgets it
+# does no harm. --stored is for a message git has already stored, where a line that starts with `#`
+# is part of the message.
 MODE=engine
 STORED=
 while :; do
@@ -20,23 +20,23 @@ while :; do
 done
 MSG_FILE="${1:?usage: check-message-metadata [--record] [--stored] <message-file>}"
 
-# Said on every message however the check ends, because a silent pass reads like a complete one.
+# Printed however the check ends, because a silent pass reads as if everything had been checked.
 trap 'echo "  not examined: a closing line that is neither a trailer nor a link (left to the writer)" >&2' EXIT
 
-# An allowlist, so a key nobody has thought of is already refused.
+# Only these keys are allowed, so that a key nobody has thought of is refused too.
 ALLOWED='bench handcrafted'
 
 CLEAN=$("$(dirname "$0")/clean-message" $STORED "$MSG_FILE")
 
-# A pull request's merge carries its title on line 3, where it is a subject too. Both passes
-# leave it out, as git reads a lone "Word: rest" paragraph as a trailer block.
+# GitHub's merge commit carries the pull request's title on line 3. Both passes below leave it out,
+# because git would take a title such as "Word: rest" for a trailer.
 TITLE=0
 if printf '%s\n' "$CLEAN" | head -n 1 | grep -qE '^Merge pull request #[0-9]+ from '; then
     TITLE=3
 fi
 
-# git's own parse, so this agrees with git, and it catches the lower-case keys
-# the pass below misses. No divider, so a `---` rule cannot end the parse early.
+# This is git's own parse, so the check agrees with git, and it finds the lower-case keys that the
+# pass below misses. Without --no-divider, a `---` line would end the parse early.
 KEYS=$(
     printf '%s\n' "$CLEAN" | awk -v title="$TITLE" 'NR != title' |
     git interpret-trailers --parse --no-divider |
@@ -59,16 +59,17 @@ for key in $KEYS; do
     fi
 done
 
-# Every line but the subject, because git reads only the last paragraph; a
-# capitalised key is what separates a trailer from prose that wrapped at a colon.
+# Reads every line but the subject, because git looks for trailers only in the last paragraph. The
+# capital letter is what tells a trailer from prose that wrapped at a colon.
 BODY=$(printf '%s\n' "$CLEAN" | awk -v title="$TITLE" 'NR > 1 && NR != title')
 ANYWHERE=$(
     printf '%s\n' "$BODY" |
     sed -n 's/^\([A-Z][A-Za-z0-9-]*\)[ ]*:[ 	].*/\1/p' |
     tr '[:upper:]' '[:lower:]'
 )
-# A public message also refuses a key run up against its value, and a hyphenated lower-case key,
-# the shape of a tool's trailer, where prose rarely opens a line.
+# In a public message a key with no space before its value is refused as well, and so is a
+# lower-case key with a hyphen in it. Tools write trailers in that last form, and prose rarely
+# starts a line that way.
 if [ "$MODE" = engine ]; then
     ANYWHERE="$ANYWHERE $(
         printf '%s\n' "$BODY" |
@@ -94,8 +95,9 @@ for key in $ANYWHERE; do
     fi
 done
 
-# Links are refused because their targets are someone else's to change. A public message also
-# refuses an address and a host named without its scheme, which still point somewhere.
+# Links are refused because someone else can change what they lead to. A public message may not hold
+# an e-mail address either, or a host name with a path and no scheme, because those still lead
+# somewhere.
 LINK='[a-z][a-z0-9+.-]*://|www\.[a-z0-9-]+\.[a-z]'
 if [ "$MODE" = engine ]; then
     LINK="$LINK|mailto:|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
@@ -107,9 +109,10 @@ if [ -n "$FOUND" ]; then
     rc=1
 fi
 
-# One digit is a square, not a finding.
+# One digit after `F` is a square, not a finding.
 if [ "$MODE" = engine ]; then
-    # `ADR` bare or with its number in any case, and `F` only as a capital, since `f64` is a type.
+    # `ADR` counts alone, or with a number in any case. `F` counts only as a capital, because `f64`
+    # is a type.
     CITE=$({
         printf '%s\n' "$CLEAN" | grep -nE '(^|[^A-Za-z0-9_])ADRs?([^A-Za-z_]|$)' || true
         printf '%s\n' "$CLEAN" | grep -inE '(^|[^A-Za-z0-9_])adrs?[- ]*[0-9]' || true
@@ -121,8 +124,8 @@ if [ "$MODE" = engine ]; then
         rc=1
     fi
 fi
-# A public message does not speak as its authors, since a reader takes the word for whoever wrote
-# it. A word alone inside double quotes or backquotes names the word, and `US` is a country.
+# A public message may not speak as its authors, because a reader takes the word for whoever wrote
+# it. A word alone in double quotes or backquotes is only being named, and `US` is a country.
 if [ "$MODE" = engine ]; then
     VOICE=$(printf '%s\n' "$CLEAN" | awk -v q="'" '
         {
@@ -150,8 +153,8 @@ if [ "$MODE" = engine ]; then
     fi
 fi
 
-# A body sent without its subject reaches this hook with the body's first
-# paragraph as the subject, so the subject is refused unless it is one line.
+# When a body is sent without its subject, its first paragraph is read as the subject. The subject
+# must therefore be one line.
 SUBJECT_LINES=$(printf '%s\n' "$CLEAN" | awk 'NF == 0 { exit } { n++ } END { print n + 0 }')
 if [ "$SUBJECT_LINES" -eq 0 ]; then
     echo "commit message: no subject." >&2
@@ -162,7 +165,7 @@ elif [ "$SUBJECT_LINES" -gt 1 ]; then
 fi
 
 if [ "$rc" -eq 0 ]; then
-    # A check that cannot see a case says so on every pass, or a pass reads as having seen it.
+    # Said on every pass, because a check that cannot see a case must not read as if it had.
     echo "commit message: passed. A one-line body sent without its subject reads as a subject here and is not detected." >&2
     exit 0
 fi

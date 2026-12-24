@@ -1,16 +1,17 @@
 # Release binaries from a version tag: ten builds, their checksums and a provenance attestation for
-# each, with bench.txt, the two install scripts and SOURCE, which names the tag's commit and is attested
-# as each binary is, summed beside them, drafted for publishing by hand, a release candidate as a
-# pre-release. A manual run or a change to this file only builds and checks, unless a manual run at an
-# existing tag (`--ref <tag>`) asks for the draft, which re-runs a failed release with the tag's own
-# workflow, so its attestations name the tag as the installers require.
+# each, which says from which commit and by which workflow it was built. The release is only drafted
+# here, and a person publishes it.
+#
+# A manual run, or a change to this file, only builds and checks. A manual run at an existing tag
+# (`--ref <tag>`) may ask for the draft, which repeats a failed release with the tag's own workflow,
+# because the installers accept an attestation from no other.
 
 name: release
 
 on:
   push:
-    # A release and a candidate for one, `x.y.z-rc.N`; a `+n` tag names a base for a test and is not
-    # a release, so it never matches.
+    # Matches a release and a candidate for one, `x.y.z-rc.N`. A `+n` tag marks a commit between
+    # releases, so it must not match.
     tags: ['[0-9]+.[0-9]+.[0-9]+', '[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
   pull_request:
     paths: ['.github/workflows/release.yml']
@@ -37,8 +38,8 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Refused before anything builds: a release must be an annotated tag on the commit it names, equal
-  # to the workspace version, with a changelog entry.
+  # Refuses a bad tag before anything is built. A release must be an annotated tag on the commit it
+  # names, equal to the workspace version, with a changelog entry.
   version:
     name: the version
     runs-on: ubuntu-latest
@@ -72,7 +73,7 @@ jobs:
               || { echo "::error::run at the tag $tag and asked for $INPUT_TAG"; exit 1; }
             tag="$INPUT_TAG"
           fi
-          # The installers accept an attestation only from this workflow at the version's tag.
+          # The installers accept an attestation only from this workflow at the version's own tag.
           [ "$INPUT_DRAFT" != true ] || [ "$GITHUB_REF_TYPE" = tag ] \
             || { echo "::error::a draft is attested from the workflow at its tag: run it with --ref ${tag:-<tag>}"; exit 1; }
           publish=false
@@ -97,8 +98,9 @@ jobs:
             echo "the tag $tag, built by the workflow at $GITHUB_REF; draft release: $publish; pre-release: $prerelease"
           else
             [ "$INPUT_DRAFT" != true ] || { echo "::error::a draft needs a tag"; exit 1; }
-            # As engine/build.rs reads it: the release only at the annotated tag naming the version.
-            # Git's two answers that no tag matches are read as none, and any other failure fails here.
+            # Works out the name as engine/build.rs does: the release's name only at the annotated
+            # tag for the version. Git's two ways of saying that no tag matches count as none, and
+            # any other failure stops the job.
             if ! at=$(git describe --exact-match --dirty --match "$version" 2> "$RUNNER_TEMP/describe"); then
               grep -qE '^fatal: (no tag exactly matches|No names found)' "$RUNNER_TEMP/describe" \
                 || { cat "$RUNNER_TEMP/describe"; echo "::error::git describe failed"; exit 1; }
@@ -128,8 +130,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The build a rating list is asked to rate. `features` is what each build's flags must
-          # resolve to, read off every rustc command line.
+          # This is the build a rating list is asked to rate. `features` is what each build's flags
+          # must come to in every rustc command line.
           - name: windows-x86-64-avx2
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -141,15 +143,15 @@ jobs:
             config: .cargo/x86-64-generic.toml
             features: +popcnt,+crt-static
             exe: .exe
-          # The AVX-512 builds are run here only where the runner's processor has AVX-512, which a step
-          # below reads.
+          # The AVX-512 builds are run here only where the runner's processor has AVX-512, which a
+          # step below finds out.
           - name: windows-x86-64-avx512
             os: windows-latest
             target: x86_64-pc-windows-msvc
             config: .cargo/x86-64-avx512.toml
             features: +avx2,+bmi1,+popcnt,+lzcnt,+crt-static,+avx512f,+avx512bw
             exe: .exe
-          # 22.04 rather than the latest, so the binaries ask for an older glibc.
+          # Built on 22.04 and not on the latest, so that the binaries ask for an older glibc.
           - name: linux-x86-64-avx2
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -168,8 +170,8 @@ jobs:
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             features: +neon
-          # Static, for a system without glibc 2.34; install.sh still takes the glibc build. `host` names
-          # the runner's triple where the target is not it.
+          # Linked statically, for a system without glibc 2.34, though install.sh still takes the
+          # glibc build. `host` is the runner's own triple where the target is another.
           - name: linux-aarch64-musl
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-musl
@@ -179,16 +181,16 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             features: +neon
-          # The AVX2 build for Intel Macs; install.sh builds the generic one for a Mac without AVX2.
+          # The AVX2 build for Intel Macs. install.sh builds the generic one for a Mac without AVX2.
           - name: macos-x86-64
             os: macos-26-intel
             target: x86_64-apple-darwin
             features: +avx2,+bmi1,+popcnt,+lzcnt
     env:
       CONFIG_ARG: ${{ matrix.config && format('--config {0}', matrix.config) || '' }}
-      # Without `--target` the target's flags reach build scripts too, which then run on the runner,
-      # so an AVX-512 build names its target and its build scripts run on any processor. A build for a
-      # triple other than the runner's names it too.
+      # Without `--target` the flags reach the build scripts too, which run on the runner. An
+      # AVX-512 build names its target so that its build scripts run on any processor, and so does a
+      # build for another triple than the runner's.
       TARGET_ARG: ${{ (contains(matrix.features, '+avx512f') || matrix.host) && format('--target {0}', matrix.target) || '' }}
       BIN: ${{ (contains(matrix.features, '+avx512f') || matrix.host) && format('target/{0}/release', matrix.target) || 'target/release' }}
       EXPECTED: ${{ needs.version.outputs.expected }}
@@ -198,7 +200,7 @@ jobs:
         shell: bash
 
     steps:
-      # The full history and the tags, since the binary reads its version from the tag at HEAD.
+      # The full history and the tags, because the binary reads its version from the tag at HEAD.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.ref }}
@@ -210,7 +212,8 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: git fetch --force origin "+refs/tags/$TAG:refs/tags/$TAG"
 
-      # The checkout resolves the tag again, so a tag moved since the version job is caught here.
+      # The checkout looks the tag up again, so a tag that moved since the version job is caught
+      # here.
       - name: The commit the version job checked
         run: |
           [ "$(git rev-parse HEAD)" = "$COMMIT" ] \
@@ -237,8 +240,9 @@ jobs:
       - name: build --release
         run: cargo build --locked --release -p cadence-engine --bin cadence $CONFIG_ARG $TARGET_ARG
 
-      # As in CI: every crate's rustc command line carries flags that resolve to the triple's baseline
-      # with the build's features, so a binary never ships under a name its code does not hold.
+      # As in CI, every crate's rustc command line must carry flags that come to the target's
+      # baseline with the build's features. A binary then never ships under a name that its code
+      # does not match.
       - name: Assert the features every crate was built with
         run: |
           cargo clean --release -p cadence-core $TARGET_ARG
@@ -246,16 +250,17 @@ jobs:
             > release.log 2>&1 || { cat release.log; exit 1; }
           bash .github/check-features.sh ${{ matrix.target }} ${{ matrix.features }} release.log
 
-      # A runner's processor need not have AVX-512, and an AVX-512 binary stops on its first such
-      # instruction there, so the two steps that run it are skipped with a notice where it is absent.
+      # The runner's processor may lack AVX-512, and an AVX-512 binary stops at its first such
+      # instruction there. The two steps that run the binary are then skipped, with a notice.
       - name: Whether the runner's processor runs the AVX-512 build
         id: cpu
         if: contains(matrix.features, '+avx512f')
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             echo "processor: $PROCESSOR_IDENTIFIER"
-            # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE, and Windows names no flag for AVX-512BW,
-            # so AVX-512F stands for it as in install.ps1, and a processor with F alone fails the bench.
+            # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows has no flag for AVX-512BW, so
+            # AVX-512F stands for it, as in install.ps1, and a processor with F alone would fail the
+            # bench.
             tmp=$(cygpath -u "$RUNNER_TEMP")
             printf '%s\n' \
               "Add-Type -Namespace Release -Name Cpu -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(uint feature);'" \
@@ -287,8 +292,8 @@ jobs:
             printf '### %s\nNot run: %s.\n' "${{ matrix.name }}" "$why" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # A build that would call itself anything but the expected version, or list a tune's options,
-      # fails here rather than ships.
+      # A build that calls itself anything but the expected version, or that lists a tune's options,
+      # must not ship.
       - name: The UCI id names the version
         if: steps.cpu.outputs.run != 'false'
         run: |
@@ -314,7 +319,8 @@ jobs:
           fi
           printf '### %s\n%s\n' "${{ matrix.name }}" "$last" >> "$GITHUB_STEP_SUMMARY"
 
-      # A static binary asks for no interpreter and no shared library, so it starts without glibc.
+      # A static binary asks for no interpreter and no shared library, so it starts on a system
+      # without glibc.
       - name: The binary is static
         if: matrix.host
         run: |
@@ -327,8 +333,8 @@ jobs:
           fi
           echo "no interpreter and no shared library"
 
-      # Against the glibc build of the same commit on this runner: the same bench count, and a paired
-      # timing, alternating which runs first, whose slowdown is reported without failing the build.
+      # Compares it with the glibc build of the same commit on this runner. The bench count must be
+      # the same, and the two are timed in turns, but a slower static build is only reported.
       - name: The same bench as the glibc build, and a paired timing against it
         if: matrix.host
         run: |
@@ -366,8 +372,8 @@ jobs:
             *) echo "::notice title=static build timing::$line" ;;
           esac
 
-      # Its digest travels with it, taken here where the checks above ran, so the jobs after this one
-      # can show they hold the binary this one checked.
+      # The digest is taken here, where the checks above ran, and travels with the binary. Later
+      # jobs can then show that they hold the binary this one checked.
       - name: Name the binary
         run: |
           mkdir -p dist/digests
@@ -383,8 +389,8 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # The ten together, summed with bench.txt, the install scripts and SOURCE on every run, so a dry run
-  # checks what a release would assemble.
+  # Puts the ten together with bench.txt, the install scripts and SOURCE on every run, so that a dry
+  # run checks what a release would hold.
   assemble:
     name: the ten together
     needs: [version, build]
@@ -407,8 +413,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # SOURCE holds the commit the tag names, 40 lowercase hex digits and a newline, so an install
-      # from source can hold the commit it fetched to the release's own record of it.
+      # SOURCE holds the commit that the tag names, as 40 lowercase hex digits and a newline. An
+      # install from source checks the commit it fetched against it.
       - name: Ten binaries and their checksums
         shell: bash
         env:
@@ -427,8 +433,8 @@ jobs:
           sha256sum cadence-* install.sh install.ps1 bench.txt SOURCE | tee SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
 
-  # Only at a pushed tag or a run asking for the draft, and the only job that may write: it attests
-  # each binary and drafts the release, which is published by hand.
+  # Runs only at a pushed tag or when a run asks for the draft, and is the only job that may write.
+  # It attests each binary and drafts the release, which a person publishes.
   release:
     name: the draft release
     needs: [version, assemble]
@@ -440,8 +446,9 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # Nothing is attested or drafted from a commit CI has not passed on main itself: a pull
-      # request's run tested a merge and not the commit. A run that failed here is re-run once it has.
+      # Nothing is attested or drafted from a commit that CI has not passed on main itself, because
+      # a pull request's run tests a merge and not the commit. A run that fails here is run again
+      # once CI has passed.
       - name: The tagged commit is on main and passed CI there
         shell: bash
         env:
@@ -460,8 +467,8 @@ jobs:
             || { echo "::error::no push run of CI has passed at $COMMIT, so nothing is drafted from it"; exit 1; }
           echo "$COMMIT is on main and CI passed there"
 
-      # A published version is never attested again, so a re-run cannot make an attestation for a
-      # rebuild of it; drafting checks once more, for a release published while this ran.
+      # A published version is never attested again, so that a second run cannot vouch for a rebuild
+      # of it. The draft step checks once more, for a release published while this ran.
       - name: The version is not published
         shell: bash
         env:
@@ -491,8 +498,9 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Counted and held to the digests the build jobs took, so what is attested is what they checked.
-      # The install scripts and bench.txt come from the tagged commit, and SOURCE names that commit.
+      # The binaries are counted and checked against the digests from the build jobs, so that what
+      # is attested is what they checked. The install scripts and bench.txt come from the tagged
+      # commit, which SOURCE names.
       - name: Checksums
         shell: bash
         env:
@@ -510,15 +518,16 @@ jobs:
           sha256sum cadence-* install.sh install.ps1 bench.txt SOURCE > SHA256SUMS
           cat SHA256SUMS
 
-      # SOURCE is attested with the binaries, so an install from source can check it as it checks them.
+      # SOURCE is attested with the binaries, so that an install from source can check it in the
+      # same way.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/cadence-*
             dist/SOURCE
 
-      # A re-run replaces an earlier draft of the same version, hand edits included, and refuses once the
-      # release is published.
+      # A second run replaces an earlier draft of the same version, edits made by hand included. It
+      # refuses once the release is published.
       - name: Draft the release
         shell: bash
         env:

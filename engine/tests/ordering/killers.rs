@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The killers, and what the search does with them.
+//! A killer is a quiet move that caused a cutoff in another node at the same ply, so it is tried
+//! before the other quiet moves.
 
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal};
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, order_first, remember_killer};
-use cadence_engine::see::see;
-use cadence_engine::tt::Table;
+use cadence_engine::static_exchange::see;
+use cadence_engine::transposition_table::Table;
 
 use super::{
     NO_KILLERS, corpus_and_children, deep_fens, late_killers, losing_and_rest, quiets, rank_with,
@@ -16,11 +17,7 @@ use super::{
 };
 use crate::support::{self, board};
 
-// ---------------------------------------------------------------------------
-// The killers, on their own
-// ---------------------------------------------------------------------------
-
-/// Three quiet moves is the fewest that leaves one outside both slots.
+/// With three quiet moves, one is always left that is not a killer.
 fn killer_fens() -> Vec<String> {
     support::corpus_fens()
         .into_iter()
@@ -28,11 +25,11 @@ fn killer_fens() -> Vec<String> {
         .collect()
 }
 
-/// As two indices: a killer is behind the keeping noisy moves, not all of them, since the losing
-/// band sits behind both killers.
+/// A killer comes after the noisy moves that lose no material, but before those that do.
 #[test]
 fn a_killer_is_tried_after_every_keeping_noisy_move_and_ahead_of_every_other_quiet() {
-    // Five corpus positions have a losing capture, too few to exercise the narrowing.
+    // The corpus alone has too few positions with a losing capture to show that a killer comes
+    // before one.
     let fens: Vec<String> = corpus_and_children()
         .into_iter()
         .filter(|fen| quiets(&board(fen)).len() >= 3)
@@ -72,8 +69,8 @@ fn a_killer_is_tried_after_every_keeping_noisy_move_and_ahead_of_every_other_qui
     );
 }
 
-/// The killers here are always the reverse of generation order, so a single shared rank behind a
-/// stable sort fails on every position.
+/// The killers are given in the reverse of the order they were generated in, so a sort that ranked
+/// both the same would fail here.
 #[test]
 fn the_first_killer_is_tried_before_the_second_whatever_their_generation_order() {
     let fens = killer_fens();
@@ -99,7 +96,6 @@ fn the_first_killer_is_tried_before_the_second_whatever_their_generation_order()
     assert!(fens.len() > 30, "{}", fens.len());
 }
 
-/// The noisy moves stay ordered among themselves, the two killers between them and the rest.
 #[test]
 fn the_list_comes_out_in_descending_rank_order_with_killers() {
     let fens = killer_fens();
@@ -121,8 +117,8 @@ fn the_list_comes_out_in_descending_rank_order_with_killers() {
     assert!(fens.len() > 30, "{}", fens.len());
 }
 
-/// A killer cut at a sibling and may be illegal here; the comparison that finds it in the list is
-/// the whole check, so no pseudo-legality checker is needed.
+/// A killer comes from another node and may not be legal here. Finding it in the list of legal
+/// moves is the only check that is made.
 #[test]
 fn a_killer_the_position_does_not_have_changes_nothing() {
     let fens = support::corpus_fens();
@@ -149,8 +145,9 @@ fn a_killer_the_position_does_not_have_changes_nothing() {
     assert!(checked > 30, "{checked}");
 }
 
-/// Nothing in the signature says a slot holds a quiet move; the picker looks for a killer among the
-/// quiet moves alone, and a capture ranked as a killer would sort below every other capture.
+/// Nothing stops a caller from passing a capture as a killer, and ranking it as one would put it
+/// after the other captures that lose nothing. So the picker looks for killers among the quiet
+/// moves only.
 #[test]
 fn a_noisy_move_named_as_a_killer_keeps_its_noisy_rank() {
     let mut checked = 0;
@@ -190,7 +187,7 @@ fn the_sort_with_killers_is_still_a_permutation() {
     assert!(fens.len() > 30, "{}", fens.len());
 }
 
-/// When the table's move is the killer it stays at the head, unranked, and no second copy appears.
+/// Where the table's move is also the killer, it must appear once, at the front.
 #[test]
 fn the_tables_move_stays_in_front_of_a_killer() {
     let (mut apart, mut same) = (0, 0);
@@ -214,8 +211,8 @@ fn the_tables_move_stays_in_front_of_a_killer() {
             if tt_move == killer {
                 same += 1;
             } else {
-                // A losing capture is behind both killers now, so it is part of the tail this index
-                // skips.
+                // Losing captures come after the killers, so only the noisy moves that lose nothing
+                // are counted.
                 let keeping = after[1..]
                     .iter()
                     .filter(|m| m.is_noisy() && see(&b, **m) >= 0)
@@ -235,11 +232,6 @@ fn the_tables_move_stays_in_front_of_a_killer() {
     assert!(apart > 30 && same > 30, "{apart} and {same}");
 }
 
-// ---------------------------------------------------------------------------
-// `remember_killer`, on its own
-// ---------------------------------------------------------------------------
-
-/// Three quiet moves and a capture.
 fn slots_fixture() -> (Vec<Move>, Vec<Move>) {
     let b = board(&support::standard_fen("kiwipete"));
     let quiet = quiets(&b);
@@ -280,7 +272,6 @@ fn a_noisy_move_is_never_remembered_as_a_killer() {
     assert!(checked > 40, "{checked}");
 }
 
-/// A move already in slot one is promoted rather than duplicated.
 #[test]
 fn a_new_killer_shifts_the_first_slot_into_the_second() {
     let (quiet, _) = slots_fixture();
@@ -301,7 +292,8 @@ fn a_new_killer_shifts_the_first_slot_into_the_second() {
     );
 }
 
-/// The shift would fill both slots with one move.
+/// Moving the first slot into the second here would fill both with one move and lose the other
+/// killer.
 #[test]
 fn remembering_the_first_slot_again_leaves_the_second_alone() {
     let (quiet, _) = slots_fixture();
@@ -311,15 +303,11 @@ fn remembering_the_first_slot_again_leaves_the_second_alone() {
     assert_eq!(slots, [a, b], "slot one was overwritten with slot zero");
 }
 
-// ---------------------------------------------------------------------------
-// The seam: what the search does with the killers
-// ---------------------------------------------------------------------------
-
 const REUSE_DEPTH: u32 = 5;
 
-/// `bench` and the UCI layer build a fresh `Search` each time, so nothing reaches this today; it
-/// pins that a node count is a function of the code and the table handed in. With no table, the
-/// killers are the only state that could carry.
+/// Datagen uses the same `Search` for all the moves of a game, so `run` must clear the killers each
+/// time. With no transposition table, a difference could only come from what the `Search` itself
+/// had kept.
 #[test]
 fn a_reused_search_remembers_no_killers() {
     let fens = deep_fens();

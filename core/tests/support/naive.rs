@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Oracles are written from the definitions in `(file, rank)` stepping and read nothing from
-//! `attacks`, `magic` or the board's own move making, so they share no implementation with the
-//! engine. The move source is the obvious generator over them, deciding legality on a copy of the
-//! placement, an independent second opinion on `generate_legal`.
+//! A slow, simple move generator to check the engine's own against. It steps from square to square
+//! by file and rank, and must use nothing from `attacks`, `magic` or the board's move making, or
+//! both could make the same mistake.
 
 use cadence_core::Move;
 use cadence_core::bitboard::Bitboard;
@@ -12,10 +11,6 @@ use cadence_core::position::Board;
 use cadence_core::types::{Colour, File, Piece, PieceType, PromoPiece, Rank, Square};
 
 use super::generative::Rng;
-
-// ---------------------------------------------------------------------------
-// Oracle attacks, in (file, rank) integers
-// ---------------------------------------------------------------------------
 
 pub const ROOK_DIRS: [(i8, i8); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 pub const BISHOP_DIRS: [(i8, i8); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
@@ -40,14 +35,13 @@ pub const KING: [(i8, i8); 8] = [
     (1, -1),
 ];
 
-/// A square as its file and rank.
 #[must_use]
 pub fn coords(sq: Square) -> (i8, i8) {
     let i = i8::try_from(sq.index()).expect("fits");
     (i % 8, i / 8)
 }
 
-/// The bit of a file and rank on the board, `None` off it.
+/// `None` off the board.
 #[must_use]
 pub fn at(f: i8, r: i8) -> Option<u64> {
     ((0..8).contains(&f) && (0..8).contains(&r))
@@ -63,7 +57,7 @@ pub fn leaps(sq: Square, deltas: &[(i8, i8)]) -> u64 {
         .fold(0, |acc, b| acc | b)
 }
 
-/// The first occupied square included.
+/// Each direction ends at the first occupied square, which is included.
 #[must_use]
 pub fn slides(sq: Square, occ: u64, dirs: &[(i8, i8)]) -> u64 {
     let (f0, r0) = coords(sq);
@@ -82,7 +76,6 @@ pub fn slides(sq: Square, occ: u64, dirs: &[(i8, i8)]) -> u64 {
     out
 }
 
-/// Sliders stop at the first occupied square, inclusive.
 #[must_use]
 pub fn attacks_from(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
     let occ = occ.0;
@@ -106,7 +99,8 @@ pub fn pieces(board: &Board) -> Vec<(Square, Piece)> {
         .collect()
 }
 
-/// Brute force, either colour; `occ` only decides slider blocking, as in `Board::attackers_to`.
+/// Attackers of both colours. `occ` decides only what blocks a line, as in `Board::attackers_to`: a
+/// piece on the board still attacks even if `occ` leaves it out.
 #[must_use]
 pub fn attackers_to(board: &Board, sq: Square, occ: Bitboard) -> Bitboard {
     let mut out = Bitboard::EMPTY;
@@ -118,8 +112,8 @@ pub fn attackers_to(board: &Board, sq: Square, occ: Bitboard) -> Bitboard {
     out
 }
 
-/// A piece of either colour is a blocker iff removing it exposes `c`'s king to an enemy slider that
-/// did not attack it before; the pinner is that slider.
+/// A piece of either colour is a blocker if taking it away opens a line from an enemy bishop, rook
+/// or queen to `c`'s king. The enemy piece on that line is the pinner.
 #[must_use]
 pub fn blockers_and_pinners(board: &Board, c: Colour) -> (Bitboard, Bitboard) {
     let ksq = board.king_square(c);
@@ -153,8 +147,9 @@ pub fn blockers_and_pinners(board: &Board, c: Colour) -> (Bitboard, Bitboard) {
     (blockers, pinners)
 }
 
-/// From the corpus's statement of the rules: every square of the closed king path unattacked with
-/// both the king and the castling rook lifted.
+/// Follows the castling rules set out in `docs/testing/perft.md`. Every square of the king's path,
+/// both ends included, must be safe with the king and the castling rook off the board, because that
+/// rook may be all that shields the king.
 #[must_use]
 pub fn can_castle(board: &Board, c: Colour, s: CastleSide) -> bool {
     if !board.castling_rights().has(c, s) {
@@ -188,8 +183,7 @@ pub fn can_castle(board: &Board, c: Colour, s: CastleSide) -> bool {
         .all(|sq| (attackers_to(board, sq, lifted) & them).is_empty())
 }
 
-/// The king's and the rook's squares after castling, from the rules: the king on the g- or c-file
-/// and the rook beside it, whatever the start array.
+/// The king ends on the g- or c-file with the rook beside it, wherever they started.
 fn destinations(s: CastleSide, rank: Rank) -> (Square, Square) {
     let (king, rook) = match s {
         CastleSide::King => (File::G, File::F),
@@ -201,11 +195,7 @@ fn destinations(s: CastleSide, rank: Rank) -> (Square, Square) {
     )
 }
 
-// ---------------------------------------------------------------------------
-// The move source
-// ---------------------------------------------------------------------------
-
-/// No legality filter, except that a king is never captured.
+/// Includes moves that leave the king in check, but never one that takes a king.
 #[must_use]
 pub fn pseudo_legal(board: &Board) -> Vec<Move> {
     let us = board.side_to_move();
@@ -286,8 +276,6 @@ pub fn pseudo_legal(board: &Board) -> Vec<Move> {
     out
 }
 
-/// Decided on a copy of the placement with the move applied from the rules, its king's safety read
-/// from the oracle attacks.
 #[must_use]
 pub fn legal(board: &Board) -> Vec<Move> {
     pseudo_legal(board)
@@ -296,9 +284,8 @@ pub fn legal(board: &Board) -> Vec<Move> {
         .collect()
 }
 
-/// Whether the mover's king is unattacked once `m` is applied to a copy of the placement: castling
-/// puts the king and the rook on their destinations, en passant lifts the pawn beside the capturing
-/// one, and a promotion places the new piece.
+/// Plays `m` on a copy of the pieces and not with `make_move`, so that a mistake there cannot hide
+/// one in the move generator.
 fn king_safe_after(board: &Board, m: Move) -> bool {
     let us = board.side_to_move();
     let mut cells: [Option<Piece>; 64] = [None; 64];
@@ -344,26 +331,22 @@ fn king_safe_after(board: &Board, m: Move) -> bool {
     true
 }
 
-// ---------------------------------------------------------------------------
-// Random placements
-// ---------------------------------------------------------------------------
-
-/// Kings not adjacent, no castling, no en passant, and the side not to move left in check about a
-/// quarter of the time, which `tests/opponent_in_check.rs` filters for.
+/// No castling or en passant, and the kings never touch. The side not to move is in check about a
+/// quarter of the time, which `opponent_in_check.rs` relies on.
 #[must_use]
 pub fn random_placement_fen(rng: &mut Rng) -> String {
     placement_fen(rng, false)
 }
 
-/// Separate because the unbiased placement reaches it about 1 in 64. Touching kings put each king
-/// in check whichever side is to move.
+/// Touching kings each give check to the other, whichever side is to move. `random_placement_fen`
+/// never makes such a position.
 #[must_use]
 pub fn random_touching_kings_fen(rng: &mut Rng) -> String {
     placement_fen(rng, true)
 }
 
-/// Whether one more `pt` for `c` leaves material that promotion from eight pawns can give, which
-/// `from_fen` requires.
+/// `from_fen` refuses more pieces than promotions from eight pawns could explain, so a random
+/// position must stay within that.
 fn promotion_allows(cells: &[Option<Piece>; 64], c: Colour, pt: PieceType) -> bool {
     let mut count = [0usize; 6];
     for p in cells.iter().flatten().filter(|p| p.colour() == c) {

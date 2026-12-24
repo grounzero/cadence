@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A misspelled name, an unparsed float or an option reaching nothing all fail in silence, as a
-//! tune that moves nothing. So both printed forms are parsed and compared, malformed spellings
-//! shown refused, every option shown to change a net's search through the tuner's pipe, and none to
-//! reach the handcrafted evaluation's.
+//! A tuning run (SPSA) sets options by name and plays games, so a misspelled name, a value that is
+//! not parsed, or an option that reaches nothing fails without a word. So every option is followed
+//! from its spelling to the search, and the handcrafted evaluation's search is shown to read none
+//! of them.
 
 mod support;
 
@@ -23,18 +23,29 @@ use cadence_engine::uci::Session;
 use cadence_nnue::{Network, Provenance};
 use support::{Engine, talk};
 
-// Every rule the table reaches has nodes to act on at `DEPTH`.
+// At `DEPTH` this position gives every rule that has an option nodes to act on.
 use cadence_engine::score::points;
 use support::MIDDLEGAME;
 
-/// Deep enough that each rule fires many times over, shallow enough that a subprocess per
-/// setting stays cheap.
+/// Deep enough that each rule acts many times, and shallow enough that a process for every setting
+/// stays cheap.
 const DEPTH: u32 = 8;
 
-/// A net's search at `DEPTH` costs a subprocess many times the handcrafted one's.
+/// Shallower, because a net's search costs many times what the handcrafted evaluation's does.
 const NET_DEPTH: u32 = 6;
 
-/// A tunable spelled like one of these would be answered by the wrong handler.
+/// The least depth at which a net's search asks the singular question by default is 8, and the root
+/// never asks it.
+const SINGULAR_NET_DEPTH: u32 = 9;
+
+fn net_depth(p: &Param) -> u32 {
+    match p.tunable {
+        Tunable::SingularDepth | Tunable::SingularMargin => SINGULAR_NET_DEPTH,
+        _ => NET_DEPTH,
+    }
+}
+
+/// A tunable with the name of one of these would be answered by the wrong handler.
 const FIXED_OPTIONS: [&str; 5] = ["UCI_Chess960", "Hash", "Threads", "MultiPV", "Ponder"];
 
 fn param(which: Tunable) -> &'static Param {
@@ -53,7 +64,6 @@ fn spsa(args: &[&str]) -> (String, Option<i32>) {
     )
 }
 
-/// By name, as the protocol's name and the rest of the line's tokens.
 fn declared() -> Vec<(String, Vec<String>)> {
     let out = talk("uci\nquit\n");
     let uciok = out.lines().position(|l| l == "uciok").expect("uciok");
@@ -68,7 +78,8 @@ fn declared() -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// The question is the number, not bitwise equality.
+/// Both numbers are parsed as floating point, so they are compared within a small margin and not
+/// bit for bit.
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9
 }
@@ -78,7 +89,8 @@ fn token<'a>(toks: &'a [String], key: &str) -> Option<&'a str> {
     toks.get(at + 1).map(String::as_str)
 }
 
-/// A seeded net, written once for every test here, and the two lines that make it score.
+/// Written once for every test here. The second line is needed only where the build ships no net,
+/// because `Use NNUE` is then off by default.
 fn net_options() -> [String; 2] {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     let path = PATH.get_or_init(|| {
@@ -94,23 +106,24 @@ fn net_options() -> [String; 2] {
     ]
 }
 
-/// Of the handcrafted evaluation's search from `MIDDLEGAME` at `DEPTH`, after `setup`; switched to
-/// explicitly, since a build that ships a net scores with it by default.
+/// The net is switched off here, because a build that ships one scores with it by default.
 fn nodes_after(setup: &[&str]) -> u64 {
     let mut lines = vec!["setoption name Use NNUE value false"];
     lines.extend_from_slice(setup);
     nodes_at(&lines, DEPTH)
 }
 
-/// The same with the seeded net scoring, at `NET_DEPTH`.
 fn net_nodes_after(setup: &[&str]) -> u64 {
+    net_nodes_at(setup, NET_DEPTH)
+}
+
+fn net_nodes_at(setup: &[&str], depth: u32) -> u64 {
     let net = net_options();
     let mut lines: Vec<&str> = net.iter().map(String::as_str).collect();
     lines.extend_from_slice(setup);
-    nodes_at(&lines, NET_DEPTH)
+    nodes_at(&lines, depth)
 }
 
-/// Of the last iteration line at `depth`.
 fn nodes_at(setup: &[&str], depth: u32) -> u64 {
     let position = format!("position fen {MIDDLEGAME}");
     let mut lines: Vec<&str> = setup.to_vec();
@@ -126,10 +139,6 @@ fn nodes_at(setup: &[&str], depth: u32) -> u64 {
     toks[at + 1].parse().expect("a node count")
 }
 
-// ---------------------------------------------------------------------------
-// The declaration, and the one fact it shares with the tune input
-// ---------------------------------------------------------------------------
-
 #[test]
 fn every_parameter_is_declared_before_uciok() {
     let out = talk("uci\nquit\n");
@@ -143,8 +152,8 @@ fn every_parameter_is_declared_before_uciok() {
     }
 }
 
-/// No whitespace, since a tuner splits on it; no longer than a tuner stores; distinct without
-/// regard to case and from every earlier option.
+/// A tuner splits a line at white space and stores a name of limited length, and UCI ignores case,
+/// so a name must survive all three and match no other option.
 #[test]
 fn every_name_survives_the_trip_through_a_tuner() {
     for (i, p) in PARAMS.iter().enumerate() {
@@ -174,15 +183,15 @@ fn every_name_survives_the_trip_through_a_tuner() {
     }
 }
 
-/// Parsed separately, as a tuner and a GUI would read them. Both render from one table, so this
-/// fails only if a rendering stops reading it.
+/// The two printed forms are read here as a tuner and a GUI would read them. Both come from one
+/// table, so this fails only if one of them stops using it.
 #[test]
 fn the_spsa_block_and_the_uci_declaration_agree() {
     let (block, code) = spsa(&[]);
     assert_eq!(code, Some(0));
     let options = declared();
-    // Split exactly as the tuner's form validator splits, on the newline alone, so that a final
-    // newline shows up as the empty piece that validator refuses as a malformed parameter.
+    // Split on the newline alone, as the tuner's form does, so that a final newline shows up as the
+    // empty piece which that form refuses.
     let lines: Vec<&str> = block.split('\n').collect();
     assert_eq!(
         lines.len(),
@@ -230,8 +239,8 @@ fn the_spsa_block_and_the_uci_declaration_agree() {
     }
 }
 
-/// By name and in order, with everything but the current value, so a row dropped from the table or
-/// declared with another range or step is seen here.
+/// Everything but the current value is written out again here, so a row lost from the table, or
+/// declared with another range or step, is seen.
 #[test]
 fn the_spsa_block_is_the_declared_parameters() {
     let (block, code) = spsa(&[]);
@@ -283,6 +292,8 @@ fn the_spsa_block_is_the_declared_parameters() {
         ["futility_depth", "int", "1", "8", "0.5", "0.002"],
         ["probcut_depth", "int", "3", "9", "0.5", "0.002"],
         ["probcut_reduction", "int", "2", "6", "0.5", "0.002"],
+        ["singular_depth", "int", "0", "12", "1", "0.002"],
+        ["singular_margin", "int", "1", "8", "0.5", "0.002"],
     ];
     assert_eq!(rows.len(), expected.len(), "{block:?}");
     for (row, want) in rows.iter().zip(expected) {
@@ -292,7 +303,7 @@ fn the_spsa_block_is_the_declared_parameters() {
     }
 }
 
-/// A margin's declaration as a GUI reads it, its default the network's compiled-in value.
+/// The defaults here are the values a net's search starts from.
 #[test]
 fn the_three_margins_are_declared_as_integers_at_their_defaults() {
     let out = talk("uci\nquit\n");
@@ -310,7 +321,7 @@ fn the_three_margins_are_declared_as_integers_at_their_defaults() {
     }
 }
 
-/// For `bench`'s reason: what it prints is fixed in the source.
+/// As `bench` does, because what it prints is fixed in the source.
 #[test]
 fn the_spsa_subcommand_refuses_arguments() {
     let (out, code) = spsa(&["--iterations", "2000"]);
@@ -318,8 +329,10 @@ fn the_spsa_subcommand_refuses_arguments() {
     assert!(out.is_empty(), "printed a block anyway: {out:?}");
 }
 
-/// A float's `type string` declaration carries no bounds, so the drift gate has nothing to compare;
-/// a block edited by hand is clamped by the engine in silence, which nothing here can see.
+/// A float is declared as a string, which carries no bounds, so
+/// `the_spsa_block_and_the_uci_declaration_agree` cannot compare them and only the tuner's block
+/// holds them. If that block is edited by hand the engine clamps the values without a word, which
+/// no test here can see.
 #[test]
 fn a_floats_bounds_are_in_the_block_because_its_declaration_has_none() {
     for p in PARAMS.iter().filter(|p| p.kind == Kind::Float) {
@@ -344,11 +357,7 @@ fn a_floats_bounds_are_in_the_block_because_its_declaration_has_none() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// What a value does on the way in
-// ---------------------------------------------------------------------------
-
-/// A value outside the range is clamped rather than refused.
+/// A value outside the range is moved to its nearest end and not refused.
 #[test]
 fn a_float_takes_every_spelling_a_tuner_sends() {
     let p = param(Tunable::LmpMultiplier);
@@ -401,8 +410,6 @@ fn an_integer_takes_an_integer() {
     }
 }
 
-/// The session names the value and what it kept, answers the next command, and searches the same
-/// tree.
 #[test]
 fn a_malformed_value_is_refused_and_the_search_is_untouched() {
     let untouched = net_nodes_after(&[]);
@@ -450,37 +457,44 @@ fn a_malformed_value_is_refused_and_the_search_is_untouched() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// What a value does to the search
-// ---------------------------------------------------------------------------
-
-/// A declared, accepted option that reaches nothing is the failure a tune cannot report. The four
-/// first declared move the tree at both ends, and a later one at one end at least.
+/// An option that is declared, accepted and then read by nothing is the one fault a tune cannot
+/// report. Those in `BOTH_ENDS` must change the tree at both ends of their range, and any other at
+/// one end at least.
 #[test]
 fn a_nets_search_reads_every_option_in_its_range() {
-    const BOTH_ENDS: [Tunable; 4] = [
+    // The singular margin is not listed, because at this depth its lowest value, 1, searches the
+    // same tree as its default, 2.
+    const BOTH_ENDS: [Tunable; 5] = [
         Tunable::ReverseFutilityMargin,
         Tunable::LmpMultiplier,
         Tunable::FutilityMargin,
         Tunable::AspirationDelta,
+        Tunable::SingularDepth,
     ];
-    // A shallow search barely reaches the probe, so its three are read at the rule instead.
+    // A search this shallow barely reaches ProbCut, so its three options are read at the rule
+    // itself, below.
     const AT_THE_RULE: [Tunable; 3] = [
         Tunable::ProbcutMargin,
         Tunable::ProbcutDepth,
         Tunable::ProbcutReduction,
     ];
-    let untouched = net_nodes_after(&[]);
+    let untouched = |depth| net_nodes_at(&[], depth);
+    let (shallow, deep) = (untouched(NET_DEPTH), untouched(SINGULAR_NET_DEPTH));
     let mut unread = Vec::new();
     for p in PARAMS {
         if AT_THE_RULE.contains(&p.tunable) {
             continue;
         }
+        let untouched = if net_depth(p) == NET_DEPTH {
+            shallow
+        } else {
+            deep
+        };
         let moved: Vec<bool> = [p.min, p.max]
             .iter()
             .map(|&end| {
                 let set = format!("setoption name {} value {}", p.name, p.spell(end));
-                net_nodes_after(&[&set]) != untouched
+                net_nodes_at(&[&set], net_depth(p)) != untouched
             })
             .collect();
         let read = if BOTH_ENDS.contains(&p.tunable) {
@@ -495,7 +509,6 @@ fn a_nets_search_reads_every_option_in_its_range() {
     assert!(unread.is_empty(), "searched the default tree: {unread:?}");
 }
 
-/// The probe's shallowest depth and its reduction, read where the rule reads them.
 #[test]
 fn the_probes_depth_and_reduction_are_read_at_both_ends() {
     let p = param(Tunable::ProbcutDepth);
@@ -523,8 +536,8 @@ fn the_probes_depth_and_reduction_are_read_at_both_ends() {
     }
 }
 
-/// The frozen set reads the formulas the constants were written as, at every depth a search
-/// reaches, so the handcrafted tree cannot have moved.
+/// The handcrafted evaluation's search is frozen, so its values must give what these formulas give
+/// at every depth a search reaches.
 #[test]
 fn the_frozen_reductions_are_the_formulas_they_replaced() {
     let deepest = u32::try_from(MAX_PLY).expect("a depth");
@@ -563,8 +576,8 @@ fn the_frozen_reductions_are_the_formulas_they_replaced() {
     }
 }
 
-/// The probe acts only where five plies or more are left, so `probcut_margin` is read where it
-/// raises beta: at both ends a deep null-window node at beta 1 is tried against 1 plus the margin.
+/// `ProbCut` acts only with five plies or more left, so its margin is checked where it raises beta
+/// and not by a search.
 #[test]
 fn the_probcut_margin_raises_the_bound_it_tries_at_both_ends() {
     let p = param(Tunable::ProbcutMargin);
@@ -579,7 +592,6 @@ fn the_probcut_margin_raises_the_bound_it_tries_at_both_ends() {
     }
 }
 
-/// The handcrafted evaluation searches with its own set, frozen, so no tune reaches it.
 #[test]
 fn the_handcrafted_search_reads_no_option_at_either_end_of_its_range() {
     let untouched = nodes_after(&[]);
@@ -592,7 +604,7 @@ fn the_handcrafted_search_reads_no_option_at_either_end_of_its_range() {
     }
 }
 
-/// The point a tune starts from is the engine the tree already holds.
+/// A tune starts from the defaults, so they must give the search as it already is.
 #[test]
 fn every_option_at_its_default_is_the_untouched_search() {
     let net = net_options();
@@ -609,7 +621,7 @@ fn every_option_at_its_default_is_the_untouched_search() {
     setup.extend(sets.iter().map(String::as_str));
     setup.push(&position);
     let asked = Engine::go(&setup, &go);
-    // Everything on an iteration line but the two wall-clock readings.
+    // `nps` and `time` depend on the machine, so they are left out.
     let strip = |out: &[String]| -> Vec<String> {
         out.iter()
             .filter(|l| l.starts_with("info depth "))
@@ -635,8 +647,8 @@ fn every_option_at_its_default_is_the_untouched_search() {
     assert_eq!(strip(&untouched), strip(&asked));
 }
 
-/// `3 + d * d * 500 / 1000` is `3 + d * d / 2` at every depth, so the handcrafted tree cannot have
-/// moved.
+/// `3 + d * d * 500 / 1000` is `3 + d * d / 2` at every depth, so reading the multiplier from the
+/// table leaves the handcrafted evaluation's search as it is.
 #[test]
 fn the_handcrafted_multiplier_is_the_divisor_it_replaced() {
     for depth in 0..=u32::from(u8::MAX) {
@@ -648,8 +660,8 @@ fn the_handcrafted_multiplier_is_the_divisor_it_replaced() {
     }
 }
 
-/// Each search starts from the compiled-in values and only a session hands it others; this fails if
-/// a tunable is made process-wide.
+/// This fails if an option's value is ever kept for the whole process: each search starts from the
+/// values compiled in, and only a session gives it others.
 #[test]
 fn a_setting_in_a_session_cannot_reach_bench() {
     let mut session = Session::new();
@@ -668,7 +680,7 @@ fn a_setting_in_a_session_cannot_reach_bench() {
         .parse()
         .expect("a count");
     assert_eq!(cadence_engine::bench::bench().nodes, declared);
-    // And the session's values are the ones a net's search reads, which is the other half.
+    // A net's search must read the session's values, which is the other half.
     let net = Arc::new(Network::seeded(7, Provenance::SelfPlay));
     let netted = || Position::with_net(support::position(MIDDLEGAME).into_board(), net.clone());
     let stop = AtomicBool::new(false);
@@ -682,12 +694,12 @@ fn a_setting_in_a_session_cannot_reach_bench() {
     assert_ne!(moved.nodes(), plain.nodes());
 }
 
-/// The handcrafted evaluation's set, which a change to a net's defaults must leave where it is.
+/// A change to a net's defaults must leave the handcrafted evaluation's set where it is.
 #[test]
 fn the_handcrafted_set_holds_its_frozen_values() {
     assert_eq!(Tunables::HCE.get(Tunable::ReverseFutilityMargin), 150);
     assert_eq!(Tunables::HCE.get(Tunable::LmpMultiplier), 500);
-    // By name, so the lines read the table the UCI session reads.
+    // By name, so that these lines read the table the UCI session reads.
     for (name, frozen) in [
         ("futility_margin", 150),
         ("probcut_margin", 100),
@@ -708,14 +720,16 @@ fn the_handcrafted_set_holds_its_frozen_values() {
         ("futility_depth", 3),
         ("probcut_depth", 5),
         ("probcut_reduction", 4),
+        ("singular_depth", 0),
+        ("singular_margin", 2),
     ] {
         let p = tune::find(name).unwrap_or_else(|| panic!("no `{name}`"));
         assert_eq!(Tunables::HCE.get(p.tunable), frozen, "{name}");
     }
 }
 
-/// Bench, datagen and every `go` build their searches apart, so the frozen set is held where the
-/// search starts and not by each caller.
+/// The bench, datagen and every `go` build their searches separately, so the set is chosen where a
+/// search starts, and no caller has to remember it.
 #[test]
 fn a_handcrafted_search_reads_its_frozen_set_whatever_it_is_given() {
     let mut extreme = Tunables::DEFAULT;

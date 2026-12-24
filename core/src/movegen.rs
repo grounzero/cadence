@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Legal, not pseudo-legal: nothing downstream filters the list.
+//! Lists the legal moves of a position. Nothing that uses a list checks it again, so a move that
+//! leaves the king in check must never get into one.
 
 use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastleSide, ci};
-use crate::mv::{Move, MoveList};
+use crate::moves::{Move, MoveList};
 use crate::position::Board;
 use crate::types::{PieceType, PromoPiece, Rank, Square};
 
@@ -17,32 +18,35 @@ struct Ctx {
     ksq: Square,
     checkers: Bitboard,
     pinned: Bitboard,
-    /// In single check, the checker and the squares between it and the king.
+    /// Where a piece other than the king may land. In check, that is only the checking piece's
+    /// square and the squares between it and the king.
     targets: Bitboard,
-    /// The squares whose pieces move.
+    /// Only pieces standing on these squares are given moves.
     from: Bitboard,
 }
 
-/// In no defined order.
+/// The search tries moves it rates as equal in the order given here, so changing that order changes
+/// its node counts.
 #[must_use]
 pub fn generate_legal(board: &Board) -> MoveList {
     generate::<false, false>(board, Bitboard::FULL)
 }
 
-/// The noisy subsequence of [`generate_legal`], in its order.
+/// The captures and promotions of [`generate_legal`], in the same order.
 #[must_use]
 pub fn generate_noisy(board: &Board) -> MoveList {
     generate::<true, false>(board, Bitboard::FULL)
 }
 
-/// Stops at the first block of the generator that yields a move.
+/// Does less work than [`generate_legal`], because it stops after the first group of pieces that
+/// has a move.
 #[must_use]
 pub fn has_legal_move(board: &Board) -> bool {
     !generate::<false, true>(board, Bitboard::FULL).is_empty()
 }
 
-/// Whether [`generate_legal`] would yield `m`, from the moves of the piece on its origin alone, so
-/// a move read from a table can be tried before the list is made.
+/// Generates the moves of one piece only, so that the search can check a move remembered from
+/// earlier and try it before making the whole list.
 #[must_use]
 pub fn is_legal(board: &Board, m: Move) -> bool {
     !m.is_null()
@@ -50,9 +54,8 @@ pub fn is_legal(board: &Board, m: Move) -> bool {
         && generate::<false, false>(board, m.from_sq().bb()).contains(m)
 }
 
-/// Both generators walk the branches in one order, which is what makes the noisy list a
-/// subsequence. `ANY` returns at a block boundary once the list holds a move, and only pieces on
-/// `from` move.
+/// `NOISY` must only skip moves and never reorder them, because the noisy list has to keep the
+/// order of the full one. `ANY` returns early, after the first group of pieces that has a move.
 fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -> MoveList {
     let mut list = MoveList::new();
     let us = board.side_to_move();
@@ -62,7 +65,8 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
     let enemy = board.by_colour(them);
     let ksq = board.king_square(us);
     let checkers = board.checkers();
-    // A king is never a target; in legal play the mask removes nothing.
+    // No move may take a king, or the board would be left without the one `king_square` expects. A
+    // game never offers such a move, but a position set up from a FEN can.
     let not_a_king = !board.pieces(them, PieceType::King);
 
     let occ_without_king = occ.without(ksq);
@@ -78,7 +82,8 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
         }
     }
 
-    // Double check: only the king can help.
+    // When more than one piece gives check, only a king move helps. This must come before
+    // `targets`, which allows for one checking piece.
     if checkers.more_than_one() || (ANY && !list.is_empty()) {
         return list;
     }
@@ -98,7 +103,8 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
         } & not_a_king,
     };
 
-    // Never noisy: the destination holds our own rook.
+    // Castling is written as the king taking its own rook, but nothing is captured, so it is never
+    // noisy.
     if !NOISY && checkers.is_empty() && from.contains(ksq) {
         let layout = board.layout();
         for s in CastleSide::ALL {
@@ -159,7 +165,7 @@ fn pieces<const NOISY: bool, const ANY: bool>(board: &Board, c: &Ctx, list: &mut
     }
 }
 
-/// Noisy: promoting pushes, captures and en passant.
+/// A push that promotes is noisy, although it captures nothing.
 fn pawns<const NOISY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
     let promo_rank = Bitboard::rank(Rank::Eight.relative(c.us));
     let start_rank = Bitboard::rank(Rank::Two.relative(c.us));
@@ -204,13 +210,15 @@ fn pawns<const NOISY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
             }
         }
 
-        // En passant is verified by occupancy, never by mask.
+        // En passant takes two pawns off their squares at once, which neither `targets` nor the pin
+        // line allows for. It is judged instead by whether a rook, bishop or queen can reach the
+        // king afterwards.
         if let Some(ep) = ep
             && attacks::pawn_attacks(c.us, from).contains(ep)
         {
             let captured = Square::new(ep.index() as u8 ^ 8);
-            // A checker that is not a slider survives the capture unless it is the pawn taken.
-            // A slider's check, like any the capture uncovers, is read from the occupancy after it.
+            // A knight or pawn that gives check still does so after the capture, unless it is the
+            // pawn taken. The test of rooks, bishops and queens below would not see it.
             let leaper = (c.checkers & !(their_rq | their_bq)).without(captured);
             if leaper.is_empty() {
                 let occ2 = c.occ.without(from).without(captured).with(ep);

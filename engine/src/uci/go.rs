@@ -15,11 +15,11 @@ use crate::position::Position;
 use crate::search::{KEYWORDS, Learned, Limits, PonderHit, search_thread};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 impl Session {
-    /// After a failed `position` a search still running is stopped and nothing is searched: the
-    /// answer is `bestmove 0000`, saying why.
+    /// After a `position` that failed, nothing is searched and the answer is `bestmove 0000`. A
+    /// search still running must be stopped first, so that its own answer is given before that one.
     pub(super) fn go_unless_refused<'a>(&mut self, tokens: impl Iterator<Item = &'a str>) {
         let Some(why) = self.refused.clone() else {
             self.go(tokens);
@@ -32,9 +32,9 @@ impl Session {
         say(format_args!("bestmove 0000"));
     }
 
-    /// A search still running is stopped first.
     pub(super) fn go<'a>(&mut self, tokens: impl Iterator<Item = &'a str>) {
-        // The GUI's clock for this move started when it sent the line.
+        // The clock has been running since the GUI sent the line, so the time must be read before
+        // the old search is stopped.
         let received = Instant::now();
         self.stop_search();
         let tokens: Vec<&str> = tokens.collect();
@@ -49,7 +49,8 @@ impl Session {
             say(format_args!("bestmove 0000"));
             return;
         };
-        // Owed whatever happens next, so spelled before anything can fail to start.
+        // An answer is owed whatever happens next, so one is ready before anything can fail to
+        // start.
         let fallback = first_answer(&board, &root_filter, self.chess960);
         let answer = Arc::new(Answer::new(
             generate_legal(&board),
@@ -65,19 +66,18 @@ impl Session {
         let (threads, multipv) = self.threads_and_lines(level.is_some());
         let ponder = self.ponder;
         let tunables = self.tunables;
-        // Lent to the thread and returned by it, padded or cut to one set per thread the option
-        // names, so a level keeps the helpers' sets.
+        // Lent to the thread and returned by it. There is a set for each thread the option names,
+        // even where a level searches on one, so that the helpers' sets are kept.
         let mut learned = std::mem::take(&mut self.learned);
         learned.resize_with(self.threads, Learned::new);
         let thread = {
             let stop = Arc::clone(&stop);
             let ponder_hit = Arc::clone(&ponder_hit);
-            // Its own handle, so a `setoption name Hash` mid-search replaces the session's table
-            // without pulling this one from the thread.
+            // The thread holds its own handle, so that it still has this table if `Hash` replaces
+            // the session's.
             let tt = Arc::clone(&self.tt);
             let answer = Arc::clone(&answer);
-            // The default stack for a spawned thread is not something to rely on across platforms
-            // and profiles.
+            // A search needs more stack than a spawned thread can be counted on to have by default.
             search_thread().name("search".to_string()).spawn(move || {
                 let _finishing = Finishing(&answer);
                 let legal = generate_legal(&board);
@@ -86,7 +86,8 @@ impl Session {
                 let (root_filter, decided, rank) =
                     tablebase_root(tables.as_deref(), &mut board, root_filter, &go_on);
                 let mut pos = Position::scored_by(board, net);
-                // So the `bestmove` is spelled in one place whatever `Threads` is.
+                // One thread and many take the same input and return here, so that `bestmove` is
+                // written in one place.
                 let go = ParallelGo {
                     board: &mut pos,
                     limits,
@@ -112,8 +113,7 @@ impl Session {
                     parallel_search(go)
                 };
                 let spelled = to_uci(best, &legal, chess960);
-                // Only when the GUI said it ponders; otherwise the line is the one it always
-                // read.
+                // A ponder move is named only where the GUI has said that it ponders.
                 match ponder
                     .then(|| ponder_move(&mut pos, best, &pv, &tt, chess960))
                     .flatten()
@@ -142,8 +142,8 @@ impl Session {
         }
     }
 
-    /// The threads and lines a `go` searches with: a level owns the line count, and its move is
-    /// reproducible only on one thread, so it takes one of each and says so.
+    /// A level sets its own number of lines, and its move can be repeated only on one thread, so it
+    /// takes one of each and says so.
     fn threads_and_lines(&self, level: bool) -> (usize, usize) {
         if !level {
             return (self.threads, self.multipv);
@@ -157,13 +157,13 @@ impl Session {
         (1, 1)
     }
 
-    /// The search keeps its tree and spends the clock from when the line was read. Told rather than
-    /// restarted, because the search that must hear it is already running.
+    /// The running search is told and not started again, so that it keeps what it has found. Its
+    /// clock runs from when this line was read.
     pub(super) fn ponderhit(&mut self) {
         let read = Instant::now();
         if let Some(running) = &mut self.search {
             running.ponder_hit.hit_at(read);
-            // The move is ours from here, and so is the clock.
+            // From here on the move is the engine's to make, and the time is taken from its clock.
             if let Some(thinking) = &mut running.thinking {
                 thinking.from = read;
                 thinking.pondering = false;
@@ -175,8 +175,7 @@ impl Session {
         }
     }
 
-    /// The limits a `go` searches with, the session's overhead, lag and move number among them,
-    /// and the clock the move is answered on where it has one of its own.
+    /// Also returns the clock the move is answered on, where the side to move has one.
     fn limits_for(&mut self, tokens: &[&str], received: Instant) -> (Limits, Option<Thinking>) {
         let mut limits = Limits::parse(tokens.iter().copied());
         limits.move_overhead = Some(self.move_overhead);
@@ -184,8 +183,8 @@ impl Session {
         self.read_lag(&limits, us);
         limits.lag = self.lag;
         limits.move_number = Some(u32::from(self.board.fullmove_number()));
-        // A clock not ours reads as zero, which returns the first iteration and looks like a broken
-        // engine from the pipe, so say which it is.
+        // A missing clock reads as zero, so the search answers after one depth and the engine looks
+        // broken. Saying so tells the GUI's user where the fault is.
         if !limits.infinite
             && limits.movetime.is_none()
             && limits.is_clocked()
@@ -210,8 +209,8 @@ impl Session {
         (limits, thinking)
     }
 
-    /// What our last move lost beyond its thinking: the clock it left, less the clock this `go`
-    /// gives. Only our own clock in one game says anything of our move.
+    /// What the last move lost is the clock it should have left, less the clock that this `go`
+    /// gives. That holds only for the same side's clock in the same game.
     fn read_lag(&mut self, limits: &Limits, us: Colour) {
         let (Some(played), Some((clock, _))) = (self.played.take(), limits.clock(us)) else {
             return;
@@ -225,9 +224,9 @@ impl Session {
         }
     }
 
-    /// The search thread prints its `bestmove` on the way out and returns the histories it was
-    /// lent. One that failed to start, panicked or was left held up took them with it, so the next
-    /// `go` starts empty.
+    /// The search thread prints its `bestmove` as it ends and returns the histories it was lent. If
+    /// it failed to start, panicked or is held up they are lost, and the next `go` starts with
+    /// empty ones.
     pub(super) fn stop_search(&mut self) {
         if let Some(running) = self.search.take() {
             running.stop.store(true, Ordering::Relaxed);
@@ -237,12 +236,14 @@ impl Session {
                     .give_standing("the search did not stop when asked");
                 return;
             }
-            // The panic hook has already reported a panic in the search thread.
+            // A panic in the search thread is not said again here, because the panic hook has
+            // reported it.
             if let Ok((learned, printed)) = running.thread.join() {
                 self.learned = learned;
-                // The session may have answered for a thread held up, and the clock ran from then.
+                // Where the session answered for a thread that was held up, the clock stopped at
+                // that answer.
                 let answered = running.answer.given_at().unwrap_or(printed);
-                // A ponder never hit was not a move played.
+                // A ponder that was never hit did not play a move.
                 self.played = running.thinking.filter(|t| !t.pondering).map(|t| Played {
                     side: t.side,
                     clock: t.clock,
@@ -254,15 +255,15 @@ impl Session {
         }
     }
 
-    /// Stops the search and empties the table and the histories, whose entries are scores for
-    /// another game's positions or another evaluator's. Every site that empties both does it here.
+    /// A new game, another evaluation and `Clear Hash` all empty the table and the histories
+    /// together, and do it here. The search must be stopped first, because it holds the histories.
     pub(super) fn forget(&mut self) {
         self.stop_search();
         self.tt.clear_with(self.threads);
         self.clear_learned();
     }
 
-    /// After `stop_search`, which has the search's histories back.
+    /// Must come after `stop_search`, which gets the histories back from the search.
     pub(super) fn clear_learned(&mut self) {
         for learned in &mut self.learned {
             learned.clear();
@@ -270,8 +271,7 @@ impl Session {
     }
 }
 
-/// The first `searchmoves` move, else the first legal move, else none, spelled as `bestmove`
-/// spells it.
+/// The move to answer with if the search never gives one, spelled as `bestmove` spells it.
 fn first_answer(board: &Board, filter: &[Move], chess960: bool) -> String {
     let legal = generate_legal(board);
     match filter.first().or(legal.as_slice().first()) {
@@ -280,7 +280,7 @@ fn first_answer(board: &Board, filter: &[Move], chess960: bool) -> String {
     }
 }
 
-/// A GUI waits for `bestmove` after `go`, so a search that cannot start still answers.
+/// A GUI waits for a `bestmove` after every `go`, so a search that cannot start must still answer.
 fn not_started(e: &std::io::Error, fallback: &str) {
     say(format_args!(
         "info string go: could not start the search thread: {e}"
@@ -288,8 +288,8 @@ fn not_started(e: &std::io::Error, fallback: &str) {
     say(format_args!("bestmove {fallback}"));
 }
 
-/// Asked before each of the root's probes, so a stop or a spent budget waits for one probe at most.
-/// A read the operating system has blocked finishes before the next question is asked.
+/// Asked before each probe at the root, so that a stop or a spent clock waits for one probe at
+/// most. A read that the operating system has blocked must finish before this is asked again.
 fn probing_allowed(
     stop: &AtomicBool,
     received: Instant,
@@ -299,16 +299,17 @@ fn probing_allowed(
     if stop.load(Ordering::Relaxed) {
         return false;
     }
-    // A ponder probes on until it is hit, and from the hit as a fresh search would.
+    // A ponder probes on until it is hit, and then for as long as a search started at the hit
+    // would.
     if let Some((hit, hard)) = on_hit {
         return hit.received().is_none_or(|at| at.elapsed() < hard);
     }
     hard.is_none_or(|hard| received.elapsed() < hard)
 }
 
-/// The root's ranking narrows `filter`, the `searchmoves` list or empty for every move, and says
-/// whether it settled the result and what it reads. Untouched where no table covers the root, or
-/// where `go_on` stops it before it ends.
+/// Narrows `filter`, which is empty where every move is allowed, to the moves the tables rank best,
+/// and says whether they were ranked by distance and what the tables read. Nothing is changed where
+/// no table covers the root or where `go_on` stops the ranking.
 fn tablebase_root(
     tables: Option<&Tables>,
     board: &mut Board,
@@ -325,8 +326,8 @@ fn tablebase_root(
     }
 }
 
-/// The moves after `searchmoves`, empty where the word is absent; one not legal here is named and
-/// left out. `None` is a list naming no legal move, an empty one included, so nothing is searched.
+/// Empty where the word `searchmoves` is absent, which allows every move. `None` where it names no
+/// legal move, and then nothing is searched.
 fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     let Some(at) = tokens.iter().position(|&t| t == "searchmoves") else {
         return Some(Vec::new());
@@ -346,8 +347,8 @@ fn search_moves(tokens: &[&str], legal: &MoveList) -> Option<Vec<Move>> {
     (!moves.is_empty()).then_some(moves)
 }
 
-/// Spelled in the position it is played in, not at the root. Where a table cutoff below `best`
-/// ended the line there, the reply is the move the table holds for the position after it.
+/// The reply is checked and spelled on the board after `best`, where it would be played. If the
+/// line ended at `best` because the table cut it there, the reply is the move the table holds.
 fn ponder_move(
     board: &mut Position,
     best: Move,
@@ -382,14 +383,12 @@ mod tests {
     use super::{ponder_move, probing_allowed};
     use crate::position::Position;
     use crate::search::{Limits, PonderHit, Search};
-    use crate::tt::{Bound, Table};
+    use crate::transposition_table::{Bound, Table};
 
-    /// White takes a queen, and the position after it holds a deep exact entry for Black's reply,
-    /// so the search's line stops at the capture where that entry cuts.
+    /// White takes a queen. The test stores a deep exact entry for the position after it, so that
+    /// the search's line ends at the capture.
     const QUEEN_TAKEN: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
 
-    /// The line ends at the root's move, and the ponder move is the reply the table holds for the
-    /// position after it; with no entry, or an entry whose move is not legal there, there is none.
     #[test]
     fn a_line_cut_after_the_root_s_move_takes_its_reply_from_the_table() {
         let stop = AtomicBool::new(false);
@@ -438,8 +437,6 @@ mod tests {
         );
     }
 
-    /// A ponder probes the root until it is hit, and from then only until the hard deadline the hit
-    /// brings, counted from when the hit was read.
     #[test]
     fn root_probing_stops_at_the_deadline_a_hit_brings() {
         let stop = AtomicBool::new(false);

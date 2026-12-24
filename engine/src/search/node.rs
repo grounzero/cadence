@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A node's preamble and move loop. The table reads, the null move, `ProbCut` and the late-move
-//! search are child modules, which call `negamax` back.
+//! The main search's node: the checks that can end it early, then its loop over the moves. The
+//! modules below hold parts of it and call back into `negamax`.
 
 use cadence_core::position::Board;
 use cadence_core::{
@@ -10,27 +10,32 @@ use cadence_core::{
 
 #[cfg(debug_assertions)]
 use super::Call;
-use super::depth::{extension, iir_reduction, line_plies, losing_capture, move_history, reduction};
+use super::depth::{
+    asks_singular, child_depth, counted, extension, granted, iir_reduction, line_plies,
+    losing_capture, move_history, reduction, within_reach,
+};
 use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
 use super::{
     Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
     remember_killer,
 };
-use crate::conthist::{self, Frame, OFFSETS};
-use crate::corrhist::CorrectionKeys;
+use crate::continuation_history::{self, Frame, OFFSETS};
+use crate::correction_history::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 use lookup::Lookup;
 
 mod late_move;
 mod lookup;
 mod null_move;
 mod probcut;
+mod singular;
 
-/// Once a line from a node can reach the fifty-move draw, which the key does not carry, its entry
-/// is stored at depth 0, where no probe cuts with the score, and only its move is used.
+/// The table does not know the fifty-move count, so a score found close to that draw may be wrong
+/// the next time the position comes up. Storing it at depth 0 keeps the move for later but stops
+/// the score from being used.
 fn stored_depth(board: &Board, depth: u32) -> u32 {
     if u32::from(board.halfmove_clock()) + line_plies(depth) >= 100 {
         0
@@ -45,7 +50,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.node_window(board, depth, ply, -INFINITE, INFINITE)
     }
 
-    /// A null window is asked as one of the root's later moves would be.
+    /// A null window is searched as one of the root's later moves would be.
     #[must_use]
     pub fn node_window(
         &mut self,
@@ -63,7 +68,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.node_expected(board, depth, ply, alpha, beta, kind)
     }
 
-    /// `kind` must agree with the window: PV exactly where it is open.
+    /// `kind` must be [`Expected::Pv`] exactly when the window is open.
     #[must_use]
     pub fn node_expected(
         &mut self,
@@ -74,18 +79,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Score {
-        // So the extension cap reads this depth, not what the last iteration left, and no frame is
-        // read from an earlier run.
+        // Left over from an earlier search, these would limit extensions wrongly, hide a move from
+        // this search, or make the history look back at another game's moves.
         self.root_depth = depth;
+        self.extensions.fill(0);
+        self.reach.fill(u32::MAX);
+        self.excluded.fill(Move::NULL);
         self.heuristics.frames.fill(None);
         self.choose_tunables(board);
         self.negamax(board, depth, ply, alpha, beta, kind)
     }
 
-    /// Fail-soft. After an abort the value means nothing, and every caller discards it.
+    /// The score may lie outside the window. Once the search has been stopped it means nothing, and
+    /// the caller must throw it away.
     #[allow(
         clippy::too_many_lines,
-        reason = "the move loop reads a dozen of the preamble's locals, and passing them separately measured faster than a shared node type (pull request 233 timing, 2026-11-08)"
+        reason = "the move loop needs about a dozen values worked out above it, and grouping them in a shared type to split the function measured slower"
     )]
     pub(super) fn negamax(
         &mut self,
@@ -96,15 +105,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         mut beta: Score,
         kind: Expected,
     ) -> Score {
-        // First, so a call that returns early is checked too.
+        // Must come first, so that calls that return early are checked too.
         self.expect(ply, depth, kind, alpha, beta);
-        // The quiescence search counts this node.
+        // Must come before `visit`: the quiescence search counts this node itself, so counting it
+        // here too would count it twice.
         if depth == 0 {
             return self.quiesce(board, ply, alpha, beta);
         }
         self.visit(ply);
         self.table.clear(ply);
-        // At every node, so that `nodes N` stops at N and not at N plus a subtree.
+        // Checked at every node, so that `go nodes N` stops at N and not a whole subtree later.
         if self.out_of_time() {
             return ABORTED;
         }
@@ -113,32 +123,42 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return DRAW;
         }
 
-        // Above the sort, where the first read past the arrays would be; release has only a bounds
-        // check.
+        // Extensions can take a line to `MAX_PLY`, where the arrays kept for each ply end, so this
+        // must come before anything below reads them.
         if ply >= MAX_PLY {
             return self.last_ply(board, ply);
         }
+        // Must come before the first child, which may be the null move's or ProbCut's.
+        self.reach[ply] = self.reach_at(ply, depth);
 
-        // Before generation: that saving is most of what the table is for.
+        // Looked up before any move is generated, because a hit that ends the node here saves that
+        // work.
         let key = board.key();
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
             Lookup::Cutoff(score) => return score,
         };
 
-        // Written even if unread here: a rule at `p + 2` compares against it.
+        // The null move, ProbCut and the correction history read this node's evaluation later, from
+        // the place where `corrected_eval` keeps it.
         let in_check = board.in_check();
         let keys = CorrectionKeys::of(board);
-        // Before any move is made: the correction row and the history rows below are the mover's.
+        // Read before any move is made: the correction and history rows below belong to the side
+        // about to move.
         let us = board.side_to_move();
         let raw_eval = self.corrected_eval(board, ply, in_check, &keys, us, found.eval);
-        // A copy whose margins read the table takes its score where its bound beats the static
-        // evaluation, and play's margins take none. The row keeps the static one.
+        // Only the margins may use the table's score. The evaluation kept for this ply must stay
+        // the static one, because the correction history learns from how far the search's score is
+        // from it.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
         let eval = margin_eval(self.heuristics.evals[ply], margins);
 
-        // Above the null move: below it the rule would be nothing but its own error case.
-        if let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta) {
+        // Must come before the null move, because after it this rule could only act where the null
+        // move had just failed, which is where it is most likely to be wrong. With a move left out
+        // the node must be searched, because no margin can say whether another move is as good.
+        if self.excluded[ply].is_null()
+            && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
+        {
             return unless_stalemate(board, bound);
         }
 
@@ -147,20 +167,21 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return unless_stalemate(board, score);
         }
 
-        // Last in the preamble: the static readings run first and the null move's pass after
-        // them, and this is the one rule that trusts a reduced search of a real move.
+        // Must come after the exits above: they are cheaper, and this one searches real moves.
         if let Some(score) = self.probcut(board, depth, ply, alpha, beta, kind) {
             return score;
         }
 
-        // The node's own window, read before the loop raises `alpha`.
+        // Must be read before the loop raises `alpha`.
         let pv = beta > score::above(alpha);
-        // Last above the move loop, so the margins, the count and every child read the shortened
-        // depth.
-        let depth = self.iir_depth(depth, pv, in_check, found.tt_move);
+        // Must come after the exits above and before the loop, so that every rule in the loop and
+        // every child uses the shortened depth.
+        let depth = self.iir_depth(depth, ply, pv, in_check, found.tt_move);
+        // The node is stored at the shortened depth, so its lines must keep to that depth's limit.
+        self.reach[ply] = self.reach[ply].min(depth.saturating_add(self.extensions[ply]));
 
-        // A legal stored move is searched before the rest are generated, and rules out mate and
-        // stalemate. Without one the list is made here, where the mate check needs it.
+        // If the table's move is legal, there is neither mate nor stalemate, so generating the
+        // other moves can wait until it has been searched.
         let stored = if S::STORED_FIRST && is_legal(board, found.tt_move) {
             found.tt_move
         } else {
@@ -174,39 +195,50 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 return if in_check { mated_in(ply) } else { DRAW };
             }
         }
-        // After the mate check: mate on the hundredth half-move is mate.
+        // Must come after the mate check: checkmate on the hundredth half-move is still checkmate.
         if board.halfmove_clock() >= 100 {
             return DRAW;
         }
+        // `singular_verdict` must come before the stored move is searched, because it decides
+        // whether that move is extended. It must also come before the moves are sorted, because its
+        // verification sorts into the same slots.
+        let listed = !stored.is_null() || legal.contains(found.tt_move);
+        let hit = found.hit.filter(|_| listed);
+        let window = (beta, found.bounds.1);
+        let singular = match self.singular_verdict(board, hit, depth, ply, kind, window) {
+            Ok(singular) => singular,
+            Err(score) => return score,
+        };
 
-        // At the ninety-ninth half-move every quiet move but a pawn's draws, so neither the margin
-        // nor the count gives one up there.
+        // One half-move before the draw, every quiet move but a pawn's draws. The rules that skip
+        // quiet moves on a static score would be judging the wrong thing.
         let clock_open = board.halfmove_clock() < 99;
-        // Below the null move, unlike the other margin tests: nothing between writes what it reads,
-        // so the placement saves the test at every node the null move cuts. An open window refuses
-        // it, as it refuses every other margin rule.
+        // Must come after `iir_depth`, because the margin depends on the shortened depth. Like the
+        // other margins, it is refused with an open window.
         let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
         self.stats.futility_nodes.add_if(futile);
 
         let original_alpha = alpha;
-        // A table's floor raises alpha only where the window stays open, since the node's kind reads
-        // its width; `within` still holds the value to the floor.
+        // Raise alpha to what the tablebases guarantee, but only if the window stays open, because
+        // a node's kind is read from its width. `within` still holds the final value to that floor.
         if found.bounds.0 < score::below(beta) {
             alpha = alpha.max(found.bounds.0);
         }
         let mut best = -INFINITE;
         let mut best_move = Move::NULL;
-        // Written at one site above `make_move`, so every rule giving a move up is excluded unasked.
+        // Marked in one place, just before the move is made, so that every rule that skips a move
+        // leaves it unmarked without having to say so.
         let mut searched = Searched::default();
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = extension(board, board.in_check(), ply + 1, self.root_depth);
-            let score = self.own_window(board, depth - 1 + ext, ply, alpha, beta, kind, Via::First);
+            let ext = self.extend(board, board.in_check(), singular, ply);
+            let child = child_depth(depth, ext);
+            let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
-            if self.run.aborted {
+            let Some(score) = score else {
                 return ABORTED;
-            }
+            };
             best = score;
             best_move = stored;
             let raised = score > alpha;
@@ -221,13 +253,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if cut {
             self.stats.stored_first_cutoffs.add_one();
             remember_killer(&mut self.heuristics.killers[ply], stored);
-            // The stored move is the whole list a cut on it leaves.
+            // It was the only move tried, so it is the only one to learn from.
             self.remember_history(board, ply, &[stored], 0, &searched, depth);
         } else {
             if !stored.is_null() {
                 legal = generate_legal(board);
             }
-            // The rest are keyed by the history as the stored move's search left it.
+            // The table's move is ordered first, and the others are ranked by the histories as they
+            // stand after its search.
             let first = if S::STORED_FIRST {
                 stored
             } else {
@@ -235,8 +268,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             };
             let (killers, mut picker, contexts) = self.order(board, &mut legal, first, ply);
 
-            // Beside the margin, not above it: they overlap on 43% of one population, and whichever
-            // is asked first keeps the moves it takes.
+            // This rule and the futility margin can skip the same move; asking one before the other
+            // changes only which counter goes up.
             let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha)
                 .filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
@@ -246,34 +279,36 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     self.heuristics.quiet_tables(us, contexts)
                 })
             {
-                // Searched above, and the first: no rule below skips or reduces the first move.
+                // Already searched, above the loop.
                 if i == 0 && !stored.is_null() {
                     continue;
                 }
-                // While every move searched so far loses to a mate or a table, none is given up,
-                // since fail-soft would return that loss as the node's.
+                // Skip nothing while every move so far loses by force. The node would otherwise
+                // return that loss without having tried the moves that might avoid it.
                 let lost = best <= -TB_WIN_IN_MAX_PLY;
-                // Before the move is made, which is the whole saving; above the reduction, which
-                // never sees a move given up.
-                if !lost
-                    && (self.futile(board, futile, m, i)
-                        || self.given_up(board, give_up, m, killers, quiet_index))
+                // Asked before the move is made, because not making it is what these rules save.
+                // The move left out is skipped even when every move so far loses.
+                if m == self.excluded[ply]
+                    || (!lost
+                        && (self.futile(board, futile, m, i)
+                            || self.given_up(board, give_up, m, killers, quiet_index)))
                 {
                     continue;
                 }
                 searched.set(i);
                 let losing = losing_capture(m, i, picker.lost());
                 self.make(board, ply, m);
-                // Free after `make_move`, and also the reduction's check exemption.
+                // Costs nothing once the move is made, and moves that give check are not reduced.
                 let gives_check = board.in_check();
-                let ext = extension(board, gives_check, ply + 1, self.root_depth);
-                let child = depth - 1 + ext;
-                // The first move gets the node's own window; every later one is asked the
-                // null-window question first.
+                let ext = self.extend(board, gives_check, singular && m == found.tt_move, ply);
+                let child = child_depth(depth, ext);
+                // The first move gets the node's whole window. Each later one is first asked only
+                // whether it beats alpha, which is cheaper to answer.
                 let mut score = if i == 0 {
                     self.own_window(board, child, ply, alpha, beta, kind, Via::First)
                 } else {
-                    // The index decides whether to reduce, the history score by how much.
+                    // How late the move comes decides whether it is reduced, and its history
+                    // decides by how much.
                     let base = reduction(
                         &self.tunables,
                         in_check,
@@ -288,29 +323,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     let history = move_history(m, self.heuristics.history.get(us, m));
                     self.late_move(board, child, base, history, ply, alpha, pv, kind)
                 };
-                // None at or above beta, which is the bound already returned, and none at a
-                // null-window node.
-                if i > 0 && !self.run.aborted && score > alpha && score < beta {
+                // A later move that beats alpha is searched again for its true score. At or above
+                // beta there is no need: that already ends the node.
+                if i > 0 && score.is_some_and(|s| s > alpha && s < beta) {
                     score = self.own_window(board, child, ply, alpha, beta, kind, Via::Open);
                 }
                 board.unmake_move(m);
-                if self.run.aborted {
+                let Some(score) = score else {
                     return ABORTED;
-                }
+                };
                 if score > best {
                     best = score;
                     best_move = m;
                     if score > alpha {
                         alpha = score;
-                        // At a null window a raise is a cutoff, so the parent fails low and never
-                        // copies this row.
+                        // With a null window, beating alpha ends the node, and its parent never
+                        // reads the line.
                         if beta > score::above(original_alpha) {
                             self.table.update(ply, m);
                         }
                         if alpha >= beta {
                             remember_killer(&mut self.heuristics.killers[ply], m);
-                            // A move the margin or the count gave up was never played, so it is
-                            // passed over rather than debited.
+                            // A skipped move was never searched, so it must not be marked down as
+                            // one that failed.
                             self.remember_history(
                                 board,
                                 ply,
@@ -325,10 +360,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
             }
         }
-        // A value the table's floor or ceiling set is stored as the table's own result is.
+        // A score that came from the tablebases is stored as they store theirs.
         let tabled = best < found.bounds.0 || best > found.bounds.1;
-        // Fail-soft, so the bound follows the value, not the window it was found in. Nothing an
-        // aborted search computed is stored: the loop returns before this.
+        // The score may lie outside the window, so the bound is worked out from the score. A
+        // stopped search never gets here, so nothing half-finished is stored.
         let (best, bound) = within(best, original_alpha, beta, found.bounds);
         let depth_stored = if tabled {
             lookup::TABLE_DEPTH
@@ -349,9 +384,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) -> ([Move; 2], Picker, [Frame; OFFSETS.len()]) {
         let ordered = usize::from(order_first(legal, tt_move));
         let killers = self.heuristics.killers[ply];
-        // The frames above this ply, which no child's move rewrites.
-        let contexts =
-            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        // Read once here: these belong to earlier plies, so no child changes them.
+        let contexts = OFFSETS
+            .map(|offset| continuation_history::context(&self.heuristics.frames, ply, offset));
         for context in contexts {
             self.stats.continuation_absent.add_if(context.is_none());
         }
@@ -359,7 +394,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         (killers, picker, contexts)
     }
 
-    /// Counts the node, in both searches, and publishes the count on its interval.
     #[inline]
     pub(super) fn visit(&mut self, ply: usize) {
         self.run.nodes += 1;
@@ -369,27 +403,71 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
+    /// Make every move through this before calling `negamax`, or the child's histories would look
+    /// back at the wrong moves.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
-        self.heuristics.frames[ply] = conthist::frame(board, m);
+        self.heuristics.frames[ply] = continuation_history::frame(board, m);
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;
         }
-        // The child probes its bucket first, so its read starts before the accumulator's update.
+        // Start fetching the child's table entry now, while the network's sums are updated, because
+        // the child reads it first.
         let tt = self.tt;
         board.make_move_then(m, |key| tt.touch(key));
     }
 
-    /// A method so the counter is written where the rule runs.
-    fn iir_depth(&mut self, depth: u32, pv: bool, in_check: bool, tt_move: Move) -> u32 {
+    /// Must be called between making the move and searching its child, because it reads the
+    /// position after the move and writes the child's count of extensions. A singular move is
+    /// extended even if it is a check from far ahead, and one that would be extended as a check too
+    /// still gets only one ply.
+    pub(super) fn extend(&mut self, board: &Board, check: bool, singular: bool, ply: usize) -> i32 {
+        let taken = self.extensions[ply];
+        let checked = extension(board, check, ply + 1, self.root_depth);
+        let singular = singular && within_reach(ply + 1, self.root_depth);
+        let asked = checked.max(u32::from(singular)).cast_signed();
+        let ext = if asks_singular(&self.tunables) {
+            let room = i32::try_from(self.reach[ply].saturating_sub(taken)).unwrap_or(i32::MAX);
+            granted(asked, taken, self.root_depth).min(room)
+        } else {
+            asked
+        };
+        self.stats
+            .singular_extensions
+            .add_if(singular && checked == 0 && ext > 0);
+        self.extensions[ply + 1] = counted(taken, ext);
+        ext
+    }
+
+    /// The limit is a count from the root, so `depth` is added to what the line has already taken.
+    /// A node may never allow more than the one above it does.
+    pub(super) fn reach_at(&self, ply: usize, depth: u32) -> u32 {
+        let own = depth.saturating_add(self.extensions[ply]);
+        ply.checked_sub(1)
+            .map_or(own, |above| own.min(self.reach[above]))
+    }
+
+    /// A node with a move left out has no table move on purpose, and is already searched at about
+    /// half depth, so it is not shortened again.
+    fn iir_depth(
+        &mut self,
+        depth: u32,
+        ply: usize,
+        pv: bool,
+        in_check: bool,
+        tt_move: Move,
+    ) -> u32 {
+        if !self.excluded[ply].is_null() {
+            return depth;
+        }
         let known = tt_move != Move::NULL;
         let r = iir_reduction(&self.tunables, depth, pv, in_check, known, self.iir_plies);
         self.stats.iir_nodes.add_if(r > 0);
         depth - r
     }
 
-    /// Checked against the window in a debug build, and recorded there once a gate asks.
+    /// Debug builds check that the kind of node agrees with its window, and record the call if a
+    /// test asked for that.
     pub(super) fn expect(
         &mut self,
         ply: usize,
@@ -406,7 +484,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         #[cfg(debug_assertions)]
         {
             let asked = self.asked.take();
-            // Read, not indexed: a gate calls past the ply bound, and the call returns there.
+            // Not indexed directly, because a test calls this past the last ply.
+            let extensions = self.extensions.get(ply).copied().unwrap_or(0);
             let moved = ply
                 .checked_sub(1)
                 .and_then(|up| self.moved.get(up).copied())
@@ -419,13 +498,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     kind,
                     open: beta > score::above(alpha),
                     moved,
+                    extensions,
+                    verifying: self.verifying,
                 });
             }
         }
     }
 
-    /// [`Expected::child`], and in a debug build the call it is passed to records how it was
-    /// derived.
+    /// The same as [`Expected::child`], except that debug builds record how the kind was worked
+    /// out.
     pub(super) fn derive(&mut self, parent: Expected, via: Via) -> Expected {
         #[cfg(debug_assertions)]
         {
@@ -434,12 +515,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         parent.child(via)
     }
 
-    /// The child searched with the node's own window, as the first move is and a later one that
-    /// beat alpha is again.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing these separately measured +0.21% faster than a shared node type (pull request 233 timing, 2026-11-08)"
+        reason = "passing these as separate values measured 0.21% faster than grouping them in a shared type"
     )]
+    #[inline(always)]
     fn own_window(
         &mut self,
         board: &mut Position,
@@ -449,18 +529,34 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
         via: Via,
-    ) -> Score {
+    ) -> Option<Score> {
         let derived = self.derive(kind, via);
-        -self.negamax(board, child, ply + 1, -beta, -alpha, derived)
+        self.child(board, child, ply, alpha, beta, derived)
+    }
+
+    /// Read every child's score through this. It turns the score round to this side's view, and
+    /// gives nothing once the search has been stopped, so that a meaningless score cannot be used.
+    #[inline(always)]
+    pub(super) fn child(
+        &mut self,
+        board: &mut Position,
+        depth: u32,
+        ply: usize,
+        alpha: Score,
+        beta: Score,
+        kind: Expected,
+    ) -> Option<Score> {
+        let score = -self.negamax(board, depth, ply + 1, -beta, -alpha, kind);
+        (!self.run.aborted).then_some(score)
     }
 }
 
-/// Which of a node's moves it searched, one bit per index into its own list.
+/// One bit for each move in the node's list, by its index.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Searched([u64; MAX_MOVES / 64]);
 
 impl Searched {
-    /// Indexes rather than saturates, so an index past any list is a bounds failure, not a lost bit.
+    /// An index past the end panics here. Losing the bit silently would mark the wrong move.
     pub(super) fn set(&mut self, index: usize) {
         self.0[index / 64] |= 1 << (index % 64);
     }
@@ -471,7 +567,8 @@ impl Searched {
 }
 
 impl Heuristics {
-    /// The quiet moves' keys as the history stands when the picker reaches them.
+    /// Call this only when the picker reaches the quiet moves, so that they are ranked by the
+    /// histories as they stand then.
     fn quiet_tables(&self, us: Colour, contexts: [Frame; OFFSETS.len()]) -> Tables<'_> {
         Tables {
             butterfly: self.history.side(us),
@@ -480,8 +577,8 @@ impl Heuristics {
     }
 }
 
-/// A table's floor or ceiling the moves did not pass is the node's value, held with the bound the
-/// probe gave it; fail-soft otherwise, so the bound follows the value.
+/// The tablebases set a lowest and a highest value for the node. A score outside them becomes the
+/// nearer of the two, with that limit's own bound.
 fn within(best: Score, original_alpha: Score, beta: Score, tb: (Score, Score)) -> (Score, Bound) {
     if best < tb.0 {
         (tb.0, Bound::Lower)
@@ -492,8 +589,9 @@ fn within(best: Score, original_alpha: Score, beta: Score, tb: (Score, Score)) -
     }
 }
 
-/// A cut at a stalemate overstates it only by returning more than a draw, since a lower bound at or
-/// below the draw score still holds there; so the two cuts before generation ask only then.
+/// Reverse futility and the null move can end a node before its moves are generated, so they could
+/// miss a stalemate. That matters only when they claim more than a draw, so the check is made only
+/// then.
 #[inline]
 fn unless_stalemate(board: &Board, value: Score) -> Score {
     if value <= DRAW || has_legal_move(board) {

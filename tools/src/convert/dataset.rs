@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The inputs: a dataset's manifest, and its provenance and listing held to each chunk it names.
+//! A dataset is a directory of chunks with a manifest, which lists each chunk with its SHA-256 and
+//! says how the chunks were made.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,7 +11,6 @@ use cadence_dataset::chunk::Header;
 use cadence_dataset::durable;
 use cadence_dataset::sha256::{hex, sha256};
 
-/// One dataset's manifest: its provenance, and each chunk with its SHA-256.
 pub(super) struct Dataset {
     pub(super) manifest: PathBuf,
     pub(super) dir: PathBuf,
@@ -56,7 +56,7 @@ pub(super) fn read_manifest(path: &Path) -> Result<Dataset, String> {
     })
 }
 
-/// A chunk's header against its manifest's provenance, so a manifest edited with every hash left
+/// Compares the header as well as the hashes, so that a manifest edited with every hash left
 /// matching is still refused.
 pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<(), String> {
     let fields = [
@@ -87,7 +87,7 @@ pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<
             ));
         }
     }
-    // A manifest names the stand pat only where it failed soft.
+    // A manifest has a `stand-pat` line only when the value is `fail-soft`.
     let have = if h.stand_pat_fail_soft == 0 {
         "fail-hard"
     } else {
@@ -102,7 +102,7 @@ pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<
             "{name}: stand-pat {have} in its header, and the manifest says {want}"
         ));
     }
-    // And the margins only where they read the table.
+    // A manifest has a `margins` line only when the value is `table`.
     let have = if h.table_margins == 0 {
         "static"
     } else {
@@ -120,8 +120,8 @@ pub(super) fn check_provenance(set: &Dataset, name: &str, h: &Header) -> Result<
     Ok(())
 }
 
-/// Before any record is read: every chunk in the directory listed, every listed chunk present, and
-/// each one's SHA-256 the manifest's and its sidecar's.
+/// Runs before any record is read. Every chunk in the directory must be listed, every listed chunk
+/// must be there, and each one's SHA-256 must match both the manifest and the file beside it.
 pub(super) fn check_listing(set: &Dataset) -> Result<(), String> {
     let listed: BTreeMap<&str, &str> = set
         .chunks

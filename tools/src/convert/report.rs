@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The report, the output manifest with each file's SHA-256, and the synced write both go through.
+//! Makes the text of a conversion's report, which holds its counts, and of its manifest. The
+//! manifest gives the SHA-256 of what was read, of both record files and of the report.
 
 use super::Request;
 use super::counts::{
@@ -15,13 +16,12 @@ use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
-use super::Take;
-use super::binpack::{READ_AS, Read};
+use super::binpack::{READ_AS, READ_PLAIN, Read};
 use super::dataset::Dataset;
 use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
+use super::{Scale, Take};
 
-/// What a unit read beside its games: the digests of its values files and the binpacks it read.
 pub(super) struct Beside<'a> {
     pub(super) values: Option<String>,
     pub(super) proven: Option<String>,
@@ -29,8 +29,7 @@ pub(super) struct Beside<'a> {
     pub(super) binpacks: &'a [Read],
 }
 
-/// One start kind's figures, each line opening with `name`; `s` scales the figures read from a
-/// sample, which `note` names.
+/// `s` scales up the figures that were read from a sample, and `note` says so in the text.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a position count is far below 2^52"
@@ -108,7 +107,8 @@ pub(super) fn report(
 ) -> String {
     let mut text = String::new();
     let n = request.report_sample;
-    // Figures read from a sample are scaled to the whole and say so; at 1 the text is unchanged.
+    // Figures read from a sample are scaled to the whole and marked, so that no one takes them for
+    // exact counts.
     let (s, note) = if n > 1 {
         (n as usize, format!(" (1 in {n} keys, scaled)"))
     } else {
@@ -130,8 +130,13 @@ pub(super) fn report(
     for read in beside.binpacks {
         let _ = writeln!(text, "{}", read.line());
     }
-    if let Some([_, c]) = counts.get(sets.len()) {
-        kind_lines(&mut text, "binpack", c, request, (s, &note));
+    if let Some([uniform, standard]) = counts.get(sets.len()) {
+        if !request.binpacks960.is_empty() {
+            kind_lines(&mut text, "binpack960", uniform, request, (s, &note));
+        }
+        if !request.binpacks.is_empty() {
+            kind_lines(&mut text, "binpack", standard, request, (s, &note));
+        }
     }
     if request.max_copies.is_some() {
         let _ = writeln!(
@@ -147,8 +152,8 @@ pub(super) fn report(
     text
 }
 
-/// The kept records' disagreement over every dataset and kind, as five of its percentiles; a
-/// selection's own figures are read from this row of a conversion made without it.
+/// The numbers to give `--disagreement-keep` and `--disagreement-copy` are read from this line of a
+/// conversion made without them.
 fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
     let mut all = vec![0_u64; TOP + 1];
     for c in counts.iter().flatten() {
@@ -170,8 +175,8 @@ fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
     );
 }
 
-/// The filters a flag turns on, each row written only with its flag, so a plain run's report is
-/// what it was.
+/// Each line is written only if its flag was given, so a flag that is not used leaves the report as
+/// it was.
 fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) {
     if request.adjudicate.is_some() {
         let _ = writeln!(
@@ -215,8 +220,8 @@ fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) 
     }
 }
 
-/// The kept positions by the output bucket their piece count picks and by the mover's result, what
-/// three filters dropped beside them, and the kept again by exact piece count.
+/// The first two lines group piece counts as the network's output layers do, and the third gives
+/// each piece count alone.
 fn by_pieces(text: &mut String, name: &str, c: &Counts) {
     let (win, draw, loss) = (usize::from(WIN), usize::from(DRAW), usize::from(LOSS));
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
@@ -268,8 +273,7 @@ fn by_pieces(text: &mut String, name: &str, c: &Counts) {
     );
 }
 
-/// The report's figures read by key and by network input, each scaled by `s` and marked with `note`
-/// when read from a sample.
+/// `s` and `note` are as in `kind_lines`.
 fn sampled_figures(
     text: &mut String,
     overlap: usize,
@@ -321,7 +325,7 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.sync_all().map_err(failed)
 }
 
-/// The filters a unit was made with, in the order they are applied, then what its report sampled.
+/// Listed in a fixed order, which is not the order they are applied in.
 fn filters(request: &Request, beside: &Beside) -> String {
     let (values, proven) = (beside.values.as_deref(), beside.proven.as_deref());
     let mut filters =
@@ -400,17 +404,7 @@ fn filters(request: &Request, beside: &Beside) -> String {
              {decided}"
         );
     }
-    if let Some(take) = request.binpack_take {
-        let kept = match take {
-            Take::Count(n) => n.to_string(),
-            Take::Matched => "as many as the games gave".to_string(),
-        };
-        let _ = write!(
-            filters,
-            ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
-             shifted by {RANDOM_PLIES} plies"
-        );
-    }
+    filters.push_str(&binpack_filters(request));
     if request.report_sample > 1 {
         let _ = write!(
             filters,
@@ -421,7 +415,38 @@ fn filters(request: &Request, beside: &Beside) -> String {
     filters
 }
 
-/// The request, the sources, the filters, the counts and each output's SHA-256.
+fn binpack_filters(request: &Request) -> String {
+    let mut text = String::new();
+    if let (Some(n), Some(scale)) = (request.binpack960_take, request.binpack960_scale) {
+        let read = match scale {
+            Scale::Q => READ_AS,
+            Scale::Plain => READ_PLAIN,
+        };
+        let _ = write!(
+            text,
+            ", Chess960 binpack positions kept up to {n} before any other binpack, each score \
+             {read}, the ply window shifted by {RANDOM_PLIES} plies"
+        );
+    }
+    if let Some(take) = request.binpack_take {
+        let gave = if request.binpacks960.is_empty() {
+            "the games"
+        } else {
+            "the games and the Chess960 binpacks"
+        };
+        let kept = match take {
+            Take::Count(n) => n.to_string(),
+            Take::Matched => format!("as many as {gave} gave"),
+        };
+        let _ = write!(
+            text,
+            ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
+             shifted by {RANDOM_PLIES} plies"
+        );
+    }
+    text
+}
+
 pub(super) fn manifest(
     request: &Request,
     sets: &[Dataset],
@@ -469,9 +494,20 @@ pub(super) fn manifest(
     for read in beside.binpacks {
         let _ = writeln!(text, "{}", read.manifest_line());
     }
-    if let Some([_, c]) = counts.get(sets.len()) {
-        let (train, holdout) = (c.train, c.holdout);
-        let _ = writeln!(text, "kept\tbinpack\tstandard\t{train}\t{holdout}");
+    if let Some(kinds) = counts.get(sets.len()) {
+        let read = [
+            !request.binpacks960.is_empty(),
+            !request.binpacks.is_empty(),
+        ];
+        for ((name, c), _) in ["uniform", "standard"]
+            .iter()
+            .zip(kinds)
+            .zip(read)
+            .filter(|r| r.1)
+        {
+            let (train, holdout) = (c.train, c.holdout);
+            let _ = writeln!(text, "kept\tbinpack\t{name}\t{train}\t{holdout}");
+        }
     }
     let _ = writeln!(text, "file\ttrain.bin\t{}\t{}", hex(train_sha), train_len);
     let _ = writeln!(

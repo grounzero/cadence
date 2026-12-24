@@ -8,8 +8,8 @@ use cadence_core::Colour;
 use crate::time::Limits;
 
 impl Limits {
-    /// A known token without a number is skipped, like an unknown one, except a clock's, which
-    /// reads as zero.
+    /// A keyword with no number after it is skipped, as an unknown one is. A clock is the exception
+    /// and reads as zero.
     #[must_use]
     pub fn parse<'a>(tokens: impl Iterator<Item = &'a str>) -> Limits {
         let mut limits = Limits::default();
@@ -34,8 +34,8 @@ impl Limits {
     }
 }
 
-/// Consumed only if it parses; otherwise left for the main loop, since it may be the next keyword.
-/// A number past either end of `i64` is a limit and not an absence, so it reads as that end.
+/// Taken only if it is a number, because it may be the next keyword. A number too large for `i64`
+/// is still a limit, so it reads as the largest one.
 fn large<'a>(it: &mut Peekable<impl Iterator<Item = &'a str>>) -> Option<u64> {
     let n = match it.peek()?.parse::<i64>() {
         Ok(n) => n,
@@ -51,8 +51,8 @@ fn small<'a>(it: &mut Peekable<impl Iterator<Item = &'a str>>) -> Option<u32> {
     large(it).map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// The keywords of `go`: a clock missing its value never takes the next one as its value, and any
-/// of them ends a `searchmoves` list.
+/// A clock whose value is missing must not swallow one of these, and any of them ends a
+/// `searchmoves` list.
 pub(crate) const KEYWORDS: [&str; 12] = [
     "searchmoves",
     "ponder",
@@ -68,8 +68,8 @@ pub(crate) const KEYWORDS: [&str; 12] = [
     "infinite",
 ];
 
-/// A clock's value, zero where it does not parse: a clock read as absent leaves the search with no
-/// limit on a real clock. A keyword in the value's place is left for the main loop.
+/// Zero if the value cannot be read. Treating it as missing would leave a search with no time limit
+/// while the clock runs.
 fn clock<'a>(it: &mut Peekable<impl Iterator<Item = &'a str>>) -> u64 {
     if let Some(n) = large(it) {
         return n;

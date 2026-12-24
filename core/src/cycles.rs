@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every reversible move of a piece other than a pawn, found by the change it makes to the key, so
-//! a position one move from an earlier one is found by a lookup and not by generating moves.
+//! Tells whether two positions are one move apart by looking up the difference between their keys.
+//! The table holds every move that can be undone, which no pawn move can, so no moves have to be
+//! generated.
 
 use crate::types::{Piece, Square};
 use crate::zobrist;
 
-/// A power of two over twice the moves, which two-choice placement needs to settle.
+/// More than twice the moves, because each has only two slots it can go in and a fuller table may
+/// never settle. It is a power of two because a slot is found with a bit mask.
 const SLOTS: usize = 8192;
 
-/// Each pair of squares a knight, bishop, rook, queen or king joins on an empty board, per colour.
+/// Every pair of squares that a piece other than a pawn can move between on an empty board, counted
+/// once for each kind of piece and each colour.
 const MOVES: usize = 3_668;
 
 struct Table {
-    /// Zero where empty: no move's change to the key is zero.
+    /// 0 marks an empty slot, which is safe because every move changes the key.
     keys: [u64; SLOTS],
-    /// The piece's index, then the two squares, the lower first.
+    /// The piece's index in `Piece::ALL`, then its two squares, the lower first.
     moves: [(u8, u8, u8); SLOTS],
 }
 
@@ -27,7 +30,6 @@ const fn second(key: u64) -> usize {
     ((key >> 16) as usize) & (SLOTS - 1)
 }
 
-/// On an empty board, so the squares between are checked against the position when it is asked.
 const fn joins(kind: usize, a: usize, b: usize) -> bool {
     let df = (a % 8).abs_diff(b % 8);
     let dr = (a / 8).abs_diff(b / 8);
@@ -43,7 +45,7 @@ const fn joins(kind: usize, a: usize, b: usize) -> bool {
 
 #[allow(
     clippy::large_stack_arrays,
-    reason = "only ever const-evaluated; the arrays land in .rodata, not on a stack"
+    reason = "this runs only at compile time, so the arrays end up in the binary, not on a stack"
 )]
 const fn build() -> Table {
     let (pieces, side) = zobrist::piece_and_side_keys();
@@ -64,7 +66,8 @@ const fn build() -> Table {
                     let mut mv = (piece as u8, a as u8, b as u8);
                     let mut slot = first(key);
                     let mut steps = 0;
-                    // A displaced entry moves to its other slot, until one lands in an empty one.
+                    // A move put into a full slot pushes out the one already there, which goes to
+                    // its own other slot, and so on until one lands in an empty slot.
                     loop {
                         let (k, m) = (table.keys[slot], table.moves[slot]);
                         table.keys[slot] = key;
@@ -96,8 +99,9 @@ const fn build() -> Table {
 #[allow(long_running_const_eval)]
 static TABLE: Table = build();
 
-/// The piece and the two squares of the reversible move that changes a key by `change`, if one
-/// does.
+/// The piece and the two squares of the move that changes a key by `change`. The table is built for
+/// an empty board, so the caller must check which square the piece is on and that nothing stands
+/// between them.
 #[inline]
 #[must_use]
 pub fn find(change: u64) -> Option<(Piece, Square, Square)> {

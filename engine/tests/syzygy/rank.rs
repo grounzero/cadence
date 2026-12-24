@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Ranks built by hand, with no table: rounded distances and outcomes without a distance.
+//! A `Rank` orders the root's moves by the outcome a table gives them under the fifty-move rule.
+//! The tables' answers are written by hand here, so no table file is needed.
 
 use cadence_engine::score::{mate_in, mated_in, points};
 use cadence_engine::syzygy::Rank;
 use shakmaty_syzygy::{AmbiguousWdl, Dtz, MaybeRounded};
 
-/// The side to move's outcome, read for the side that moved into it.
+/// The crate gives the outcome for the side to move, and a rank is for the side that has just
+/// moved, so each outcome is turned round.
 fn for_mover(outcome: AmbiguousWdl) -> Rank {
     match outcome {
         AmbiguousWdl::Loss => Rank::Win,
@@ -19,8 +21,8 @@ fn for_mover(outcome: AmbiguousWdl) -> Rank {
     }
 }
 
-/// A rounded distance may be a ply longer than it reads, so one landing on the hundredth half-move
-/// ranks between the two outcomes it may be, on either side and at any counter.
+/// A rounded distance may be one ply longer than it reads, so one that lands on the hundredth
+/// half-move may be in time or too late. It ranks between those two outcomes.
 #[test]
 fn a_distance_at_the_hundredth_half_move_ranks_by_whether_it_was_rounded() {
     use MaybeRounded::{Precise, Rounded};
@@ -48,7 +50,9 @@ fn a_distance_at_the_hundredth_half_move_ranks_by_whether_it_was_rounded() {
     }
 }
 
-/// Wherever the counter has run, a distance ranks as the crate's own outcome for it reads.
+/// The crate's own reading is the reference once the counter has started. At a counter of 0 it says
+/// no rounded distance lands on the hundredth half-move, and `Rank` does not rely on that, so 0 is
+/// left out.
 #[test]
 fn a_distance_ranks_as_the_crate_reads_it_once_the_counter_has_run() {
     for counter in 1..=120 {
@@ -67,8 +71,8 @@ fn a_distance_ranks_as_the_crate_reads_it_once_the_counter_has_run() {
     }
 }
 
-/// A WDL table answers as though the move zeroed the counter, so a win or a loss it reads is settled
-/// only with the counter at zero or at a hundred half-moves.
+/// A WDL file answers as if the counter had just been reset, so the win or loss it gives is certain
+/// at 0. At 100 it is certainly drawn, and in between it may be either.
 #[test]
 fn an_outcome_without_a_distance_is_settled_only_at_the_counter_s_ends() {
     use shakmaty_syzygy::Wdl as W;
@@ -93,7 +97,6 @@ fn an_outcome_without_a_distance_is_settled_only_at_the_counter_s_ends() {
     }
 }
 
-/// The tables cannot settle an unsettled rank, so the root reports what the search found.
 #[test]
 fn an_unsettled_rank_reports_the_search_s_own_score() {
     for searched in [

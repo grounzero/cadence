@@ -413,7 +413,8 @@ def install_configuration(
     engine_directory.mkdir(parents=True, exist_ok=True)
     site_directory.mkdir(parents=True, exist_ok=True)
     book_directory.mkdir(parents=True, exist_ok=True)
-    # Descriptors for books the official checkout does not carry, each naming its zip and SHA-256.
+    # The books that the official checkout does not hold. Each file here names a book's zip and its
+    # SHA-256.
     books = sorted((OVERLAY / "Books").glob("*.json"))
 
     secure_write(
@@ -581,8 +582,8 @@ def render(template: Path, values: dict[str, str]) -> str:
 
 
 def forwarded_proto_source(behind_https_proxy: bool) -> str:
-    # Only trust an incoming scheme when the deployment explicitly declares
-    # that a trusted outer proxy terminates HTTPS.
+    # The scheme that a request claims is trusted only if the deployment says that a trusted proxy
+    # in front of this one handles HTTPS.
     return "$http_x_forwarded_proto" if behind_https_proxy else "$scheme"
 
 

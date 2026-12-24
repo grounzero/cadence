@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every way into the loader, given every fault a header can carry: what each one answers is
-//! written down in `header_refusals.txt` and held there, so the header's parsing can change shape
-//! without a file being refused by another name or let in.
+//! Faults in a net's header, each given to six of the ways into the loader. Each answer is held to
+//! `header_refusals.txt`, so that a change to the header's parsing cannot let a bad file in or
+//! refuse it by another name.
 
 use std::fmt::Write as _;
 
@@ -10,10 +10,8 @@ use cadence_core::features::NUM_INPUTS;
 use cadence_nnue::net::HEADER_LEN;
 use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
 
-/// What each way in answered for each fault, on the tree this test was written against.
 const WANT: &str = include_str!("header_refusals.txt");
 
-/// A sound file of each shape the loader reads: the narrow width, and the wide under each layout.
 fn sound() -> Vec<(&'static str, Vec<u8>)> {
     let wide = |inputs| Network::<WIDE>::generate_as(0xc0de, inputs, Provenance::SelfPlay);
     vec![
@@ -29,8 +27,8 @@ fn sound() -> Vec<(&'static str, Vec<u8>)> {
 
 type Fault = (&'static str, fn(&mut Vec<u8>));
 
-/// One fault for each field the header holds and each length a file can have that is not its own.
-/// The offsets are the header's, written out here because the layout is the file format.
+/// The offsets are written out here and not taken from the code, because they are the file format
+/// and must not change with the code.
 const FAULTS: &[Fault] = &[
     ("nothing", |_| {}),
     ("another magic", |b| b[0] ^= 1),
@@ -81,7 +79,6 @@ fn said<T>(answer: Result<T, LoadError>) -> String {
     answer.map_or_else(|e| e.to_string(), |_| "loads".to_string())
 }
 
-/// Every way a file's bytes reach the loader, each answering in the error's own words.
 fn answers(bytes: &[u8]) -> [(&'static str, String); 6] {
     let head = &bytes[..bytes.len().min(HEADER_LEN)];
     [
@@ -114,8 +111,8 @@ fn transcript() -> String {
     out
 }
 
-/// Set `CADENCE_WRITE_HEADER_REFUSALS` to a path to write what this tree answers there, which is
-/// how the file was made; otherwise every line must be the line the file holds.
+/// Set `CADENCE_WRITE_HEADER_REFUSALS` to a path to write the answers there instead of checking
+/// them, which is how `header_refusals.txt` is made again.
 #[test]
 fn every_header_fault_is_answered_as_it_was_at_every_way_in() {
     let got = transcript();
@@ -129,7 +126,8 @@ fn every_header_fault_is_answered_as_it_was_at_every_way_in() {
     assert_eq!(got.lines().count(), WANT.lines().count(), "the line count");
 }
 
-/// A sound file loads by each way in that reads its width, so the faults above are faults.
+/// Shows that the files the faults are made in are sound, so each refusal above comes from its
+/// fault.
 #[test]
 fn a_sound_file_loads_where_its_width_is_read() {
     for (shape, bytes) in sound() {
@@ -143,8 +141,8 @@ fn a_sound_file_loads_where_its_width_is_read() {
     }
 }
 
-/// A wide plain net's file with every row of lanes followed by zeros to 768, and a header naming
-/// that width: the same net a third wider, built from bytes so no type has to exist to make it.
+/// A net 512 wide with zero lanes added to make it 768 wide. It is put together from bytes, so that
+/// the loader is tested on a file the 768-wide writer did not make.
 fn padded_file() -> Vec<u8> {
     let wide = Network::<WIDE>::generate_as(0xc0de, Inputs::Plain, Provenance::SelfPlay).to_bytes();
     let (header, payload) = wide.split_at(HEADER_LEN);
@@ -159,8 +157,6 @@ fn padded_file() -> Vec<u8> {
     file
 }
 
-/// The either-width loader reads the third width by the header's word for it, and writes the file
-/// back as it read it.
 #[test]
 fn a_file_768_wide_loads_by_the_width_its_header_names() {
     let file = padded_file();

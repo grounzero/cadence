@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A wrong exchange value is invisible to every other test, so it is held to a second
-//! implementation that plays the exchange out through the legal generator. The constructed
-//! positions pin each mechanism to a hand-worked number with and without it, and least valuable
-//! means value, then `PieceType` order, then square, the king first at zero.
+//! Other tests check at most the sign of an exchange, so each value is compared with a second
+//! implementation that plays the exchange out through the legal move generator. Both take with the
+//! least valuable piece first: by value, then `PieceType` order, then square, with the king at zero
+//! so that it goes first.
 
 mod support;
 
@@ -13,12 +13,8 @@ use cadence_core::types::{File, Rank};
 use cadence_core::{
     Bitboard, Colour, Move, Piece, PieceType, START_FEN, Square, generate_legal, parse_uci,
 };
-use cadence_engine::see::{VALUES, see, see_ge, value};
+use cadence_engine::static_exchange::{VALUES, see, see_ge, value};
 use support::{Rng, board, mirror_fen};
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn fen(b: &Board) -> String {
     b.to_fen(FenStyle::Shredder)
@@ -33,7 +29,6 @@ fn sq(s: &str) -> Square {
     Square::from_algebraic(s).unwrap_or_else(|| panic!("not a square: {s}"))
 }
 
-/// The ranks flip, the files stay.
 fn mirror_uci(uci: &str) -> String {
     uci.chars()
         .map(|c| match c {
@@ -50,11 +45,8 @@ fn piece_type_at(b: &Board, s: Square) -> PieceType {
     )
 }
 
-// ---------------------------------------------------------------------------
-// The oracle
-// ---------------------------------------------------------------------------
-
-/// Counted by the oracle from the generator, not from the function under test.
+/// How often each case came up, counted by `oracle` below, which does not use the function under
+/// test.
 #[derive(Debug, Default)]
 struct Census {
     positions: usize,
@@ -63,29 +55,22 @@ struct Census {
     captures: usize,
     castles: usize,
     en_passant: usize,
-    /// The first move promotes.
     promotes_first: usize,
-    /// A recapture promotes.
     promotes_later: usize,
-    /// A recapturer that did not attack the square before the first move:
-    /// an x-ray, revealed by a piece that has since left.
+    /// Pieces that attack the square only once another has left the line in front of them.
     x_rays: usize,
-    /// A piece that attacks the square and may not capture on it while its
-    /// side is not in check from anywhere else: a pin.
+    /// Pieces that attack the square and may not take on it, while no piece elsewhere gives check.
     pinned: usize,
-    /// The same, with its side in check from a piece not on the square: a
-    /// discovered check barred it.
+    /// The same, while a piece elsewhere gives check.
     barred_by_check: usize,
-    /// A king that attacks the square and may not go there.
+    /// Kings that attack the square and may not go there.
     king_refused: usize,
     king_recaptures: usize,
-    /// A side that could recapture and chose not to.
     declined: usize,
-    /// The longest exchange, in captures including the first.
+    /// In captures, the first included.
     longest: usize,
 }
 
-/// Material `m` takes off the board, plus what a promotion puts on it.
 fn gained(b: &Board, m: Move) -> i32 {
     let victim = if m.is_en_passant() {
         value(PieceType::Pawn)
@@ -100,7 +85,7 @@ fn gained(b: &Board, m: Move) -> i32 {
     victim + bonus
 }
 
-/// With `best`, every legal recapture is tried rather than the cheapest.
+/// With `best`, every legal recapture is tried, where `see` takes only with the cheapest piece.
 fn play_out(
     b: &mut Board,
     to: Square,
@@ -116,7 +101,6 @@ fn play_out(
         .filter(|m| m.to_sq() == to && m.is_capture() && !m.is_en_passant())
         .collect();
 
-    // Who attacks the square and cannot take on it, and why.
     let pseudo = b.attackers_to(to, b.occupied()) & b.by_colour(stm);
     let checked_from_elsewhere = (b.checkers() & !to.bb()).any();
     for s in pseudo {
@@ -136,8 +120,7 @@ fn play_out(
         return 0;
     }
 
-    // Least valuable first: value, then piece-type order, then square. A promoting pawn is four
-    // moves with one key, and the best is taken.
+    // A promoting pawn is four moves with the same key, and the best of them is taken.
     let key = |m: &Move| {
         let pt = piece_type_at(b, m.from_sq());
         (value(pt), pt.index(), m.from_sq().index())
@@ -173,7 +156,6 @@ fn play_out(
     result.max(0)
 }
 
-/// `b` comes back as it went in.
 fn oracle(b: &mut Board, m: Move, best: bool, census: &mut Census) -> i32 {
     if !best {
         census.moves += 1;
@@ -202,8 +184,8 @@ fn oracle(b: &mut Board, m: Move, best: bool, census: &mut Census) -> i32 {
     g - reply
 }
 
-/// The failure names which of the two disagreed with the hand-worked number, because the two
-/// failures mean different things.
+/// The two messages differ because the failures do: either the position is not what its author
+/// thought, or the function is wrong.
 fn check(b: &Board, uci: &str, expected: i32) {
     let m = mv(b, uci);
     let mut census = Census::default();
@@ -228,15 +210,10 @@ fn check(b: &Board, uci: &str, expected: i32) {
     );
 }
 
-/// `check`, in both colours.
 fn check_both(fen_w: &str, uci: &str, expected: i32) {
     check(&board(fen_w), uci, expected);
     check(&board(&mirror_fen(fen_w)), &mirror_uci(uci), expected);
 }
-
-// ---------------------------------------------------------------------------
-// The values
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_values_order_the_pieces_and_make_a_minor_for_a_minor_level() {
@@ -253,20 +230,15 @@ fn the_values_order_the_pieces_and_make_a_minor_for_a_minor_level() {
     for pt in PieceType::ALL {
         assert_eq!(value(pt), VALUES[pt.index()]);
     }
-    // Two minors are worth more than a rook and less than a rook and a
-    // pawn, a rook and a pawn less than two minors plus nothing: the usual
-    // relations, so that an exchange's sign matches what a player would say.
+    // The usual relations between the pieces, so that the sign of an exchange is what a player
+    // would say.
     assert!(2 * value(Knight) > value(Rook));
     assert_eq!(value(Rook) + value(Pawn), 2 * value(Knight));
     assert!(value(Queen) > value(Rook) + value(Bishop));
 }
 
-// ---------------------------------------------------------------------------
-// Constructed positions, one mechanism each, with and without
-// ---------------------------------------------------------------------------
-
-/// A rook takes a pawn defended by a rook, with a second rook behind the
-/// first on the file. The x-ray is what turns a loss into a gain.
+/// The rook on d1 attacks d5 only once the rook in front of it has left (an x-ray), and counting it
+/// turns a loss into a gain.
 #[test]
 fn an_x_ray_behind_the_capturer_is_counted() {
     let with = "3rk3/8/8/3p4/8/3R4/8/3RK3 w - - 0 1";
@@ -281,14 +253,12 @@ fn an_x_ray_behind_the_capturer_is_counted() {
         b.attackers_to(d5, b.occupied().without(d3)).contains(d1),
         "and must once d3 is lifted"
     );
-    // Rxd5 100, Rxd5 500, Rxd5 500: the second white rook wins the pawn.
+    // Rxd5, Rxd5 and Rxd5 gain 100, 500 and 500, so the second white rook wins the pawn.
     check_both(with, "d3d5", 100);
-    // Without it, Rxd5 Rxd5 and the pawn cost a rook.
+    // Without it, Rxd5 Rxd5 gives a rook for a pawn.
     check_both(without, "d3d5", -400);
 }
 
-/// A knight takes a pawn whose only defender, a knight, is pinned to its
-/// king by a bishop. Put a pawn on the pin line and the defender is free.
 #[test]
 fn a_pinned_defender_does_not_recapture_and_a_blocker_on_the_pin_line_frees_it() {
     let pinned = "4k3/8/2n5/8/B2p4/5N2/8/6K1 w - - 0 1";
@@ -306,9 +276,8 @@ fn a_pinned_defender_does_not_recapture_and_a_blocker_on_the_pin_line_frees_it()
     check_both(freed, "f3d4", -200);
 }
 
-/// The move has to be quiet: a piece pinned at the root is alone on its line, so the square it
-/// takes on was empty. A rule refusing every pinned piece calls the step free; it loses a queen for
-/// a bishop.
+/// A pinned piece may still move along its pin, so a rule that refused every pinned piece would
+/// call this queen move safe. The first move is quiet because the squares along a pin are empty.
 #[test]
 fn a_pinned_piece_captures_along_its_pin_line() {
     let fen_w = "7k/8/8/4b3/8/8/1B6/K2Q4 w - - 0 1";
@@ -323,13 +292,10 @@ fn a_pinned_piece_captures_along_its_pin_line() {
         "and d4 must lie on its pin line"
     );
     assert!(b.piece_at(d4).is_none(), "and d4 must be empty");
-    // Qd4 0, Bxd4 900, Bxd4 300.
+    // Qd4 takes nothing, then Bxd4 gains 900 and Bxd4 300.
     check_both(fen_w, "d1d4", -600);
 }
 
-/// A rook takes a rook defended by a knight, and a pawn stands ready to
-/// recapture on the eighth rank. Without the promotion the knight's
-/// recapture is worth taking; with it the knight stays put.
 #[test]
 fn a_promotion_on_a_recapture_is_worth_the_promoted_piece() {
     let fen_w = "k6r/5nP1/8/8/8/8/8/K6R w - - 0 1";
@@ -340,16 +306,15 @@ fn a_promotion_on_a_recapture_is_worth_the_promoted_piece() {
         b.attackers_to(h8, b.occupied()).contains(sq("g7")),
         "the pawn on g7 must attack h8"
     );
-    // Rxh8 500; Nxh8 500 would be answered by gxh8=Q 300 + 800, so the
-    // knight declines. Without the promotion, 500 - 300 = 200 is worth
-    // taking and the exchange would be 300.
+    // The knight declines: Nxh8 takes 500, but gxh8=Q then gains 300 and another 800 for the
+    // promotion. With no promotion it would take, and the exchange would be worth 300.
     check_both(fen_w, "h1h8", 500);
-    // The first move promoting: gxh8=Q 500 + 800, Nxh8 900, Rxh8 300.
+    // When the pawn takes first, gxh8=Q gains 1,300, then Nxh8 900 and Rxh8 300.
     check_both(fen_w, "g7h8q", 700);
 }
 
-/// An en-passant capture opens the file behind the captured pawn, not only
-/// the one behind the capturer: the rook on d1 sees d6 through d5.
+/// An en passant capture empties the captured pawn's square as well as the capturer's, and that
+/// lets the rook on d1 attack d6.
 #[test]
 fn en_passant_opens_the_file_behind_the_captured_pawn() {
     let with = "3r3k/8/8/3pP3/8/8/8/3R3K w - d6 0 1";
@@ -367,16 +332,14 @@ fn en_passant_opens_the_file_behind_the_captured_pawn() {
     );
     let m = mv(&b, "e5d6");
     assert!(m.is_en_passant());
-    // exd6 100, Rxd6 100, Rxd6 500.
+    // exd6, Rxd6 and Rxd6 gain 100, 100 and 500, so Black does not take back.
     check_both(with, "e5d6", 100);
-    // Without the rook behind, exd6 Rxd6: a pawn each.
+    // Without the rook behind, exd6 Rxd6 is a pawn each.
     check_both(without, "e5d6", 0);
 }
 
-/// A pawn takes a knight next to the king, and the king may not recapture
-/// because the pawn's departure has opened a bishop's diagonal onto the
-/// square. The square was not attacked when the king looked at it; it is
-/// once the capture has been made.
+/// By leaving c6 the pawn opens the bishop's diagonal onto the square it takes on. Attackers read
+/// before the move would miss the bishop and let the king take.
 #[test]
 fn a_king_does_not_recapture_onto_a_square_the_capturer_uncovered() {
     let with = "4k3/3n4/2P5/8/B7/8/8/7K w - - 0 1";
@@ -395,9 +358,8 @@ fn a_king_does_not_recapture_onto_a_square_the_capturer_uncovered() {
     check_both(without, "c6d7", 200);
 }
 
-/// A knight takes a pawn and, by leaving the e-file, uncovers a rook's
-/// check on the king. The pawn that defends the square may not recapture:
-/// its capture would not answer the check.
+/// By leaving the e-file the knight uncovers a check from the rook, and the pawn that defends d6
+/// cannot answer that check by taking.
 #[test]
 fn a_discovered_check_bars_every_recapture_but_the_kings() {
     let with = "4k3/2p5/3p4/8/4N3/8/8/4R2K w - - 0 1";
@@ -418,8 +380,8 @@ fn a_discovered_check_bars_every_recapture_but_the_kings() {
     check_both(without, "e4d6", -200);
 }
 
-/// Neither black piece on the e-file is pinned until the knight recaptures and pins the bishop
-/// behind it. A pin mask taken from the root would let the bishop take.
+/// Neither black piece on the e-file is pinned at first; the knight's recapture leaves the bishop
+/// behind it pinned. Pins worked out once at the start would let the bishop take.
 #[test]
 fn a_pin_that_arises_during_the_exchange_is_seen() {
     let fen_w = "4k3/4b3/4n3/2p5/1P6/1N6/8/4R2K w - - 0 1";
@@ -439,41 +401,34 @@ fn a_pin_that_arises_during_the_exchange_is_seen() {
     );
     b.unmake_move(second);
     b.unmake_move(first);
-    // Nxc5 100, Nxc5 300, bxc5 300, and the bishop may not take back.
-    // Were it allowed: Bxc5 100 makes the knight's recapture worth 100
-    // and the whole exchange 0.
+    // Nxc5, Nxc5 and bxc5 gain 100, 300 and 300, and the bishop may not take back. If it could, the
+    // exchange would be worth 0.
     check_both(fen_w, "b3c5", 100);
 }
 
-/// The queen could recapture and does not, because the pawn would take it; without the pawn, it
-/// does.
+/// The queen could take back, but the pawn would then take the queen, so Black does better to stop.
 #[test]
 fn the_side_to_move_may_decline() {
     let with = "3q3k/8/8/3n4/4P3/8/8/3R3K w - - 0 1";
     let without = "3q3k/8/8/3n4/8/8/8/3R3K w - - 0 1";
     check_both(with, "d1d5", 300);
     check_both(without, "d1d5", -200);
-    // And the pawn taking first: exd5 300, Qxd5 100, Rxd5 900, so the
-    // queen declines and the pawn simply wins the knight.
+    // When the pawn takes first the queen declines again: it would be lost to the rook for a pawn.
     check_both(with, "e4d5", 300);
 }
 
-/// A quiet move onto an attacked square is an exchange with nothing taken
-/// first: the rook steps into the queen's file and is lost for nothing,
-/// unless the pawn defends it, when the queen would be lost for the rook
-/// and declines.
+/// The first move takes nothing, but the piece it moves can still be lost. Without the pawn the
+/// queen wins the rook on d5, and with it the queen would be lost in turn.
 #[test]
 fn a_quiet_move_is_an_exchange_that_takes_nothing_first() {
     let defended = "3q3k/8/8/8/4P3/8/8/3R3K w - - 0 1";
     let hanging = "3q3k/8/8/8/8/8/8/3R3K w - - 0 1";
     check_both(defended, "d1d5", 0);
     check_both(hanging, "d1d5", -500);
-    // A king step is never answered: nothing may take a king, and the move
-    // is legal, so the square is safe.
+    // Nothing may take a king, and its move is legal, so the square it steps to is safe.
     check_both(hanging, "h1h2", 0);
 }
 
-/// Castling is not an exchange.
 #[test]
 fn a_castle_evaluates_to_zero() {
     let b = board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
@@ -487,11 +442,7 @@ fn a_castle_evaluates_to_zero() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The corpus
-// ---------------------------------------------------------------------------
-
-/// The pieces a random placement draws from: pawn-heavy, like a game.
+/// Pawns are listed three times, because a game has more of them than of any other piece.
 const MENU: [PieceType; 7] = [
     PieceType::Pawn,
     PieceType::Pawn,
@@ -502,8 +453,7 @@ const MENU: [PieceType; 7] = [
     PieceType::Queen,
 ];
 
-/// Whether one more `pt` for `c` leaves material that promotion from eight pawns can give, which
-/// `from_fen` requires.
+/// `from_fen` refuses more pieces than the missing pawns could have promoted to.
 fn promotion_allows(cells: &[Option<Piece>; 64], c: Colour, pt: PieceType) -> bool {
     let mut count = [0usize; 6];
     for p in cells.iter().flatten().filter(|p| p.colour() == c) {
@@ -522,8 +472,7 @@ fn promotion_allows(cells: &[Option<Piece>; 64], c: Colour, pt: PieceType) -> bo
     count[PieceType::Pawn.index()] + promoted <= 8
 }
 
-/// Rejected with `None` when the side not to move is in check: the function is specified over
-/// reachable positions.
+/// `None` when the side not to move is in check, which no game can reach.
 fn random_placement(rng: &mut Rng) -> Option<Board> {
     let mut cells: [Option<Piece>; 64] = [None; 64];
     let wk = Square::new(u8::try_from(rng.below(64)).expect("fits"));
@@ -567,9 +516,8 @@ fn random_placement(rng: &mut Rng) -> Option<Board> {
         Colour::Black
     };
 
-    // An en-passant square, when a pawn of the side not to move stands on
-    // the rank a double push reaches, the two squares behind it are empty,
-    // and an enemy pawn stands beside it to take it.
+    // Set wherever a double push could just have been played beside an enemy pawn, because
+    // otherwise no random position would hold an en passant capture.
     let them = stm.flip();
     let mut ep = None;
     for f in 0..8u8 {
@@ -623,8 +571,8 @@ fn random_placement(rng: &mut Rng) -> Option<Board> {
     if b.opponent_in_check() { None } else { Some(b) }
 }
 
-/// Walks prefer a double push beside an enemy pawn half the time, so en-passant captures are
-/// reached in numbers.
+/// Half the time a walk prefers a double push beside an enemy pawn, because chance alone reaches
+/// few en passant captures.
 fn positions() -> Vec<Board> {
     let mut out: Vec<Board> = support::corpus_fens()
         .iter()
@@ -705,9 +653,9 @@ fn the_function_agrees_with_the_play_out_over_the_corpus_and_random_positions() 
                 fen(&b),
                 m.to_uci_chess960()
             );
-            // Cheapest-first against both sides choosing freely, measured
-            // and not gated, on the captures the exhaustive play-out can
-            // afford.
+            // Taking with the cheapest piece is also compared with both sides choosing freely, and
+            // the difference is printed, not checked. Squares with many attackers are skipped
+            // because every order of captures is tried.
             if m.is_capture() {
                 if b.attackers_to(m.to_sq(), b.occupied()).count() > 8 {
                     best_skipped += 1;
@@ -731,8 +679,8 @@ fn the_function_agrees_with_the_play_out_over_the_corpus_and_random_positions() 
          {best_higher} of those higher under free choice"
     );
 
-    // Each floor is about half of what the corpus reached when written, so a corpus that stops
-    // reaching a case fails rather than passing vacuously.
+    // Each floor is about half of what these positions reach. If they stopped reaching a case, the
+    // test would otherwise pass with nothing checked.
     assert!(census.positions >= 12_000, "{census:#?}");
     assert!(census.in_check_at_root >= 1_500, "{census:#?}");
     assert!(census.captures >= 20_000, "{census:#?}");
@@ -749,7 +697,7 @@ fn the_function_agrees_with_the_play_out_over_the_corpus_and_random_positions() 
     assert!(census.longest >= 6, "{census:#?}");
 }
 
-/// The corpus's positions one move on, which the search reaches first.
+/// One move on from each corpus position, which is where a search first asks about exchanges.
 fn corpus_children() -> Vec<Board> {
     let mut out = Vec::new();
     for f in support::corpus_fens() {
@@ -763,8 +711,8 @@ fn corpus_children() -> Vec<Board> {
     out
 }
 
-/// The threshold answer at every noisy move and castle of the corpus, its children and the
-/// play-out's positions, over a sweep of thresholds and the three around each exact value.
+/// `see_ge` stops as soon as its answer is certain, so it is compared with `see`, which reads the
+/// whole exchange. The three thresholds around the exact value are where stopping too early shows.
 #[test]
 fn the_threshold_answer_agrees_with_the_exchange_everywhere() {
     let (mut moves, mut asked, mut above) = (0usize, 0usize, 0usize);

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! No node count sees emission or parsing, whose failure is an illegal move in a tournament game.
-//! Non-960 castling spells `e1g1` unless a quiet king move to `g1` is also legal; parsing accepts
-//! both spellings in both modes.
+//! Perft never writes or reads a move as text, so a mistake there would first show as an illegal
+//! move in a real game. White's kingside castle from e1 is written `e1g1` in ordinary chess and
+//! `e1h1` in Chess960, and both must be read in either mode.
 
 mod support;
 
@@ -32,8 +32,8 @@ fn round_trip(label: &str, fen: &str) {
             );
         }
 
-        // The option governs output only. Whichever spelling this move has in
-        // the other mode must still parse, in this one.
+        // The `UCI_Chess960` option changes only how moves are written, so both spellings must be
+        // read whatever it is set to.
         let spellings = [to_uci(*m, &legal, true), to_uci(*m, &legal, false)];
         for s in &spellings {
             assert_eq!(
@@ -45,7 +45,8 @@ fn round_trip(label: &str, fen: &str) {
     }
 }
 
-/// Four can castle immediately, covering the spelling only Chess960 has.
+/// In some of these arrays White can castle at once by swapping the king and the rook, which
+/// ordinary chess never has.
 #[test]
 fn uci_round_trips_over_all_960_start_arrays() {
     for (n, fen) in generate::all_960_start_fens().into_iter().enumerate() {
@@ -53,7 +54,8 @@ fn uci_round_trips_over_all_960_start_arrays() {
     }
 }
 
-/// Promotions, en passant and captures only appear once the game has moved on.
+/// The start arrays have no captures, promotions or en passant, so these positions come from
+/// further into a game.
 #[test]
 fn uci_round_trips_over_random_positions() {
     let seeds = generate::walk_seeds();

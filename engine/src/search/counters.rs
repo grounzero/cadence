@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nothing here calls into another part of the search, which is what lets every other part call it.
+//! Counts and readers that any part of the search may use, so nothing here may call back into the
+//! search.
 
 use std::sync::atomic::Ordering;
 
 use cadence_core::Move;
 
-use super::{Limits, Search};
-use crate::conthist::ContinuationHistory;
+use super::{Limits, Search, Verdict};
+use crate::continuation_history::ContinuationHistory;
 use crate::history::History;
 use crate::score::Score;
 
-/// A count only tests read, kept by the `counters` feature and compiled to nothing without it.
-/// Nothing on a decision path reads one, so a search is the same with the feature as without.
+/// Only tests read these. Without the `counters` feature they compile to nothing, and no decision
+/// may depend on one, or a test build would search differently from a release.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Counter {
     #[cfg(feature = "counters")]
@@ -51,41 +52,42 @@ impl Counter {
     }
 }
 
-/// Every count the search keeps for its gates, each read on no decision path, so a
-/// depth-limited search stays a function of the code.
+/// What the tests read to see which rule acted. No decision may depend on these.
 #[derive(Default)]
 pub(super) struct Stats {
     pub(super) corrhist_updates: Counter,
     pub(super) corrhist_applied: Counter,
     pub(super) null_attempts: Counter,
     pub(super) null_cutoffs: Counter,
-    /// Lets the zugzwang gate see the refusal decide, not merely no null move.
+    /// Counted apart, so that a test can tell the null move was refused for lack of pieces and not
+    /// merely left untried.
     pub(super) null_refused_material: Counter,
-    /// The same for an entry's bound below beta.
+    /// The same, where the table said the null move would not cut.
     pub(super) null_refused_table: Counter,
     pub(super) lmr_reductions: Counter,
     pub(super) lmr_researches: Counter,
     pub(super) lmr_pv_lessened: Counter,
     pub(super) lmr_cut_reduced_more: Counter,
     pub(super) lmr_losing_captures: Counter,
-    /// Two, so a gate can tell a table that only credits from one that also debits.
+    /// Counted apart, so that a test can tell a history that only rewards from one that also marks
+    /// down.
     pub(super) history_reduced_less: Counter,
     pub(super) history_reduced_more: Counter,
     pub(super) history_debits: Counter,
-    /// As the butterfly's, and the reads that found no frame, so a gate sees the root and the null
-    /// move skipped.
+    /// The last counts the times there was no earlier move to look back on, so that a test can see
+    /// the root and the null move are skipped.
     pub(super) continuation_credits: Counter,
     pub(super) continuation_debits: Counter,
     pub(super) continuation_absent: Counter,
-    /// The check-exemption count lets a gate see the exemption decide.
+    /// The last lets a test see that moves giving check are kept.
     pub(super) futility_nodes: Counter,
     pub(super) futility_skipped: Counter,
     pub(super) futility_kept_check: Counter,
-    /// What this rule adds over the margin, which is asked first.
+    /// Only what late move pruning adds, because the futility margin is asked first.
     pub(super) lmp_nodes: Counter,
     pub(super) lmp_skipped: Counter,
     pub(super) lmp_kept_check: Counter,
-    /// The refusal count lets a gate see the full-window refusal decide.
+    /// The last lets a test see that an open window refuses the rule.
     pub(super) reverse_futility_cutoffs: Counter,
     pub(super) reverse_futility_refused_window: Counter,
     pub(super) probcut_attempts: Counter,
@@ -93,27 +95,31 @@ pub(super) struct Stats {
     pub(super) probcut_cutoffs: Counter,
     pub(super) probcut_refused_window: Counter,
     pub(super) iir_nodes: Counter,
-    /// Nodes that searched a legal stored move before generating, and those it cut.
     pub(super) stored_first: Counter,
     pub(super) stored_first_cutoffs: Counter,
-    /// The first shows the in-check horizon is reached, without which the second proves nothing.
+    /// `singular_nested` counts the verifications that ran inside another. `singular_nodes` counts
+    /// the nodes of the outermost ones only, because those already include the nested ones' nodes.
+    pub(super) singular_tests: Counter,
+    pub(super) singular_nested: Counter,
+    pub(super) singular_extensions: Counter,
+    pub(super) singular_nodes: Counter,
+    pub(super) multicut_cutoffs: Counter,
+    /// The second proves nothing unless the first shows that positions in check were reached at
+    /// all.
     pub(super) evasion_lists: Counter,
     pub(super) evasion_lists_reordered: Counter,
-    /// With the picker's own count, one for each place an exchange is read, so a gate can account
-    /// for every read.
+    /// One for each place that works out an exchange. With the picker's own count they must add up
+    /// to every exchange worked out.
     pub(super) probcut_exchanges: Counter,
     pub(super) quiescence_exchanges: Counter,
     pub(super) evasion_exchanges: Counter,
-    /// Every static reading, the net's or the handcrafted one's, so a timing can price it per node.
+    /// Counted so that the cost of an evaluation for each node can be worked out from a timing.
     pub(super) static_evals: Counter,
-    /// Static evaluations taken from the table in place of a reading.
     pub(super) table_evals: Counter,
-    /// Quiescence nodes the table answered before their stand pat.
     pub(super) quiescence_table_cutoffs: Counter,
 }
 
-/// Each a reading of one count, compiled only with the `counters` feature and named as the
-/// tests read it.
+/// Makes a public reader for each count, under the name the tests use.
 macro_rules! counters {
     ($($(#[$doc:meta])* $name:ident => $field:ident;)*) => {
         $(
@@ -141,47 +147,38 @@ impl<S: crate::search::Settings> Search<'_, S> {
         null_cutoffs => null_cutoffs;
         null_refused_by_material => null_refused_material;
         null_refused_by_table => null_refused_table;
-        /// Late moves first searched at reduced depth.
         lmr_reductions => lmr_reductions;
-        /// Reduced searches that beat alpha and were re-run at full depth.
         lmr_researches => lmr_researches;
-        /// Late moves at PV nodes whose reduction the PV term lowered.
         lmr_pv_lessened => lmr_pv_lessened;
-        /// Late moves at expected cut nodes whose reduction the cut-node term raised.
         lmr_cut_reduced_more => lmr_cut_reduced_more;
-        /// Losing captures given a reduction before the PV term.
         lmr_losing_captures => lmr_losing_captures;
         history_reduced_less => history_reduced_less;
         history_reduced_more => history_reduced_more;
-        /// Quiet moves the cutoffs debited.
         history_debits => history_debits;
-        /// Nodes the margin admitted; its siblings count the quiet moves skipped there and the skips
-        /// refused for giving check.
         futility_nodes => futility_nodes;
         futility_skipped => futility_skipped;
         futility_kept_check => futility_kept_check;
         lmp_nodes => lmp_nodes;
         stored_first => stored_first;
         stored_first_cutoffs => stored_first_cutoffs;
-        /// Observations folded into the correction table, and nodes that read a non-zero correction
-        /// back.
+        /// The first counts what the correction history learned, the second the nodes where it
+        /// changed the evaluation.
         corrhist_updates => corrhist_updates;
         corrhist_applied => corrhist_applied;
         lmp_skipped => lmp_skipped;
         lmp_kept_check => lmp_kept_check;
         reverse_futility_cutoffs => reverse_futility_cutoffs;
-        /// Nodes the margin would have returned but for the full window.
         reverse_futility_refused_by_window => reverse_futility_refused_window;
-        /// Nodes that ran the capture probe, captures it searched at reduced depth, and those that cut
-        /// the node.
         probcut_attempts => probcut_attempts;
         probcut_searches => probcut_searches;
         probcut_cutoffs => probcut_cutoffs;
-        /// Probes refused for the full window.
         probcut_refused_by_window => probcut_refused_window;
-        /// Nodes searched shallower because their table probe named no move.
         iir_nodes => iir_nodes;
-        /// Evasion lists the quiescence search prepared, and those whose head the sort changed.
+        singular_tests => singular_tests;
+        singular_nested => singular_nested;
+        singular_extensions => singular_extensions;
+        singular_nodes => singular_nodes;
+        multicut_cutoffs => multicut_cutoffs;
         evasion_lists => evasion_lists;
         evasion_lists_reordered => evasion_lists_reordered;
         probcut_exchanges => probcut_exchanges;
@@ -189,7 +186,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         evasion_exchanges => evasion_exchanges;
     }
 
-    /// Since the `Search` was built, not since the run: the cache is kept across runs.
+    /// Counted from when the `Search` was made, because the cache outlives each search.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn pawn_cache_probes(&self) -> u64 {
@@ -213,15 +210,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     counters! {
-        /// Continuation entries the cutoffs credited.
         continuation_credits => continuation_credits;
-        /// Continuation entries the cutoffs debited.
         continuation_debits => continuation_debits;
-        /// Offsets a node found no frame for, above the root or below a null move.
         continuation_absent => continuation_absent;
     }
 
-    /// Elapsed milliseconds at the end of each completed iteration.
     #[must_use]
     pub fn iterations_ms(&self) -> &[u64] {
         &self.run.iterations
@@ -232,15 +225,29 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &self.run.roots
     }
 
-    /// Zero before any iteration completes.
+    /// The only way for a caller to learn what the search concluded. `None` until an iteration has
+    /// completed.
+    #[must_use]
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.run.roots.last().map(|&(mv, score)| Verdict {
+            mv,
+            score,
+            depth: self.run.completed_depth,
+        })
+    }
+
+    /// For tests only, so that play has to go through [`Search::verdict`].
+    #[cfg(any(test, feature = "counters"))]
     #[must_use]
     pub fn completed_depth(&self) -> u32 {
         self.run.completed_depth
     }
 
-    /// From the side to move's point of view.
+    /// For tests only, so that play has to go through [`Search::verdict`]. It is there even when no
+    /// iteration completed.
+    #[cfg(any(test, feature = "counters"))]
     #[must_use]
-    pub fn score(&self) -> Score {
+    pub fn reported_score(&self) -> Score {
         self.run.score
     }
 
@@ -266,7 +273,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &self.root_filter
     }
 
-    /// Whether a node below the root probes the tables.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn probes(&self) -> bool {
@@ -278,7 +284,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// Before the PV term changes `base`, so it counts the term deciding and not the ply delivered.
+    /// Call before the later terms change `base`: this counts the captures the rule chose, not the
+    /// reduction they ended up with.
     #[inline]
     pub(super) fn count_lmr_losing_capture(&mut self, base: u32, m: Move) {
         self.stats
@@ -290,14 +297,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
         u64::try_from(self.clock.start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// From the run's start, where a `ponderhit` moves only the budget's origin, so a rate over it
-    /// divides the nodes by the time they took.
+    /// Counts time spent pondering, so that dividing the nodes by it gives a true speed.
     pub(super) fn reported_ms(&self) -> u64 {
         u64::try_from(self.clock.reported_from.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// The group's where one is watching: the siblings' counts from their slots, this worker's
-    /// live.
+    /// With several threads, the total over all of them: this thread's own count as it stands, and
+    /// what the others last published.
     #[inline]
     pub(super) fn reported_nodes(&self) -> u64 {
         let Some((nodes, worker_index)) = self.shared_nodes else {
@@ -312,8 +318,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         })
     }
 
-    /// Only the owner writes the slot, so `Relaxed` suffices. Shared cache lines measured under 1
-    /// percent of throughput up to 18 threads, about 3 percent at 64.
+    /// `Relaxed` is enough because only this thread writes its count. Sharing the cache lines
+    /// measured under 1 percent of speed up to 18 threads and about 3 percent at 64.
     #[inline]
     pub(super) fn publish_nodes(&self) {
         if let Some((nodes, worker_index)) = self.shared_nodes {
@@ -327,10 +333,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use crate::search::Search;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
 
-    /// The one externally visible thing `Threads` above one changes; asserted directly because a
-    /// search shows it only when helpers get scheduled.
+    /// Checked directly, because a real search shows it only when the helper threads happen to be
+    /// given time.
     #[test]
     fn reported_nodes_sums_the_group_and_reads_its_own_count_live() {
         let stop = AtomicBool::new(false);
@@ -355,7 +361,8 @@ mod tests {
             "own count live plus every sibling's slot"
         );
 
-        // Stale until it publishes, which is why the live count comes from the field.
+        // This thread's published count lags behind until it publishes again, which is why its own
+        // count is read directly.
         assert_eq!(slots[0].load(Ordering::Relaxed), 0);
         search.publish_nodes();
         assert_eq!(slots[0].load(Ordering::Relaxed), 7);

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! If Cadence disagrees with these six positions, Cadence is wrong; in the DFRC sections the corpus
-//! is a live suspect. The deep tier takes 23.56 s for all six, release, Apple silicon, measured
-//! 2026-08-25.
+//! These six positions have well-established counts, so if one differs, the engine is wrong. The
+//! slow half runs only when asked for and takes about 24 seconds for all six in a release build on
+//! Apple silicon, and this command runs the first two:
 //!
 //! ```text
 //! cargo test --release --test standard_perft -- --ignored deep_perft_startpos deep_perft_kiwipete

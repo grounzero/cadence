@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pinned trainer's weight clip against the engine's loader: it keeps each weight, each
-//! accumulator lane and each perspective's output sum inside the loader's bounds.
+//! Checks that the pinned trainer's limit on each weight keeps a net inside the loader's bounds for
+//! one weight, one accumulator lane and one perspective's output sum.
 
 use bullet_lib::nn::optimiser::AdamWParams;
 use cadence_nnue::net::OUTPUT_BLOCK;
@@ -9,19 +9,19 @@ use cadence_nnue::net::{QA, QB};
 use cadence_nnue::{HIDDEN, WIDE, WIDER};
 use cadence_train::export::output_clip;
 
-/// Active features a lane sums at most, one a piece on the board.
+/// A lane sums at most one weight for each piece on the board.
 const MAX_ACTIVE: i64 = 32;
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "the scales are small powers and near them"
+    reason = "the scales are `QA` and `QB`, which an f32 holds exactly"
 )]
 fn quantised(weight: f32, scale: i32) -> i64 {
     (weight * scale as f32).round() as i64
 }
 
-/// The recipe's optimiser clips every weight to 1.98 either way, read at the pinned revision; a
-/// trainer that changed it would change what every bound below rests on.
+/// Every bound below rests on the pinned trainer's optimiser clipping each weight to 1.98 either
+/// way. A version that clipped at another value must fail here.
 #[test]
 fn the_trainers_clip_is_the_one_read_at_its_pin() {
     let params = AdamWParams::default();
@@ -29,8 +29,8 @@ fn the_trainers_clip_is_the_one_read_at_its_pin() {
     assert!((params.min_weight + 1.98).abs() < f32::EPSILON);
 }
 
-/// A clipped output weight quantises to at most 127, the loader's range for one, and a lane of 32
-/// clipped feature weights and a clipped bias stays inside `i16`.
+/// A clipped output weight quantises to at most 127, the most the loader allows for one. A lane
+/// adds up to 32 feature weights and a bias, and must stay inside an `i16`.
 #[test]
 fn the_clip_holds_each_weight_and_lane_inside_the_loader() {
     let clip = AdamWParams::default().max_weight;
@@ -39,8 +39,8 @@ fn the_clip_holds_each_weight_and_lane_inside_the_loader() {
     assert!(lane <= i64::from(i16::MAX), "a lane could reach {lane}");
 }
 
-/// Every output weight at the clip keeps one perspective's sum inside `i32`, which the loader
-/// bounds, while both together pass it, which is why the evaluation adds them in `i64`.
+/// With every weight at the limit, one perspective's sum fits in an `i32` and both together do not.
+/// That is why the evaluation adds the two in `i64`.
 #[test]
 fn the_clip_holds_each_perspectives_output_sum() {
     let clip = AdamWParams::default().max_weight;
@@ -54,9 +54,8 @@ fn the_clip_holds_each_perspectives_output_sum() {
     );
 }
 
-/// The wide recipe clips its output weights to 1.0, which quantises to 64, so 512 of them at the
-/// clip keep a perspective's sum inside `i32` where the optimiser's own 1.98 would not; the narrow
-/// recipe sets no clip of its own.
+/// At 512 lanes the optimiser's own limit of 1.98 would let a perspective's sum overflow an `i32`.
+/// The recipe's limit of 1.0 quantises to 64, which keeps it inside.
 #[test]
 fn the_wide_clip_holds_each_perspectives_output_sum() {
     assert_eq!(output_clip(HIDDEN), None);
@@ -72,8 +71,8 @@ fn the_wide_clip_holds_each_perspectives_output_sum() {
     );
 }
 
-/// The third width takes the wide clip: the engine sums its output layer in blocks, and the clip
-/// that holds a block of 512 lanes inside `i32` holds each of its blocks.
+/// The engine sums a wider net's output layer in blocks of 512 lanes, so the limit that holds one
+/// block holds them all.
 #[test]
 fn the_third_width_takes_the_wide_clip_for_each_block() {
     assert_eq!(output_clip(WIDER), output_clip(WIDE));

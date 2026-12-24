@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where a node gets its evaluation: the evaluation itself, the table's bound on it and the correction history's adjustment.
+//! Where a node's evaluation comes from: the table if it is stored there, otherwise the net or the
+//! handcrafted evaluation, then a correction learned from earlier searches.
 
 use cadence_core::Colour;
 
 use super::Search;
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, Score};
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// The static evaluation, with the corrected one written to the node's row, read before the
-    /// node folds anything in so no correction has seen the score it will be scored against.
-    /// `stored` is the table's, which is the board's own reading.
+    /// Returns the uncorrected evaluation, which is what the table stores, and keeps the corrected
+    /// one for this ply. Call it before the node updates the correction history, or the correction
+    /// would already know this node's own result.
     pub(super) fn corrected_eval(
         &mut self,
         board: &Position,
@@ -23,6 +24,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         side: Colour,
         stored: Option<Score>,
     ) -> Option<Score> {
+        // With a move left out, this same position has just been evaluated and its value is still
+        // kept for this ply. Nothing is returned because such a node stores nothing.
+        if !self.excluded[ply].is_null() {
+            return None;
+        }
         if in_check {
             self.heuristics.evals[ply] = None;
             return None;
@@ -37,7 +43,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         Some(raw)
     }
 
-    /// A debug build reads the board again, so a stored evaluation that is not the board's fails.
+    /// Debug builds evaluate the board again, to catch a stored evaluation that does not belong to
+    /// it.
     pub(super) fn table_eval(&mut self, board: &Position, eval: Score) -> Score {
         self.stats.table_evals.add_one();
         debug_assert_eq!(
@@ -48,7 +55,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         eval
     }
 
-    /// The net's score where the position carries one, the handcrafted evaluation's otherwise.
     pub(super) fn static_eval(&mut self, board: &Position) -> Score {
         self.stats.static_evals.add_one();
         board

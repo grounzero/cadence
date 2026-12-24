@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Repository chores, run as `cargo xtask <subcommand>`; not a workspace member.
+//! Repository chores, run as `cargo xtask <subcommand>`. This crate is not in the workspace, so
+//! commands such as `cargo test --workspace` do not reach it.
 
 #![forbid(unsafe_code)]
 
@@ -60,8 +61,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// A pass saying only "OK" reads like one that looked at everything, so each check names what
-/// it did not.
+/// Each check says what it did not look at, because a bare "OK" reads as if it had looked at
+/// everything.
 fn stating(code: ExitCode, spots: &[&str]) -> ExitCode {
     for spot in spots {
         println!("  not examined: {spot}");
@@ -85,8 +86,8 @@ fn usage() {
     );
 }
 
-/// The tree this run stands in, never the one the checker was built in: a built checker copied
-/// into another worktree would otherwise read the tree it came from.
+/// Finds the tree this run stands in, not the one the checker was built in. A built checker copied
+/// into another worktree would otherwise check the tree it came from.
 fn repo_root() -> PathBuf {
     let here = std::env::current_dir().expect("a current directory");
     tree_above(&here).unwrap_or_else(|| {
@@ -98,10 +99,9 @@ fn repo_root() -> PathBuf {
     })
 }
 
-/// This crate's manifest, which marks a tree's root whether or not git can be asked.
+/// This crate's manifest, which marks a tree's root even where git cannot be asked.
 const MANIFEST: &str = "xtask/Cargo.toml";
 
-/// The nearest directory, from `start` up, that holds [`MANIFEST`].
 fn tree_above(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -137,7 +137,6 @@ mod tests {
         }
     }
 
-    /// A scratch tree: the root is found from any directory inside it and from none outside it.
     #[test]
     fn the_root_is_the_tree_a_run_stands_in() {
         let base = std::env::temp_dir().join(format!("xtask-root-{}", std::process::id()));
@@ -157,8 +156,8 @@ mod tests {
         assert_eq!(outside, None, "a directory above the tree");
     }
 
-    /// Cargo runs these tests from the crate's own directory, so a run in place reads the tree
-    /// it was built in.
+    /// Cargo runs these tests from the crate's own directory, so the tree found must be the one
+    /// that holds the crate.
     #[test]
     fn a_run_in_place_reads_the_tree_it_was_built_in() {
         let built = Path::new(env!("CARGO_MANIFEST_DIR"))
