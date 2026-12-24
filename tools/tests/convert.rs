@@ -998,8 +998,7 @@ fn deduplication_counts_the_repeats_across_games_whole_under_a_sample() {
         assert!(ok, "{text}");
         text.lines()
             .find(|l| l.starts_with("  standard repeated positions"))
-            .map(str::to_string)
-            .unwrap_or_else(|| panic!("no repeats line in\n{text}"))
+            .map_or_else(|| panic!("no repeats line in\n{text}"), str::to_string)
     };
     let whole = across("whole", &[]);
     let sampled = across("sampled", &["--report-sample", "16"]);
