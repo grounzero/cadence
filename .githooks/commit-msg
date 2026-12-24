@@ -1,30 +1,30 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Enforces the `Bench: <n>` trailer required by the bench contract.
+# Checks that a commit message declares any change to the bench's node count, in a `Bench: <n>`
+# line.
 #
-# The node count printed by a fixed-depth search over a fixed position set is
-# the regression detector for the whole engine, and it is only a usable signal
-# if every change to it is declared. `bench.txt` holds the current expected
-# count; this hook makes the commit message agree with it.
+# The bench searches fixed positions to a fixed depth, so its node count depends on the code alone,
+# and a change that no one declared may be a bug. `bench.txt` holds the count that the message must
+# agree with.
 #
-# Inert when bench.txt is absent -- as it was before the first bench landed,
-# and as it is in a checkout that has lost the file -- because a hook that
-# rejects every commit for a file that does not exist would simply be turned
-# off. CI diffs the count against the file and catches what this cannot.
+# Without `bench.txt` a message being written is not checked at all, because a hook that refused
+# every commit for a missing file would soon be turned off. CI still reads the stored message, and
+# compares the count with the file.
 #
 # Install with:  cargo xtask install-hooks
 #            or: git config core.hooksPath .githooks
 #
-# CI passes a second argument, the commit whose stored message this is, and
-# checks it against that commit's own bench.txt, merges included.
+# CI passes a second argument, the commit whose stored message this is. The message is then checked
+# against that commit's own bench.txt, and merges are checked too.
 
 set -eu
 
 MSG_FILE="$1"
 COMMIT="${2:-}"
 BENCH_FILE="bench.txt"
-# A message git has stored keeps its `#` lines; unquoted where it is passed, so it vanishes when empty.
+# Git keeps the `#` lines of a stored message. This is not quoted where it is used, so that it
+# disappears when it is empty.
 STORED=${COMMIT:+--stored}
 
 fail() {
@@ -36,17 +36,17 @@ fail() {
 
 # --- cases where the message is not the author's to write -----------------
 
-# A merge made on GitHub carries the pull request's title and no hook runs there, so CI reads the title.
+# A merge made on GitHub carries the pull request's title and runs no hook, so CI reads that title.
 trap 'echo "  not examined: a merge message or a fixup, where no commit is named (exempt here)" >&2' EXIT
 
-# A merge commit's message is generated, and a conflict resolution changes no
-# node count of its own; CI still reads the merge once it is made.
+# Git writes a merge commit's message, so it is not checked while the merge is being made. CI reads
+# it afterwards, and asks for a declared count if no parent has that count.
 if [ -z "$COMMIT" ] && [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
     exit 0
 fi
 
-# fixup!/squash!/amend! messages are consumed by the rebase that absorbs them,
-# so only where they are written: a stored one may have landed unfolded.
+# A rebase folds fixup!, squash! and amend! commits away, so their messages are exempt while they
+# are being written. A stored one is not, because it may have landed without that rebase.
 if [ -z "$COMMIT" ] && head -n 1 "$MSG_FILE" | grep -qE '^(fixup|squash|amend)! '; then
     exit 0
 fi
@@ -64,21 +64,16 @@ fi
 
 # --- no planning labels in the message ------------------------------------
 
-# The message is the one place `cargo xtask check-boundary` cannot reach: it
-# reads files, and a commit message is not one yet. So the file half of that
-# rule runs in CI and this half runs here, which means this half is enforced
-# only in a clone that has run `cargo xtask install-hooks`. Hooks are not
-# cloned.
+# `cargo xtask check-boundary` reads files and cannot see a commit message, so the message is
+# checked for planning labels here. Git does not clone hooks, so in a clone without them only CI
+# runs this, over every commit a change adds.
 #
-# The pattern is a planning noun, an optional plural, optional label
-# punctuation, and a digit. `(^|[^A-Za-z0-9_])` rather than `\b`, which is a
-# GNU extension the BSD grep on the dev machine does not have.
+# The pattern is a planning word, an optional plural, any label punctuation and a digit. It starts
+# with `(^|[^A-Za-z0-9_])` and not with `\b`, because not every grep has `\b`.
 #
-# `step` is absent for the same reason it is absent from check-boundary: it
-# ordinarily means the stride of a loop. The collision that remains is
-# `phase`, which is also the tapered evaluation's own word, and there is no
-# file path here to exempt as check-boundary does. The escapes are in the
-# message below, and each of them is how the code itself writes it.
+# `step` is left out, as it is in check-boundary, because it usually means the stride of a loop.
+# `phase` is also the evaluation's own word and there is no file name here to exempt, so the text
+# printed below says how to write it.
 LABEL='(^|[^A-Za-z0-9_])(phase|item|gate|task|batch|milestone|checkpoint|review)(s|es)?[[:blank:]_:#-]*[0-9]'
 TEXT=$("$(dirname "$0")/clean-message" $STORED "$MSG_FILE")
 FOUND=$(printf '%s\n' "$TEXT" | grep -inE "$LABEL" | head -n 1 || true)
@@ -99,14 +94,10 @@ fi
 
 # --- no tool metadata in the message --------------------------------------
 
-# The rule and the reasoning behind it live in `check-message-metadata`,
-# beside this file, because CI runs that same script over the commits a
-# change adds. Hooks are per clone and are not cloned, so this half is the
-# fast one and the CI step is the gate, exactly as it is for the boundary
-# check that runs in `pre-commit`.
+# CI runs this same script over the commits a change adds, so that the rule is written only once.
+# The hook gives a fast answer, and the CI step is the one that cannot be skipped.
 #
-# It is reached through `$0` rather than a path relative to the repository
-# root, so that it is found whatever `core.hooksPath` points at.
+# The script is found through `$0`, so that it is found whatever `core.hooksPath` points at.
 "$(dirname "$0")/check-message-metadata" $STORED "$MSG_FILE"
 
 exit 0

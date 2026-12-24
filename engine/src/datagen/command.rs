@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence datagen`'s command line: the usage, each subcommand's arguments and its run, and the manifest.
+//! Picks the `cadence datagen` subcommand and runs it. `walk`, `values` and the settings of `run`
+//! read their arguments in their own files.
 
 #[cfg(feature = "packed-datagen")]
 use std::io::{self, Write};
@@ -30,11 +31,10 @@ use crate::transposition_table::Table;
 #[cfg(feature = "packed-datagen")]
 use crate::version;
 
-/// What a build without the packed writer answers `run` and `repair` with.
 pub const WITHOUT_PACKED: &str =
     "this binary was built without the packed writer (feature packed-datagen)";
 
-/// Only a command line that does not parse is answered with the usage.
+/// Only `Usage`, for a mistake in the command line, prints the usage after the error.
 pub(super) enum Failure {
     Usage(String),
     Work(String),
@@ -108,8 +108,8 @@ fn repair_from_args(args: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The paths given, chunks checked in parallel, the report and what was not examined, and with
-/// `--manifest` the directory's manifest written last, only when every chunk in it passed.
+/// The manifest is written last, and only once every chunk has passed, so that it never lists a
+/// chunk that failed.
 #[cfg(feature = "packed-datagen")]
 fn verify_from_args(args: &[String]) -> Result<(), Failure> {
     let manifest = args.iter().any(|a| a == "--manifest");
@@ -232,7 +232,8 @@ fn verify_paths(
     Ok(summaries)
 }
 
-/// Refused beside a `.tmp`, staged, and renamed into place, so a manifest is only ever whole.
+/// Refused while the directory holds a `.tmp`, which may be a chunk not yet closed. The file is
+/// renamed into place, so that a manifest is only ever whole.
 #[cfg(feature = "packed-datagen")]
 fn write_manifest(dir: &Path, summaries: &[verify::Summary]) -> Result<Vec<String>, String> {
     for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {

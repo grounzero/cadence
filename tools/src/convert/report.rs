@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The report, the output manifest with each file's SHA-256, and the synced write both go through.
+//! Makes the text of a conversion's report, which holds its counts, and of its manifest. The
+//! manifest gives the SHA-256 of what was read, of both record files and of the report.
 
 use super::Request;
 use super::counts::{
@@ -21,7 +22,6 @@ use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
 use super::{Scale, Take};
 
-/// What a unit read beside its games: the digests of its values files and the binpacks it read.
 pub(super) struct Beside<'a> {
     pub(super) values: Option<String>,
     pub(super) proven: Option<String>,
@@ -29,8 +29,7 @@ pub(super) struct Beside<'a> {
     pub(super) binpacks: &'a [Read],
 }
 
-/// One start kind's figures, each line opening with `name`; `s` scales the figures read from a
-/// sample, which `note` names.
+/// `s` scales up the figures that were read from a sample, and `note` says so in the text.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a position count is far below 2^52"
@@ -108,7 +107,8 @@ pub(super) fn report(
 ) -> String {
     let mut text = String::new();
     let n = request.report_sample;
-    // Figures read from a sample are scaled to the whole and say so; at 1 the text is unchanged.
+    // Figures read from a sample are scaled to the whole and marked, so that no one takes them for
+    // exact counts.
     let (s, note) = if n > 1 {
         (n as usize, format!(" (1 in {n} keys, scaled)"))
     } else {
@@ -152,8 +152,8 @@ pub(super) fn report(
     text
 }
 
-/// The kept records' disagreement over every dataset and kind, as five of its percentiles; a
-/// selection's own figures are read from this row of a conversion made without it.
+/// The numbers to give `--disagreement-keep` and `--disagreement-copy` are read from this line of a
+/// conversion made without them.
 fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
     let mut all = vec![0_u64; TOP + 1];
     for c in counts.iter().flatten() {
@@ -175,8 +175,8 @@ fn disagreement(text: &mut String, counts: &[[Counts; 2]], request: &Request) {
     );
 }
 
-/// The filters a flag turns on, each row written only with its flag, so a plain run's report is
-/// what it was.
+/// Each line is written only if its flag was given, so a flag that is not used leaves the report as
+/// it was.
 fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) {
     if request.adjudicate.is_some() {
         let _ = writeln!(
@@ -220,8 +220,8 @@ fn chosen_filters(text: &mut String, name: &str, c: &Counts, request: &Request) 
     }
 }
 
-/// The kept positions by the output bucket their piece count picks and by the mover's result, what
-/// three filters dropped beside them, and the kept again by exact piece count.
+/// The first two lines group piece counts as the network's output layers do, and the third gives
+/// each piece count alone.
 fn by_pieces(text: &mut String, name: &str, c: &Counts) {
     let (win, draw, loss) = (usize::from(WIN), usize::from(DRAW), usize::from(LOSS));
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
@@ -273,8 +273,7 @@ fn by_pieces(text: &mut String, name: &str, c: &Counts) {
     );
 }
 
-/// The report's figures read by key and by network input, each scaled by `s` and marked with `note`
-/// when read from a sample.
+/// `s` and `note` are as in `kind_lines`.
 fn sampled_figures(
     text: &mut String,
     overlap: usize,
@@ -326,7 +325,7 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.sync_all().map_err(failed)
 }
 
-/// The filters a unit was made with, in the order they are applied, then what its report sampled.
+/// Listed in a fixed order, which is not the order they are applied in.
 fn filters(request: &Request, beside: &Beside) -> String {
     let (values, proven) = (beside.values.as_deref(), beside.proven.as_deref());
     let mut filters =
@@ -416,7 +415,6 @@ fn filters(request: &Request, beside: &Beside) -> String {
     filters
 }
 
-/// The binpacks' part of the filters: how many of each are kept and how their scores are read.
 fn binpack_filters(request: &Request) -> String {
     let mut text = String::new();
     if let (Some(n), Some(scale)) = (request.binpack960_take, request.binpack960_scale) {
@@ -449,7 +447,6 @@ fn binpack_filters(request: &Request) -> String {
     text
 }
 
-/// The request, the sources, the filters, the counts and each output's SHA-256.
 pub(super) fn manifest(
     request: &Request,
     sets: &[Dataset],

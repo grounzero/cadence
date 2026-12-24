@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Replacement and aging.
+//! Which entry a full bucket gives up, and how old entries come to count for less.
 
 use cadence_core::Move;
 use cadence_engine::transposition_table::{Bound, Table};
@@ -8,18 +8,17 @@ use cadence_engine::transposition_table::{Bound, Table};
 use super::{one_bucket, table};
 use crate::support::Rng;
 
-/// A table returning whatever is in the bucket is deterministic, so the repeatability gates below
-/// would not notice it.
+/// A table that returned whatever its bucket held would still give the same answer every time, so a
+/// test of repeated searches would not notice.
 #[test]
 fn a_probe_returns_only_what_was_stored_for_that_key() {
-    // A small table and many keys, so buckets are contended and a probe
-    // that trusted the bucket would answer constantly.
+    // Few buckets and many keys, so that a probe which did not compare the key would nearly always
+    // find something.
     let t = Table::with_buckets(64).expect("a 64-bucket table");
     t.new_search();
     let mut rng = Rng::new(0xC0FF_EE00);
     let keys: Vec<u64> = (0..2000).map(|_| rng.next_u64()).collect();
-    // The depth is a function of the key, so a result found under the
-    // wrong key names itself.
+    // The depth depends on the key, so a result found under the wrong key gives itself away.
     let depth_of = |key: u64| -> u8 { (key % 200) as u8 + 1 };
     for &key in &keys {
         t.store(key, Move::NULL, 0, depth_of(key), Bound::Exact);
@@ -39,7 +38,6 @@ fn a_probe_returns_only_what_was_stored_for_that_key() {
         hits >= 64,
         "only {hits} of 2000 keys were still there, so nothing was probed"
     );
-    // And keys that were never stored must miss, whatever the buckets hold.
     let mut wrong = 0;
     for _ in 0..2000 {
         if t.probe(rng.next_u64()).is_some() {
@@ -68,7 +66,7 @@ fn a_bucket_holds_four_results_at_once() {
     }
 }
 
-/// The deep results are the expensive ones.
+/// The deepest results cost the most to find.
 #[test]
 fn the_shallowest_slot_is_the_one_replaced() {
     let t = one_bucket();
@@ -97,27 +95,25 @@ fn a_deeper_result_for_the_same_position_is_kept() {
     t.new_search();
     let key = 0x0BAD_C0DE_0BAD_C0DE;
     t.store(key, Move::NULL, 100, 8, Bound::Exact);
-    // A shallower bound tells the next probe less than what is there.
+    // A shallow bound tells the next probe less than the deeper result it would replace.
     t.store(key, Move::NULL, 200, 3, Bound::Lower);
     assert_eq!(t.probe(key).expect("still there").depth, 8);
     assert_eq!(t.probe(key).expect("still there").score, 100);
-    // A shallower *exact* score is worth having: it is a value, not a bound.
+    // A shallow exact score does replace it, because it is a value and not only a bound.
     t.store(key, Move::NULL, 300, 3, Bound::Exact);
     assert_eq!(t.probe(key).expect("still there").depth, 3);
     assert_eq!(t.probe(key).expect("still there").score, 300);
-    // And a deeper result always replaces.
     t.store(key, Move::NULL, 400, 12, Bound::Upper);
     assert_eq!(t.probe(key).expect("still there").depth, 12);
-    // One position occupies one slot however many times it is stored.
+    // One position takes one slot, however many times it is stored.
     let other = 0x1111_2222_3333_4444;
     t.store(other, Move::NULL, 1, 1, Bound::Exact);
     assert!(t.probe(other).is_some());
     assert!(t.probe(key).is_some());
 }
 
-/// A shallow store displaces a deep one once, then takes back its own slot, so a deep bucket keeps
-/// three. Refusing low-value stores was rejected: leaves are almost all of the tree, so almost
-/// every store would be refused.
+/// A shallow result of depth 1 or more takes one slot from a bucket of deep results, and the next
+/// one takes that same slot again. A result of depth 0 takes none.
 #[test]
 fn a_shallow_result_takes_one_slot_of_a_deep_bucket_and_no_more() {
     let t = one_bucket();
@@ -139,8 +135,6 @@ fn a_shallow_result_takes_one_slot_of_a_deep_bucket_and_no_more() {
             i + 1
         );
     }
-    // Only the last shallow result is still there: each took the previous
-    // one's slot.
     let kept = shallow.iter().filter(|&&k| t.probe(k).is_some()).count();
     assert_eq!(kept, 1, "{kept} of the four shallow results survived");
     assert!(
@@ -149,8 +143,8 @@ fn a_shallow_result_takes_one_slot_of_a_deep_bucket_and_no_more() {
     );
 }
 
-/// Without aging a bucket of deep results holds its slots all game; a generation is worth eight
-/// ply.
+/// Without ageing, a bucket of deep results would keep its slots for the whole game. Each new
+/// search takes eight plies off what an older entry is worth.
 #[test]
 fn a_new_search_ages_what_is_already_there() {
     let deep_survivors = |generations: usize| -> usize {
@@ -174,10 +168,10 @@ fn a_new_search_ages_what_is_already_there() {
         }
         keys.iter().filter(|&&k| t.probe(k).is_some()).count()
     };
-    // In the same search, four shallow stores share one slot (above).
+    // Within one search the four shallow stores share a slot, as above.
     assert_eq!(deep_survivors(0), 3);
-    // Three generations on, twenty ply less twenty-four is worth less than
-    // one, and the same four stores take the bucket over.
+    // Three searches later a depth of 20 is worth 20 less 24, below a depth of 1, so the same four
+    // stores take the whole bucket.
     assert_eq!(
         deep_survivors(3),
         0,
@@ -211,8 +205,9 @@ fn clearing_empties_the_table_and_resets_the_generation() {
     }
 }
 
-/// Sixteen mebibytes is four shares, so the counts below ask for one thread, fewer threads than
-/// shares, as many and more; the one-mebibyte table is too small to share at all.
+/// A clear is shared between threads only in parts of at least four mebibytes. So 16 MB makes at
+/// most four parts, asked for with fewer threads than that, as many and more, and 1 MB is too small
+/// to share.
 #[test]
 fn a_clear_by_several_threads_leaves_what_a_clear_by_one_does() {
     let keys: Vec<u64> = (1..=4_000u64)

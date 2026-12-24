@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Loading and probing the tables: known outcomes, open files, directories, failures, held reads.
+//! Reading the table files: known results, the limit on open files, missing and damaged files, and
+//! a read the operating system holds up. None of these may crash a session or leave a `go` without
+//! an answer.
 
 use std::sync::atomic::AtomicBool;
 
@@ -15,8 +17,9 @@ use cadence_engine::tune::{Tunable, Tunables};
 use super::{fixture_files, fixture_set, fixtures, loaded, scratch, wdl_only};
 use crate::support::{self, Engine, board, table};
 
-/// Mate in one, the side to move's loss, a capture into a won ending, a pawn about to queen, and
-/// three draws: each outcome is the game's and not the table's, so a table read wrongly fails here.
+/// Each outcome is known from the game and not read from a table, so a table that is read wrongly
+/// fails here. The positions are a mate in one, a lost side to move, a capture into a won ending, a
+/// pawn about to queen, and three draws.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn named_positions_probe_to_their_known_outcome() {
@@ -44,8 +47,7 @@ fn named_positions_probe_to_their_known_outcome() {
     assert_eq!(tables.failures(), 0);
 }
 
-/// Positions across most of the fixture tables, whose probes open their files and those of the
-/// endings their captures reach.
+/// The positions are of ten different endings, so that probing them all opens many table files.
 const ACROSS_TABLES: [&str; 10] = [
     "k7/8/1K6/8/8/8/7Q/8 w - - 0 1",
     "8/8/8/4k3/8/8/8/R3K3 w - - 0 1",
@@ -59,10 +61,10 @@ const ACROSS_TABLES: [&str; 10] = [
     "8/8/3k4/8/8/8/8/2B1K3 w - - 0 1",
 ];
 
-/// A position's WDL and DTZ answers, each `None` where the tables gave none.
+/// The WDL and DTZ answers, each `None` where the tables gave none.
 type Answer = (Option<Wdl>, Option<i32>);
 
-/// Every answer `ACROSS_TABLES` reads, probed twice over, with the most files held open at once.
+/// Every position is asked twice, so that a file closed in between has to be opened again.
 fn probed(tables: &Tables) -> (Vec<Answer>, usize) {
     let mut answers = Vec::new();
     let mut most = 0;
@@ -76,8 +78,8 @@ fn probed(tables: &Tables) -> (Vec<Answer>, usize) {
     (answers, most)
 }
 
-/// At its limit a set closes nothing; past it, down to two files, it answers as an unlimited one
-/// does and never holds more than its limit open.
+/// A set that may keep few files open must close and reopen them, and still answer as one without a
+/// limit does. With a limit just large enough it must close none.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_set_at_or_past_its_open_file_limit_answers_as_an_unlimited_one() {
@@ -103,8 +105,8 @@ fn a_set_at_or_past_its_open_file_limit_answers_as_an_unlimited_one() {
     }
 }
 
-/// Every capture of the bishop leaves a won rook ending, which the search reads from the table at
-/// the node after the capture rather than searching out.
+/// Taking the bishop leaves a won rook ending, which the search should read from the table and not
+/// search out.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn the_search_probes_after_a_capture_and_scores_the_band() {
@@ -130,9 +132,9 @@ fn the_search_probes_after_a_capture_and_scores_the_band() {
     let _ = std::fs::remove_dir_all(wdl_only);
 }
 
-/// A table's cutoff keeps the move the transposition table held for the node, so a later visit
-/// still tries it first. A drawn ending cuts exactly at the node's depth, and a won one cuts above
-/// beta at 49, the depth the clock's guard reads at a zero clock alone.
+/// A tablebase cutoff must keep the move the transposition table already holds for the node, so
+/// that a later visit tries it first. The draw is stored at the node's own depth, and the win at
+/// 49, a depth trusted only while the fifty-move counter is zero.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
@@ -156,9 +158,9 @@ fn a_table_cutoff_keeps_the_move_the_transposition_table_held() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A won KBNK placement 64 plies from zeroing, its win stored by a search at a zero clock, then the
-/// same placement at clock 41, where the fifty-move rule draws it first. The table may not read the
-/// win back there.
+/// This win is 64 plies from zeroing, so it is real at a counter of 0 and drawn at 41. The
+/// transposition table does not know the counter, so the win stored first must not be read back for
+/// the second.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it() {
@@ -187,9 +189,9 @@ fn a_table_win_stored_at_a_zero_clock_is_not_read_back_where_the_clock_draws_it(
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// White wins, and beta sits one above the table's floor at ply one, where alpha raised to the
-/// floor would leave the PV node a null window. A debug build checks each child's kind against its
-/// window, and the floor still bounds the value.
+/// Beta is one point above the least the table guarantees the node (its floor). Raising alpha to
+/// that floor would leave a node on the principal variation a window one point wide, which a debug
+/// build refuses.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
@@ -213,9 +215,9 @@ fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Black is lost by the tables, which bound the node from above without cutting a window open
-/// below every table loss. A stored king move asks the question and the other king move holds its
-/// singular beta, yet the node returns nothing the tables disprove.
+/// The tablebases say that Black is lost, but the window reaches below every such score, so they do
+/// not end the node. The other king move reaches the singular beta, and returning that score would
+/// contradict them.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn multicut_returns_nothing_past_a_table_loss() {
@@ -241,8 +243,8 @@ fn multicut_returns_nothing_past_a_table_loss() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// White wins by the tables, which floor the node without cutting its open window. A stored rook
-/// move asks the question, and the verification searches a move rather than take the table's win.
+/// The tablebases say that White wins, but the window reaches above every such score, so they do
+/// not end the node. The verification must search the other moves and not take that answer.
 #[test]
 #[cfg(debug_assertions)]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
@@ -271,8 +273,6 @@ fn the_excluded_node_takes_no_table_answer() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A castling right, too many pieces, a missing table and a spoilt one are each no result, and
-/// none panics.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn outside_the_tables_there_is_no_result_and_no_panic() {
@@ -307,9 +307,9 @@ fn outside_the_tables_there_is_no_result_and_no_panic() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A proven result is the side to move's own under its fifty-move counter: a win, a loss and a
-/// draw, a won ending at the last clock its win holds and drawn past it, and none outside the
-/// tables or where a distance is wanted and missing.
+/// `proven` answers only where the tables are certain of the side to move's result under its
+/// fifty-move counter. Outside the tables, and where a distance is needed and missing, it gives
+/// nothing.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
@@ -322,7 +322,8 @@ fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
     let at = |clock: i32| format!("8/8/8/8/8/8/2k5/KNB5 w - - {clock} 40");
     let dtz = tables.probe_dtz(&board(&at(0))).expect("a distance");
     assert_eq!(proven(&at(0)), Some(Wdl::Win));
-    // A rounded distance may be a ply longer than it reads, so each clock stands a ply off 100.
+    // A rounded distance may be one ply longer than it reads, so each counter is set one ply away
+    // from 100.
     assert_eq!(proven(&at(99 - dtz)), Some(Wdl::Win), "{dtz} plies");
     assert_eq!(proven(&at(101 - dtz)), Some(Wdl::Draw), "{dtz} plies");
     assert_eq!(proven("4k3/8/8/8/8/8/8/R3K3 w Q - 0 1"), None);
@@ -340,8 +341,9 @@ fn a_proven_result_is_the_side_to_move_s_own_under_its_counter() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Datagen's search again reads the tables after a capture inside it, so the bishop's capture
-/// scores as the won ending it reaches, and it leaves a position its marks pass over unsearched.
+/// Datagen can search a line's positions again with the tables, at those its marks name. The
+/// capture of the bishop must score as the won ending it leads to, and a position with no mark must
+/// get no score.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_re_search_reads_the_tables_where_its_marks_ask() {
@@ -374,8 +376,8 @@ fn a_re_search_reads_the_tables_where_its_marks_ask() {
     assert!(found[1][1].is_some_and(|s| s < points(0)), "{:?}", found[1]);
 }
 
-/// Two directories in one path read as one set, split at the platform's separator, `:` or `;` on
-/// Windows, and the other separator is part of a name.
+/// The path is split at `:`, or at `;` on Windows, and the other character is part of a directory's
+/// name.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn two_directories_split_at_the_platform_s_separator_read_as_one_set() {
@@ -407,8 +409,9 @@ fn two_directories_split_at_the_platform_s_separator_read_as_one_set() {
     let _ = std::fs::remove_dir_all(dtz);
 }
 
-/// A table that fails to open is not opened again at the next probe, so it stays unread when it
-/// reappears until the path is set again.
+/// A table whose first open failed is not tried again until the path is set again, so a missing
+/// file costs one failed open and not one at every probe. Only a failure because too many files
+/// were open is tried again.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_that_failed_to_open_is_not_opened_again() {
@@ -428,7 +431,8 @@ fn a_table_that_failed_to_open_is_not_opened_again() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A truncated file is named, and the rest of its directory loads past it.
+/// The crate's own scan of a directory stops at the first bad file, so the engine must add the
+/// files one at a time.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_bad_file_is_named_and_the_rest_of_its_directory_loads() {
@@ -449,8 +453,8 @@ fn a_bad_file_is_named_and_the_rest_of_its_directory_loads() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A table gone after loading fails on whichever thread probes it first, inside the search, and is
-/// named once in an `info string` however many probes fail on it.
+/// The file is removed after loading, so the first probe of it fails inside the search, on
+/// whichever thread gets there. It is named once, however many probes fail.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_gone_after_loading_is_named_once_whichever_thread_probes_it() {
@@ -460,7 +464,8 @@ fn a_table_gone_after_loading_is_named_once_whichever_thread_probes_it() {
         "setoption name SyzygyPath value {}",
         only.display()
     ));
-    // The root's four pieces are past the limit, so only the search's probes reach the rook ending.
+    // The root has four pieces, past the limit of three, so only the search below it asks about the
+    // rook ending.
     e.send("setoption name SyzygyProbeLimit value 3");
     e.send("setoption name Threads value 2");
     e.sync();
@@ -484,8 +489,6 @@ fn a_table_gone_after_loading_is_named_once_whichever_thread_probes_it() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A path loads the tables and prints how many; an empty one turns probing off, and every line a
-/// search prints without tables is the line it was.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_path_set_over_uci_probes_and_an_empty_one_stops() {
@@ -516,11 +519,11 @@ fn a_path_set_over_uci_probes_and_an_empty_one_stops() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Long enough that a search waiting on the read fails each gate below by a wide margin.
+/// So long that a search which waits for the read fails each test below by a wide margin.
 const HELD_MS: &str = "20000";
 
-/// A session whose first open of a table the operating system holds, as a stalled drive would, and
-/// whose root is in the tables, so a `go` reads one before it searches.
+/// The first opening of a table is held up, as a stalled drive would do. The root is in the tables,
+/// so a `go` reads one before it searches.
 fn held_up() -> Engine {
     let mut e = Engine::spawn_with(&[("CADENCE_TABLE_OPEN_DELAY_MS", HELD_MS)]);
     e.send(&format!("setoption name SyzygyPath value {}", fixtures()));
@@ -529,7 +532,6 @@ fn held_up() -> Engine {
     e
 }
 
-/// The `bestmove` line's move, which must be legal at the root `held_up` sets.
 fn answered(lines: &[String]) -> Move {
     let line = lines.last().expect("a bestmove line");
     let spelled = line
@@ -540,7 +542,7 @@ fn answered(lines: &[String]) -> Move {
     parse_uci(&legal, spelled).unwrap_or_else(|| panic!("{line}: not legal"))
 }
 
-/// `stop` waits a bounded time for the search, then answers for it with a legal move.
+/// `stop` waits a limited time for the search, and then the session answers in its place.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn stop_is_answered_while_a_tablebase_read_is_held_up() {
@@ -557,7 +559,7 @@ fn stop_is_answered_while_a_tablebase_read_is_held_up() {
     answered(&lines);
 }
 
-/// No `stop` comes, so the answer is owed by the move's own deadline.
+/// No `stop` is sent, so only the move's own deadline can bring the answer.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_timed_search_held_up_in_a_tablebase_read_answers_by_its_deadline() {
@@ -572,7 +574,6 @@ fn a_timed_search_held_up_in_a_tablebase_read_answers_by_its_deadline() {
     answered(&lines);
 }
 
-/// The process ends without waiting for the read.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn quit_ends_a_session_held_up_in_a_tablebase_read() {

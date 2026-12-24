@@ -2,7 +2,7 @@
 
 use cadence_core::{MAX_PLY, Move};
 
-/// Row `ply` holds the best line from that ply. `MAX_PLY` squared moves, 128 KiB, on the heap.
+/// Row `ply` holds the best line found from that ply. On the heap, because it takes 128 KiB.
 pub(super) struct PvTable {
     rows: Box<[Move]>,
     len: [usize; MAX_PLY],
@@ -23,7 +23,7 @@ impl PvTable {
         }
     }
 
-    /// `m` is the new best at `ply`: row `ply` becomes `m` followed by row `ply + 1`.
+    /// The best line from this ply becomes `m` followed by the best line from the next ply.
     pub(super) fn update(&mut self, ply: usize, m: Move) {
         if ply >= MAX_PLY {
             return;
@@ -35,7 +35,6 @@ impl PvTable {
         };
         let row = ply * MAX_PLY;
         self.rows[row] = m;
-        // Rows never overlap, so the copy is between disjoint ranges.
         let n = child_len.min(MAX_PLY - 1);
         for i in 0..n {
             self.rows[row + 1 + i] = self.rows[child_start + i];

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `white(pos) == -white(mirror(pos))` catches a wrongly flipped table or a one-sided term, and is
-//! only as good as its set, so the coverage is counted and asserted. "Not trivial" is there because
-//! a zero evaluation is perfectly symmetric.
+//! The main test swaps the colours of a position and expects its score to change only in sign,
+//! which catches a table turned the wrong way round or a term given to one side only. An evaluation
+//! that always returned zero would pass that, so other tests check that material and placement
+//! count.
 
 mod support;
 
@@ -19,7 +20,8 @@ fn white(board: &Board) -> Score {
     }
 }
 
-/// A king off the e-file or a castling rook off the a/h-file.
+/// Double Fischer Random Chess: each side starts from its own shuffled back rank, so a king or a
+/// castling rook may start on another file.
 fn is_dfrc(board: &Board) -> bool {
     let layout = board.layout();
     let rights = board.castling_rights();
@@ -40,7 +42,7 @@ fn is_dfrc(board: &Board) -> bool {
     })
 }
 
-/// A walk that ends restarts from its seed with the RNG's next seed.
+/// Some walks start from endings, to cover the end of the phase scale, where few pieces are left.
 fn positions() -> Vec<Board> {
     let mut out: Vec<Board> = support::corpus_fens().iter().map(|f| board(f)).collect();
     let mut seeds: Vec<String> = vec![START_FEN.to_string()];
@@ -48,14 +50,15 @@ fn positions() -> Vec<Board> {
     seeds.extend(support::ENDGAME_FENS.iter().map(|s| (*s).to_string()));
     let mut rng = Rng::new(0xE7A1_5E7A_1A7E_D001);
     for (i, fen) in seeds.iter().enumerate() {
-        // `from_fen` accepts a seed with the side not to move in check, which no game reaches; the
-        // assertion names such a seed rather than walking from it.
+        // `from_fen` accepts a position where the side not to move is in check, but no game can
+        // reach one, so a bad seed is refused here by name.
         let seed = board(fen);
         assert!(
             !seed.opponent_in_check(),
             "seed {fen}: the side not to move is in check"
         );
-        // The endgame seeds are few, so the quiet end of the phase scale gets more walking.
+        // The first 21 seeds are start positions. The few endings after them get more walks to make
+        // up for it.
         let walks = if i > 20 { 12 } else { 4 };
         for _ in 0..walks {
             let mut b = board(fen);
@@ -92,8 +95,6 @@ fn the_mirror_is_an_involution_and_preserves_legality() {
             "{fen} mirrors to {} with a different number of legal moves",
             m.to_fen(FenStyle::Shredder)
         );
-        // The mirror of the mirror's FEN text, too: the text transform and
-        // the board agree.
         assert_eq!(mirror_fen(&mirror_fen(&fen)), fen);
         checked += 1;
     }
@@ -106,9 +107,9 @@ fn the_evaluation_is_antisymmetric_under_a_colour_flip() {
     let mut total = 0usize;
     let mut rights_live = 0usize;
     let mut dfrc = 0usize;
-    let mut opening = 0usize; // phase == PHASE_MAX
-    let mut between = 0usize; // 0 < phase < PHASE_MAX
-    let mut ending = 0usize; // phase == 0
+    let mut opening = 0usize;
+    let mut between = 0usize;
+    let mut ending = 0usize;
     let mut black_to_move = 0usize;
     for b in &positions {
         let m = mirror(b);
@@ -121,9 +122,9 @@ fn the_evaluation_is_antisymmetric_under_a_colour_flip() {
             white(&m),
             m.to_fen(FenStyle::Shredder)
         );
-        // The side-to-move-relative form says the same thing.
+        // `evaluate` scores from the side to move's point of view, so here the two are equal and
+        // not opposite.
         assert_eq!(evaluate(b), evaluate(&m), "{fen}");
-        // And the phase does not depend on colour.
         assert_eq!(phase(b), phase(&m), "{fen}");
 
         total += 1;
@@ -146,8 +147,8 @@ fn the_evaluation_is_antisymmetric_under_a_colour_flip() {
             between += 1;
         }
     }
-    // A walk that missed the endgame, or a seed list without DFRC, would pass the property and mean
-    // nothing.
+    // The checks above prove little if the positions are all alike, so each kind must be well
+    // represented.
     println!(
         "coverage: {total} positions, {rights_live} with rights live, {dfrc} DFRC, \
          {black_to_move} Black to move, phase {PHASE_MAX}/between/0: {opening}/{between}/{ending}"
@@ -173,7 +174,8 @@ fn the_evaluation_is_antisymmetric_under_a_colour_flip() {
     assert!(ending >= 200, "only {ending} positions at phase 0");
 }
 
-/// The most material promotion gives a side, against a bare king.
+/// The most queens or rooks that promoting every pawn can give a side, and then the most material
+/// it can, each against a bare king.
 const EXTREME: [&str; 6] = [
     "QQQQQQQQ/Q7/8/8/8/8/8/k6K w - - 0 1",
     "qqqqqqqq/q7/8/8/8/8/8/K6k w - - 0 1",
@@ -186,8 +188,8 @@ const EXTREME: [&str; 6] = [
 #[test]
 fn the_evaluation_stays_inside_the_evaluation_bound() {
     let mut positions = positions();
-    // A mate score that is really an evaluation would be preferred to a real mate, or feared like
-    // one.
+    // This bound is short of every tablebase and mate score, so an evaluation inside it can never
+    // be taken for one. The search would otherwise prefer it to a real mate or avoid it like one.
     for fen in EXTREME {
         positions.push(board(fen));
     }
@@ -244,12 +246,11 @@ fn without(fen: &str, sq: &str) -> Board {
 
 #[test]
 fn material_is_counted_and_ordered() {
-    // The start position is level.
     assert_eq!(evaluate(&board(START_FEN)), points(0));
 
-    // The castling field is dropped so removing a rook leaves the FEN consistent. f7 because its
-    // removal frees no piece: a centre pawn's opens the bishop and queen at the bottom of their
-    // mobility tables.
+    // The FEN has no castling rights, so that a rook can be taken off and it stays valid. The pawn
+    // taken off is f7 because that frees no piece, while a centre pawn would also change what the
+    // bishop and the queen score for mobility.
     let base = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
     let gain = |sq: &str| white(&without(base, sq));
     let (pawn, knight, bishop, rook, queen) =
@@ -261,12 +262,13 @@ fn material_is_counted_and_ordered() {
     assert!(bishop < rook, "bishop {bishop} vs rook {rook}");
     assert!(rook < queen, "rook {rook} vs queen {queen}");
 
-    // And the same from Black's side, by symmetry of the construction.
+    // White is the side a pawn down here, so the same value must come back with the other sign.
     let base_b = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b - - 0 1";
     assert_eq!(white(&without(base_b, "f2")), -pawn);
 }
 
-/// Ranks 2 to 7 for the pawn, every square otherwise.
+/// The material value plus the average of the piece's square table. A pawn never stands on the
+/// first or last rank, so those squares are left out for it.
 fn effective(piece: usize) -> (i32, i32) {
     use cadence_engine::eval::{MATERIAL, PST};
     let (squares, n) = if piece == 0 { (8..56, 48) } else { (0..64, 64) };
@@ -278,8 +280,8 @@ fn effective(piece: usize) -> (i32, i32) {
 
 #[test]
 fn every_piece_is_worth_roughly_its_classical_value_in_both_phases() {
-    // Wide bands, for the order of magnitude. Effective values rather than a removal, because a
-    // fitted table puts its largest penalties on the home squares.
+    // The bands are wide because only the order of magnitude matters. The values are averages over
+    // the board, because one square can change a value a good deal, as a1 and h1 do for the rook.
     let bands = [
         ("pawn", 60..=160),
         ("knight", 250..=400),
@@ -299,15 +301,17 @@ fn the_phase_spans_the_scale() {
     assert_eq!(phase(&board(START_FEN)), PHASE_MAX);
     assert_eq!(phase(&board("8/1k6/8/8/8/8/6K1/8 w - - 0 1")), 0);
     assert_eq!(phase(&board("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")), 0);
-    // Monotone under removal: taking a piece off never raises the phase.
+    // The start position is already at `PHASE_MAX`, so this checks only that the phase never passes
+    // that limit.
     let base = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
     for sq in ["a8", "b8", "c8", "d8", "e7", "h1", "g1", "d1"] {
         assert!(phase(&without(base, sq)) <= PHASE_MAX, "{sq}");
     }
-    // Pawns do not count toward the phase; pieces do.
+    // Pawns do not count toward the phase, but pieces do.
     assert_eq!(phase(&without(base, "e7")), PHASE_MAX);
     assert!(phase(&without(base, "d8")) < PHASE_MAX);
-    // Surplus material saturates rather than overflowing the scale.
+    // Promotions can add more material than the start position has, and the phase must then stay at
+    // its maximum.
     assert_eq!(
         phase(&board("QQQQQQQQ/Q7/8/8/8/8/8/k6K w - - 0 1")),
         PHASE_MAX
@@ -316,7 +320,8 @@ fn the_phase_spans_the_scale() {
 
 #[test]
 fn the_evaluation_prefers_a_centralised_knight_and_an_advanced_pawn() {
-    // Pins that the tables are wired in and the right way up for both colours, not their values.
+    // Checks only that the square tables are used and are the right way up for both colours, so
+    // fitting them again does not break it.
     let rim = white(&board("4k3/8/8/8/8/8/8/N3K3 w - - 0 1"));
     let centre = white(&board("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1"));
     assert!(centre > rim, "knight a1 {rim} vs d4 {centre}");
@@ -332,7 +337,7 @@ fn the_evaluation_prefers_a_centralised_knight_and_an_advanced_pawn() {
     assert!(second_b < home_b, "black pawn e7 {home_b} vs e2 {second_b}");
 }
 
-/// Wide arithmetic, so nothing here wraps where the evaluation's own does not.
+/// Computed in `i64`, so that nothing overflows here where the evaluation itself does not.
 fn from_trace(b: &Board) -> i64 {
     let t = trace(b);
     let (mut mg, mut eg) = (0i64, 0i64);
@@ -347,8 +352,8 @@ fn from_trace(b: &Board) -> i64 {
 
 #[test]
 fn the_trace_dotted_with_the_weights_is_the_evaluation() {
-    // A term added outside the walk the trace records, or a weight read from anywhere but the
-    // table, breaks it.
+    // Fails if a term is added to the evaluation without the trace recording it, or if a weight is
+    // read from anywhere but the table.
     let mut positions = positions();
     positions.extend(EXTREME.iter().map(|f| board(f)));
     let bound = i64::from(score::value(score::below(MAX_EVAL)));
@@ -359,7 +364,7 @@ fn the_trace_dotted_with_the_weights_is_the_evaluation() {
         let rebuilt = from_trace(b);
         let evaluated = i64::from(score::value(white(b)));
         if rebuilt.abs() < bound {
-            // The clamp is the identity here, so this is equality before it.
+            // At this size the evaluation is not clamped, so the two must be exactly equal.
             assert_eq!(rebuilt, evaluated, "{fen}");
             exact += 1;
             if b.castling_rights() != CastlingRights::NONE {
@@ -385,10 +390,9 @@ fn the_trace_dotted_with_the_weights_is_the_evaluation() {
 }
 
 // Pawn structure
-// ---------------------------------------------------------------------------
 
-/// The pawn-structure coefficients of `fen`: passed on ranks 2 to 7, isolated, doubled,
-/// connected, White's count less Black's.
+/// White's count less Black's of passed pawns on ranks 2 to 7, then of isolated, doubled and
+/// connected pawns.
 fn pawn_terms(fen: &str) -> ([i32; 6], i32, i32, i32) {
     use cadence_engine::eval::{CONNECTED, DOUBLED, ISOLATED, PASSED};
     let t = trace(&board(fen));
@@ -404,33 +408,38 @@ fn pawn_terms(fen: &str) -> ([i32; 6], i32, i32, i32) {
 
 #[test]
 fn each_pawn_term_counts_what_it_names() {
-    // A lone passer on d5: passed on its fifth rank, and isolated.
+    // A passed pawn has no enemy pawn ahead of it on its own file or the files beside it. The pawn
+    // on d5 is also isolated, with no pawn of its own side on a file beside it.
     assert_eq!(
         pawn_terms("k7/8/8/3P4/8/8/8/7K w - - 0 1"),
         ([0, 0, 0, 1, 0, 0], 1, 0, 0)
     );
-    // Black's lone passer on d4 is on its fifth rank too, so the count is the negative.
+    // Black's pawn on d4 has reached its own fifth rank too, so the counts are the same with the
+    // sign changed.
     assert_eq!(
         pawn_terms("k7/8/8/8/3p4/8/8/7K w - - 0 1"),
         ([0, 0, 0, -1, 0, 0], -1, 0, 0)
     );
-    // An enemy pawn ahead on an adjacent file stops a passer, and here each stops the other.
+    // An enemy pawn ahead on a file beside it stops a pawn from being passed, and here each stops
+    // the other.
     assert_eq!(pawn_terms("k7/2p5/8/3P4/8/8/8/7K w - - 0 1").0, [0; 6]);
-    // One behind does not: d5 is passed on its fifth rank and c3 on Black's sixth.
+    // An enemy pawn that has already gone by does not: d5 is passed on White's fifth rank and c3 on
+    // Black's sixth.
     assert_eq!(
         pawn_terms("k7/8/8/3P4/8/2p5/8/7K w - - 0 1").0,
         [0, 0, 0, 1, -1, 0]
     );
-    // Doubled on c2 and c3: one extra pawn on the file, both isolated, neither defended.
-    // Neither has an enemy pawn ahead, so both are passed, on ranks 2 and 3.
+    // Only the second pawn on a file counts as doubled. Both pawns are isolated, and both are
+    // passed because no enemy pawn stands ahead of either.
     assert_eq!(
         pawn_terms("k7/8/8/8/8/2P5/2P5/7K w - - 0 1"),
         ([1, 1, 0, 0, 0, 0], 2, 1, 0)
     );
-    // A phalanx on d4 and e4 is two connected pawns; e3 defends d4 and is not itself connected.
+    // Two pawns side by side are both connected, but where one defends another only the defended
+    // pawn is.
     assert_eq!(pawn_terms("k7/8/8/8/3PP3/8/8/7K w - - 0 1").3, 2);
     assert_eq!(pawn_terms("k7/8/8/8/3P4/4P3/8/7K w - - 0 1").3, 1);
-    // The defended pawns are counted and not the defender: e3 guards d4 and f4, which is two.
+    // The pawn on e3 defends both d4 and f4, so two pawns are connected.
     assert_eq!(pawn_terms("k7/8/8/8/3P1P2/4P3/8/7K w - - 0 1").3, 2);
 }
 
@@ -463,9 +472,8 @@ fn a_mirrored_position_has_every_pawn_coefficient_negated() {
 }
 
 // Mobility
-// ---------------------------------------------------------------------------
 
-/// White's pieces less Black's.
+/// How many of White's pieces of this kind have exactly `count` usable squares, less Black's.
 fn mobility_at(fen: &str, piece: PieceType, count: usize) -> i32 {
     use cadence_engine::eval::{MOBILITY, MOBILITY_OFFSET};
     trace(&board(fen)).coefficients[MOBILITY + MOBILITY_OFFSET[piece.index()] + count]
@@ -473,8 +481,8 @@ fn mobility_at(fen: &str, piece: PieceType, count: usize) -> i32 {
 
 #[test]
 fn each_mobility_table_counts_the_usable_squares() {
-    // A knight on d4 reaches eight squares; an enemy pawn on e6 takes f5 from it but is itself a
-    // square it can use, and its own pawn on c2 takes c2.
+    // A square is usable if no piece of the same side stands on it and no enemy pawn attacks it. So
+    // the pawn on e6 costs the knight f5 but not e6, and the knight's own pawn costs it c2.
     assert_eq!(
         mobility_at("k7/8/8/8/3N4/8/8/7K w - - 0 1", PieceType::Knight, 8),
         1
@@ -487,7 +495,8 @@ fn each_mobility_table_counts_the_usable_squares() {
         mobility_at("k7/8/4p3/8/3N4/8/2P5/7K w - - 0 1", PieceType::Knight, 6),
         1
     );
-    // A slider stops at the first piece, and an own one is not counted.
+    // A bishop, a rook or a queen stops at the first piece in its way, and a piece of its own side
+    // is not counted.
     assert_eq!(
         mobility_at("k7/8/8/8/8/8/8/B6K w - - 0 1", PieceType::Bishop, 7),
         1
@@ -496,12 +505,13 @@ fn each_mobility_table_counts_the_usable_squares() {
         mobility_at("k7/8/8/8/3P4/8/8/B6K w - - 0 1", PieceType::Bishop, 2),
         1
     );
-    // An enemy king stops a rook and is counted; a Black piece counts against White.
+    // The enemy king's square counts too, which makes 14 for the rook. The rook is Black's, so the
+    // count is negative.
     assert_eq!(
         mobility_at("7k/8/8/8/8/8/8/r6K w - - 0 1", PieceType::Rook, 14),
         -1
     );
-    // A queen alone in the centre fills the last entry of its table.
+    // A queen can never reach more than 27 squares, so this is the last entry of its table.
     assert_eq!(
         mobility_at("k7/8/8/8/3Q4/8/8/7K w - - 0 1", PieceType::Queen, 27),
         1
@@ -541,9 +551,10 @@ fn every_knight_bishop_rook_and_queen_has_exactly_one_mobility_count() {
 }
 
 // King safety
-// ---------------------------------------------------------------------------
 
-/// White's entry less Black's: the attack table, then the shield table.
+/// Returns the attack table, which counts pieces that reach the squares around the enemy king, and
+/// then the shield table, which counts pawns in front of a side's own king. Each holds White's
+/// entry less Black's.
 fn king_terms(fen: &str) -> (Vec<i32>, Vec<i32>) {
     use cadence_engine::eval::{ATTACKERS, ATTACKERS_LEN, SHIELD, SHIELD_LEN};
     let t = trace(&board(fen));
@@ -553,7 +564,7 @@ fn king_terms(fen: &str) -> (Vec<i32>, Vec<i32>) {
     )
 }
 
-/// A table of `len` entries holding White's count `white` and Black's count `black`.
+/// What a table of `len` entries holds when White's count is `white` and Black's is `black`.
 fn counted(len: usize, white: usize, black: usize) -> Vec<i32> {
     let mut out = vec![0; len];
     out[white] += 1;
@@ -563,32 +574,33 @@ fn counted(len: usize, white: usize, black: usize) -> Vec<i32> {
 
 #[test]
 fn the_attack_table_counts_the_pieces_reaching_the_kings_zone() {
-    // White's king on g1 is on its back rank, so f3, g3 and h3 are in its zone, and Black's knight
-    // on e5 reaches f3 and nothing else of it.
+    // A king's zone is its own square and those around it, and from its first two ranks also the
+    // three squares ahead of those. So f3 is in the zone of the king on g1, and the knight on e5
+    // reaches it.
     assert_eq!(
         king_terms("k7/8/8/4n3/8/8/8/6K1 w - - 0 1").0,
         counted(5, 0, 1)
     );
-    // On g2 the king is still on its back two ranks, so its zone reaches the fourth rank, where
-    // Black's rook on a4 attacks it.
+    // From g2 the zone still reaches a rank further, to the fourth, where the rook on a4 attacks
+    // it.
     assert_eq!(
         king_terms("k7/8/8/8/r7/8/6K1/8 w - - 0 1").0,
         counted(5, 0, 1)
     );
-    // On g3 it is not, so the same rook a rank further up reaches nothing of it, while White's on
-    // b1 reaches the zone of Black's king, which runs down to the sixth rank.
+    // From g3 the zone ends at the fourth rank, so the rook on a5 reaches none of it. White's rook
+    // on b1 does reach the zone of Black's king, which runs down to the sixth rank.
     assert_eq!(
         king_terms("k7/8/8/r7/8/6K1/8/1R6 w - - 0 1").0,
         counted(5, 1, 0)
     );
-    // Pawns and kings are not attackers: Black's pawn on g4 and king on g3 reach the zone of
-    // White's king and count nothing, while White's knight on e1 reaches theirs.
+    // Pawns and kings never count as attackers, though Black's pawn on g4 and king on g3 both reach
+    // the zone of White's king here. White's knight on e1 reaches the zone of Black's and counts.
     assert_eq!(
         king_terms("8/8/8/8/6p1/6k1/8/4N1K1 w - - 0 1").0,
         counted(5, 1, 0)
     );
-    // A piece counts once however many squares of the zone it reaches: the queen on g4 reaches
-    // g3, g2, f3 and h3, and with the knight on e5 that is two attackers.
+    // A piece counts once, however many squares of the zone it reaches. The queen on g4 reaches
+    // four of them and the knight on e5 one, which makes two attackers.
     assert_eq!(
         king_terms("k7/8/8/4n3/6q1/8/6P1/6K1 w - - 0 1").0,
         counted(5, 0, 2)
@@ -597,28 +609,30 @@ fn the_attack_table_counts_the_pieces_reaching_the_kings_zone() {
 
 #[test]
 fn the_shield_table_counts_the_kings_own_pawns_ahead_on_three_files() {
-    // f2, g2 and h2 shield the king on g1; Black's king has nothing in front of it.
+    // A king's shield is its own pawns ahead of it, on its file and the two beside it: here f2, g2
+    // and h2 for White, and none for Black.
     assert_eq!(
         king_terms("k7/8/8/8/8/8/5PPP/6K1 w - - 0 1").1,
         counted(5, 3, 0)
     );
-    // Behind the king they do not, while a7 shields Black's.
+    // Pawns behind the king do not shield it, while a7 shields Black's king.
     assert_eq!(
         king_terms("k7/p7/8/8/8/6K1/5PPP/8 w - - 0 1").1,
         counted(5, 0, 1)
     );
-    // Neither does an own pawn two files away nor an enemy pawn in front.
+    // Nor do an enemy pawn in front of the king or a pawn of its own two files away.
     assert_eq!(
         king_terms("k7/pp6/8/8/8/6p1/4P3/6K1 w - - 0 1").1,
         counted(5, 0, 2)
     );
-    // A doubled pawn counts twice, and a king on the edge has two files.
+    // Two pawns on one file both count, and a king on the edge of the board has only two files to
+    // count.
     assert_eq!(
         king_terms("k7/8/8/8/8/7P/6PP/7K w - - 0 1").1,
         counted(5, 3, 0)
     );
-    // The start position less f7 leaves Black's king on e8 with d7 and e7 against White's three,
-    // so the removal test's pawn carries a shield step as well as its own value.
+    // Taking f7 off the start position leaves Black's king with only d7 and e7 ahead of it. So the
+    // pawn's value in `material_is_counted_and_ordered` includes the loss of one shield pawn.
     assert_eq!(
         king_terms("rnbqkbnr/ppppp1pp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1").1,
         counted(5, 3, 2)
@@ -627,18 +641,18 @@ fn the_shield_table_counts_the_kings_own_pawns_ahead_on_three_files() {
 
 #[test]
 fn four_or_more_share_the_last_entry_of_each_table() {
-    // Five Black pieces reach the zone of White's king on g1: the queen on h4, the rook on f8, the
-    // bishop on c5 and both knights.
+    // Five Black pieces reach the zone of White's king: the queen on h4, the rook on f8, the bishop
+    // on c5 and both knights.
     assert_eq!(
         king_terms("k4r2/8/8/2b4n/4n2q/8/5PPP/6K1 w - - 0 1").0,
         counted(5, 0, 4)
     );
-    // Five pawns shield it, with the g- and h-pawns doubled.
+    // Five pawns shield the king, two of them on the g-file and two on the h-file.
     assert_eq!(
         king_terms("k7/8/8/8/8/6PP/5PPP/6K1 w - - 0 1").1,
         counted(5, 4, 0)
     );
-    // Ten knights around a king, the most promotion gives, share the same entry.
+    // Ten knights, the most that promotion can give a side, still use the last entry.
     assert_eq!(
         king_terms("k7/8/2nnnnn1/8/4K3/8/2nnnnn1/8 w - - 0 1").0,
         counted(5, 0, 4)

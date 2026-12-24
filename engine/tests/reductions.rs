@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The reductions happen and the re-search fires, so a reduced fail-high is verified rather than
-//! trusted. The formula's size is pinned directly, and the counters are on no decision path, so the
-//! assertions are exact.
+//! Late move reductions search the moves late in a node's list less deeply, and search one again at
+//! full depth when it beats alpha. The counters these tests read never affect the search, so they
+//! can be compared exactly.
 
 mod support;
 
@@ -19,18 +19,19 @@ use cadence_engine::static_exchange::see;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
-/// The frozen set, so a gate here reads the constants the rules were written with.
+/// The handcrafted evaluation's parameters, which are never tuned, so the exact figures below stay
+/// true.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Deep enough that the history-ordered sort still misjudges some late quiet moves: at eight the
-/// set re-searches 10, 1 and 45 times.
+/// Deep enough that some late moves beat alpha and are searched again, although the order is good.
+/// At depth 8 this was counted 10, 1 and 45 times in the three positions.
 const GATE_DEPTH: u32 = 8;
 
-// Where a late quiet move beating alpha is ordinary, unlike the start position and Kiwipete.
+// A late move beats alpha more often in this position than in the start position or Kiwipete.
 use support::MIDDLEGAME;
 
-/// Reductions are asserted per position, re-searches over the set: the ordering exists so a late
-/// quiet move almost never beats alpha.
+/// Reductions are expected in every position, but searches at full depth are counted over all three
+/// together, because with a good order a late move hardly ever beats alpha.
 #[test]
 fn a_middlegame_search_reduces_late_moves_and_verifies_fail_highs() {
     let mut researches = 0;
@@ -64,7 +65,8 @@ fn a_middlegame_search_reduces_late_moves_and_verifies_fail_highs() {
     );
 }
 
-/// The first three moves, and any node below depth three, already at most a ply from quiescence.
+/// Below depth 3 a move is already at most one ply from the quiescence search, so it is not
+/// reduced. Nor are the first three moves of a node, at any depth.
 #[test]
 fn no_reduction_below_the_thresholds() {
     for depth in 0..3 {
@@ -87,7 +89,6 @@ fn no_reduction_below_the_thresholds() {
     }
 }
 
-/// Further down the list or deeper in the tree is never reduced less.
 #[test]
 fn the_reduction_is_monotone_past_the_thresholds() {
     for depth in 3..64 {
@@ -106,8 +107,8 @@ fn the_reduction_is_monotone_past_the_thresholds() {
     }
 }
 
-/// The same move at the same depth and index reduces with no exemption and not under each. Real
-/// moves, so `is_noisy` is exercised against the generator.
+/// Each check changes one thing about a move that would be reduced. The moves come from the
+/// generator, so that `is_noisy` is tried on real ones.
 #[test]
 fn each_exemption_alone_refuses_the_reduction() {
     let none = [Move::NULL; 2];
@@ -150,7 +151,8 @@ fn each_exemption_alone_refuses_the_reduction() {
     );
 }
 
-/// Pinned cell by cell, one probe per band plus each band's edges on the diagonal.
+/// The formula rounds down the logarithms of the depth and the index, so its value changes only at
+/// powers of two. Each row therefore needs only one index from each range between them.
 #[test]
 fn the_documented_table_is_the_table() {
     let table: [(u32, &[(usize, u32)]); 4] = [
@@ -168,13 +170,12 @@ fn the_documented_table_is_the_table() {
             );
         }
     }
-    // Band edges: the value is a function of the logarithm's band, so the
-    // top of one band agrees with its bottom.
+    // The last depth and index before a power of two must give the same reduction as the first of
+    // their range.
     assert_eq!(lmr_reduction(HCE, 7, 7), lmr_reduction(HCE, 4, 4));
     assert_eq!(lmr_reduction(HCE, 15, 15), lmr_reduction(HCE, 8, 8));
 }
 
-/// A null-window node's moves keep the reduction the history term gave them.
 #[test]
 fn a_null_window_reduction_is_unchanged() {
     for r in 0..64 {
@@ -182,7 +183,6 @@ fn a_null_window_reduction_is_unchanged() {
     }
 }
 
-/// One ply off at a PV node, so a move whose reduction would be one is searched unreduced.
 #[test]
 fn a_pv_move_takes_one_ply_less() {
     assert_eq!(pv_reduction(1, true), 0, "a reduction of one at a PV node");
@@ -191,7 +191,8 @@ fn a_pv_move_takes_one_ply_less() {
     }
 }
 
-/// Zero stays zero for every base, history score and window, so the exemptions in `reduction` hold.
+/// `reduction` returns 0 for a move that must not be reduced, so the PV term must leave a 0 as it
+/// is.
 #[test]
 fn the_pv_term_never_creates_a_reduction() {
     let scores = [
@@ -222,7 +223,7 @@ fn the_pv_term_never_creates_a_reduction() {
     }
 }
 
-/// The term reaches the search: a depth-eight search of a middlegame lowers some PV reductions.
+/// The tests above call `pv_reduction` directly, so this shows that the search uses it.
 #[test]
 fn a_search_lessens_some_pv_reductions() {
     let stop = AtomicBool::new(false);
@@ -237,8 +238,8 @@ fn a_search_lessens_some_pv_reductions() {
     );
 }
 
-/// A queen taking a pawn a pawn defends, a pawn taking a queen, and a knight taking a knight a pawn
-/// defends: one exchange below zero, one above, one level.
+/// `LOSING` is a queen taking a pawn that a pawn defends, `WINNING` a pawn taking a queen, and
+/// `LEVEL` a knight taking a knight that a pawn defends.
 const LOSING: (&str, &str) = ("4k3/8/2p5/3p4/8/8/3Q4/4K3 w - - 0 1", "d2d5");
 const WINNING: (&str, &str) = ("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1", "e4d5");
 const LEVEL: (&str, &str) = ("4k3/8/2p5/3n4/8/4N3/8/4K3 w - - 0 1", "e3d5");
@@ -250,7 +251,6 @@ fn capture(case: (&str, &str)) -> (Board, Move) {
     (b, m)
 }
 
-/// Only an exchange below zero is losing, and only at an index the reduction reaches.
 #[test]
 fn a_capture_is_losing_by_its_exchange_and_its_index() {
     for (case, losing) in [(LOSING, true), (WINNING, false), (LEVEL, false)] {
@@ -279,7 +279,8 @@ fn a_capture_is_losing_by_its_exchange_and_its_index() {
     );
 }
 
-/// One ply wherever a quiet move at the same depth and index would be reduced at all.
+/// Wherever a quiet move would be reduced at all, `reduction` takes one ply off a losing capture,
+/// and nothing anywhere else.
 #[test]
 fn a_losing_capture_is_reduced_one_ply_where_a_quiet_move_would_be() {
     let (_, m) = capture(LOSING);
@@ -296,7 +297,8 @@ fn a_losing_capture_is_reduced_one_ply_where_a_quiet_move_would_be() {
     }
 }
 
-/// A capture that is not losing is never reduced, and a losing one keeps the check exemptions.
+/// A capture that loses nothing is never reduced. One that loses material is still not reduced in
+/// check or when it gives check.
 #[test]
 fn a_capture_keeps_its_exemptions_unless_it_loses() {
     let none = [Move::NULL; 2];
@@ -323,7 +325,8 @@ fn a_capture_keeps_its_exemptions_unless_it_loses() {
     }
 }
 
-/// The quiet history does not score a capture, so a capture's reduction takes no shift from it.
+/// The history table scores quiet moves only, so what it holds for a capture's squares says nothing
+/// about the capture.
 #[test]
 fn a_capture_takes_no_history_shift() {
     let (_, capture) = capture(LOSING);
@@ -341,7 +344,8 @@ fn a_capture_takes_no_history_shift() {
     }
 }
 
-/// The term reaches the search: a depth-eight search of a middlegame reduces some losing captures.
+/// The tests above call `reduction` directly, so this shows that the search does reduce losing
+/// captures.
 #[test]
 fn a_search_reduces_some_losing_captures() {
     let stop = AtomicBool::new(false);
@@ -356,7 +360,6 @@ fn a_search_reduces_some_losing_captures() {
     );
 }
 
-/// An expected cut node takes one ply more on whatever reduction the other terms left.
 #[test]
 fn a_late_move_at_an_expected_cut_node_takes_one_ply_more() {
     for r in 1..16 {
@@ -364,7 +367,8 @@ fn a_late_move_at_an_expected_cut_node_takes_one_ply_more() {
     }
 }
 
-/// Every other node keeps the reduction, and zero stays zero at a cut node too.
+/// `reduction` returns 0 for a move that must not be reduced, so the cut-node term must leave a 0
+/// as it is.
 #[test]
 fn the_cut_node_term_leaves_other_nodes_and_never_creates_a_reduction() {
     for r in 0..16 {
@@ -373,8 +377,7 @@ fn the_cut_node_term_leaves_other_nodes_and_never_creates_a_reduction() {
     assert_eq!(cut_node_reduction(0, true), 0);
 }
 
-/// The term reaches the search: a depth-eight search of a middlegame raises some reductions at
-/// expected cut nodes.
+/// The tests above call `cut_node_reduction` directly, so this shows that the search uses it.
 #[test]
 fn a_search_reduces_more_at_some_expected_cut_nodes() {
     let stop = AtomicBool::new(false);
@@ -389,8 +392,9 @@ fn a_search_reduces_more_at_some_expected_cut_nodes() {
     );
 }
 
-/// Every term together, at every depth, move index and history bucket a search can meet: a reduced
-/// search never runs deeper than the move would unreduced, so no reduction becomes an extension.
+/// However the terms add up, a reduced search must never go deeper than the move would have gone
+/// without a reduction. Every depth, every move index and the whole range of history scores are
+/// tried.
 #[test]
 fn a_reduced_search_never_runs_deeper_than_the_move_would_unreduced() {
     let max_depth = u32::try_from(cadence_core::MAX_PLY).unwrap();

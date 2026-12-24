@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every rule `Board::from_fen` applies, one row each: what it reads, what it drops and what it
-//! refuses. A rule the parser gains or loses without a row here fails one of these tests.
+//! Every rule that `Board::from_fen` applies has a row here: what it reads, what it drops and what
+//! it refuses. When the parser gains a rule, add a row for it.
 
 use cadence_core::fen::FenStyle;
 use cadence_core::position::Board;
 
 #[derive(Debug)]
 enum Outcome {
-    /// Parsed, and written back in X-FEN as this.
+    /// Accepted, and written back in X-FEN as this text.
     Reads(&'static str),
     /// Refused with the `FenError` of this name.
     Refused(&'static str),
@@ -433,7 +433,7 @@ fn every_rule_holds() {
     );
 }
 
-/// So an error the parser can return and no row exercises is noticed when it is added.
+/// This list is written by hand, so a new `FenError` must be added to it as well as given a row.
 #[test]
 fn every_refusal_has_a_row() {
     for name in [

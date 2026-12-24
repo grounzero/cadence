@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The answers are emitted raw and `version.rs` composes the string. Both fall back toward less
-//! released: an export names its commit and never its tag, and a tree that names neither is
-//! `unknown`.
+//! Passes the commit, the tag and the build flags to `version.rs`, which composes the version
+//! string. When git cannot answer, the build must never look more released than it is: exported
+//! source names its commit but no tag, and source with no commit to name is `unknown`.
 
 include!("../build_facts.rs");
 
-/// Cut from the full hash rather than asked of `--short`, whose length grows with the repository,
-/// so the string is a function of the commit alone.
+/// The full hash is cut to this length here, because `git rev-parse --short` gives more digits as
+/// the repository grows and one commit would then have several names.
 const COMMIT_LEN: usize = 7;
 
 fn main() {
     let (full, dirty, root) = build_facts(Path::new(env!("CARGO_MANIFEST_DIR")));
-    // The archived binaries are filed under the short commit, so a build and its archive share
-    // one searchable string; `unknown` is its own seven letters.
+    // Archived binaries are filed under the same short commit, so a search for it finds both the
+    // build and its archive. `unknown` is seven letters, so the cut leaves it whole.
     let commit: String = full.chars().take(COMMIT_LEN).collect();
-    // Annotated tags only, and only the one naming this version, so neither a lightweight tag
-    // nor another tag on the commit can make a release.
+    // Without `--tags`, `git describe` reads only annotated tags, and `--match` allows only the one
+    // naming this version, so no other tag on the commit can make this build a release.
     let describe = [
         "describe",
         "--exact-match",
@@ -33,7 +33,8 @@ fn main() {
     println!("cargo::rustc-env=CADENCE_DIRTY={}", u8::from(dirty));
     let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_string());
     println!("cargo::rustc-env=CADENCE_TARGET={target}");
-    // The `-C target-feature` flags the build was given, and the whole set they resolve to.
+    // Cargo separates the flags with the byte 0x1f. `-C` may be joined to the flag that follows it
+    // or be a flag of its own, and both forms are read.
     println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let features: Vec<&str> = flags

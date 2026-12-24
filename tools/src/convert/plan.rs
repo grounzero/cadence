@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The first read of the chunks: which games are converted, the repeats dropped, and how a game
-//! is numbered and sampled.
+//! Reads every chunk once to choose the games, so that the second read knows which ones to convert.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,31 +13,30 @@ use super::dataset::{Dataset, check_provenance};
 use super::shuffle::shuffle;
 use super::values::Sources;
 
-/// A kind's games may repeat an earlier game from another seed up to one in this many, where chance
-/// gives standard starts about one in sixty thousand at two million games, rising with the count.
-/// Past it the seeds are suspect and the conversion refuses.
+/// At most one game in this many of a start kind may repeat an earlier one from another seed, or
+/// the seeds are suspect. Chance alone gives about one in sixty thousand at two million standard
+/// starts, and that share rises in step with the number of games.
 const REPEAT_BAR: u64 = 1_000;
 
-/// Games of one start kind read, and those dropped as repeating an earlier game from another seed.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Repeats {
     pub(super) read: u64,
     pub(super) dropped: u64,
 }
 
-/// What the first read of the chunks decides: whether each game, in reading order, is converted,
-/// and the repeats it dropped.
+/// `chosen` holds one entry for each game, in the order they are read.
 pub(super) struct GamePlan {
     pub(super) chosen: Vec<bool>,
     pub(super) repeats: [Repeats; 2],
-    /// The moves of the chosen training games, more than the training positions any filter keeps.
+    /// The moves of the chosen training games, which is the most positions they can give. A copy
+    /// table of this size grows only if binpack positions are read too.
     pub(super) train_moves: u64,
-    /// Each chunk's first game in `chosen`, in reading order.
+    /// Where each chunk's games begin in `chosen`.
     pub(super) starts: Vec<usize>,
 }
 
-/// Every chunk read once to choose the games: no run seed and chunk index twice, and no game copied.
-/// A game repeating an earlier one from another seed is kept once, up to `REPEAT_BAR`.
+/// Refuses a chunk or a copied game that appears twice. A game that repeats an earlier one from
+/// another seed is kept once, up to `REPEAT_BAR`.
 pub(super) fn plan_games(
     sets: &[Dataset],
     share: Option<u8>,
@@ -49,7 +47,7 @@ pub(super) fn plan_games(
     let mut keys: BTreeMap<[u8; 16], (usize, u32, u64)> = BTreeMap::new();
     let mut repeats = [Repeats::default(); 2];
     let (mut chosen, mut kinds) = (Vec::new(), Vec::new());
-    // Each game's moves where it trains, and none where it is held out.
+    // Each game's moves if it trains, and 0 if it is held out.
     let mut trains = Vec::new();
     let mut starts = Vec::new();
     for set in sets {
@@ -114,10 +112,8 @@ pub(super) fn plan_games(
     })
 }
 
-/// The chosen games, each chunk read again so one chunk's games are in memory at a time; with
-/// `order`, the chunks and each chunk's games are visited in that seed's shuffle, not as read.
-/// Each chunk's values files, of each kind `sources` reads, are read beside it and every game
-/// carries its own.
+/// Each chunk is read again here, so that only one chunk's games are in memory at a time. With
+/// `order`, the chunks and the games in each are visited in that seed's shuffled order.
 pub(super) fn for_each_game(
     sets: &[Dataset],
     plan: &GamePlan,
@@ -189,13 +185,12 @@ pub(super) fn for_each_game(
     Ok(())
 }
 
-/// A game's place in its run, from its chunk's place and its own within the chunk.
 fn game_number(header: &Header, index: u32) -> u64 {
     u64::from(header.chunk_index) * u64::from(header.games_planned) + u64::from(index)
 }
 
-/// Chosen games of the more common kind dropped from the end until the standard share is the one
-/// asked, or every game kept when none is asked.
+/// Drops games of the more common kind, from the end, until the standard share is the one asked
+/// for.
 fn subsample(chosen: &mut [bool], kinds: &[u8], share: Option<u8>) {
     let Some(share) = share else {
         return;
@@ -207,7 +202,8 @@ fn subsample(chosen: &mut [bool], kinds: &[u8], share: Option<u8>) {
         .count() as u64;
     let uniform = chosen.iter().filter(|&&c| c).count() as u64 - standard;
     let (p, q) = (u64::from(share), 100 - u64::from(share));
-    // Keep (u', s') with s' * q == u' * p, each at most what there is.
+    // The two kept counts must satisfy `keep_standard * q == keep_uniform * p`, and neither can be
+    // more than there is.
     let (keep_uniform, keep_standard) = if standard * q > uniform * p {
         (uniform, (uniform * p).checked_div(q).unwrap_or(standard))
     } else {
@@ -235,8 +231,8 @@ mod tests {
     use super::super::tests::test_header;
     use super::game_number;
 
-    /// A game's number is its place in the run whatever size the run's chunks are, so the holdout
-    /// takes every tenth game of the run and not every tenth of each chunk.
+    /// The number must not restart in each chunk, or the holdout would depend on the size of the
+    /// chunks.
     #[test]
     fn a_games_number_is_its_place_in_the_run_at_any_chunk_size() {
         for chunk_games in [1_u32, 5, 1_000] {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The net's switch: what `EvalFile` loads and refuses, that `Use NNUE` alone decides which
-//! evaluation scores, and that a search leaves the accumulators at the root it found. Each holds
-//! whether or not the build ships a net, so shipping one changes the file and none of these.
+//! `EvalFile` loads a neural network and `Use NNUE` switches to it, and a search must put the
+//! network's accumulators, its running sums, back as it found them. Every test here must hold
+//! whether or not the build ships a net.
 
 mod support;
 
@@ -27,7 +27,7 @@ use support::Engine;
 
 const FEN: &str = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3";
 
-/// Whether this build ships a net its loader takes, which turns `Use NNUE` on from the start.
+/// A build that ships a net starts with `Use NNUE` on.
 fn ships() -> bool {
     matches!(AnyNetwork::shipped(EMBEDDED), Some(Ok(_)))
 }
@@ -39,7 +39,7 @@ fn net_file(name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// Everything on an iteration line but the two wall-clock readings.
+/// Leaves out `time` and `nps`, which differ from run to run.
 fn searched(out: &[String]) -> Vec<String> {
     out.iter()
         .filter(|l| l.starts_with("info depth "))
@@ -69,8 +69,7 @@ fn uci_declares_the_net_options() {
     );
 }
 
-/// A loaded net scores nothing while `Use NNUE` is off; on, it changes the search and repeats it
-/// exactly.
+/// The last two searches send the two options in opposite orders, which must make no difference.
 #[test]
 fn the_net_scores_only_while_use_nnue_is_on() {
     let file = net_file(
@@ -91,8 +90,7 @@ fn the_net_scores_only_while_use_nnue_is_on() {
     assert_eq!(with_net, again);
 }
 
-/// Each load is reported, a file the loader refuses is named with the reason and leaves the net
-/// the build ships, or none, and a search asked for a net it does not have says so.
+/// A refused file leaves the net that the build ships, or none, and not the net loaded before it.
 #[test]
 fn a_net_file_is_reported_loaded_or_refused() {
     let external = Provenance::External("lichess-big3-resolved".to_string());
@@ -133,8 +131,6 @@ fn a_net_file_is_reported_loaded_or_refused() {
     let _ = std::fs::remove_file(short);
 }
 
-/// With no option set a search scores with the net the build ships, and with the handcrafted
-/// evaluation where it ships none.
 #[test]
 fn a_search_with_no_option_set_scores_as_the_build_ships() {
     let position = format!("position fen {FEN}");
@@ -145,8 +141,7 @@ fn a_search_with_no_option_set_scores_as_the_build_ships() {
     assert_eq!(unset == handcrafted, !ships());
 }
 
-/// Each helper thread scores from accumulators of its own, so a net search on three threads
-/// finishes with a move.
+/// Each helper thread needs accumulators of its own, so this searches on three threads.
 #[test]
 fn helper_threads_search_with_the_net() {
     let file = net_file(
@@ -173,8 +168,7 @@ fn helper_threads_search_with_the_net() {
     );
 }
 
-/// A search walks the accumulators down and back, so it leaves them at the root, scoring it as a
-/// fresh refresh does; the node limit stops some mid-tree, so the abort path unwinds too.
+/// A search changes the accumulators with every move and must undo every change.
 #[test]
 fn a_search_leaves_the_accumulators_at_the_root() {
     let net = Arc::new(Network::seeded(11, Provenance::SelfPlay));
@@ -196,8 +190,8 @@ fn a_search_leaves_the_accumulators_at_the_root() {
     }
 }
 
-/// A wide net loads through `EvalFile` by the width its header names, is reported as any net is, and
-/// scores a search on three threads that differs from the narrow net's and repeats exactly.
+/// The width is read from the file's header, so the same option loads a net of any width the engine
+/// supports.
 #[test]
 fn a_wide_net_loads_and_scores_a_search() {
     let wide = net_file(
@@ -242,7 +236,6 @@ fn a_wide_net_loads_and_scores_a_search() {
     );
 }
 
-/// A wide net's search leaves its accumulators at the root as a narrow net's does.
 #[test]
 fn a_wide_search_leaves_the_accumulators_at_the_root() {
     let net = Arc::new(Network::<WIDE>::generate(11, Provenance::SelfPlay));
@@ -264,14 +257,14 @@ fn a_wide_search_leaves_the_accumulators_at_the_root() {
     }
 }
 
-/// Positions a walk starts from, spread over the corpus so castling in both forms is among them.
+/// Spread over the corpus, so that the start positions include both standard and Chess960 castling.
 const WALK_STARTS: usize = 16;
 const WALK_STEPS: usize = 300;
-/// Well inside the accumulator stack and the board's own.
+/// Must stay below the number of plies that the accumulator stack and the board can hold.
 const WALK_DEPTH: usize = 40;
 
-/// A seeded walk of moves, null moves and unmakes from `fen`, each step's net score held to a
-/// fresh refresh of the board it reached, so an update that drifts is named by step and depth.
+/// Compares the score with one computed from scratch after every step, so that an update that goes
+/// wrong is caught at the step that caused it.
 fn walk(net: &(impl Into<AnyNetwork> + Clone), label: &str, fen: &str, rng: &mut Rng) {
     let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
     let mut pos = Position::with_net(board, net.clone());
@@ -308,8 +301,8 @@ fn walk(net: &(impl Into<AnyNetwork> + Clone), label: &str, fen: &str, rng: &mut
     assert_eq!(pos.net_eval(), fresh, "{label}, {fen}, back at the root");
 }
 
-/// The accumulators inside a netted position, under every input layout and at both widths. A
-/// search checks them only at the root it returns to, and this checks them at every ply between.
+/// The search tests check the accumulators only once they are back at the root, so this one checks
+/// them at every ply of a random walk.
 #[test]
 fn the_accumulators_follow_a_walk_of_moves_null_moves_and_unmakes() {
     let fens = support::corpus_fens();
@@ -331,8 +324,8 @@ fn the_accumulators_follow_a_walk_of_moves_null_moves_and_unmakes() {
     }
 }
 
-/// Every lane at the activation's ceiling and every output weight `weight`: the load check passes
-/// it, and it scores far past the evaluation's range.
+/// Every hidden value is at its highest and every output weight is `weight`. The loader accepts
+/// such a net, and it scores far past the evaluation's range.
 fn extreme(weight: i16) -> Network {
     let words: Vec<i16> = std::iter::repeat_n(0, NUM_INPUTS * HIDDEN)
         .chain(std::iter::repeat_n(255, HIDDEN))
@@ -344,8 +337,7 @@ fn extreme(weight: i16) -> Network {
         .expect("the load check passes it")
 }
 
-/// A net scoring far past the evaluation's range is held strictly inside it, as the handcrafted
-/// evaluation is, so no net score reaches a mate or a tablebase score.
+/// A net score far enough past the evaluation's range could be read as a mate or a tablebase score.
 #[test]
 fn an_extreme_net_is_held_strictly_inside_the_evaluation_range() {
     for weight in [64, -64] {
@@ -360,18 +352,18 @@ fn an_extreme_net_is_held_strictly_inside_the_evaluation_range() {
     }
 }
 
-/// Deep enough that the first search's table changes the second search's tree when it survives.
+/// Deep enough that entries left over from the first search would change the second one.
 const SWITCH_GO: &str = "go depth 7";
 const ONE_THREAD: &str = "setoption name Threads value 1";
 const ON: &str = "setoption name Use NNUE value true";
 const OFF: &str = "setoption name Use NNUE value false";
 
-/// Every iteration line but its clock, node counts included, and the `bestmove` line.
 fn outcome(lines: &[String]) -> (Vec<String>, String) {
     (searched(lines), lines.last().cloned().unwrap_or_default())
 }
 
-/// `setup`, a search, `switch`, then the same search again, in one session on one thread.
+/// Returns what the search after `switch` printed. It runs on one thread, so that the searches can
+/// be compared exactly.
 fn after_switch(setup: &[&str], switch: &[&str]) -> (Vec<String>, String) {
     let position = format!("position fen {FEN}");
     let mut e = Engine::spawn();
@@ -392,7 +384,7 @@ fn after_switch(setup: &[&str], switch: &[&str]) -> (Vec<String>, String) {
     outcome(&lines)
 }
 
-/// The same search from an empty table, with `setup` choosing the evaluator.
+/// The same search in a new process, whose table is empty.
 fn fresh(setup: &[&str]) -> (Vec<String>, String) {
     let position = format!("position fen {FEN}");
     let mut lines = vec![ONE_THREAD];
@@ -401,8 +393,9 @@ fn fresh(setup: &[&str]) -> (Vec<String>, String) {
     outcome(&Engine::go(&lines, SWITCH_GO))
 }
 
-/// The table holds scores and static evaluations, so turning the net on or off must leave none of
-/// the other evaluator's; a debug build also fails on a stored evaluation the board does not give.
+/// The transposition table holds scores and evaluations, so switching the net must empty it, or one
+/// evaluator would read the other's. A debug build also fails if a stored evaluation is not the one
+/// the board gives.
 #[test]
 fn toggling_use_nnue_searches_as_a_fresh_table_does() {
     let file = net_file(
@@ -423,8 +416,8 @@ fn toggling_use_nnue_searches_as_a_fresh_table_does() {
     );
 }
 
-/// Another net scores the same positions differently, so loading one empties the table too, and so
-/// does emptying `EvalFile`, which returns to the net the build ships or to none.
+/// Another net scores the same positions differently, so loading one must empty the table too.
+/// Clearing `EvalFile` goes back to the net the build ships, or to none, and must do the same.
 #[test]
 fn replacing_the_net_searches_as_a_fresh_table_does() {
     let a = net_file(
@@ -448,8 +441,7 @@ fn replacing_the_net_searches_as_a_fresh_table_does() {
     assert_eq!(emptied, fresh_shipped, "net a, then the shipped net");
 }
 
-/// A path that is not a regular file is refused at once: a named pipe nothing writes to would hold
-/// the read forever, and a device has no size to check.
+/// Reading a named pipe that nothing writes to would never end, and a device has no size to check.
 #[cfg(unix)]
 #[test]
 fn eval_file_refuses_a_path_that_is_not_a_regular_file() {
@@ -482,8 +474,8 @@ fn eval_file_refuses_a_path_that_is_not_a_regular_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A net of output layers by pieces is scored at the layer the board's piece count picks, as the
-/// net's own evaluation gives it there.
+/// This net has several output layers, and the number of pieces on the board picks the one that
+/// gives the score.
 #[test]
 fn a_position_reads_the_output_layer_its_pieces_pick() {
     let layout = Layout {

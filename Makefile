@@ -1,37 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# OpenBench build shim. Not the build system: that is Cargo, and this file
-# knows nothing the workspace does not. It exists because the OpenBench
-# worker builds every engine the same way -- `make -j EXE=<name>` in the
-# configured build path, after which the binary must exist at `./<name>` --
-# and Cargo puts it under target/. The two lines below close that gap and
-# nothing else.
+# The build that OpenBench's workers run. Cargo is the build system: a worker runs `make -j
+# EXE=<name>` and expects the binary at `./<name>`, but Cargo puts it under target/, so this file
+# runs Cargo and copies the result.
 #
-# The release profile (Cargo.toml: fat LTO, one codegen unit, incremental
-# off) is the one the bench contract is measured under, and it is the one
-# the worker gets, unmodified. There is deliberately no RUSTFLAGS and no
-# `-C target-cpu=native` here, which is where this file parts company with
-# the shims the other Rust engines on OpenBench ship. Those build for the
-# host CPU, and for them that is free Elo. For Cadence it would break the
-# bench determinism contract: the node count must be a
-# function of the code alone, and it is checked for agreement on every
-# machine that runs it, dev against base, on every test machine. A binary whose
-# code generation depends on the host it was compiled on is the kind of
-# non-reproducibility that contract exists to exclude -- it does not
-# reproduce under investigation -- so every worker builds the same portable
-# binary, and any CPU-specific dispatch the engine ever wants is done at
-# run time, by the engine, where it can be tested.
+# There is deliberately no RUSTFLAGS and no `-C target-cpu=native`. A binary whose code depends on
+# the machine that built it could count different bench nodes on different workers, and OpenBench
+# checks that they all agree.
 #
-# `cargo` itself (rustup's proxy, honouring rust-toolchain.toml) must be on
-# the worker's PATH. For a private engine the server does not check that a
-# worker has the compiler before handing it the job, so a worker without
-# cargo does not decline the work: it crashes when it reaches this file.
-# The worker's service definition puts ~/.cargo/bin on PATH for that reason.
+# So every worker builds the same portable binary with the release profile in Cargo.toml. Code for
+# one kind of processor must be chosen by the engine as it runs, where it can be tested.
+#
+# `cargo` must be on the worker's PATH, because the recipe below runs it. The server gives Cadence's
+# work only to a worker that reported a `cargo` at least as new as
+# openbench/overlay/Engines/Cadence.json asks for.
 
 EXE ?= cadence
 
-# 1 builds the search's constants as UCI options, which a tune's own commit sets and main never
-# does. The environment cannot override this assignment, so only that commit or `make TUNE=1` can.
+# 1 lists the search's constants as UCI options, which only a tune's own commit sets and main never
+# does. The environment cannot change this assignment, so only that commit or `make TUNE=1` can.
 TUNE := 0
 ifeq ($(TUNE),1)
     FEATURES := --features tune
@@ -39,8 +26,9 @@ else
     FEATURES :=
 endif
 
-# A RUSTFLAGS from the environment would replace the per-target flags in .cargo/config.toml, and a
-# target's own CARGO_TARGET_<triple>_RUSTFLAGS would add to them, so none of these reaches Cargo.
+# A RUSTFLAGS from the environment would replace the flags for each target in .cargo/config.toml,
+# and a target's own CARGO_TARGET_<triple>_RUSTFLAGS would add to them. None of these may reach
+# Cargo.
 unexport RUSTFLAGS CARGO_ENCODED_RUSTFLAGS $(filter CARGO_TARGET_%_RUSTFLAGS,$(.VARIABLES))
 
 ifeq ($(OS),Windows_NT)

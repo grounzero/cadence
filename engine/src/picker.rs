@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Both searches order by MVV-LVA; a queen promotion ranks above every capture, an underpromotion
-//! below every one.
+//! The order moves are tried in. Captures of the most valuable piece rank first and, among those of
+//! equal value, captures by the least valuable piece; a queen promotion ranks above every capture
+//! and any other promotion below them, and a move that loses material may be put back further.
 
 use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
@@ -21,8 +22,8 @@ const fn rank(pt: PieceType) -> i32 {
     }
 }
 
-/// Capture keys lie in `0..=37`; a promotion that also captures adds its capture's key, keeping the
-/// capture order within its class.
+/// Capture keys are 0 to 37, so these two keep every queen promotion above all captures and every
+/// other promotion below them, even when the promotion also captures.
 const QUEEN_PROMOTION: i32 = 64;
 const UNDERPROMOTION: i32 = -64;
 
@@ -32,11 +33,12 @@ pub const fn capture_key(attacker: PieceType, victim: PieceType) -> i32 {
     rank(victim) * 8 + (5 - rank(attacker))
 }
 
-/// A quiet move is zero.
+/// A quiet move, one that is neither a capture nor a promotion, gets zero. That is above an
+/// underpromotion's key, so this alone cannot order a list that holds quiet moves.
 ///
 /// # Panics
 ///
-/// If a capture's squares do not hold pieces.
+/// If a capture's two squares do not both hold a piece.
 #[must_use]
 pub fn noisy_key(board: &Board, m: Move) -> i32 {
     let capture = if m.is_en_passant() {
@@ -62,30 +64,30 @@ fn piece_type_at(board: &Board, sq: Square) -> PieceType {
         .map_or_else(|| panic!("no piece on {sq}"), Piece::piece_type)
 }
 
-/// The two quiescence sorts' keys are placed against these rather than literals, so retuning a
-/// capture key moves them.
+/// The highest and lowest keys a noisy move can have. The assertions below hold `LOSING` and
+/// `QUIET` to them, so that a change to a capture key cannot upset the order unnoticed.
 const NOISY_MAX: i32 = QUEEN_PROMOTION + capture_key(PieceType::Pawn, PieceType::Queen);
 const NOISY_MIN: i32 = UNDERPROMOTION;
 
-/// Below every noisy key, a losing one's included.
+/// Below the key of every noisy move, even one that loses material.
 const QUIET: i32 = -512;
 
-/// A subtraction rather than a rank, so the group moves and nothing inside it does.
+/// Taken off the key of a noisy move that loses material. It puts all of those after the rest and
+/// leaves their order among themselves as it was.
 const LOSING: i32 = 256;
 
 const _: () = assert!(NOISY_MAX - LOSING < NOISY_MIN);
 const _: () = assert!(NOISY_MIN - LOSING > QUIET);
 
-/// Where a noisy move that loses material is tried.
+/// What to do with a noisy move that loses material.
 #[derive(Clone, Copy)]
 enum Losing {
-    /// No exchange is evaluated.
+    /// It keeps its place, so no exchange has to be worked out.
     Kept,
     BehindKeeping,
 }
 
-/// A noisy move's rank, lowered where it loses and the sort demotes, and one rank for every quiet
-/// move.
+/// Every quiet move gets the same key, so the quiet moves keep the order they were generated in.
 fn move_key(board: &Board, m: Move, losing: Losing) -> i32 {
     if !m.is_noisy() {
         return QUIET;
@@ -98,18 +100,20 @@ fn move_key(board: &Board, m: Move, losing: Losing) -> i32 {
     }
 }
 
-/// No exchange is evaluated: the caller is about to skip a losing move anyway.
+/// The callers skip a move that loses too much, so it would be wasted work to find out which moves
+/// lose material only to put them last.
 pub fn sort_noisy(board: &Board, list: &mut MoveList) {
     sort_impl(board, list, Losing::Kept);
 }
 
-/// Losing noisy moves stay ahead of the quiet evasions, which carry no history to rank them.
+/// A noisy move that loses material still comes before the quiet replies to a check, because no
+/// history ranks the quiet ones here.
 pub fn sort_evasions(board: &Board, list: &mut MoveList) {
     sort_impl(board, list, Losing::BehindKeeping);
 }
 
-/// The main search's order for the whole list, as the picker yields it. A start at or past the
-/// list's end leaves the list as it was.
+/// Puts a whole list in the order a [`Picker`] hands it out, for tests: the search uses the picker
+/// itself. A `start` at or past the end leaves the list as it was.
 pub fn sort_from(
     board: &Board,
     list: &mut MoveList,
@@ -125,8 +129,8 @@ pub fn sort_from(
     while picker.next(board, list, &mut slots, || *tables).is_some() {}
 }
 
-/// What the main search's quiet keys read: the mover's butterfly row, empty where there is none,
-/// and a continuation row per offset, absent where its frame is.
+/// The history scores that rank the quiet moves of one node. An empty `butterfly` scores every move
+/// zero, and a `continuation` row is `None` where there is no earlier move to look up.
 #[derive(Clone, Copy)]
 pub struct Tables<'a> {
     pub butterfly: &'a [i32],
@@ -134,7 +138,7 @@ pub struct Tables<'a> {
 }
 
 impl<'a> Tables<'a> {
-    /// Every key is the one an empty table gives.
+    /// Scores every move zero.
     #[must_use]
     pub const fn none() -> Tables<'static> {
         Tables {
@@ -151,8 +155,7 @@ impl<'a> Tables<'a> {
         }
     }
 
-    /// The butterfly score and each continuation row's, all in the history's range, so the weights
-    /// are one.
+    /// The scores are added as they are, because every history uses the same range.
     fn quiet_key(&self, board: &Board, m: Move) -> i32 {
         let butterfly = self.butterfly.get(m.from_to()).copied().unwrap_or(0);
         if self.continuation.iter().all(Option::is_none) {
@@ -164,7 +167,7 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// The whole list by key, the greater first, and in generation order among equals.
+/// Highest key first. Moves with equal keys keep the order they were generated in.
 fn sort_impl(board: &Board, list: &mut MoveList, losing: Losing) {
     let moves = list.as_mut_slice();
     let mut keys = [0i32; MAX_MOVES];
@@ -184,9 +187,10 @@ fn sort_impl(board: &Board, list: &mut MoveList, losing: Losing) {
     }
 }
 
-/// A move's key, its index in generation order and the band it is taken from, one per move in a
-/// buffer per ply that the search allocates once. Packed so the key and the index compare as one
-/// word: the key biased to unsigned on top, the index inverted under it, the band in the low byte.
+/// What the picker knows about a move: its key, its place in the generated list and its band. All
+/// three are packed into one word, so that one comparison orders two moves by key and then by
+/// place: the key is on top, the place is stored inverted below it, and the band is in the lowest
+/// byte.
 #[derive(Clone, Copy, Default)]
 pub struct Slot(u64);
 
@@ -195,7 +199,6 @@ impl Slot {
         Slot((biased(key) << 16) | (u64::from(u8::MAX - generated) << 8) | band as u64)
     }
 
-    /// The same move's slot under a new key, its generation index and band kept.
     fn rekeyed(self, key: i32) -> Slot {
         Slot((biased(key) << 16) | (self.0 & 0xffff))
     }
@@ -213,27 +216,29 @@ impl Slot {
         self.0 = (self.0 & !0xff) | band as u64;
     }
 
-    /// The greater key, then the earlier generated among equals, as one unsigned word.
+    /// The higher rank is tried first: the greater key or, between equal keys, the move generated
+    /// earlier.
     fn rank(self) -> u64 {
         self.0 >> 8
     }
 }
 
-/// The key as an unsigned word that orders as the signed one did.
+/// Flips the sign bit, so that keys still compare in the right order once they are unsigned.
 fn biased(key: i32) -> u64 {
     u64::from(key.cast_unsigned() ^ 0x8000_0000)
 }
 
-// Eight bytes, so a ply's row of slots is two kilobytes.
+// Every ply keeps `MAX_MOVES` slots, which is two kilobytes at this size.
 const _: () = assert!(std::mem::size_of::<Slot>() == 8);
-// The generation index is a byte, so a list holds no more moves than it can number.
+// A slot keeps a move's place in one byte, so no list may hold more moves than a byte can count.
 const _: () = assert!(MAX_MOVES <= u8::MAX as usize + 1);
 
-/// A killer is found by its move among the quiet ones. Its value is a slot's low byte.
+/// The group a move belongs to, kept in the lowest byte of its slot. The killers have none, because
+/// they are found among the quiet moves by comparing moves.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
 enum Band {
-    /// A noisy move whose exchange has not been read.
+    /// A noisy move whose exchange has not been worked out yet.
     #[default]
     Untested,
     LosingPromotion,
@@ -241,8 +246,8 @@ enum Band {
     LosingCapture,
 }
 
-/// The main search's order, which this sequence alone defines. The constants above rank only the
-/// two quiescence sorts.
+/// The main search tries its groups of moves in this order. `LOSING` and `QUIET` play no part in
+/// it, because only `move_key` uses them.
 #[derive(Clone, Copy)]
 enum Stage {
     Head,
@@ -253,31 +258,30 @@ enum Stage {
     LosingCaptures,
 }
 
-/// Yields the main search's moves in an order that is fixed: the table's move, the keeping noisy
-/// moves, killer one, killer two, the losing promotions, the quiet moves, then the losing captures,
-/// each band by key and then generation order, with the moves yielded always the list's prefix.
-/// How each band reaches that order is not fixed: `tests/picker.rs` holds any way of reaching it to
-/// the sort this replaced.
+/// Hands the main search its moves one at a time: the table's move, the noisy moves that lose no
+/// material, the two killers (quiet moves that caused a cutoff elsewhere at this ply), the losing
+/// promotions, the other quiet moves and last the losing captures. The moves handed out so far
+/// always fill the front of the list, because the history update reads them from there.
 pub struct Picker {
     next: usize,
     start: usize,
-    /// Where the noisy moves still to be tried end; the quiet moves follow them.
+    /// Where the noisy moves still to be tried end and the quiet moves begin.
     noisy_end: usize,
-    /// Noisy moves found to lose, kept in order ahead of the untested ones.
+    /// How many noisy moves have been found to lose material. They wait in order just before the
+    /// untested ones.
     demoted: usize,
-    /// Where the losing captures begin once the quiet moves are sorted ahead of them.
+    /// Where the losing captures begin, once the quiet moves have been put in front of them.
     losing: usize,
     quiets: usize,
     exchanges: u32,
-    /// Whether the move last yielded had its exchange read as losing.
     lost: bool,
     killers: [Move; 2],
     stage: Stage,
 }
 
 impl Picker {
-    /// The first `start` moves are yielded as they stand, and the noisy moves are put ahead of the
-    /// quiet ones by key. The quiet moves are keyed later, when their stage is reached.
+    /// The first `start` moves are handed out as they stand, and the noisy moves are put in order
+    /// here. The quiet moves get their keys later, when they are reached.
     #[must_use]
     pub fn new(
         board: &Board,
@@ -314,12 +318,11 @@ impl Picker {
         }
     }
 
-    /// Each move once, in order, with its index in the list and its count of the quiet moves ahead
-    /// of it, which late move pruning reads; every move yielded counts, searched or given up. The
-    /// tables are asked for once, when the quiet moves are reached, so they hold what the searches
-    /// of the moves before them learned.
-    // Forced, as is `place`: a guard in the search's move loop tipped the compiler into calling
-    // both, which measured about one percent of the bench's speed.
+    /// Returns a move, its index in the list, and how many quiet moves came before it, whether or
+    /// not those were searched. `tables` is called only when the quiet moves are reached, so that
+    /// they are ranked by what the searches of the earlier moves learned.
+    // This and `place` are forced inline because the compiler may otherwise choose to call them,
+    // which measured about one percent slower on the bench.
     #[inline(always)]
     pub fn next<'t>(
         &mut self,
@@ -344,22 +347,23 @@ impl Picker {
         Some(place)
     }
 
-    /// SEE calls so far, for the test that holds them to the noisy candidates examined in rank order.
+    /// How many exchanges have been worked out so far, so that a test can check that none is worked
+    /// out early.
     #[must_use]
     pub fn exchanges(&self) -> u32 {
         self.exchanges
     }
 
-    /// Whether the move `next` last yielded came from a losing band, its exchange read below zero.
+    /// Whether the move last handed out loses material in the exchange on its square.
     #[must_use]
     pub fn lost(&self) -> bool {
         self.lost
     }
 
-    /// Puts the next move at `next`, or says there is none. SEE is computed only for noisy
-    /// candidates examined while selecting the next move, in rank order, and never for lower-ranked,
-    /// unvisited ones.
-    // Forced with `next`, for the same reason.
+    /// Puts the next move to try at index `next`, or returns false when none is left. An exchange
+    /// is worked out only for a noisy move whose turn has come, because the node may be cut off
+    /// before the later ones matter.
+    // Forced inline for the reason given at `next`.
     #[inline(always)]
     fn place<'t>(
         &mut self,
@@ -413,8 +417,8 @@ impl Picker {
                         bring(moves, slots, self.next, p);
                         return true;
                     }
-                    // What is left of the noisy moves loses captures; the quiet moves, keyed and
-                    // sorted once, go ahead of them.
+                    // Of the noisy moves only the losing captures are left, and the quiet moves go
+                    // in front of them.
                     let captures = self.noisy_end - self.next;
                     if self.noisy_end < moves.len()
                         && let Some(tables) = tables.take()
@@ -444,21 +448,20 @@ thread_local! {
     static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Exchanges every main-search picker on this thread has read, which a gate holds beside the
-/// exchange's own count; only the `counters` feature keeps it.
+/// How many exchanges every picker on this thread has worked out, which a test compares with the
+/// total in `static_exchange`.
 #[cfg(feature = "counters")]
 #[must_use]
 pub fn exchanges_read() -> u64 {
     READS.with(std::cell::Cell::get)
 }
 
-/// The greater key first, and the earlier generated among equals.
 fn outranks(s: Slot, t: Slot) -> bool {
     s.rank() > t.rank()
 }
 
-/// Moves each entry from `from` on back past every entry it goes `ahead` of, so entries that go
-/// ahead of none keep their order; nearly linear on the ties history leaves.
+/// Entries that `ahead` does not tell apart keep their order. An insertion sort is fast here,
+/// because the history gives many quiet moves the same key.
 fn insertion_sort(
     moves: &mut [Move],
     slots: &mut [Slot],
@@ -478,7 +481,8 @@ fn insertion_sort(
     }
 }
 
-/// The entry at `from` to `to`, the ones between moved up one in order.
+/// Moves the entry at `from` forward to `to`. The entries in between move back by one and keep
+/// their order.
 fn bring(moves: &mut [Move], slots: &mut [Slot], to: usize, from: usize) {
     moves[to..=from].rotate_right(1);
     slots[to..=from].rotate_right(1);
@@ -492,8 +496,8 @@ mod tests {
     use super::{Band, Picker, Slot, Tables, outranks};
     use crate::search::order_first;
 
-    /// The search reuses a ply's slots from node to node, so the table's move at the head must not
-    /// read the band another node left at its index.
+    /// The search uses a ply's slots again at the next node, so the band another node left there
+    /// must not be read for the table's move.
     #[test]
     fn the_head_move_is_not_lost_whatever_band_its_slot_was_left_holding() {
         let board = Board::from_fen(START_FEN).unwrap();
@@ -510,8 +514,6 @@ mod tests {
         assert!(!picker.lost());
     }
 
-    /// The packed rank orders as the two fields did: the greater key first, the earlier generated
-    /// among equals, across the whole range of both, whatever the band.
     #[test]
     fn the_packed_rank_orders_by_key_then_generation() {
         let keys = [i32::MIN, -70_000, -1, 0, 1, 70_000, i32::MAX];
@@ -536,7 +538,6 @@ mod tests {
         }
     }
 
-    /// A band set on a slot reads back, and leaves its rank as it was.
     #[test]
     fn a_band_reads_back_and_leaves_the_rank_alone() {
         for band in [

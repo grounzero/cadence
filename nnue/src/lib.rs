@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The network's quantised inference: the accumulator a search updates move by move and the output
-//! layer read from it, one portable integer source compiled for each target with no `unsafe`.
+//! The network's evaluation, in integers only so that every target computes the same score: the
+//! sums kept as the search moves, and the output layer read from them. The code written for one
+//! processor's vector registers is in `cadence_unsafe`, as this crate forbids `unsafe`.
 
 #![forbid(unsafe_code)]
 

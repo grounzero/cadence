@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence-tools convert` on datasets built here from random legal games: what it refuses before
-//! reading a record, what each filter keeps, how it splits and shuffles, and what it publishes.
+//! Runs `cadence-tools convert` on datasets built here from random legal games.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -20,7 +19,6 @@ use cadence_dataset::values::{
     values_name,
 };
 
-/// One fault planted in a dataset directory.
 type Fault = fn(&Path);
 
 fn scratch(name: &str) -> PathBuf {
@@ -30,8 +28,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A legal game: its arrays by kind, random plies, then up to `length` random moves with scores
-/// drawn small, and now and then none, a mate or an exact zero.
+/// Most scores are small, but now and then one is missing or a mate, so that those two filters have
+/// something to drop. An exact zero comes up too, for the tests of a proven draw.
 fn game(rng: &mut Rng, index: u32, kind: u8, length: usize) -> GameRecord {
     let (white, black) = if kind == 1 {
         (518, 518)
@@ -102,7 +100,8 @@ fn header(run_seed: u64, chunk_index: u32) -> Header {
     }
 }
 
-/// Chunks with their sidecars and a manifest listing them, as `datagen verify --manifest` writes it.
+/// Writes the chunks and a hash file beside each, as `datagen run` does, and a manifest like the
+/// one `datagen verify --manifest` writes.
 fn dataset(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>]) -> PathBuf {
     std::fs::create_dir_all(dir).expect("a dataset directory");
     let mut rows = String::new();
@@ -136,7 +135,7 @@ fn games(seed: u64, count: u32, kind: impl Fn(u32) -> u8) -> Vec<GameRecord> {
     (0..count).map(|i| game(&mut rng, i, kind(i), 60)).collect()
 }
 
-/// Whether it succeeded, its stdout and stderr, and the units published under `out`.
+/// Returns whether it succeeded, what it printed and the units under `out`.
 fn convert(manifests: &[&Path], out: &Path, extra: &[&str]) -> (bool, String, Vec<PathBuf>) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cadence-tools"));
     command.arg("convert");
@@ -167,8 +166,6 @@ fn records(path: &Path) -> Vec<Vec<u8>> {
     bytes.chunks(RECORD_LEN).map(<[u8]>::to_vec).collect()
 }
 
-/// The same seed gives the same bytes and the same unit; another seed the same positions in
-/// another order.
 #[test]
 fn the_shuffle_seed_decides_the_order_and_nothing_else() {
     let dir = scratch("seed");
@@ -209,8 +206,8 @@ fn the_shuffle_seed_decides_the_order_and_nothing_else() {
     );
 }
 
-/// What each filter drops is counted in the order the converter applies them, and what is left is
-/// what the outputs hold; the holdout is every tenth game by its number in the run.
+/// A position is counted by the first filter that drops it, so the checks below must be in the
+/// converter's order.
 #[test]
 fn every_position_is_counted_by_the_filter_that_dropped_it() {
     let dir = scratch("filters");
@@ -270,8 +267,6 @@ fn every_position_is_counted_by_the_filter_that_dropped_it() {
     );
 }
 
-/// The report's rows by output bucket and by piece count are the kept positions and the three
-/// filters' drops, recounted here from the games.
 #[test]
 fn the_kept_and_the_dropped_are_counted_by_piece_count_and_result() {
     let dir = scratch("pieces");
@@ -295,7 +290,8 @@ fn the_kept_and_the_dropped_are_counted_by_piece_count_and_result() {
                 cadence_dataset::chunk::decode_move(&generate_legal(&board), bits).expect("legal");
             let pieces = board.occupied().count() as usize;
             let white = board.side_to_move() == cadence_core::Colour::White;
-            // Win, draw, loss for the mover, from the record's result for White.
+            // The columns are win, draw and loss for the mover, but the record holds White's
+            // result.
             let column = match (record.outcome, white) {
                 (2, _) => 1,
                 (0, true) | (1, false) => 0,
@@ -360,8 +356,6 @@ fn the_kept_and_the_dropped_are_counted_by_piece_count_and_result() {
     );
 }
 
-/// Before any record is read, each listing fault is refused naming the file, and nothing is
-/// published.
 #[test]
 fn a_dataset_that_disagrees_with_its_manifest_is_refused() {
     let faults: [(&str, &str, Fault); 5] = [
@@ -406,7 +400,6 @@ fn a_dataset_that_disagrees_with_its_manifest_is_refused() {
     }
 }
 
-/// A chunk listed in two datasets, or a game copied between them, is the same data twice.
 #[test]
 fn the_same_chunk_or_game_twice_is_refused() {
     let dir = scratch("twice");
@@ -437,8 +430,8 @@ fn the_same_chunk_or_game_twice_is_refused() {
     );
 }
 
-/// A game drawn again from another seed, as the standard start's random plies can be by chance, is
-/// kept once and counted; past one in a thousand of a kind the conversion refuses.
+/// The random opening plies from the standard start can give two seeds the same game by chance. One
+/// in a thousand is therefore allowed, and more is refused.
 #[test]
 fn a_game_repeated_from_another_seed_is_kept_once() {
     let dir = scratch("repeated");
@@ -476,7 +469,6 @@ fn a_game_repeated_from_another_seed_is_kept_once() {
     );
 }
 
-/// The share asked is met exactly by dropping games of the more common kind.
 #[test]
 fn the_standard_share_is_met_exactly() {
     let dir = scratch("share");
@@ -498,7 +490,6 @@ fn the_standard_share_is_met_exactly() {
     );
 }
 
-/// A holdout game that shares a position with a training game is counted.
 #[test]
 fn a_holdout_position_also_in_training_is_counted() {
     let dir = scratch("overlap");
@@ -541,7 +532,6 @@ fn a_holdout_position_also_in_training_is_counted() {
     assert!(count > 0, "{text}");
 }
 
-/// A game longer than the search's stack is read whole, its plies past the window counted.
 #[test]
 fn a_game_longer_than_the_search_stack_is_read_whole() {
     let dir = scratch("long");
@@ -565,7 +555,7 @@ fn a_game_longer_than_the_search_stack_is_read_whole() {
     );
 }
 
-/// The Italian opening's eight plies, quiet moves to ply 8, then Bxe6 fxe6 and two quiet moves.
+/// Eight plies of the Italian opening, then eight quiet moves, Bxe6 fxe6 and two more quiet moves.
 const PLIES: [&str; 8] = [
     "e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "c2c3", "g8f6",
 ];
@@ -573,8 +563,8 @@ const MOVES: [&str; 12] = [
     "d2d3", "d7d6", "b1d2", "c8e6", "h2h3", "h7h6", "a2a4", "a7a6", "c4e6", "f7e6", "d1e2", "d8d7",
 ];
 
-/// The filter reads the move played from a position, not the one that reached it: before Bxe6 and
-/// before fxe6 is dropped, and after fxe6, reached by a capture and left by a quiet move, is kept.
+/// A position is dropped for the move played from it, not for the move that reached it. The one
+/// after fxe6 was reached by a capture but left by a quiet move, so it is kept.
 #[test]
 fn a_position_is_judged_by_the_move_played_from_it() {
     let mut board = Board::from_fen(&dfrc_fen(518, 518)).expect("the start");
@@ -629,7 +619,6 @@ fn a_position_is_judged_by_the_move_played_from_it() {
     assert!(kept(11), "dropped a quiet position");
 }
 
-/// A game from the standard start, its random plies and moves given as UCI, each move scored 5.
 fn scripted(index: u32, plies: &[&str], moves: &[&str]) -> GameRecord {
     let mut board = Board::from_fen(&dfrc_fen(518, 518)).expect("the start");
     let mut play = |text: &str| {
@@ -653,8 +642,7 @@ fn scripted(index: u32, plies: &[&str], moves: &[&str]) -> GameRecord {
     }
 }
 
-/// `--every 0` would hold out nothing and `--every 1` would train on nothing, so both are refused
-/// and nothing is published.
+/// A value of 0 would hold out nothing, and 1 would train on nothing.
 #[test]
 fn an_every_below_two_is_refused() {
     let dir = scratch("every");
@@ -674,8 +662,6 @@ fn an_every_below_two_is_refused() {
     }
 }
 
-/// A conversion that would publish no validation position, or no training position, is refused
-/// and publishes nothing.
 #[test]
 fn an_empty_training_or_validation_output_is_refused() {
     let dir = scratch("empty");
@@ -700,8 +686,7 @@ fn an_empty_training_or_validation_output_is_refused() {
     assert!(text_b.contains("no training position"), "{text_b}");
 }
 
-/// Each provenance line of a manifest edited in turn, every hash still matching, is refused naming
-/// the field and both values, and a line removed is refused naming it.
+/// The hashes still match after each edit, so only the comparison with the headers can catch it.
 #[test]
 fn a_manifest_whose_provenance_disagrees_with_the_headers_is_refused() {
     let dir = scratch("provenance");
@@ -769,8 +754,8 @@ fn a_manifest_whose_provenance_disagrees_with_the_headers_is_refused() {
     );
 }
 
-/// Two positions with the same pieces and side to move and different castling rights share the
-/// network's input and not a position key, so only the reading by input counts them.
+/// The two games reach positions with the same pieces and side to move but different castling
+/// rights. The network takes those as one input, although their position keys differ.
 #[test]
 fn the_overlap_by_network_input_is_read_beside_the_key_overlap() {
     let plies = [
@@ -804,9 +789,8 @@ fn the_overlap_by_network_input_is_read_beside_the_key_overlap() {
     );
 }
 
-/// The overlap by network input and the repeats within each split are read by start kind: a
-/// holdout game repeats one of its positions and shares three with training, while the uniform
-/// game shares one of its two.
+/// The standard holdout game repeats one of its positions and shares three with training, and the
+/// uniform one shares one of its two.
 #[test]
 fn the_overlap_and_the_repeats_are_read_by_start_kind() {
     let plies = [
@@ -853,9 +837,7 @@ fn the_overlap_and_the_repeats_are_read_by_start_kind() {
     }
 }
 
-/// With a cap of four, each network input keeps four training copies, met in an order the shuffle
-/// seed fixes, and the rest are dropped and counted; validation and an uncapped run keep every
-/// copy.
+/// The cap applies to training only, so the holdout keeps every copy.
 #[test]
 fn training_keeps_at_most_the_cap_copies_of_an_input() {
     let plies = [
@@ -865,8 +847,8 @@ fn training_keeps_at_most_the_cap_copies_of_an_input() {
         "c3b1", "c6b8", "b1c3", "b8c6", "c3b1", "c6b8", "b1c3", "b8c6",
     ];
     let cycle = ["g1f3", "g8f6", "f3g1", "f6g8"];
-    // Three cycles visit four inputs three times each, then a last move apart in each game keeps
-    // the games distinct while its position is the cycle's first again.
+    // Three cycles reach four inputs three times each, and then the first of them once more. The
+    // last move differs in every game, so that no two games are the same.
     let game = |index: u32, last: &str| {
         let moves: Vec<&str> = filler
             .iter()
@@ -927,7 +909,7 @@ fn training_keeps_at_most_the_cap_copies_of_an_input() {
     for line in [
         "standard training positions past 4 copies of their network input, dropped: 23",
         "standard training positions by copies of their network input: 1 0 2-8 16 9-64 0",
-        // The three training games' 21 moves each; the held-out game's are not counted.
+        // Three training games of 21 moves each, because the held-out game is not counted.
         "copy counter sized for 63 training positions",
     ] {
         assert!(text.contains(line), "no `{line}` in\n{text}");
@@ -938,8 +920,6 @@ fn training_keeps_at_most_the_cap_copies_of_an_input() {
     );
 }
 
-/// The report's sample changes the report and nothing else: the same records in the same order, the
-/// sampled figures scaled and marked, and the manifest naming the sample.
 #[test]
 fn a_report_sample_leaves_the_records_as_they_were() {
     let dir = scratch("report-sample");
@@ -970,14 +950,15 @@ fn a_report_sample_leaves_the_records_as_they_were() {
         .collect();
     assert_eq!(scaled.len(), 10, "{text}");
     for line in &scaled {
-        // The labels' own numbers go first, so only the figures are left to read.
+        // The numbers inside the labels are removed first, so that only the figures are left to
+        // read.
         let mut bare = line
             .replace("(1 in 4 keys, scaled)", "")
             .replace(": 1 ", ": ");
         for label in ["over-512", "65-512", "9-64", "2-8", "768"] {
             bare = bare.replace(label, " ");
         }
-        // A game's own repeats are counted whole, and only the figure after them is sampled.
+        // A game's own repeats are counted in full, so only the figure after them is scaled.
         if let Some(at) = bare.find("within-game ") {
             let end = bare[at..].find(" across").map_or(bare.len(), |e| at + e);
             bare.replace_range(at..end, "");
@@ -997,7 +978,6 @@ fn a_report_sample_leaves_the_records_as_they_were() {
     );
 }
 
-/// A record's score and its result for the mover, read from the layout.
 fn label(record: &[u8]) -> (i16, u8) {
     (i16::from_le_bytes([record[24], record[25]]), record[26])
 }
@@ -1008,8 +988,8 @@ fn all_records(unit: &Path) -> Vec<Vec<u8>> {
     all
 }
 
-/// Twelve games whose scores give White 30 until ply 19 and 800 from ply 20, so a rule of 750 over
-/// 6 plies holds at ply 25 in each; a third of them are White's win by their own result.
+/// White's score is 30 until ply 19 and 800 from ply 20, so a rule of 750 over 6 plies holds at ply
+/// 25. A third of the games are White wins by their own result.
 fn decided_games() -> Vec<GameRecord> {
     let mut chunk = games(21, 12, |_| 1);
     for record in &mut chunk {
@@ -1022,8 +1002,6 @@ fn decided_games() -> Vec<GameRecord> {
     chunk
 }
 
-/// A cut drops every position after the ply the rule holds at and nothing before it, counts the
-/// games whose own result the rule did not name, and leaves each kept record its game's result.
 #[test]
 fn a_game_is_cut_after_its_scores_hold_the_rule_and_keeps_its_result() {
     let dir = scratch("cut");
@@ -1062,8 +1040,6 @@ fn a_game_is_cut_after_its_scores_hold_the_rule_and_keeps_its_result() {
     );
 }
 
-/// The share of games cut is drawn from the shuffle seed: the same seed cuts the same games, and a
-/// share of half cuts some and not all.
 #[test]
 fn the_share_of_games_cut_is_drawn_from_the_shuffle_seed() {
     let dir = scratch("cut-share");
@@ -1105,8 +1081,6 @@ fn the_share_of_games_cut_is_drawn_from_the_shuffle_seed() {
     assert!((1..12).contains(&cut), "half of twelve games cut {cut}");
 }
 
-/// A piece count the table keeps none of leaves no record, the rest are untouched in number, and
-/// the manifest names the table by its SHA-256.
 #[test]
 fn a_piece_count_is_thinned_to_its_table_and_the_table_is_named() {
     let dir = scratch("thin");
@@ -1155,8 +1129,8 @@ fn a_piece_count_is_thinned_to_its_table_and_the_table_is_named() {
     );
 }
 
-/// At a slope of 1 a score of 40 or more is a certain win or loss, so a record whose result says
-/// the opposite is always skipped and one that agrees never is.
+/// At a slope of 1, a score of 40 or more is a certain win or loss. A record whose result says the
+/// opposite must then always be skipped.
 #[test]
 fn a_position_whose_score_contradicts_its_result_is_skipped() {
     let dir = scratch("skip");
@@ -1191,7 +1165,6 @@ fn a_position_whose_score_contradicts_its_result_is_skipped() {
     );
 }
 
-/// A mate score is dropped without the flag and kept at the ceiling with it, its sign its own.
 #[test]
 fn a_mate_score_is_kept_at_the_ceiling_it_is_given() {
     let dir = scratch("mates");
@@ -1215,13 +1188,12 @@ fn a_mate_score_is_kept_at_the_ceiling_it_is_given() {
     assert!(text.contains(" mate 0 "), "{text}");
 }
 
-/// A handcrafted values file for each chunk in `dir`, as `values_of` writes one.
 fn values_for(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>], value: fn(i16) -> i16) {
     values_of(dir, run_seed, chunks, HANDCRAFTED, value);
 }
 
-/// A values file of `what` for each chunk in `dir`, named as `datagen values` names them, each
-/// move's value what `value` gives its stored score.
+/// Each move's value is `value` of its stored score, and the files are named as `datagen values`
+/// names them.
 fn values_of(
     dir: &Path,
     run_seed: u64,
@@ -1247,9 +1219,8 @@ fn values_of(
     }
 }
 
-/// A value that agrees with a score below zero and is lost beyond doubt against any other, so a
-/// record's disagreement is none where its score is negative and half a win chance or more
-/// elsewhere.
+/// Agrees with a negative score, and calls every other position a certain loss. A record's gap is
+/// then nothing for a negative score and half a win chance or more for any other.
 fn apart_from_zero_up(score: i16) -> i16 {
     if score < 0 { score } else { -16_000 }
 }
@@ -1259,8 +1230,7 @@ fn sorted(mut records: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     records
 }
 
-/// Values alone leave every record as it was and add the disagreement's row to the report and its
-/// source to the manifest; values that agree everywhere put every percentile at zero.
+/// Values equal to the scores put every percentile of the gap at zero.
 #[test]
 fn values_alone_change_no_record_and_report_the_disagreement() {
     let dir = scratch("values");
@@ -1294,8 +1264,6 @@ fn values_alone_change_no_record_and_report_the_disagreement() {
     assert!(filters.contains(" scaled by 1000 per mille"), "{filters}");
 }
 
-/// With a floor of none, every position that agrees with its value is dropped and every one half a
-/// win chance apart is kept; with a floor of all, nothing is dropped.
 #[test]
 fn positions_that_agree_with_their_value_are_thinned_to_the_floor() {
     let dir = scratch("agree");
@@ -1347,8 +1315,8 @@ fn positions_that_agree_with_their_value_are_thinned_to_the_floor() {
     assert!(whole.contains("uniform dropped as agreeing 0\n"), "{whole}");
 }
 
-/// A training position at the bar or past it is written twice and the holdout is left as it was;
-/// under a cap of one copy the second is refused, so the records are the capped conversion's.
+/// A cap of one refuses every second copy, so the records must be those of a capped run without
+/// them.
 #[test]
 fn a_position_far_from_its_value_trains_twice_within_the_cap() {
     let dir = scratch("second-copy");
@@ -1414,8 +1382,6 @@ fn a_position_far_from_its_value_trains_twice_within_the_cap() {
     assert!(two.contains("uniform second copies 0\n"), "{two}");
 }
 
-/// A values file that is missing, of another kind, made from another chunk or a move short is
-/// refused by name, and nothing is published.
 #[test]
 fn a_values_file_that_is_not_its_chunks_is_refused() {
     let dir = scratch("values-refused");
@@ -1474,8 +1440,8 @@ fn a_values_file_that_is_not_its_chunks_is_refused() {
     }
 }
 
-/// A proof for each kind of stored score: a mate a win, an exact zero a draw, a score under -200 a
-/// loss, a position with no score a win it cannot take, and every other unproven.
+/// Proves a mate to be a win, an exact zero a draw and a score under -200 a loss. A position with
+/// no score is proven a win too, which it must not take.
 fn proof_of(score: i16) -> i16 {
     match score {
         0 => 0,
@@ -1485,7 +1451,7 @@ fn proof_of(score: i16) -> i16 {
     }
 }
 
-/// The records whose scores `proof_of` leaves unproven, sorted.
+/// The ranges must be the scores that `proof_of` leaves unproven.
 fn unproven(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let kept = records
         .iter()
@@ -1493,13 +1459,10 @@ fn unproven(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
     sorted(kept.cloned().collect())
 }
 
-/// How many of `records` hold a score `wanted` takes.
 fn scored(records: &[Vec<u8>], wanted: impl Fn(i16) -> bool) -> usize {
     records.iter().filter(|r| wanted(label(r).0)).count()
 }
 
-/// A proven result replaces both labels of a scored position, a win's score held at the ceiling
-/// given, and keeps a mate the base filter drops; an unproven or unscored position is as it was.
 #[test]
 fn a_proven_result_is_the_target_of_the_position_it_settles() {
     let dir = scratch("proven");
@@ -1554,8 +1517,6 @@ fn a_proven_result_is_the_target_of_the_position_it_settles() {
     assert!(filters.contains(" a win's score 1500"), "{filters}");
 }
 
-/// A proven result that names no outcome, or a file of the other kind under either flag, is
-/// refused by name, and nothing is published.
 #[test]
 fn a_proof_that_is_not_one_is_refused() {
     let dir = scratch("proven-refused");
@@ -1589,8 +1550,6 @@ fn a_proof_that_is_not_one_is_refused() {
     }
 }
 
-/// A re-searched score for each kind of stored score: a decided win above 250, a decided loss under
-/// -250, a score 1,000 higher from 100 to 200, and every other unsearched.
 fn research_of(score: i16) -> i16 {
     match score {
         251..=299 => DECIDED_WIN,
@@ -1600,7 +1559,7 @@ fn research_of(score: i16) -> i16 {
     }
 }
 
-/// The records whose scores `research_of` leaves alone, sorted.
+/// The ranges must be the scores that `research_of` leaves alone.
 fn unsearched(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let kept = records
         .iter()
@@ -1608,9 +1567,8 @@ fn unsearched(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
     sorted(kept.cloned().collect())
 }
 
-/// A re-searched score labels its position with the game's own result; a decided one is a proven
-/// result with a score given for it and dropped as decided without one; every other position is as
-/// it was.
+/// A decided score counts as a proven result with `--proven-score`, and is dropped as decided
+/// without it.
 #[test]
 fn a_re_searched_score_labels_the_position_it_holds() {
     let dir = scratch("researched");
@@ -1669,7 +1627,6 @@ fn a_re_searched_score_labels_the_position_it_holds() {
     assert_eq!(scored(without, |s| (1_100..=1_200).contains(&s)), moved);
 }
 
-/// A re-searched score past the mate bound that marks no decided side is refused by name.
 #[test]
 fn a_re_searched_score_past_the_mate_bound_is_refused() {
     let dir = scratch("researched-refused");
@@ -1696,8 +1653,6 @@ const EXAMPLE_BINPACK: [u8; 44] = [
     0x0C, 0x70, 0x00, 0x3C, 0x80, 0x14, 0x00, 0x00, 0x00, 0x01, 0x42, 0x80,
 ];
 
-/// A binpack's positions join the games' in one unit, each labelled by its value and result, as
-/// many as the count asks and the first of them first; the report and manifest name the file.
 #[test]
 fn binpack_positions_are_kept_beside_the_games() {
     let dir = scratch("binpack");
@@ -1753,7 +1708,6 @@ fn binpack_positions_are_kept_beside_the_games() {
     }
 }
 
-/// A binpack cut short at its end is read to its last whole block, and the bytes left are counted.
 #[test]
 fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
     let dir = scratch("binpack-cut");
@@ -1780,8 +1734,8 @@ fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
     );
 }
 
-/// A stem of `fen`'s position, no rook coded as holding a right, its move e2 to e3, a score of 100
-/// at ply 20 in a drawn game, and no movetext.
+/// Packs `fen` as a stem with no castling right, the move e2 to e3, a score of 100 at ply 20 in a
+/// drawn game, and no moves after it.
 fn stem960(fen: &str) -> Vec<u8> {
     let board = Board::from_fen(fen).expect("a start");
     let (mut occupied, mut nibbles, mut i) = (0_u64, [0_u8; 16], 0);
@@ -1803,8 +1757,7 @@ fn stem960(fen: &str) -> Vec<u8> {
     bytes
 }
 
-/// Chess960 binpack positions stand in for the games as a unit's Chess960 half, counted with the
-/// Chess960 starts, and a standard binpack matched to them is read after them.
+/// The Chess960 positions stand in for the games here, so `matched` must count them.
 #[test]
 fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() {
     let dir = scratch("binpack960");
@@ -1860,8 +1813,8 @@ fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() 
     );
 }
 
-/// A conversion read on one thread and on several writes the same bytes and the same report, with
-/// every filter whose choices depend on the order of the games turned on.
+/// Every filter whose choices depend on the order of the games is on, because those are the ones
+/// that threads could change.
 #[test]
 fn the_records_and_the_report_are_the_same_at_any_thread_count() {
     let dir = scratch("threads");
@@ -1921,8 +1874,6 @@ fn the_records_and_the_report_are_the_same_at_any_thread_count() {
     );
 }
 
-/// The cap decided in shards of network inputs, each in a pass of its own, writes the same bytes
-/// and the same report as one table, and sharding is refused where it cannot be the same.
 #[test]
 fn the_cap_decided_in_shards_writes_what_one_table_writes() {
     let dir = scratch("shards");

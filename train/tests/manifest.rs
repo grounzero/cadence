@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A run trains only on the file its manifest names by SHA-256: a changed byte, a holdout split or
-//! another dataset's training file is refused, and the command refuses before it builds a trainer.
+//! A run may train only on a file that its manifest names by SHA-256, and must refuse any other
+//! before it builds a trainer.
 
 mod common;
 
@@ -15,7 +15,6 @@ use cadence_train::data::{
 use cadence_train::export::CONVERTED;
 use common::{convert_unit, dataset, games, scratch};
 
-/// Two converted datasets, each a unit with its training file, holdout and manifest.
 fn two_units(dir: &Path) -> (PathBuf, PathBuf) {
     let a = convert_unit(
         &dataset(&dir.join("a"), 5, &[games(21, 30, |_| 0)]),
@@ -107,7 +106,7 @@ fn a_manifest_names_exactly_one_training_file() {
     }
 }
 
-/// Refused before the trainer is built: the trainer's preamble never prints.
+/// The trainer prints a preamble when training starts, so none may appear.
 #[test]
 fn run_refuses_before_it_builds_a_trainer() {
     let dir = scratch("run-refuses");
@@ -141,7 +140,7 @@ fn run_refuses_before_it_builds_a_trainer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `cadence-train run` with these arguments: whether it succeeded, and what it printed.
+/// Returns whether it succeeded and what it printed.
 fn train(args: &[&std::ffi::OsStr]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_cadence-train"))
         .arg("run")
@@ -156,7 +155,7 @@ fn train(args: &[&std::ffi::OsStr]) -> (bool, String) {
     (out.status.success(), text)
 }
 
-/// A file passed twice, or two files holding the same records, would be trained on twice.
+/// The same records given twice would be trained on twice.
 #[test]
 fn the_same_records_twice_are_refused() {
     let dir = scratch("same-records");
@@ -181,8 +180,8 @@ fn the_same_records_twice_are_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The holdout is checked only against a manifest the training data matched, so another
-/// dataset's holdout is refused even beside its own manifest.
+/// The holdout is checked only against a manifest that the training data matched. Another dataset's
+/// holdout is therefore refused even when its own manifest is given too.
 #[test]
 fn the_holdout_is_the_training_datas_own() {
     let dir = scratch("own-holdout");
@@ -215,8 +214,8 @@ fn the_holdout_is_the_training_datas_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A second run in one directory would overwrite the first's record of what trained its
-/// checkpoints; `--superbatches 0` stops the command if the check does not.
+/// A second run in one directory would overwrite the record of what trained the first one's
+/// checkpoints. `--superbatches 0` stops the command if this check does not.
 #[test]
 fn a_run_never_shares_its_directory() {
     let dir = scratch("shared-directory");
@@ -248,7 +247,6 @@ fn a_run_never_shares_its_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a run records beside its checkpoints admits each manifest it verified and nothing else.
 #[test]
 fn an_export_names_only_a_manifest_its_run_verified() {
     let dir = scratch("verified-manifests");
@@ -271,8 +269,7 @@ fn an_export_names_only_a_manifest_its_run_verified() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A unit's files take its conversion's stamp and are not read, a copy elsewhere is read, and
-/// `Check::Full` reads every file.
+/// A copy elsewhere has no stamp beside a manifest, so it is read.
 #[test]
 fn a_converted_unit_is_read_only_when_asked() {
     let dir = scratch("stamped");
@@ -299,8 +296,8 @@ fn a_converted_unit_is_read_only_when_asked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A byte changed in place moves the modification time, so the file is read and refused; with the
-/// stamped time put back only `Check::Full` sees the change.
+/// A changed byte moves the file's modification time, so the file is read and refused. With the
+/// stamped time put back, only `Check::Full` sees the change.
 #[test]
 fn a_file_changed_since_its_stamp_is_read() {
     let dir = scratch("stamp-changed");

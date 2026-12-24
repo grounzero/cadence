@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The accumulator's update in a release binary is vector code at the leg's full register width,
-# with no 16-bit lane handled alone. Usage: check-vector-update.sh avx2|sse2|neon DISASSEMBLY
+# Checks that the accumulator's update in a release binary is vector code at the full register
+# width, with no 16-bit lane handled alone. Usage: check-vector-update.sh avx2|sse2|neon DISASSEMBLY
 set -eu
 kind=$1
 dis=$2
 label='^[0-9a-f]+ <.*accumulator.*5moved.*>:$'
-# Every copy of the update the binary holds, one per width, each from its label to the next blank.
+# The binary holds one copy of the update for each width, and each runs from its label to the next
+# blank line.
 body=$(awk -v label="$label" '$0 ~ label { on = 1; next } /^$/ { on = 0 } on { print }' "$dis")
 copies=$(grep -cE "$label" "$dis" || true)
 if [ "$copies" -eq 0 ]; then
@@ -25,7 +26,7 @@ case $kind in
     ;;
   *) echo "::error::unknown kind $kind"; exit 1 ;;
 esac
-# A lane handled alone is loaded, stored, moved or added as a halfword.
+# A lane handled alone shows as a load, a store, a move or an addition of one 16-bit halfword.
 scalar="movzwl|movswl|${s}(movw|addw|subw)$s|pinsrw|pextrw|ldrh|strh|ldrsh|umov|smov"
 adds=$(count "$add")
 subs=$(count "$sub")

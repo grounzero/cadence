@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nothing else nears the 218-move bound. A `u8` length wraps to zero at 256, which reads as no
-//! legal moves, like a stalemate rather than a bug.
+//! Tests a position with 218 legal moves, the most known in any legal position. `MoveList::push`
+//! ignores a move that does not fit, so a list too short for them would lose moves without an
+//! error.
 
 mod support;
 
@@ -11,7 +12,7 @@ fn perft_at_maximum_move_count() {
     support::assert_perft("capacity", &c.fen, &c.nodes);
 }
 
-/// All 218, by name. The count alone would be satisfied by any 218 moves.
+/// Compares the moves themselves, because any 218 moves would have the right count.
 #[test]
 fn move_list_at_maximum_capacity() {
     let c = support::move_capacity();

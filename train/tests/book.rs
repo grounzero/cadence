@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A tuning set's lines, each a FEN and White's result in brackets, converted and read back through
-//! the trainer's own reader and input mapping: every record a line's position, scored zero, with the
-//! side to move's result.
+//! Converts a tuning set and reads it back through the trainer's own reader and input mapping, so
+//! that the converter is not checked against itself.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -22,7 +21,6 @@ use cadence_train::book::{convert, parse_line};
 
 const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-/// Positions from random walks, standard and DFRC, each with a random result for White, as lines.
 fn book(seed: u64, count: usize) -> (String, Vec<(Board, u8)>) {
     let mut rng = Rng::new(seed);
     let mut text = String::new();
@@ -52,7 +50,7 @@ fn book(seed: u64, count: usize) -> (String, Vec<(Board, u8)>) {
     (text, lines)
 }
 
-/// One pass over `path` through the trainer's reader, which cycles until told to stop.
+/// The trainer's reader repeats a file until it is told to stop, so this stops it after one pass.
 fn read(path: &Path) -> Vec<ChessBoard> {
     let len = std::fs::metadata(path).expect("written").len();
     let want = usize::try_from(len).expect("a small file") / RECORD_LEN;
@@ -99,7 +97,7 @@ fn anything_else_is_refused_by_line() {
     assert!(refused.starts_with("line 3: "), "{refused}");
 }
 
-/// Keys each position as the trainer's inputs map it, beside the side to move's result.
+/// The features as the trainer maps them, then the score and the mover's result.
 type Seen = (Vec<(usize, usize)>, i16, u8);
 
 #[test]

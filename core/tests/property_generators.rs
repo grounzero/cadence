@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! These make the property tests' failures meaningful rather than an artefact of a broken
-//! generator.
+//! Checks the start arrays and random numbers that the property tests are built on, so that a
+//! failure there points at the engine and not at them.
 
 mod support;
 
 use support::generative as generate;
 
-/// The only external check on the decoder: forty back ranks including 0, 518 and 959.
+/// The corpus is the only check on `scharnagl` from outside this repository: forty back ranks, with
+/// 0, 518 and 959 among them.
 #[test]
 fn scharnagl_matches_the_corpus() {
     for a in support::dfrc_arrays() {
@@ -20,8 +21,8 @@ fn scharnagl_matches_the_corpus() {
     }
 }
 
-/// The betweenness is load-bearing: `castle_side` is derived from `rook_file > king_file`, sound
-/// only because it holds in all 960.
+/// `Move::castle_side` tells the side from whether the rook's file is higher than the king's. That
+/// works only because the king starts between its rooks in every array.
 #[test]
 fn all_960_arrays_are_distinct_and_well_formed() {
     let fens = generate::all_960_start_fens();
@@ -63,7 +64,6 @@ fn all_960_arrays_are_distinct_and_well_formed() {
                 "array {n}: wrong number of {piece} in {back_rank}"
             );
         }
-        // Bishops on opposite colours.
         let bishops: Vec<usize> = back_rank.match_indices('B').map(|(i, _)| i).collect();
         assert_ne!(
             bishops[0] % 2,
@@ -73,7 +73,7 @@ fn all_960_arrays_are_distinct_and_well_formed() {
     }
 }
 
-/// So a failing property test can be re-run on its seed.
+/// A failing property test can be run again only if its seed gives the same numbers.
 #[test]
 fn rng_is_deterministic_and_seed_separated() {
     let a: Vec<u64> = (0..8).map(|_| generate::Rng::new(1).next_u64()).collect();

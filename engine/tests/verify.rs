@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `verify` against a chunk the writer made: it passes whole, and each planted fault is refused by
-//! the check that owns it, an edited label only by the regeneration.
+//! `verify` must pass a chunk the writer made and refuse each fault planted in one. Each fault is
+//! caught by the check it belongs to, and an edited label only by searching the game again.
 
 #![cfg(feature = "packed-datagen")]
 
@@ -32,24 +32,22 @@ use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0xc0de;
 
-/// One field of a header changed.
 type Edit = fn(&mut Header);
 
 fn scratch(name: &str) -> support::Scratch {
     support::Scratch::new(&format!("verify-{name}"))
 }
 
-/// Three real games in one chunk, written by the writer under a clean, known commit.
+/// Three games from a real run. The build names a known commit and no modified tree, because
+/// `verify` refuses anything else.
 fn written(dir: &Path, seed: u64) -> PathBuf {
     written_by(dir, seed, &Played::handcrafted())
 }
 
-/// As `written`, played by `played`'s net and its header naming that net's file.
 fn written_by(dir: &Path, seed: u64, played: &Played) -> PathBuf {
     written_with(dir, seed, played, Switches::default())
 }
 
-/// As `written_by`, its searches compiled for `switches`.
 fn written_with(dir: &Path, seed: u64, played: &Played, switches: Switches) -> PathBuf {
     let settings = Settings {
         dir: dir.to_path_buf(),
@@ -85,7 +83,7 @@ fn written_with(dir: &Path, seed: u64, played: &Played, switches: Switches) -> P
     dir.join(chunk_name(seed, 0))
 }
 
-/// The bytes written in place of the chunk's, with a sidecar to match.
+/// Writes a matching checksum file too, so that only the change itself can be refused.
 fn replace(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("writes");
     let name = path
@@ -97,7 +95,7 @@ fn replace(path: &Path, bytes: &[u8]) {
     std::fs::write(format!("{}.sha256", path.display()), side).expect("writes");
 }
 
-/// The header edited and its CRC in the trailer recomputed, so only the edit can be refused.
+/// Works out the header's CRC again, so that only the edit can be refused.
 fn with_header(bytes: &[u8], edit: impl Fn(&mut Header)) -> Vec<u8> {
     let head: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("a header");
     let mut header = Header::decode(&head).expect("decodes");
@@ -119,7 +117,7 @@ fn check(path: &Path, replay: Option<u32>) -> Result<verify::Summary, String> {
     verify::chunk(path, replay, &tt, &Played::handcrafted())
 }
 
-/// A generated self-play net written to `file` and loaded from it as `--net` loads one.
+/// Loaded as `--net` loads one, which takes only a net that says it was trained on self-play.
 fn named(file: &Path, seed: u64) -> Played {
     let bytes = Network::seeded(seed, Provenance::SelfPlay).to_bytes();
     std::fs::write(file, bytes).expect("writes");
@@ -139,9 +137,9 @@ fn a_written_chunk_verifies_and_regenerates_byte_for_byte() {
     assert_eq!(replayed.expect("regenerates").replayed, 3);
 }
 
-/// The summary counts, by phase, every position a move was played from, the first of each game
-/// being the one its arrays and random plies reach. The games are replayed here by hand, so the
-/// check's own replay is held to another.
+/// The random opening plies are not counted, so the first position of each game is the one after
+/// them. The games are played again here by hand, so the check's own replay is compared with
+/// another.
 #[test]
 fn the_summary_counts_each_game_s_positions_after_its_random_plies() {
     let dir = scratch("start");
@@ -169,8 +167,8 @@ fn the_summary_counts_each_game_s_positions_after_its_random_plies() {
     assert_eq!(summary.phase, phases);
 }
 
-/// A run playing a named net names its file's SHA-256 in the header and regenerates byte for byte
-/// with it and with no other, and its games are not the handcrafted evaluation's.
+/// The header names the net by the SHA-256 of its file, and only that net can regenerate the games.
+/// They must also differ from the handcrafted evaluation's, or the net was never used.
 #[test]
 fn a_chunk_played_by_a_named_net_names_it_and_regenerates_only_with_it() {
     let (dir, nets) = (scratch("net"), scratch("net-files"));
@@ -210,8 +208,8 @@ fn a_chunk_played_by_a_named_net_names_it_and_regenerates_only_with_it() {
     );
 }
 
-/// A 512-wide self-play net passes the loader runs use and regenerates its run byte for byte, so a
-/// build that ships one still generates.
+/// A net 512 wide must pass the loader and regenerate its games, so that a build which ships one
+/// can still generate data.
 #[test]
 fn a_chunk_played_by_a_wide_net_regenerates_with_it() {
     let bytes = Network::<WIDE>::generate(13, Provenance::SelfPlay).to_bytes();
@@ -256,8 +254,8 @@ fn a_missing_or_wrong_sidecar_is_refused() {
     );
 }
 
-/// Each setting edited in turn, the header's CRC recomputed, is refused naming the field; edited
-/// without the CRC recomputed, it is refused for the CRC.
+/// The CRC is recomputed for each of these edits, so each must be refused by the field's name. The
+/// last edit leaves the CRC as it was, and that is what refuses it.
 #[test]
 fn each_header_field_is_held_to_this_build() {
     let dir = scratch("header");
@@ -290,7 +288,8 @@ fn each_header_field_is_held_to_this_build() {
     assert!(crc.expect_err("a flipped header passed").contains("CRC"));
 }
 
-/// A game copied from another run's chunk is found by its seed.
+/// A game copied from another run is given away by its seed, which depends on its chunk and its
+/// index.
 #[test]
 fn a_game_whose_seed_is_not_its_chunks_is_refused() {
     let (dir, other) = (scratch("seed"), scratch("seed-other"));
@@ -313,8 +312,8 @@ fn a_game_whose_seed_is_not_its_chunks_is_refused() {
     );
 }
 
-/// A label edited with every CRC recomputed is legal and seeded right, so only the regeneration
-/// finds it.
+/// The edited label is legal and every checksum is right, so only searching the game again can find
+/// it.
 #[test]
 fn an_edited_label_is_found_only_by_the_regeneration() {
     let dir = scratch("label");
@@ -337,8 +336,8 @@ fn an_edited_label_is_found_only_by_the_regeneration() {
     );
 }
 
-/// Every label set to White's lead at the run's bound, a game counts by its ending; one whose
-/// labels miss a score every eighth move, or whose run is a label short, does not.
+/// Every label gives White the smallest lead that counts as won. One game then lacks every eighth
+/// score and another is one label short of a run, so only the third counts.
 #[test]
 fn games_holding_a_won_run_among_their_last_labels_are_counted_by_their_ending() {
     let dir = scratch("won-run");
@@ -430,9 +429,8 @@ fn verify_cli(args: &[&str]) -> (bool, String) {
     )
 }
 
-/// The manifest lists exactly the directory's chunks, and is written only when every chunk in it
-/// passed and no `.tmp` waits beside them. A named self-play net is loaded, so the checks run
-/// whatever net the build ships.
+/// The manifest is written last, and only when every chunk has passed and no unfinished `.tmp` file
+/// is beside them. A net is named so that the checks run whatever net the build ships.
 #[test]
 fn the_manifest_is_written_last_and_only_whole() {
     let (dir, nets) = (scratch("manifest"), scratch("manifest-net"));
@@ -489,8 +487,7 @@ fn the_manifest_is_written_last_and_only_whole() {
     );
 }
 
-/// `verify --net` regenerates a chunk with the named file's net, and refuses it with another file's
-/// net or with none named, whatever net the build ships.
+/// A build may ship a net of its own, so with no net named the chunk must be refused too.
 #[test]
 fn verify_regenerates_with_the_named_net_and_refuses_another() {
     let (dir, nets) = (scratch("cli-net"), scratch("cli-net-files"));
@@ -510,8 +507,6 @@ fn verify_regenerates_with_the_named_net_and_refuses_another() {
     assert!(!none, "verified with no net named");
 }
 
-/// A re-search takes a chunk only with the net its header names, so a chunk played by a named file
-/// is refused with another file's net or with none.
 #[test]
 fn a_re_search_takes_only_the_chunk_s_own_net() {
     let (dir, nets) = (scratch("research"), scratch("research-net"));
@@ -531,8 +526,7 @@ fn a_re_search_takes_only_the_chunk_s_own_net() {
     }
 }
 
-/// Chunks of one commit and settings built for another target, with other target features or under
-/// another configuration are not one dataset, so the manifest refuses the mix.
+/// Chunks from builds for another target, or with other features or settings, are not one dataset.
 #[test]
 fn the_manifest_refuses_chunks_of_different_builds() {
     let dir = scratch("builds");
@@ -561,8 +555,9 @@ fn the_manifest_refuses_chunks_of_different_builds() {
     one_build.expect("one build's chunks are listed");
 }
 
-/// A run whose stand pat fails soft names it in its header and its manifest, plays other games than
-/// one that fails hard, and regenerates only as it was played.
+/// A stand pat is quiescence stopping at the static evaluation, and one that fails soft returns
+/// that evaluation and not beta. A run with this switch plays other games, so its header and
+/// manifest must name it.
 #[test]
 fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     let (soft_dir, hard_dir) = (scratch("stand-pat-soft"), scratch("stand-pat-hard"));
@@ -608,8 +603,8 @@ fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     );
 }
 
-/// A run whose margins read the table names it in its header and its manifest, plays other games
-/// than one whose margins are static, and regenerates only as it was played.
+/// With this switch the pruning margins read the table's score in place of the static evaluation.
+/// The run plays other games, so its header and manifest must name it.
 #[test]
 fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
     let (table_dir, fixed_dir) = (scratch("margins-table"), scratch("margins-static"));
@@ -655,8 +650,8 @@ fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
     );
 }
 
-/// The manifest names the run's chunk size, which numbers each game in its run, and refuses chunks
-/// planned at another size.
+/// A game's number in its run depends on how many games each chunk holds, so the manifest must name
+/// that size and refuse chunks of two sizes.
 #[test]
 fn the_manifest_names_the_chunk_size_and_refuses_a_mix() {
     let dir = scratch("chunk-games");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bench seam.
+//! The bench's count depends on the code alone only if nothing stored for one position reaches the
+//! next. Also here are the stored results that the fifty-move rule or a repetition makes untrue.
 
 use cadence_core::{Move, generate_legal};
 use cadence_engine::bench;
@@ -9,12 +10,12 @@ use cadence_engine::transposition_table::{self, Bound, Table};
 use super::{bench_position, one_bucket, search_with, table};
 use crate::support;
 
-/// Not `bench::DEPTH`, which moves: a 16 MB table holds the whole run to depth eleven and saturates
-/// above it, so nine sits three plies clear.
+/// Shallow enough that a table of `bench::HASH_MB` holds a whole run. `bench::DEPTH` would not do,
+/// because it changes.
 const SEAM_DEPTH: u32 = 9;
 
-/// Each position's count must equal its standalone cost; the second half shows an uncleared run
-/// really moves, so the first is testing something.
+/// Each position must cost what it costs alone. The second half shows that a table left uncleared
+/// really does change the count, so the first half can fail.
 #[test]
 fn the_bench_clears_the_table_between_positions() {
     let report = bench::bench();
@@ -34,8 +35,8 @@ fn the_bench_clears_the_table_between_positions() {
         assert_eq!(best, line.best, "{}", line.fen);
     }
 
-    // A factor rather than a direction: a table that no longer holds the run makes the second pass
-    // wobble either way.
+    // Four times cheaper and not just cheaper, because with a table too small for the whole run the
+    // second pass comes out a little higher or lower by chance.
     let shared = table(bench::HASH_MB);
     let pass = |shared: &Table| -> u64 {
         fens.iter()
@@ -51,7 +52,7 @@ fn the_bench_clears_the_table_between_positions() {
     );
 }
 
-/// Compiled in, not passed, and the summary line says what it was.
+/// The size is compiled in and not passed, so the summary line is where a reader learns it.
 #[test]
 fn the_bench_records_the_table_size_it_ran_at() {
     const { assert!(bench::HASH_MB >= 1) };
@@ -66,8 +67,8 @@ fn the_bench_records_the_table_size_it_ran_at() {
     );
 }
 
-/// A cutoff written early in a fifty-move window is not trusted late in it, since the key does not
-/// carry the clock: at a halfmove clock of 98 a warm table scores what an empty one does.
+/// The key does not hold the fifty-move counter, so a score stored early in the count may be untrue
+/// late in it. At a counter of 98 a used table must therefore score as an empty one does.
 #[test]
 fn a_table_cutoff_is_refused_late_in_the_fifty_move_window() {
     let early = "7k/8/8/8/8/8/8/KQ6 w - - 0 1";
@@ -83,8 +84,8 @@ fn a_table_cutoff_is_refused_late_in_the_fifty_move_window() {
     );
 }
 
-/// The other way round: a score the fifty-move draw cut short late in a window is not reused early
-/// in one, so at a clock of 0 a table warmed at a clock of 98 scores what an empty one does.
+/// The other way round: a score that the coming draw cut short must not be used where the counter
+/// is at 0.
 #[test]
 fn a_score_cut_short_by_the_fifty_move_rule_is_not_reused_early_in_the_window() {
     let early = "7k/8/8/8/8/8/8/KQ6 w - - 0 1";
@@ -100,8 +101,9 @@ fn a_score_cut_short_by_the_fifty_move_rule_is_not_reused_early_in_the_window() 
     );
 }
 
-/// A game's moves to White's 50th, where Qf3+ allows ...Ke7, the third time that position stands.
-/// The 94th ply is White's 48th move, the same position with that one only once behind it.
+/// Ends at White's 50th move, where Qf3+ allows ...Ke7 and that position stands for the third time.
+/// After 94 of these plies it is White's 48th move, where the same check would bring that position
+/// up for only the second time.
 const REPEATED_GAME: &str = concat!(
     "d2d4 g8f6 g1f3 e7e6 g2g3 b7b5 f1g2 d7d5 c1g5 b8d7 f3e5 d7e5 ",
     "d4e5 h7h6 g5f6 g7f6 e5f6 d8f6 c2c3 h6h5 h2h4 b5b4 e1g1 h8g8 ",
@@ -114,7 +116,6 @@ const REPEATED_GAME: &str = concat!(
     "f3b7 e7f6",
 );
 
-/// The score `go` ends on, in centipawns.
 fn last_score(lines: &[String]) -> i32 {
     let line = lines
         .iter()
@@ -129,8 +130,8 @@ fn last_score(lines: &[String]) -> i32 {
         .unwrap_or_else(|| panic!("{line}"))
 }
 
-/// Qf3+ searched at White's 48th move leaves an exact score for the position after it. At the
-/// 50th one reply completes a threefold, so the position is worth the draw whatever was stored.
+/// The first search stores an exact score for the position after Qf3+. Two moves later one reply
+/// there completes a threefold repetition, so the position is worth a draw whatever was stored.
 #[test]
 fn a_stored_score_is_not_reused_past_a_threefold_the_game_has_since_reached() {
     let plies: Vec<&str> = REPEATED_GAME.split_whitespace().collect();
@@ -158,9 +159,10 @@ fn a_stored_score_is_not_reused_past_a_threefold_the_game_has_since_reached() {
     );
 }
 
-/// Below a clock of 90 a result can still reach past the fifty-move draw, a line running up to twice
-/// its depth and a ply. At a clock of 89 an exact draw planted at every child of the root is refused
-/// at depth 5 and taken at depth 4.
+/// Where one side gives check with every move, a line can run to twice its depth, and a quiet reply
+/// to check in the quiescence search adds one more half-move. The search allows for that much in
+/// every position, so at a count of 89 a result stored at depth 5 is taken to reach 100 and must be
+/// refused, and one at depth 4 is taken to reach 98 and is used.
 #[test]
 fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 88 1";
@@ -189,8 +191,8 @@ fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
     );
 }
 
-/// A depth-0 store keeps only a move, so it gives way to a deeper result for the same position,
-/// even when its bound is exact.
+/// A depth-0 result is a quiescence bound or a move alone, so a deeper result for the same position
+/// is worth more, even where the new bound is exact.
 #[test]
 fn a_depth_zero_store_keeps_a_deeper_result_for_the_same_position() {
     let t = one_bucket();
@@ -206,7 +208,6 @@ fn a_depth_zero_store_keeps_a_deeper_result_for_the_same_position() {
     );
 }
 
-/// Nor does a depth-0 store take a slot from a bucket of current deep results.
 #[test]
 fn a_depth_zero_store_takes_no_slot_from_a_deep_bucket() {
     let t = one_bucket();

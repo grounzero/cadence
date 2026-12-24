@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Unmake restoring the key is nearly tautological under copy-make; the key matching a
-//! recomputation at every node bites, because all mutation goes through helpers that update board
-//! and key together. Perft sees neither: a board corrupted and then correctly restored counts the
-//! same leaves.
+//! At every step the running key must equal one worked out from the pieces, which is a stronger
+//! check than taking a move back, because that only returns to a saved key. Perft would not show a
+//! wrong key, because generating moves never reads it.
 
 mod support;
 
 use support::generative as generate;
 
-/// Verification target: one hundred thousand moves across all walks.
 const TOTAL_MOVES: usize = 100_000;
 const MAX_PLIES_PER_WALK: usize = 200;
 
@@ -31,7 +29,6 @@ fn unmake_restores_the_position_and_the_key_is_recomputable() {
         let mut line: Vec<String> = Vec::new();
 
         for ply in 0..MAX_PLIES_PER_WALK {
-            // Asserted at every node, not only at the walk's ends.
             assert_eq!(
                 board.key(),
                 board.recompute_key(),

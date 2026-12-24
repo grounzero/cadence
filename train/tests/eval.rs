@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence-train eval` reads a checkpoint the trainer saved, and refuses anything else before it
-//! builds a trainer; its outputs need a GPU, so they are read on one and not here.
+//! The outputs of `cadence-train eval` need a GPU, so only what it refuses before it builds a
+//! trainer is tested here.
 
 use std::process::Command;
 

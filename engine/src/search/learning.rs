@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a search writes to its tables as it learns, and the readers that say which rows it wrote.
+//! What a node teaches the histories once it has been searched.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move};
@@ -14,8 +14,7 @@ use crate::score::{self, Score};
 use crate::transposition_table::Bound;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Whether the quiet, continuation and correction tables the search holds now, its own or a
-    /// lent set, have any entry written, in that order.
+    /// The quiet, continuation and correction histories, in that order.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn learned_written(&self) -> [bool; 3] {
@@ -26,9 +25,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
-    /// Whether the killers, the move frames and the per-ply evaluations hold anything, in that
-    /// order. A run with no legal move at the root returns straight after `begin`, so it reads them
-    /// as `begin` left them.
+    /// The killers, the moves and the evaluations kept for each ply, in that order. A search with
+    /// no legal move at the root ends straight after `begin`, so a test can use one to see what
+    /// `begin` leaves.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn per_ply_written(&self) -> [bool; 3] {
@@ -43,11 +42,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
-    /// Disqualified: no static reading, a decided score, a noisy or absent best move, or a bound
-    /// pointing against the difference.
+    /// Learns only from a quiet best move and an ordinary score. A bound that points the wrong way
+    /// says nothing about how far off the evaluation was.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing the keys and side follows pull request 231, where passing the pawn key measured +0.23% faster than reading it from the board (2026-11-08)"
+        reason = "passing a key measured 0.23% faster than reading it from the board again"
     )]
     pub(super) fn remember_correction(
         &mut self,
@@ -59,7 +58,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         depth: u32,
     ) {
-        // The excluded node's value answers another question.
+        // With a move left out, the score is not the score of this position.
         if !self.excluded[ply].is_null() {
             return;
         }
@@ -86,9 +85,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
-    /// butterfly and in each continuation row the node's frames name. The board is the node's, its
-    /// moves unmade.
+    /// The quiet move that ended the node is credited, and the quiet moves searched before it are
+    /// marked down. `board` must be the node's own, with its moves taken back.
     pub(super) fn remember_history(
         &mut self,
         board: &Board,
@@ -138,8 +136,8 @@ mod tests {
     use cadence_core::{START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::AtomicBool;
 
-    /// A cutoff after a quiet move the node searched and one it gave up, read in the entries
-    /// themselves: a search's own counters filter before they count, so they cannot see this.
+    /// Reads the entries themselves, because the search's own counters leave out skipped moves
+    /// before they count and so could not show this.
     #[test]
     fn a_cutoff_debits_the_quiet_move_searched_and_not_the_one_given_up() {
         let stop = AtomicBool::new(false);
@@ -151,7 +149,7 @@ mod tests {
         let (tried, given_up, cutter) = (quiet("g1f3"), quiet("b1c3"), quiet("e2e4"));
         let mut searched = Searched::default();
         searched.set(0);
-        // Any two rows, as the moves one and two plies above the node.
+        // Any two rows will do for the moves one and two plies earlier.
         let contexts = [200, 100];
         search.heuristics.frames[..2].copy_from_slice(&contexts.map(Some));
         search.remember_history(&board, 2, &[tried, given_up, cutter], 2, &searched, 6);

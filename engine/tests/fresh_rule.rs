@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bench reads no clock, so it cannot see a time decision change. This holds every search
-//! without a hit to the rule from before a hit could move the deadlines, over the bench positions'
-//! own iteration ladders.
+//! A `ponderhit` says that the opponent played the move the engine was already thinking about, and
+//! it moves the engine's deadlines. With no hit and a steady score, `starts_another` must decide
+//! exactly as the plain rule copied here does, and the bench cannot show a change because no clock
+//! decides anything there.
 
 use std::sync::atomic::AtomicBool;
 
@@ -16,7 +17,9 @@ use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
-/// Early to late in 3+2 after a bridge's 2 s, sudden death, and a fixed time a move.
+/// Three minutes with a two-second increment, from early to late in the game, then a clock without
+/// an increment, then a fixed time for each move. The first line starts at 178 seconds because the
+/// program between the engine and the server keeps back two.
 const CLOCKS: [&str; 6] = [
     "wtime 178000 btime 178000 winc 2000 binc 2000",
     "wtime 30000 btime 30000 winc 2000 binc 2000",
@@ -26,10 +29,11 @@ const CLOCKS: [&str; 6] = [
     "movetime 200",
 ];
 
-/// Nodes a millisecond, so a ladder at bench depth meets each budget at several of its iterations.
+/// Nodes per millisecond.
 const RATES: [u64; 5] = [2, 10, 50, 200, 1000];
 
-/// The rule as it stood before a hit could move the deadlines.
+/// The rule with no `ponderhit` in it, written out again so that the test does not compare
+/// `starts_another` with itself.
 fn before(limits: &Limits, b: Budget, completed: &[u64], run: usize) -> bool {
     let elapsed = *completed.last().expect("a completed iteration");
     let stops = elapsed >= soft_for_run(limits, b, run) || !another_iteration_fits(completed, b);
@@ -42,7 +46,7 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     it.next()
 }
 
-/// Each completed iteration's node count and best move, from its `info` line.
+/// The node count and the best move of each completed iteration.
 fn ladder(fen: &str, net: Option<&AnyNetwork>, tt: &Table) -> Vec<(u64, String)> {
     tt.clear();
     let stop = AtomicBool::new(false);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The trainer's checkpoint to the engine's net file, apart from the recipe so that its tests run
-//! with no device.
+//! The parts of the trainer that need no GPU, kept apart from the recipe in `main` so that their
+//! tests run without one.
 
 #![forbid(unsafe_code)]
 

@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Castling legality written out by hand from the Chess960 rules and from no library, so this file
-//! can disagree with the generator that produced the perft corpus, which no other test can.
-//! Each position isolates one clause, and the black cases are the white ones mirrored.
+//! The expected castles are worked out by hand from the Chess960 rules and not by any program. The
+//! perft counts come from one outside library and only some were checked with another engine, so
+//! these cases would catch a castling mistake that the counts share.
 
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 
-/// A position, every castling move the rules allow in it in king-takes-rook notation, and the
-/// clause that decides it.
+/// `legal` holds every castle the rules allow in the position, written as the king's square and
+/// then the rook's.
 struct Case {
     fen: &'static str,
     legal: &'static [&'static str],
     rule: &'static str,
 }
 
-/// The rules: the king ends on g1 (rook side h) or c1 (rook side a) and the rook beside it on f1
-/// or d1; every square either piece crosses or lands on is empty but for those two; and the king
-/// is not in check, crosses no attacked square and does not end in check, while the rook may.
+/// The king ends on the g-file with the rook on f, or on the c-file with the rook on d, and every
+/// square either of them crosses or lands on must be empty apart from the two themselves. The king
+/// may not start in check, cross an attacked square or end on one, but the rook may.
 const CASES: &[Case] = &[
     // Where the pieces go, and what must be empty.
     Case {
@@ -135,8 +135,8 @@ fn castles(fen: &str) -> Vec<String> {
     out
 }
 
-/// The position with the board turned over and the colours exchanged, so every rule above applies
-/// to black on the eighth rank.
+/// Turns the board over and swaps the colours, so that every rule is tested for Black on the eighth
+/// rank too.
 fn mirror_fen(fen: &str) -> String {
     let fields: Vec<&str> = fen.split(' ').collect();
     let swap = |s: &str| -> String {

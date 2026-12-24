@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Validation loss from the trainer's own forward pass: a holdout record read back as the position
-//! it was trained on, the trainer's loss on it, and the holdout held to its manifest. The trainer's
-//! outputs need a GPU, so they are read on one and not here.
+//! The trainer's own outputs need a GPU, so these tests cover what surrounds them: how a holdout
+//! record is read back, how the loss is worked out, and which holdout a manifest allows.
 
 mod common;
 
@@ -20,7 +19,6 @@ use cadence_train::data::{holdout_sha256, verify, verify_holdout};
 use cadence_train::validate::{Example, example, loss, training_loss};
 use common::{convert_unit, dataset, games, scratch};
 
-/// Positions from random walks, standard and DFRC, with either side to move.
 fn positions(seed: u64, count: usize) -> Vec<Board> {
     let mut rng = Rng::new(seed);
     (0..count)
@@ -43,8 +41,8 @@ fn positions(seed: u64, count: usize) -> Vec<Board> {
         .collect()
 }
 
-/// The FEN a record decodes to, read by the trainer's own parser, is the record it trained on:
-/// the same occupancy, pieces, score and result, with either side to move in the source.
+/// The decoded FEN goes through the trainer's own parser, which must give back the record the run
+/// trained on.
 #[test]
 fn a_holdout_record_reads_back_as_the_position_it_trained_on() {
     let mut rng = Rng::new(9);
@@ -89,7 +87,6 @@ fn a_record_naming_no_piece_is_refused() {
     assert!(example(&record).is_err());
 }
 
-/// The trainer's loss: the output's sigmoid against the result and scaled score blended, squared.
 #[test]
 fn the_loss_is_the_trainers() {
     let example = |score, result| Example {
@@ -131,8 +128,6 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// A book conversion holds out every `every`-th line and names that file in its manifest, beside
-/// the training file, each by SHA-256.
 #[test]
 fn a_book_conversion_names_its_holdout() {
     let dir = scratch("book-holdout");
@@ -166,8 +161,6 @@ fn a_book_conversion_names_its_holdout() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Both commands check the holdout against the manifest, and a checkpoint for being one, before
-/// either builds a trainer.
 #[test]
 fn run_and_validate_refuse_before_building_a_trainer() {
     let dir = scratch("validate-refuses");

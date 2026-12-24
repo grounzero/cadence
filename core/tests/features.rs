@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `feature_index` must compute exactly this, each perspective a bijection onto `0..768` and
-//! Black's view the colour-swapped mirror of White's:
+//! `feature_index` numbers the inputs of the network, and every trained net depends on exactly this
+//! numbering:
 //!
 //! ```text
 //! rel_colour = piece.colour ^ perspective       (0 = us)
 //! rel_sq     = sq ^ (perspective == Black ? 56 : 0)
 //! index      = rel_colour * 384 + piece_type * 64 + rel_sq
 //! ```
+//!
+//! From each side every number from 0 to 767 must be used exactly once, and Black's view must be
+//! White's with the colours swapped and the board turned over.
 
 use cadence_core::types::{Colour, File, Piece, PieceType, Rank, Square};
 use cadence_core::{
@@ -51,7 +54,6 @@ fn each_perspective_is_a_bijection_onto_the_input_range() {
     }
 }
 
-/// The perspective flip in one line.
 #[test]
 fn black_perspective_is_the_colour_swapped_mirror_of_white() {
     for piece in Piece::ALL {
@@ -66,7 +68,8 @@ fn black_perspective_is_the_colour_swapped_mirror_of_white() {
     }
 }
 
-/// The same values the crate pins at compile time, restated so a report names them.
+/// Every trained net depends on these numbers. The crate also checks them when it is compiled, so
+/// this test fails only if someone changes those checks.
 #[test]
 fn named_pins() {
     assert_eq!(feature_index(Colour::White, Piece::WPawn, Square::A1), 0);
@@ -75,7 +78,7 @@ fn named_pins() {
     assert_eq!(feature_index(Colour::White, Piece::WKing, Square::H8), 383);
     assert_eq!(feature_index(Colour::White, Piece::BPawn, Square::A1), 384);
     assert_eq!(feature_index(Colour::White, Piece::BKing, Square::H8), 767);
-    // Black's own pawn on its relative a1 (the a8 square) is input 0.
+    // From Black's side a8 comes first, so Black's own pawn there is input 0.
     assert_eq!(feature_index(Colour::Black, Piece::BPawn, Square::A8), 0);
     assert_eq!(feature_index(Colour::Black, Piece::BKing, Square::H1), 383);
     assert_eq!(feature_index(Colour::Black, Piece::WPawn, Square::A8), 384);
@@ -83,7 +86,6 @@ fn named_pins() {
         feature_index(Colour::Black, Piece::WKing, Square::E1),
         384 + 5 * 64 + 60
     );
-    // A piece type block is 64 wide, colour block 384.
     for pt in PieceType::ALL {
         assert_eq!(
             feature_index(Colour::White, Piece::new(Colour::White, pt), Square::A1),
@@ -92,13 +94,13 @@ fn named_pins() {
     }
 }
 
-/// The square on the same rank with its file read from the other edge.
+/// The mirror image of `sq`, left to right.
 fn across(sq: Square) -> Square {
     Square::new((sq.index() ^ 7) as u8)
 }
 
-/// The bucket stated without the table's indexing: the rank from the perspective's own back rank,
-/// and on that back rank the distance from the nearer edge.
+/// Works the bucket out without reading the table it checks: from the king's rank as its own side
+/// counts it and, on the back rank, from how near the king is to the edge.
 fn stated_bucket(persp: Colour, king: Square) -> usize {
     let rank = match persp {
         Colour::White => king.rank().index(),
@@ -134,7 +136,6 @@ fn the_bucket_table_is_the_stated_split_for_every_king() {
     assert_eq!(kings, [8, 8, 16, 96]);
 }
 
-/// Every perspective, king square, piece and square: 98,304 indices.
 #[test]
 fn the_bucketed_index_is_the_mirrored_index_in_its_buckets_block() {
     let mut compared = 0;
@@ -184,8 +185,9 @@ fn each_king_square_is_a_bijection_onto_its_buckets_block() {
     }
 }
 
-/// A king that castles from each file Chess960 can start it on, b to g, to the g or the c file:
-/// which starts change the bucket, and which of those leave the half as it was.
+/// In Chess960 the king can start on any file from b to g, and castling takes it to g or to c. The
+/// two lists are the castles that change only the bucket and those that also take the king to the
+/// other half of the board.
 #[test]
 fn a_castling_king_changes_bucket_where_the_table_says() {
     let lands = [File::ALL[6], File::ALL[2]];
@@ -218,7 +220,8 @@ fn a_castling_king_changes_bucket_where_the_table_says() {
     }
 }
 
-/// The same values the crate pins at compile time, restated so a report names them.
+/// Every trained net depends on these numbers. The crate also checks them when it is compiled, so
+/// this test fails only if someone changes those checks.
 #[test]
 fn named_bucket_pins() {
     assert_eq!(king_bucket(Colour::White, Square::B1), 0);

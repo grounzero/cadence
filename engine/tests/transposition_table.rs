@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A table has no oracle: every wrong version plays legal chess. The load-bearing gates are that a
-//! torn read fails validation, that a repeated search is cheaper on a warm table, and that `bench`
-//! clears between positions.
+//! No outside source says what a table should answer, and an engine with a faulty one still plays
+//! legal chess. So these tests look for what a fault would break: a half-written entry must be
+//! refused, a repeated search must cost less, and the bench must clear the table between positions.
 
 mod support;
 
@@ -32,10 +32,6 @@ use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u64) {
     let stop = AtomicBool::new(false);
     let mut sink = Vec::new();
@@ -44,7 +40,7 @@ fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u6
     (best, s.reported_score(), s.nodes())
 }
 
-/// The position as the bench builds it, scored by the net the build ships where it ships one.
+/// As the bench builds it, scored by the net the build ships where it ships one.
 fn bench_position(fen: &str) -> Position {
     let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
     match AnyNetwork::shipped(EMBEDDED) {
@@ -57,16 +53,12 @@ fn table(mb: usize) -> Table {
     Table::new(mb).unwrap_or_else(|| panic!("a {mb} MB table"))
 }
 
-/// The search with no table at all, the baseline for what the table changes.
+/// A table of no buckets stores and finds nothing, so this is the search without a table.
 fn no_table() -> Table {
     Table::with_buckets(0).expect("a table of no buckets")
 }
 
-// ---------------------------------------------------------------------------
-// Replacement and aging
-// ---------------------------------------------------------------------------
-
-/// Everything lands in the same four slots, which makes the replacement scheme observable.
+/// Everything lands in the same four slots, so a test can see which one is replaced.
 fn one_bucket() -> Table {
     Table::with_buckets(1).expect("a one-bucket table")
 }

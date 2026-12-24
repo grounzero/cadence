@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The quiet, continuation and correction histories outlive a `go` within a game, and are emptied
-//! wherever the table is, so a new game searches as a fresh engine does.
+//! What a search learns about quiet moves and about its evaluation is kept from one `go` to the
+//! next within a game. It is emptied whenever the transposition table is, so that a new game starts
+//! as a fresh engine would.
 
 mod support;
 
@@ -10,20 +11,23 @@ use std::sync::atomic::AtomicBool;
 use cadence_engine::search::{Learned, Limits};
 use support::table;
 
-/// Deep enough that every table is written and the move order moves the node count.
+/// Deep enough that every history table is written and that a different move order changes the node
+/// count.
 const DEPTH: u32 = 6;
 
-/// The UCI half's depth, which `tests/transposition_table.rs` already runs through the binary.
+/// The depth for the tests that run the engine as a separate process.
 const UCI_DEPTH: u32 = 7;
 
-/// White is mated, so a run returns straight after its start and leaves what `begin` left.
+/// White is mated, so a search returns right after `begin` and shows what `begin` cleared and what
+/// it kept.
 const MATED: &str = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
 
-/// In the order `Search::learned_written` and `Search::per_ply_written` report them.
+/// Must be in the order that `Search::learned_written` and `Search::per_ply_written` report them.
 const LEARNED: [&str; 3] = ["quiet", "continuation", "correction"];
 const PER_PLY: [&str; 3] = ["killers", "frames", "evaluations"];
 
-/// A fresh table each time, so only the histories can carry anything from one search to the next.
+/// The transposition table is new each time, so only the histories could carry anything from one
+/// search to the next.
 fn fresh_nodes(fen: &str) -> u64 {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -33,7 +37,7 @@ fn fresh_nodes(fen: &str) -> u64 {
     search.nodes()
 }
 
-/// As [`fresh_nodes`], with `learned` lent to the search and taken back after it.
+/// As [`fresh_nodes`], but with `learned` lent to the search.
 fn nodes_with(fen: &str, learned: &mut Learned) -> u64 {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -45,7 +49,8 @@ fn nodes_with(fen: &str, learned: &mut Learned) -> u64 {
     search.nodes()
 }
 
-/// The search writes into the lent tables and hands them back, keeping the empty ones it had.
+/// `swap_learned` exchanges the two sets, so after the second call the search has its own empty
+/// tables again.
 #[test]
 fn a_search_returns_what_it_learned_to_the_caller() {
     let fen = support::standard_fen("kiwipete");
@@ -68,7 +73,7 @@ fn a_search_returns_what_it_learned_to_the_caller() {
     );
 }
 
-/// A run's `begin` leaves lent tables as they are, so the next search orders by them.
+/// `begin` clears a search's own tables but must leave lent ones as they are.
 #[test]
 fn a_search_given_learned_histories_starts_from_them() {
     let fen = support::standard_fen("kiwipete");
@@ -82,7 +87,7 @@ fn a_search_given_learned_histories_starts_from_them() {
     );
 }
 
-/// What `ucinewgame` does to each set, after which a search spends what a fresh one does.
+/// `ucinewgame` clears every thread's set in this way.
 #[test]
 fn cleared_histories_search_as_a_fresh_engine_does() {
     let fen = support::standard_fen("kiwipete");
@@ -92,7 +97,7 @@ fn cleared_histories_search_as_a_fresh_engine_does() {
     assert_eq!(nodes_with(&fen, &mut learned), fresh_nodes(&fen));
 }
 
-/// Each table comes back written, a later run's start keeps it, and `clear` empties it.
+/// Each table is checked by name, because a node count would not show which of them was lost.
 #[test]
 fn each_history_outlives_a_search_and_is_emptied_by_clear() {
     let fen = support::standard_fen("kiwipete");
@@ -126,8 +131,8 @@ fn each_history_outlives_a_search_and_is_emptied_by_clear() {
     }
 }
 
-/// Once the lent set is handed back, the search's own tables are cleared at its next start, as a
-/// fresh search's are.
+/// Once the lent set is handed back the search must stop treating its tables as lent, or it would
+/// never clear its own.
 #[test]
 fn a_search_that_handed_its_tables_back_clears_its_own() {
     let fen = support::standard_fen("kiwipete");
@@ -151,7 +156,8 @@ fn a_search_that_handed_its_tables_back_clears_its_own() {
     );
 }
 
-/// The killers, frames and per-ply evaluations start every run empty, lent tables or not.
+/// The killers, the move frames and the evaluations belong to one search, so they are cleared even
+/// while the histories are lent.
 #[test]
 fn a_search_with_lent_tables_still_clears_its_per_ply_state() {
     let fen = support::standard_fen("kiwipete");
@@ -174,8 +180,8 @@ fn a_search_with_lent_tables_still_clears_its_per_ply_state() {
     search.swap_learned(&mut learned);
 }
 
-/// Two threads: each set is lent to its thread, handed back, and lent again at the next `go`, and
-/// `ucinewgame` empties both.
+/// Each thread has a set of its own, and every one must be kept for the next `go`, not only the
+/// first thread's.
 #[test]
 fn every_thread_s_histories_come_back_for_the_next_go() {
     let go = format!("go depth {UCI_DEPTH}");
@@ -198,7 +204,7 @@ fn every_thread_s_histories_come_back_for_the_next_go() {
         held.sort_unstable();
         reports.push(held);
     }
-    // Still answering, so no search thread took the session down.
+    // An answer here shows that no search thread brought the session down.
     engine.sync();
     engine.quit();
     let empty = ["0 [false, false, false]", "1 [false, false, false]"];
@@ -214,7 +220,7 @@ fn every_thread_s_histories_come_back_for_the_next_go() {
     assert_eq!(reports[2], empty, "ucinewgame left a thread's set written");
 }
 
-/// Three searches of the start position in one process, `between` sent before the third.
+/// `between` is the line sent before the third search.
 fn three_searches(between: &str) -> Vec<u64> {
     let go = format!("go depth {UCI_DEPTH}");
     let mut engine = support::Engine::spawn();
@@ -239,7 +245,7 @@ fn three_searches(between: &str) -> Vec<u64> {
     counts
 }
 
-/// The button is `ucinewgame`'s table half, and the histories go with the table.
+/// `Clear Hash` empties the transposition table, and the histories must go with it.
 #[test]
 fn clear_hash_empties_the_histories() {
     let counts = three_searches("setoption name Clear Hash");

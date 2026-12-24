@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The 32-byte position record the trainer reads, from the side to move's view: occupancy, a nibble
-//! a piece, the score, the result and the two king squares, the opponent's from its own view.
-//! Written before a trainer is chosen, so a different one changes this module alone.
+//! The 32-byte form of a position that the trainer reads: the occupied squares, four bits for each
+//! piece, the score, the result and both king squares. The layout is the trainer's own, and tests
+//! in the `train` crate compare the two byte for byte.
 
 use cadence_core::Colour;
 use cadence_core::position::Board;
@@ -10,13 +10,13 @@ use cadence_core::types::Square;
 
 pub const RECORD_LEN: usize = 32;
 
-/// The side to move's result.
+/// The result for the side to move.
 pub const LOSS: u8 = 0;
 pub const DRAW: u8 = 1;
 pub const WIN: u8 = 2;
 
-/// Black to move is seen flipped, its pieces as the mover's, so every record reads as White to
-/// move; `score` and `result` are already the side to move's.
+/// Everything is stored as the side to move sees it, except the opponent's king square, which is as
+/// the opponent sees it. `score` and `result` must already be the side to move's.
 ///
 /// # Panics
 ///
@@ -65,8 +65,8 @@ mod tests {
 
     use super::{LOSS, RECORD_LEN, WIN, encode};
 
-    /// Read from the layout alone: each occupied square in order, a nibble each; the king squares
-    /// are compared with the trainer's own record in the `train` crate's tests.
+    /// Written from the layout alone and not from `encode`, so that the two check each other. It
+    /// leaves out the king squares, which the `train` crate's tests compare with the trainer's own.
     fn decode(r: &[u8; RECORD_LEN]) -> (Vec<(usize, u8)>, i16, u8) {
         let mut occupancy = [0; 8];
         occupancy.copy_from_slice(&r[..8]);
@@ -82,7 +82,6 @@ mod tests {
         (pieces, score, r[26])
     }
 
-    /// The board's own pieces, as square, whether White's, and type.
     fn pieces_of(board: &Board) -> Vec<(usize, bool, u8)> {
         let mut want: Vec<(usize, bool, u8)> = board
             .occupied()
@@ -100,8 +99,6 @@ mod tests {
         want
     }
 
-    /// A Black-to-move record, flipped back and its colours swapped, is the board read White-relative,
-    /// with the score negated and the result turned to White's.
     #[test]
     fn a_black_to_move_record_reads_back_as_the_board() {
         let board = Board::from_fen("r3k2r/ppp2ppp/2n5/3qp3/3P4/2N2N2/PPP2PPP/R2QK2R b KQkq - 0 9")

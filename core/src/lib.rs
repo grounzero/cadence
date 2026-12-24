@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The one definition of NNUE feature indexing lives here. `alloc` because the state stack and
-//! game history are on the heap.
+//! The rules of chess, and the one definition of which neural network input a piece on a square is.
+//! `alloc` is needed because the board keeps its states and the game's history on the heap.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
-/// Sizes the state stack, the killers and the principal-variation table.
+/// The deepest ply a search can reach, which sizes everything kept for each ply. A game can be
+/// longer than this, so the board keeps the game's keys separately.
 pub const MAX_PLY: usize = 256;
 
 pub mod attacks;

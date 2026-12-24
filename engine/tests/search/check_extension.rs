@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The check extension.
+//! The check extension searches a move that gives check one ply deeper, up to a cap on the ply.
 
 use std::sync::atomic::AtomicBool;
 
@@ -18,9 +18,8 @@ use cadence_engine::transposition_table::Table;
 use super::{EXTEND_WITHIN, pv_bound, sample};
 use crate::support::{self, searched as search, table};
 
-/// The only gate that sees the cap exactly, every case either side of it, including the root depth
-/// of zero `Search::node` leaves. Whether it is wired into the child's depth is the next gate's
-/// question.
+/// Only this test sees exactly where the extension stops. It calls the function directly, so the
+/// mates below are what show that the search uses it.
 #[test]
 fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
     // Level material, so only the cap decides.
@@ -42,8 +41,7 @@ fn a_check_extends_by_one_ply_and_nothing_does_past_the_cap() {
     }
 }
 
-/// The line's headroom is the root depth less its count, and a positive extension is held to it at
-/// every count either side of the cap; a negative one passes whatever the headroom.
+/// A reduction only makes a line shorter, so no limit applies to it.
 #[test]
 fn an_extension_is_held_to_the_lines_headroom_and_a_reduction_is_not() {
     for root_depth in [0u32, 1, 2, 7, 20] {
@@ -64,8 +62,7 @@ fn an_extension_is_held_to_the_lines_headroom_and_a_reduction_is_not() {
     }
 }
 
-/// The count rises by what was taken and never falls, and the child's depth is one ply less the
-/// extension, floored at the quiescence search.
+/// If a reduction lowered the count, a line could be extended more than its limit allows.
 #[test]
 fn the_count_never_falls_and_the_child_is_one_ply_down_moved_by_the_extension() {
     for taken in [0u32, 1, 5, u32::MAX - 2] {
@@ -85,9 +82,9 @@ fn the_count_never_falls_and_the_child_is_one_ply_down_moved_by_the_extension() 
     assert_eq!(child_depth(0, 0), 0);
 }
 
-/// A check from a side five pawns ahead of one holding a minor piece at most is not extended. One
-/// from a pawn short of that is, and so is one from the side behind or against a rook, a queen or
-/// two minors.
+/// A side with a large lead over a nearly bare king nearly always has another check to give, and
+/// extending them all makes the tree far too large. The cases sit on both sides of the two limits:
+/// a lead of five pawns, and one minor piece left to the side in check.
 #[test]
 fn a_check_from_a_side_far_ahead_is_not_extended() {
     for (fen, extended) in [
@@ -97,7 +94,7 @@ fn a_check_from_a_side_far_ahead_is_not_extended() {
         ("k7/7p/8/8/8/8/8/Q6K b - - 0 1", 0),
         // A rook against a bare king, exactly the lead.
         ("k7/8/8/8/8/8/8/R6K b - - 0 1", 0),
-        // A rook against a pawn, a pawn short of it.
+        // A rook against a pawn, a pawn short of the lead.
         ("k7/7p/8/8/8/8/8/R6K b - - 0 1", 1),
         // A rook against a queen, from the side behind.
         ("k7/8/8/8/8/8/1q6/R6K b - - 0 1", 1),
@@ -125,8 +122,8 @@ fn a_check_from_a_side_far_ahead_is_not_extended() {
     }
 }
 
-/// Bench position 23, a queen against a bare king, searched as the bench searches it. The bound
-/// takes it to 378,693 nodes from 637,665, and other queen endings without it pass 100,000,000.
+/// The limit sits between the 378,693 nodes this takes when a side far ahead is not extended and
+/// the 637,665 it takes otherwise. Other queen endings pass 100,000,000 without that rule.
 #[test]
 fn the_benchs_queen_ending_stays_small() {
     const FEN: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
@@ -147,21 +144,20 @@ fn the_benchs_queen_ending_stays_small() {
     );
 }
 
-/// A mate by quiet checks, which quiescence does not generate, found below its nominal depth shows
-/// which lines were extended, as a node count cannot. No extension fails the first assertion and
-/// extending by two or every move fails the second; before the extension these mates needed depths
-/// 3 and 5.
+/// With the extension these mates are found at depths 2 and 3, and without it they need 3 and 5,
+/// because quiescence does not search quiet checks. Extending by two plies finds both a depth
+/// earlier, and extending every move finds the second, so either fails the second assertion.
 #[test]
 fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
-    // The mate, in moves, and the nominal depth the extension finds it at.
+    // `mate` counts moves and not plies.
     for (fen, mate, depth) in [
-        // 1. Qd8+ Bxd8 2. Re8#.
+        // Qd8+ Bxd8, then Re8#.
         (
             "r1b2k1r/ppp1bppp/8/1B1Q4/5q2/2P5/PP1P1PPP/R3R1K1 w - - 0 1",
             2,
             2,
         ),
-        // 1. Nh6+ Kh8 2. Qg8+ Rxg8 3. Nf7#.
+        // Nh6+ Kh8, Qg8+ Rxg8, then Nf7#.
         ("5rk1/5Npp/8/8/8/1Q6/8/6K1 w - - 0 1", 3, 3),
     ] {
         let mut b = support::position(fen);
@@ -183,11 +179,10 @@ fn a_mate_by_quiet_checks_is_found_at_the_depth_the_extension_buys() {
     }
 }
 
-/// Every reported line stays inside `pv_bound`, in positions full of checks.
 #[test]
 fn no_line_runs_past_the_ply_the_extension_stops_at() {
     let checking = [
-        // A queen against a bare king: almost every move is a check.
+        // A queen against a bare king: there is nearly always another check to give.
         "7k/8/8/8/8/8/8/Q6K w - - 0 1",
         // Two queens, two exposed kings, and checks for both sides.
         "1q5k/8/8/8/8/8/8/1Q5K w - - 0 1",
@@ -212,18 +207,16 @@ fn no_line_runs_past_the_ply_the_extension_stops_at() {
     }
 }
 
-/// Ply `MAX_PLY` is always a quiescence node in a real search, so the boundary is called directly
-/// with depth to go, the state an extension creates. Past it, `killers[ply]` and the state stack
-/// are slice bounds checks that abort the process in release.
+/// Only an extended line can reach `MAX_PLY` with depth still to go, and no search here
+/// goes that deep, so the test calls the node there directly. The arrays kept for each ply end
+/// there, and in release a read past them aborts the process.
 #[test]
 fn an_interior_node_at_the_ply_bound_answers_instead_of_running_off_its_arrays() {
     let stop = AtomicBool::new(false);
     let tt = table();
     for fen in sample() {
         let mut b = support::position(&fen);
-        // Past the bound as well as at it: an extension that gives back
-        // more than one ply, or a bound written as an equality, both land
-        // here.
+        // Past the bound as well as at it, so testing for equality alone would fail.
         for ply in [MAX_PLY, MAX_PLY + 1, MAX_PLY + 64] {
             for depth in [1u32, 2, 8] {
                 let mut s = support::search(Limits::default(), &stop, &tt);
@@ -240,15 +233,15 @@ fn an_interior_node_at_the_ply_bound_answers_instead_of_running_off_its_arrays()
     }
 }
 
-/// A guard one ply early would pass the gate above while truncating the deepest interior node, and
-/// nothing at bench depth reaches it.
+/// A bound one ply too early would pass the test above and cut off the last ply where moves are
+/// still searched, which nothing at bench depth reaches.
 #[test]
 fn the_deepest_ply_a_search_reaches_is_still_searched() {
     let stop = AtomicBool::new(false);
     let tt = table();
     for fen in sample() {
-        // Cleared between positions as `bench` does: the sample holds one start array twice, and a
-        // carried table would answer the second from the first.
+        // The sample holds the start position twice, so a table kept between positions would answer
+        // the second from the first.
         tt.clear();
         let mut b = support::position(&fen);
         let mut s = support::search(Limits::default(), &stop, &tt);

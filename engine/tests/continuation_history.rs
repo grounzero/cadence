@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A cutoff writes the row of the move one or two plies up and the order follows, asserted as one
-//! chain, as the butterfly's gate does; the rest hold the frames, the debits and the lifetime.
+//! The continuation history scores a quiet move by which move was made one or two plies before it.
+//! Each ordering test follows the whole chain, from the search writing a score to the move order
+//! changing, because either half alone would pass on a table that does nothing.
 
 mod support;
 
@@ -16,18 +17,16 @@ use cadence_engine::search::{Limits, Search};
 use cadence_engine::transposition_table::Table;
 use support::{board, table};
 
-/// The butterfly's gate's depth, deep enough that the rows are well written before the last
-/// iteration orders a list.
+/// Deep enough that the scores are well filled in before the last iteration orders its moves.
 const ORDER_DEPTH: u32 = 6;
 
-/// The butterfly's debit gate's depth, where a node gives up quiet moves the debit must pass over.
+/// Deep enough that nodes give up quiet moves without searching them, whose scores must not be
+/// lowered.
 const DEBIT_GATE_DEPTH: u32 = 9;
 
-// Quiet moves recur here, so quiet cutoffs write the rows; on Kiwipete at `ORDER_DEPTH` the
-// cutoffs are captures and the best move's rows stay empty.
+// Quiet moves cause cutoffs again and again here, so the rows for the best line are filled.
 use support::MIDDLEGAME;
 
-/// The middlegame searched to `ORDER_DEPTH`, and its principal variation.
 fn searched<'a>(stop: &'a AtomicBool, tt: &'a Table) -> (Search<'a>, Vec<Move>) {
     let mut b = support::position(MIDDLEGAME);
     let mut s = support::search(Limits::depth(ORDER_DEPTH), stop, tt);
@@ -39,8 +38,9 @@ fn searched<'a>(stop: &'a AtomicBool, tt: &'a Table) -> (Search<'a>, Vec<Move>) 
     (s, pv)
 }
 
-/// The search writes the row, the row separates the side's quiet moves, and a picker handed it puts
-/// the best-scoring first with the noisy prefix unchanged, where one handed none does not.
+/// The first two checks stop the third from passing for the wrong reason: the search wrote the row,
+/// and the row tells the quiet moves apart. Only then does a changed order show that the sort reads
+/// it.
 fn the_order_follows(b: &Board, row: &[i16], offset: usize) {
     let quiets: Vec<Move> = generate_legal(b).iter().filter(|m| !m.is_noisy()).collect();
     assert!(quiets.len() > 1, "offset {offset}: no quiet moves to rank");
@@ -110,8 +110,8 @@ fn a_cutoff_writes_the_row_of_the_move_two_plies_up_and_the_order_follows() {
     the_order_follows(&b, s.continuation().row(context), 2);
 }
 
-/// A null move at ply 1 leaves offset 1 empty at ply 2 and offset 2 the move at the root, and a
-/// real search reads some offset with no frame.
+/// A null move moves no piece, so the node after it must find no move one ply back, and must still
+/// find the one two plies back. The search at the end shows that real nodes do meet a missing move.
 #[test]
 fn a_null_move_leaves_its_ply_absent_and_the_ply_above_it_present() {
     let b = board(&support::standard_fen("kiwipete"));
@@ -144,8 +144,9 @@ fn a_null_move_leaves_its_ply_absent_and_the_ply_above_it_present() {
     assert!(s.continuation_absent() > 0, "no node read an absent frame");
 }
 
-/// A search that gives moves up makes debits in every table; which moves they fall on is read in
-/// the entries themselves beside `remember_history`, since the counters filter before they count.
+/// This shows only that the search does lower scores. The unit test beside `remember_history`
+/// checks which moves it lowers, because these counters leave out the skipped moves before they
+/// count.
 #[test]
 fn a_cutoff_debits_only_the_quiet_moves_its_node_searched_in_every_table() {
     let stop = AtomicBool::new(false);
@@ -161,8 +162,9 @@ fn a_cutoff_debits_only_the_quiet_moves_its_node_searched_in_every_table() {
     assert!(s.continuation_credits() > 0, "no credits");
 }
 
-/// With the transposition table cleared, identical runs of one `Search` show neither the table nor
-/// the frames carried.
+/// The transposition table is cleared between the runs, so a different node count means that
+/// something the search learned carried over. The rows are compared too, because scores carried
+/// over in this table need not change the tree.
 #[test]
 fn the_tables_do_not_survive_a_second_search() {
     let stop = AtomicBool::new(false);
@@ -189,8 +191,8 @@ fn the_tables_do_not_survive_a_second_search() {
     );
 }
 
-/// Every coloured piece and destination the generator produces names a row and a column inside the
-/// table, castling's own-rook destination included.
+/// Castling is stored as the king moving onto its own rook, so that destination must fit in the
+/// table too.
 #[test]
 fn every_frame_indexes_inside_the_table() {
     let mut seen = 0;
@@ -210,8 +212,9 @@ fn every_frame_indexes_inside_the_table() {
     assert!(seen > 0, "the corpus produced no moves");
 }
 
-/// The piece numbered from white's pawn to black's king, times 64, plus the destination from a1: a
-/// promotion is keyed by its pawn, and castling by its king onto its own rook in either variant.
+/// The index is the piece, numbered from White's pawn to Black's king, times 64, plus the
+/// destination counted from a1. A promotion is indexed by its pawn, and castling by the king moving
+/// onto its own rook.
 #[test]
 fn a_move_indexes_its_piece_and_its_destination() {
     let cases = [

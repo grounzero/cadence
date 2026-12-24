@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The allocation is tested as arithmetic over a grid, then never losing on time as a property of
-//! it, then against the binary. The games on a clock the test keeps are in a binary of their own.
+//! How long a move may take: the budget as arithmetic over many clocks, then what a search does
+//! with it, then the built binary. Whole games on a clock are in `clock_game.rs`.
 
 mod support;
 
@@ -47,10 +47,11 @@ const INCS: [u64; 5] = [0, 10, 80, 400, 1000];
 
 const MTG: [Option<u32>; 5] = [None, Some(1), Some(5), Some(20), Some(40)];
 
-/// So the ladder is the shape the engine searches, not one a starved table produces.
+/// The engine's default, because a smaller table would change how long each iteration takes.
 const HASH_MB: usize = 16;
 
-/// In process, so no part of the measurement is a binary starting up.
+/// The time at the end of each iteration, and the time the search returned at. It runs in this
+/// process, so that the binary starting up is not measured.
 fn ladder(limits: Limits) -> (Vec<u64>, u64) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
@@ -62,14 +63,7 @@ fn ladder(limits: Limits) -> (Vec<u64>, u64) {
     (s.iterations_ms().to_vec(), returned)
 }
 
-// ---------------------------------------------------------------------------
-// The root move and score kept across iterations
-// ---------------------------------------------------------------------------
-
-// Kept once per completed iteration and read back as the run it is; no rule reading it is asserted
-// here.
-
-/// In process and with its own table, for `ladder`'s reason.
+/// Runs in this process, for the reason `ladder` does.
 fn searched<T>(fen: &str, limits: Limits, read: impl FnOnce(&Search, Move) -> T) -> T {
     let stop = AtomicBool::new(false);
     let tt = Table::new(HASH_MB).expect("a table");
@@ -79,8 +73,8 @@ fn searched<T>(fen: &str, limits: Limits, read: impl FnOnce(&Search, Move) -> T)
     read(&s, best)
 }
 
-/// Stated as the two halves of the property, not by recomputing the count, which would only show
-/// two copies of one loop agree.
+/// Checks that the run holds only the last move, and that it could not be longer. Counting again
+/// here would only copy the loop, and both copies could be wrong.
 fn assert_the_run_is_the_trailing_one(s: &Search) {
     let roots = s.iteration_roots();
     let run = s.stable_iterations();
@@ -103,17 +97,13 @@ fn assert_the_run_is_the_trailing_one(s: &Search) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The soft budget scaled by the run of iterations on one move
-// ---------------------------------------------------------------------------
-
 fn clocked(time: u64, inc: u64, movestogo: Option<u32>) -> Limits {
     let mut l = limits(&format!("wtime {time} btime {time} winc {inc} binc {inc}"));
     l.movestogo = movestogo;
     l
 }
 
-/// Sudden death at `time` a side, the lag measured as `lag` and the game at `move_number`.
+/// A clock with no increment and no count of moves to go, so nothing comes back.
 fn sudden_death(time: u64, lag: Option<u64>, move_number: u32) -> Budget {
     let mut l = limits(&format!("wtime {time} btime {time}"));
     l.lag = lag;

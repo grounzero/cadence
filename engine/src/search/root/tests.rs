@@ -17,7 +17,7 @@ use crate::score::{self, INFINITE, Score};
 use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
 use crate::transposition_table::Table;
 
-/// Play's copy of the search but for keeping a later root move, as datagen's copies do.
+/// The same as play, except that it keeps a later root move, as data generation does.
 #[derive(Clone, Copy)]
 struct Keeps;
 
@@ -30,26 +30,27 @@ impl Settings for Keeps {
     type Kept = sealed::Evidence;
 }
 
-/// How far each bench position's game runs.
 const PLIES: usize = 30;
 
-/// The cases a stop that cuts an iteration short meets, each counted where it decided the move.
+/// Counts how often each case decided the move, because a test that never met a case would prove
+/// nothing about it.
 #[derive(Debug, Default)]
 struct Cases {
-    /// The row's later move played from the iteration's first window, after the first move beat
-    /// alpha.
+    /// A later move beat alpha in the iteration's first window, after the first move had too.
     first_window: usize,
-    /// The row's later move played from an aspiration re-search.
+    /// A later move beat alpha in a window that had been widened.
     research: usize,
-    /// The row's later move played after the first move failed low.
+    /// A later move beat alpha after the first move had failed to.
     first_failed_low: usize,
-    /// A move cut in its open re-search after it beat its null window, played.
+    /// A move had beaten alpha in a null window and was stopped while being searched again.
     winner: usize,
-    /// A move that failed high in an earlier window of the iteration, played.
+    /// A move had beaten an earlier window of the same iteration.
     failed_high: usize,
-    /// A candidate passed over for being unlike the completed move in noisiness.
+    /// A move was passed over because only one of it and the completed iteration's move is a
+    /// capture.
     unlike: usize,
-    /// An earlier window's fail high dropped because the window cut searched its move again.
+    /// What an earlier window said of a move was dropped, because the last window searched it
+    /// again.
     searched_again: usize,
 }
 
@@ -60,7 +61,6 @@ fn node_limit(nodes: u64) -> Limits {
     }
 }
 
-/// A window's steps up to the next window, and its alpha and beta.
 fn windows(trace: &[RootStep]) -> Vec<(u32, Score, Score, &[RootStep])> {
     let starts: Vec<usize> = (0..trace.len())
         .filter(|&i| matches!(trace[i], RootStep::Window { .. }))
@@ -76,15 +76,14 @@ fn windows(trace: &[RootStep]) -> Vec<(u32, Score, Score, &[RootStep])> {
     out
 }
 
-/// The move the trace says a stop that cut an iteration short plays, read from each root move's
-/// score and the alpha it faced rather than from the PV row or the kept evidence, with the case
-/// counted.
+/// Works out the move that should be played from the recorded scores alone, so that it does not
+/// rely on the table's line or on what the search kept.
 fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
     let all = windows(trace);
     let &(depth, _, _, steps) = all.last().expect("a window");
     let iteration: Vec<_> = all.iter().rev().take_while(|w| w.0 == depth).collect();
-    // The iteration's earlier windows, oldest first: a fail high leaves its best move and bound,
-    // and a fail low clears it.
+    // The earlier windows, oldest first. A move that beat one is remembered, and a window nothing
+    // beat wipes it out.
     let mut failed_high = None;
     for &&(_, alpha, beta, earlier) in iteration.iter().skip(1).rev() {
         let mut best: Option<(Move, Score)> = None;
@@ -103,7 +102,7 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
             failed_high = None;
         }
     }
-    // A finished search of that move in the window the stop cut replaces the bound.
+    // If the last window searched that move to the end, its new score counts instead.
     for &step in steps {
         if let RootStep::Searched { mv, .. } = step
             && failed_high.is_some_and(|(kept, _)| kept == mv)
@@ -139,7 +138,7 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
             RootStep::Window { .. } => unreachable!("one window"),
         }
     }
-    // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
+    // Highest score first. On a tie, the most recent evidence wins.
     let mut candidates: Vec<(Score, u8, Move)> = Vec::new();
     if let Some(winner) = cut.1 {
         candidates.push((score::raised_by(cut.0, 1), 0, winner));
@@ -174,9 +173,6 @@ fn expected(trace: &[RootStep], completed: Move, cases: &mut Cases) -> Move {
     completed
 }
 
-/// Along each bench position's game at datagen's node count, a stop that cuts an iteration short
-/// plays what the trace says, with the completed iteration's score, line and tree; the same search
-/// without the switch plays the completed iteration's move.
 #[test]
 fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch() {
     let (on_tt, off_tt) = (
@@ -236,8 +232,8 @@ fn a_stop_plays_a_later_root_move_where_the_trace_says_and_only_with_the_switch(
     }
 }
 
-/// At two lines the switch changes nothing, though at some stops the root's row names a move
-/// that one line would have played.
+/// With two lines a later move must not be kept, although at some stops the table's line names one
+/// that a single line would have played.
 #[test]
 fn a_second_line_keeps_the_completed_iteration_s_move() {
     let tt = Table::new(16).expect("a table");
@@ -265,8 +261,6 @@ fn a_second_line_keeps_the_completed_iteration_s_move() {
     assert!(named > 0, "no stop's row named another move");
 }
 
-/// One search of `fen` stopped by a movetime or by a stop sent from another thread: the move it
-/// played, the move it should have, and whether the stop cut an iteration short.
 fn stopped<S: Settings>(
     settings: S,
     fen: &str,
@@ -302,9 +296,8 @@ fn stopped<S: Settings>(
     Some((best, want, cut))
 }
 
-/// Under a movetime stop and a stop sent from another thread, a stop plays what the trace says
-/// with the switch, and the completed iteration's move without it. A clock rarely starts an
-/// iteration it cannot finish, so only the sent stop is held to cutting one short.
+/// A search with a time limit rarely starts an iteration it cannot finish, so only the `stop`
+/// command is required to cut one short.
 #[test]
 fn time_and_command_stops_play_as_the_trace_says() {
     let tt = Table::new(16).expect("a table");

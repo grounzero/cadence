@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A tuning set's text, one position a line as a FEN and White's result in brackets, to the trainer's
-//! records: the score zero, since such a set carries none, and the result the side to move's.
+//! Turns a tuning set into the trainer's records. Such a set is a text file with a FEN and White's
+//! result in brackets on each line, and it carries no scores, so every record's score is 0.
 
 use cadence_core::Colour;
 use cadence_core::position::Board;
 use cadence_core::random::Rng;
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
 
-/// What a conversion read, for its manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub positions: u64,
@@ -17,12 +16,12 @@ pub struct Read {
     pub results: [u64; 3],
 }
 
-/// The board and White's result, or why the line is not a position.
+/// Returns the board and White's result.
 ///
 /// # Errors
 ///
-/// A line with no bracketed result, text after it, a result other than 1.0, 0.5 or 0.0, or a FEN
-/// the board refuses.
+/// Fails if the line has no bracketed result, has text after it, gives a result other than 1.0, 0.5
+/// or 0.0, or has a FEN the board refuses.
 pub fn parse_line(line: &str) -> Result<(Board, u8), String> {
     let open = line.rfind('[').ok_or("no bracketed result")?;
     let rest = &line[open + 1..];
@@ -40,20 +39,19 @@ pub fn parse_line(line: &str) -> Result<(Board, u8), String> {
     Ok((board, white))
 }
 
-/// The records a conversion writes: every `every`-th line held out for validation, the rest to
-/// train on, each shuffled from the seed because the trainer's reader takes them in file order.
+/// Both lists are shuffled, because the trainer reads records in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Split {
     pub train: Vec<[u8; RECORD_LEN]>,
     pub holdout: Vec<[u8; RECORD_LEN]>,
 }
 
-/// Every line a record, the `every`-th from the first held out.
+/// Holds out the first position and every `every`-th one after it, and gives the rest to training.
+/// Blank lines are skipped and not counted as positions.
 ///
 /// # Errors
 ///
-/// An `every` below 2, or the first line `parse_line` refuses, by its number; blank lines are
-/// skipped and not counted.
+/// Fails if `every` is below 2 or `parse_line` refuses a line, and gives that line's number.
 pub fn convert(text: &str, seed: u64, every: usize) -> Result<(Split, Read), String> {
     if every < 2 {
         return Err(format!(

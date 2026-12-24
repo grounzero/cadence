@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A cutoff raises a score and the sort follows, asserted as one chain, since either alone passes
-//! on a mechanism that does nothing. The malus has its own gate, because a table that only credits
-//! would pass every gate that does not look for a negative score.
+//! A quiet move that cut a node has its history score raised, so that it is tried earlier next
+//! time. Lowering a score has a test of its own, because a table that only raised scores would pass
+//! all the others.
 
 mod support;
 
@@ -16,23 +16,25 @@ use cadence_engine::search::{Limits, history_reduction, lmr_reduction};
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
-/// The frozen set, so a gate here reads the constants the rules were written with.
+/// The handcrafted evaluation's parameters, which are never tuned, so the exact figures below stay
+/// true.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Deep enough that the table is well written before the last iteration sorts a list.
+/// Deep enough that the table is well filled in before the last iteration sorts a list.
 const ORDER_DEPTH: u32 = 6;
 
-/// The reduction reads the tails of the score distribution, which need a well-written table, and
-/// late move pruning gives up most of the refuted moves the malus marks. No reduction is lengthened
-/// at depth ten on this position and some are at eleven; twelve is one past.
+/// Only a score well above or below zero changes a reduction, so the table must be well filled in.
+/// On this position depth 11 is the first at which a reduction is lengthened, and one ply more
+/// leaves room for the search to change.
 const MODULATION_DEPTH: u32 = 12;
 
-// The same quiet moves recur from node to node, so the score separates them; Kiwipete serves the
-// opposite purpose, a noisy prefix long enough to show the other bands undisturbed.
+// The same quiet moves come up again and again here, so their scores differ. The order test uses
+// Kiwipete, whose many captures show that the scores leave those in place.
 use support::MIDDLEGAME;
 
-/// The search writes, the write discriminates between quiet moves, and the sort follows with the
-/// noisy prefix unchanged; the first two links stop the third passing for the wrong reason.
+/// The first two checks stop the third from passing for the wrong reason: the search wrote scores,
+/// and the scores tell the quiet moves apart. Only then does a changed order show that the sort
+/// reads them.
 #[test]
 fn a_cutoff_raises_a_score_and_the_order_follows() {
     let fen = support::standard_fen("kiwipete");
@@ -106,8 +108,8 @@ fn a_cutoff_raises_a_score_and_the_order_follows() {
     );
 }
 
-/// The lengthening counter can only move if a reduction site holds a negative score, which only the
-/// debit writes. Two counters, not a sum, so a credit-only table fails.
+/// Only a score below zero lengthens a reduction, and only lowering a score takes it there. Shorter
+/// and longer reductions are counted apart, so a table that only raises scores fails.
 #[test]
 fn the_malus_reaches_a_reduction_and_so_does_the_bonus() {
     let stop = AtomicBool::new(false);
@@ -135,8 +137,8 @@ fn the_malus_reaches_a_reduction_and_so_does_the_bonus() {
     );
 }
 
-/// Measured over a real search, since `picker`'s band width and the shift's divisor are sized
-/// against this bound.
+/// The move picker's sort keys and the divisor that turns a score into a reduction are both sized
+/// for this bound.
 #[test]
 fn a_real_search_leaves_every_entry_inside_the_bound() {
     let stop = AtomicBool::new(false);
@@ -156,9 +158,9 @@ fn a_real_search_leaves_every_entry_inside_the_bound() {
     }
 }
 
-/// With the transposition table cleared and the killers cleared by `run`, history is the only state
-/// that could carry, and identical runs show it did not. `bench` builds a fresh `Search` per
-/// position, so only a gate through one `Search` can tell the lifetime.
+/// The transposition table is cleared here and `run` clears the killers, so a difference could only
+/// come from history that carried over. `bench` makes a new `Search` for each position, so it would
+/// not show this.
 #[test]
 fn the_table_does_not_survive_a_second_search() {
     let stop = AtomicBool::new(false);
@@ -194,8 +196,8 @@ fn the_table_does_not_survive_a_second_search() {
     );
 }
 
-/// The scale is pinned too: at a scale of one the ageing term never engages and the cap is
-/// decoration.
+/// The scale matters as well as the shape: at a scale of 1 the cap would be reached only at depth
+/// 128, and the bonuses of an ordinary search would hardly age an old score.
 #[test]
 fn the_bonus_is_the_scaled_square_until_the_cap() {
     assert_eq!(history::bonus(HCE, 0), 0);
@@ -213,8 +215,8 @@ fn the_bonus_is_the_scaled_square_until_the_cap() {
     }
 }
 
-/// The diminishing return makes it ageing rather than accumulation, and is what leaving out a term
-/// breaks while every other assertion still passes.
+/// A bonus moves a score less the closer it already is to the limit, so old scores age and do not
+/// pile up. Leaving that term out would pass every other check here.
 #[test]
 fn the_update_is_bounded_and_its_return_diminishes() {
     let extremes = [
@@ -238,7 +240,6 @@ fn the_update_is_bounded_and_its_return_diminishes() {
         assert!(history::apply(e, 64) >= e, "a credit lowered {e}");
         assert!(history::apply(e, -64) <= e, "a debit raised {e}");
     }
-    // The same bonus moves an empty entry further than a half-full one.
     let bonus = history::bonus(HCE, 8);
     let from_empty = history::apply(0, bonus);
     let from_half = history::apply(HISTORY_MAX / 2, bonus) - HISTORY_MAX / 2;
@@ -256,7 +257,6 @@ fn the_update_is_bounded_and_its_return_diminishes() {
         -HISTORY_MAX,
         "an entry at the floor left it"
     );
-    // Repeated credits converge on the cap and never pass it.
     let mut e = 0;
     for _ in 0..10_000 {
         e = history::apply(e, bonus);
@@ -265,7 +265,7 @@ fn the_update_is_bounded_and_its_return_diminishes() {
     assert!(e <= HISTORY_MAX, "credits passed the cap: {e}");
 }
 
-/// Symmetric about zero, never more than `SHIFT_MAX` plies, never smaller for a larger score.
+/// The shift is how many plies a history score takes off a reduction.
 #[test]
 fn the_shift_is_bounded_and_monotone() {
     assert_eq!(history::shift(HCE, 0), 0, "a move with no score was moved");
@@ -289,8 +289,8 @@ fn the_shift_is_bounded_and_monotone() {
     );
 }
 
-/// A base of zero comes back zero for every score, so every exemption `reduction` holds survives
-/// the table.
+/// `reduction` returns 0 for a move that must not be reduced, so a history score must leave a 0 as
+/// it is.
 #[test]
 fn history_never_creates_a_reduction() {
     for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(31) {
@@ -302,7 +302,6 @@ fn history_never_creates_a_reduction() {
     }
 }
 
-/// In both directions, and never below zero.
 #[test]
 fn history_moves_a_reduction_by_the_shift() {
     for depth in [3u32, 4, 8, 16, 31] {
@@ -330,8 +329,8 @@ fn history_moves_a_reduction_by_the_shift() {
     }
 }
 
-/// A promotion carries its piece above the twelve-bit index, so the check runs over real lists
-/// rather than the mask.
+/// A promotion also holds its piece, above the twelve bits used as the index, so the check runs
+/// over real moves of every kind.
 #[test]
 fn every_generated_move_indexes_inside_the_table() {
     let mut seen = 0;
@@ -345,7 +344,7 @@ fn every_generated_move_indexes_inside_the_table() {
     assert!(seen > 0, "the corpus produced no moves");
 }
 
-/// Which makes the empty slice `picker` takes from a caller with none the same order as no table.
+/// The picker treats a missing table as one full of zeros, so a new table must read the same way.
 #[test]
 fn a_fresh_table_reads_zero() {
     let h = History::new();
@@ -358,12 +357,13 @@ fn a_fresh_table_reads_zero() {
     }
 }
 
-/// The first debit on a move the node never searched lands at depth eight on this position; nine
-/// is one past, so the gate asserts on a search that would otherwise make some.
+/// From depth 8 on this position, a cut that lowered the score of every earlier quiet move would
+/// also lower some that the node never searched. One ply more leaves room for the search to change.
 const DEBIT_GATE_DEPTH: u32 = 9;
 
-/// A search that gives moves up makes debits; which moves they fall on is read in the entries
-/// themselves beside `remember_history`, since the counters filter before they count.
+/// This shows only that the search does lower scores. The unit test beside `remember_history`
+/// checks which moves it lowers, because these counters leave out the skipped moves before they
+/// count.
 #[test]
 fn a_cutoff_debits_only_the_quiet_moves_its_node_searched() {
     let fen = support::standard_fen("kiwipete");
@@ -380,8 +380,8 @@ fn a_cutoff_debits_only_the_quiet_moves_its_node_searched() {
     );
 }
 
-/// History lives for one search: a search after another starts from the table a fresh one would,
-/// so with the transposition table cleared the two search the same tree.
+/// The transposition table is cleared before each search, so if the second one differs from a fresh
+/// one, history carried over.
 #[test]
 fn a_second_search_starts_from_the_history_a_fresh_one_would() {
     let stop = AtomicBool::new(false);
@@ -413,8 +413,8 @@ fn a_second_search_starts_from_the_history_a_fresh_one_would() {
     );
 }
 
-/// The same under datagen's node limit, which ends each run partway through an iteration, so a
-/// field `begin` missed would carry over from wherever the last run stopped.
+/// Datagen's node limit stops a search in the middle of an iteration, so a field that `begin`
+/// forgot to reset would carry over from there.
 #[test]
 fn a_node_limited_search_after_another_finds_what_a_fresh_one_would() {
     let stop = AtomicBool::new(false);

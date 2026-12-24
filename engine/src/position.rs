@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The board, and whatever must move in step with it: the accumulator stack when a net scores the
-//! search, and nothing else.
+//! The board, together with the net's accumulators when a net scores the search. An accumulator is
+//! a running total over the pieces on the board, so every move must update both.
 
 use core::ops::Deref;
 use std::sync::Arc;
@@ -13,15 +13,15 @@ use cadence_nnue::{AccumulatorStack, AnyNetwork, HIDDEN, Network, WIDE, WIDER, o
 
 use crate::score::{self, Score};
 
-/// The net and the accumulators its search walks, one a ply, at the width the net's header names.
+/// The net and its accumulators, one for each ply of the current line. The net's header says which
+/// of the widths it has.
 enum Inference {
     Narrow(Arc<Network<HIDDEN>>, AccumulatorStack<HIDDEN>),
     Wide(Arc<Network<WIDE>>, AccumulatorStack<WIDE>),
     Wider(Arc<Network<WIDER>>, AccumulatorStack<WIDER>),
 }
 
-/// The same body for each width, so the narrow net's code is exactly what it was before the wide
-/// one existed.
+/// Runs the same code for each width, so that each width has code compiled for it alone.
 macro_rules! each {
     ($inference:expr, |$net:ident, $stack:ident| $body:expr) => {
         match $inference {
@@ -32,35 +32,34 @@ macro_rules! each {
     };
 }
 
-/// No `DerefMut`: the methods below are the only way to move the position, which keeps the
-/// accumulator's cursor in step with the board's.
+/// Must not implement `DerefMut`: a caller holding `&mut Board` could move the board and leave the
+/// accumulators behind, and the evaluation would then be wrong with nothing to show it.
 pub struct Position {
     board: Board,
     inference: Option<Inference>,
 }
 
-/// The net in `bytes`, as a build ships one: `None` for no bytes, and the loader's refusal as text.
+/// `None` when `bytes` is empty, which is how a build ships no net. A refusal is returned as text.
 ///
 /// # Errors
 ///
-/// A net the loader refuses, a canary's or an outside dataset's other than `LEELA_MIX`.
+/// If the net does not load, is a canary made to rehearse the training, or was trained on outside
+/// data other than `LEELA_MIX`.
 pub fn shipped_net_in(bytes: &[u8]) -> Result<Option<AnyNetwork>, String> {
     AnyNetwork::shipped(bytes)
         .transpose()
         .map_err(|e| e.to_string())
 }
 
-/// The net this build ships.
-///
 /// # Errors
 ///
-/// As `shipped_net_in`.
+/// As [`shipped_net_in`].
 pub fn shipped_net() -> Result<Option<AnyNetwork>, String> {
     shipped_net_in(EMBEDDED)
 }
 
 impl Position {
-    /// Scored by the handcrafted evaluation.
+    /// A position scored by the handcrafted evaluation.
     #[must_use]
     pub fn new(board: Board) -> Position {
         Position {
@@ -69,7 +68,6 @@ impl Position {
         }
     }
 
-    /// Scored by `net` from here on, its accumulator refreshed from the board.
     #[must_use]
     pub fn with_net(board: Board, net: impl Into<AnyNetwork>) -> Position {
         let inference = match net.into() {
@@ -92,7 +90,6 @@ impl Position {
         }
     }
 
-    /// Scored by `net` where there is one, by the handcrafted evaluation otherwise.
     #[must_use]
     pub fn scored_by(board: Board, net: Option<AnyNetwork>) -> Position {
         match net {
@@ -101,7 +98,8 @@ impl Position {
         }
     }
 
-    /// The same board and net with accumulators of its own, for a helper thread's search.
+    /// A copy for another search thread. It gets accumulators of its own, because each thread moves
+    /// its own board.
     #[must_use]
     pub fn fork(&self) -> Position {
         let board = self.board.duplicate();
@@ -123,8 +121,8 @@ impl Position {
         self.board
     }
 
-    /// `None` where the handcrafted evaluation scores the position; held strictly inside the
-    /// evaluation's range, as that evaluation is, below every mate and tablebase score.
+    /// `None` where the handcrafted evaluation scores the position. The net's value is clamped to
+    /// the evaluation's range, so that it can never be read as a mate or a tablebase score.
     #[must_use]
     pub fn net_eval(&self) -> Option<Score> {
         let stm = self.board.side_to_move();
@@ -135,13 +133,14 @@ impl Position {
         })
     }
 
-    /// Which parameter set the search reads follows this.
+    /// The search picks its set of tuned constants by this, because each evaluation has its own.
     #[must_use]
     pub fn scored_by_net(&self) -> bool {
         self.inference.is_some()
     }
 
-    /// Plies the accumulators stand above their root, which every search must leave at zero.
+    /// How many moves the accumulators are past their root. Every search must leave this at zero,
+    /// or a move it made was not taken back.
     #[must_use]
     pub fn net_ply(&self) -> Option<usize> {
         self.inference
@@ -154,8 +153,9 @@ impl Position {
         self.make_move_then(m, |_| {})
     }
 
-    /// As [`Position::make_move`], handing `moved` the child's key once the board has moved and
-    /// before the accumulator does, so the caller can fetch the child's table entry meanwhile.
+    /// As [`Position::make_move`], but calls `moved` with the new position's key before the
+    /// accumulator is updated. The caller can then start fetching that key's table entry, and it
+    /// loads while the accumulator is updated.
     #[inline]
     pub fn make_move_then(&mut self, m: Move, moved: impl FnOnce(u64)) -> DirtyPieces {
         let dirty = self.board.make_move(m);
@@ -182,8 +182,9 @@ impl Position {
         }
     }
 
-    /// Keeps `m` in the key history rather than on the search stack: the `position ... moves ...`
-    /// path, not one the search takes, so the accumulator starts again from the new root.
+    /// For moves of the game itself, such as those of a UCI `position` command. They cannot be
+    /// taken back, so the accumulators start again from the new position, and the search must use
+    /// [`Position::make_move`] instead.
     #[inline]
     pub fn play(&mut self, m: Move) {
         self.board.play(m);
@@ -230,7 +231,6 @@ mod tests {
         Position::with_net(Board::from_fen(START_FEN).expect("the start"), net)
     }
 
-    /// The hook is handed the child's key once, and the position is the one `make_move` leaves.
     #[test]
     fn make_move_then_hands_over_the_child_s_key_and_moves_as_make_move_does() {
         let (mut plain, mut hooked) = (start(), start());

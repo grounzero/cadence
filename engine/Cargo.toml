@@ -13,11 +13,14 @@ path = "src/main.rs"
 
 [features]
 default = []
-# The search's diagnostic counts, which only tests read; a release build keeps none of them.
+# The search's diagnostic counts and the other hooks that only tests use, such as a delay in opening
+# a table. A release build has none of them.
 counters = []
-# The packed datagen writer, `datagen run` and `repair`; off by default, which is its off switch.
+# Adds the packed writer and the commands `datagen run`, `repair`, `values` and `verify`. It is off
+# by default, so a normal build has only `datagen walk`.
 packed-datagen = []
-# The search's constants as UCI options, for a tune's build (`make TUNE=1`); a release lists none.
+# Lists the search's constants as UCI options, for a tune's build (`make TUNE=1`). A release lists
+# none.
 tune = []
 
 [dependencies]
@@ -28,7 +31,9 @@ cadence-unsafe = { path = "../unsafe" }
 shakmaty = { version = "=0.30.3", default-features = false }
 shakmaty-syzygy = { version = "=0.28.1", default-features = false }
 
-# Every test build turns the counts and the tunables on, so no gate is skipped for a missing flag.
+# Every test build turns on the counts and the tunables, so that the tests which need them always
+# run. The tests of the packed writer and its commands at work need `packed-datagen` too, except
+# those in `pool.rs` and `staged.rs`.
 [dev-dependencies]
 cadence-engine = { path = ".", features = ["counters", "tune"] }
 

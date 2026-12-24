@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window.
+//! The window is the range between alpha and beta that a search is asked about. A score outside it
+//! comes back as a bound and not as an exact value.
 
 use std::sync::atomic::AtomicBool;
 
@@ -12,22 +13,20 @@ use cadence_engine::transposition_table::{Bound, Table};
 use super::sample;
 use crate::support;
 
-/// The bench's depth with no table, so the root's value is a function of the position and the depth
-/// alone.
+/// Searched with no table, so the root's value depends on the position and the depth alone.
 const WINDOW_DEPTH: u32 = 7;
 
-/// Where the last unbroken run of window-independence ends on the pawn endgames, re-measured as
-/// rules reading the window or the sort's rank land. At two it is one ply above the depth-one arm,
-/// and the next rule to read the rank closes it.
+/// The deepest depth, as measured, at which the pawn endgames still give one value whatever the
+/// window. Past it, rules that read the window or a move's place in the list change the value.
 const BRACKET_DEPTH: u32 = 2;
 
 fn no_table() -> Table {
     Table::with_buckets(0).expect("a table of no buckets")
 }
 
-/// Fail-soft, so an open window `(v - 1, v + 1)` around a full-window value `v` returns `v`.
-/// Pruning and ordering make the value window-dependent past depth one, so it is asserted at depth
-/// one everywhere and to `BRACKET_DEPTH` on the pawn endgames, with no table.
+/// The value lies inside the window, so the search must return it exactly. Deeper than this,
+/// pruning and move order depend on the window, and a table is left out because its stored scores
+/// would too.
 #[test]
 fn a_window_that_brackets_the_value_returns_the_value() {
     let stop = AtomicBool::new(false);
@@ -58,9 +57,9 @@ fn a_window_that_brackets_the_value_returns_the_value() {
     }
 }
 
-/// A null window off by one, inverted or negated on the wrong side breaks `(v - 1, v)` or
-/// `(v, v + 1)` at depth one. Late move pruning reads the window, so they are asked in check, after
-/// every checking move from the sample, where no pruning rule runs.
+/// A null window is one point wide, so beside the true value an off-by-one or a wrong sign gives a
+/// different answer. The positions are in check because late move pruning reads the window, and in
+/// check no pruning rule runs.
 #[test]
 fn a_null_window_beside_the_value_returns_the_value_in_check() {
     let stop = AtomicBool::new(false);
@@ -98,8 +97,9 @@ fn a_null_window_beside_the_value_returns_the_value_in_check() {
     );
 }
 
-/// Fail-soft, so what a node stores under any window bounds the value a full window gives it. Asked
-/// in check at depth one, where no pruning rule runs, and each kind of bound is met at least once.
+/// A search may return a score outside its window, and what it stores must still be a true bound on
+/// the value a full window gives. The positions are in check at depth 1, where no pruning rule runs
+/// to change that value.
 #[test]
 fn a_stored_bound_holds_against_the_full_window_value_in_check() {
     let stop = AtomicBool::new(false);
@@ -168,8 +168,8 @@ fn a_stored_bound_holds_against_the_full_window_value_in_check() {
     );
 }
 
-/// Pins the root's move and score exactly, re-measured at every change to the search. A window is
-/// such a change: the pruning rules read beta, so a narrower window can move the answer.
+/// The pruning rules read beta, so a change to the window alone can move an answer. Measure them
+/// again when a change to the search is meant to move one.
 #[test]
 fn the_root_answers_at_the_window_depth_are_pinned() {
     let tt = no_table();
@@ -194,7 +194,8 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
     );
 }
 
-/// Measured on the search with aspiration windows at `WINDOW_DEPTH` with no table.
+/// Measured from the search itself at `WINDOW_DEPTH` with no table, so they show a change and do
+/// not prove a move good.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
     ("e2e3", points(17)),
     ("d5e6", points(-25)),
@@ -212,8 +213,8 @@ const ROOT_ANSWERS: [(&str, Score); 14] = [
     ("a1a7", points(543)),
 ];
 
-/// With no table, the window is the only thing that can move the count. The ceiling is the
-/// full-window count, which has no null move or reductions to lose.
+/// With no table, only the window can change the count. The limit is just under the count of the
+/// same search with a full window at every node.
 #[test]
 fn the_narrower_window_saves_nodes() {
     let tt = no_table();

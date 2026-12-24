@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A subcommand whose output cannot be written says so and exits 1, rather than exiting 0 or
-//! aborting. Linux's `/dev/full` refuses every byte, as a full disk does.
+//! A subcommand whose output cannot be written must exit with 1, and not with 0 or by aborting.
+//! Linux's `/dev/full` refuses every byte, as a full disk does.
 
 mod support;
 

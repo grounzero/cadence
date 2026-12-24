@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The info fields a watcher reads.
+//! The `info` fields a person watching a game sees in the GUI: `seldepth`, `hashfull`, `currmove`
+//! and the numbered lines of `MultiPV`.
 
 use cadence_core::position::Board;
 use cadence_core::{START_FEN, generate_legal, parse_uci};
@@ -8,8 +9,8 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use super::{field, iteration_lines};
 use crate::support::{Engine, bestmove, talk};
 
-/// Quiescence searches past the horizon, so on at least one iteration `seldepth` must exceed
-/// `depth`, or it is `depth` under another name.
+/// Quiescence searches past the nominal depth, so `seldepth` must exceed `depth` in some iteration.
+/// If it never did, it would be `depth` under another name.
 #[test]
 fn iteration_lines_carry_a_seldepth_the_quiescence_search_pushes_past_the_depth() {
     let out = Engine::go(&["position startpos"], "go depth 10").join("\n");
@@ -38,7 +39,7 @@ fn iteration_lines_carry_a_seldepth_the_quiescence_search_pushes_past_the_depth(
     );
 }
 
-/// Both rising and falling are asserted, because either alone passes against a constant.
+/// The fall is checked as well as the rise, because a constant would pass the check on the rise.
 #[test]
 fn hashfull_rises_within_a_search_and_ucinewgame_puts_it_back() {
     let permills = |lines: &[String]| -> Vec<u32> {
@@ -81,7 +82,7 @@ fn hashfull_rises_within_a_search_and_ucinewgame_puts_it_back() {
     engine.quit();
 }
 
-/// The button is `ucinewgame`'s table half, so the same rise and fall is asserted of it.
+/// The button empties the table as `ucinewgame` does, so `hashfull` must fall here too.
 #[test]
 fn clear_hash_empties_the_table() {
     let first_hashfull = |lines: &[String]| -> u32 {
@@ -116,8 +117,8 @@ fn clear_hash_empties_the_table() {
     engine.quit();
 }
 
-/// A size set over UCI is the table the next search fills, so the same search fills one mebibyte
-/// further than sixty-four.
+/// The same search fills a larger share of a smaller table, which shows that the size set is the
+/// size used.
 #[test]
 fn a_hash_size_set_over_uci_sizes_the_table_searched() {
     let filled = |mb: u32| -> u32 {
@@ -142,20 +143,20 @@ fn a_hash_size_set_over_uci_sizes_the_table_searched() {
     );
 }
 
-/// The node limit is taken from the clocked run, so the two cost the same and differ only in the
-/// limit.
+/// The node limit is the count at the clocked run's last finished iteration. The second search
+/// therefore does that same work, under another kind of limit.
 #[test]
 fn a_clocked_search_names_its_root_move_and_a_node_limited_one_stays_silent() {
     let watched = cadence_engine::search::CURRMOVE_AFTER_MS * 2;
-    // Sized against the handcrafted evaluation: with the net a slow debug build can end its last
-    // iteration before the root moves are named, its next one predicted not to fit.
+    // Timed with the handcrafted evaluation, because with the net a slow debug build may name no
+    // root move in the time it has.
     let (elapsed, clocked) = Engine::go_within(
         &["setoption name Use NNUE value false", "position startpos"],
         &format!("go movetime {watched}"),
         std::time::Duration::from_secs(60),
     );
-    // Written down a live pipe while the clock runs, which `bench` cannot see: a search that
-    // overshoots its movetime writing them loses games.
+    // These lines are written while the clock runs, which the bench cannot see. A search that
+    // overran its `movetime` to write them would lose games.
     assert!(
         elapsed < std::time::Duration::from_millis(watched * 2),
         "a {watched} ms search took {elapsed:?} while naming its root moves"
@@ -193,7 +194,8 @@ fn a_clocked_search_names_its_root_move_and_a_node_limited_one_stays_silent() {
         );
         numbers.push(number);
     }
-    // A place in the root list: it climbs, and may fall only to the next iteration's first.
+    // The number is a place in the root's list, so it only rises, or falls to 1 when the root is
+    // searched again. That happens for the next iteration and for a wider window in the same one.
     for pair in numbers.windows(2) {
         assert!(
             pair[1] > pair[0] || pair[1] == 1,
@@ -219,7 +221,8 @@ fn a_clocked_search_names_its_root_move_and_a_node_limited_one_stays_silent() {
     );
 }
 
-/// A mate maps outside the centipawn range, worth more than any score of the same sign.
+/// Puts a mate outside the range of centipawn scores, so that any two lines can be compared as
+/// numbers.
 fn score_key(line: &str) -> i64 {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let at = toks
@@ -239,7 +242,7 @@ fn score_key(line: &str) -> i64 {
     }
 }
 
-/// The maximum is `MAX_MOVES`, since a root asked for more lines reports the moves it has.
+/// The maximum is `MAX_MOVES`, because a root reports no more lines than it has moves.
 #[test]
 fn uci_advertises_multipv() {
     let out = talk("uci\nquit\n");
@@ -253,7 +256,7 @@ fn uci_advertises_multipv() {
     );
 }
 
-/// The default is what every rating list and SPRT plays, so a line that moves here is a defect. A
+/// The default is what rating lists and test matches play, so asking for it must change nothing. A
 /// single line carries no `multipv` field.
 #[test]
 fn multipv_one_emits_exactly_what_the_option_never_set_emits() {
@@ -274,8 +277,8 @@ fn multipv_one_emits_exactly_what_the_option_never_set_emits() {
     }
 }
 
-/// Numbered from one and restarting each iteration, which a GUI reads to keep the panel in place;
-/// every line is legal to its end, and the move played is the first line's.
+/// A GUI uses the number to keep each line in its place, so the numbers must start again at 1 in
+/// every iteration.
 #[test]
 fn multipv_above_one_reports_distinct_legal_moves_in_descending_order() {
     let wanted = 4;
@@ -343,8 +346,8 @@ fn multipv_above_one_reports_distinct_legal_moves_in_descending_order() {
     assert_eq!(bestmove(&out.join("\n")), first, "{out:?}");
 }
 
-/// A second root move is a second search, so the count has to rise, or the option is accepted and
-/// ignored.
+/// Each further line is another search of the root, so the node count must rise. If it did not, the
+/// option would be accepted and ignored.
 #[test]
 fn multipv_is_bounded_by_the_root_moves_and_costs_nodes_above_one() {
     let board = Board::from_fen(START_FEN).expect("the start position");

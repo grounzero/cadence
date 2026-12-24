@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The first layer's sums for both perspectives, refreshed from a board or updated from its
-//! parent by the pieces a move changed, and the stack of them a search walks. A perspective indexed
-//! by its own king is rebuilt from the board when that king crosses the middle or changes bucket.
+//! The first layer's sums for each perspective, and the stack of them a search keeps, one entry for
+//! each ply. A move's few changed pieces are subtracted from and added to the parent's sums, unless
+//! the king's move changes the row of every piece, and then the sums are built again.
 
 use cadence_core::bitboard::Bitboard;
 use cadence_core::features::KING_BUCKETS;
@@ -14,7 +14,7 @@ use cadence_core::{Colour, DirtyPieces, MAX_DIRTY, MAX_PLY, Piece, PieceType, Sq
 
 use crate::net::{HIDDEN, Inputs, Network, WIDE};
 
-/// Indexed by the perspective's colour, `H` lanes a perspective.
+/// `sums` is indexed by the perspective's colour, and each of its `H` values is called a lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C, align(64))]
 pub struct Accumulator<const H: usize = HIDDEN> {
@@ -23,8 +23,9 @@ pub struct Accumulator<const H: usize = HIDDEN> {
 
 const COLOURS: [Colour; 2] = [Colour::White, Colour::Black];
 
-/// How one input layout reads the board: the first-layer row of a piece, and whether a move of
-/// a perspective's own king changes the row of every piece it reads.
+/// How one input layout picks the first-layer row of a piece. `crossed` is true when the move of a
+/// perspective's own king changes the row of every piece, so that its sums cannot be updated piece
+/// by piece.
 trait Layout {
     fn index(&self, persp: Colour, king: Square, piece: Piece, sq: Square) -> usize;
     fn crossed(&self, persp: Colour, from: Square, to: Square) -> bool;
@@ -64,30 +65,30 @@ impl Layout for Bucketed {
     }
 }
 
-/// The lanes an update changes in one pass: eight 256-bit registers, and a whole number of them
-/// at every width a net is built at.
+/// How many lanes an update changes in one pass, which fill eight 256-bit registers. Every width a
+/// net is built at must be a whole number of these.
 const BLOCK: usize = 128;
 
-/// The most pieces a board holds, which bounds the rows a saved copy can differ by on each side.
+/// A board holds at most 32 pieces, so bringing a saved copy up to date removes at most this many
+/// rows and adds at most this many.
 const MAX_PIECES: usize = 32;
 
-/// One perspective's sums for a king in one half and bucket, and the squares of each piece they
-/// were summed from.
+/// `sums` must always be the sums of the pieces in `placement`, because `refreshed` changes only
+/// what differs from them.
 #[derive(Clone)]
 struct Saved<const H: usize> {
     sums: [i16; H],
     placement: [Bitboard; Piece::ALL.len()],
 }
 
-/// For each perspective, a saved copy for every half and bucket its king can stand in, so a
-/// refresh starts from the last board that king saw there and changes only what differs. Sums are
-/// exact, so a refresh made this way is the refresh made from the board.
+/// Keeps the last sums made for each half and bucket a king can stand in, so that building them
+/// again changes only the pieces that differ. Integer sums are exact, so the result is the same as
+/// adding up the whole board.
 struct Cache<const H: usize> {
     saved: Box<[[Saved<H>; 2 * KING_BUCKETS]; 2]>,
 }
 
 impl<const H: usize> Cache<H> {
-    /// Every copy the biases alone, built from no piece, which a first refresh fills.
     fn new(net: &Network<H>) -> Cache<H> {
         let empty = Saved {
             sums: net.bias,
@@ -103,7 +104,7 @@ impl<const H: usize> Cache<H> {
 }
 
 impl<const H: usize> Network<H> {
-    /// Every piece on the board added to the biases, the path an update must always agree with.
+    /// Adds up the whole board. Every update must give exactly the sums this gives.
     #[must_use]
     pub fn refresh(&self, board: &Board) -> Accumulator<H> {
         let mut acc = Accumulator {
@@ -119,8 +120,7 @@ impl<const H: usize> Network<H> {
         acc
     }
 
-    /// The child of `parent` by the pieces a move changed, as `update_into` writes it. `board` is
-    /// the position the move left, which names each king's square.
+    /// `board` is the position after the move, from which each king's square is read.
     #[must_use]
     pub fn update(
         &self,
@@ -133,9 +133,9 @@ impl<const H: usize> Network<H> {
         child
     }
 
-    /// `update` written into `child`, whatever it held, so a search's stack is never copied twice.
-    /// The layout is matched once and each arm runs its own copy of the loop, so no piece pays
-    /// for a layout the net does not have.
+    /// As `update`, but overwrites `child`, so that a search does not copy its sums twice. The
+    /// layout is matched here and not inside the loop, so that no piece pays for a layout the net
+    /// does not have.
     pub fn update_into(
         &self,
         parent: &Accumulator<H>,
@@ -150,7 +150,6 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// `update_into` under one layout, a perspective whose king crossed rebuilt from the board.
     fn rebuilding<L: Layout>(
         &self,
         parent: &Accumulator<H>,
@@ -164,9 +163,8 @@ impl<const H: usize> Network<H> {
         });
     }
 
-    /// `update_into` for a search's stack: under king buckets a perspective whose king crossed is
-    /// refreshed from `cache`, to the same sums. Without buckets it is rebuilt from the board, as
-    /// kings then cross mostly on boards of a few pieces, where the rebuild is the cheaper.
+    /// With king buckets, sums that must be built again start from `cache`. Without buckets they
+    /// are added up from the board.
     fn update_cached(
         &self,
         parent: &Accumulator<H>,
@@ -182,8 +180,8 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// The bucketed layout's update with its refreshes made from `cache`. Never inlined, so a net
-    /// without buckets runs the code it ran before there was a cache.
+    /// Never inlined, so that the code compiled for a net without king buckets is the same as if
+    /// there were no cache.
     #[inline(never)]
     fn refreshing(
         &self,
@@ -198,9 +196,8 @@ impl<const H: usize> Network<H> {
         });
     }
 
-    /// One update under one layout. A perspective whose own king `crossed` is handed to `refresh`;
-    /// any other is moved by every subtraction before any addition, as a DFRC castle can empty and
-    /// fill one square.
+    /// A perspective whose own king `crossed` goes to `refresh`, because the rows of all its pieces
+    /// have changed.
     fn updated<L: Layout>(
         &self,
         parent: &Accumulator<H>,
@@ -246,14 +243,15 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// One perspective's lanes `BLOCK` at a time, each read from the parent, taken down by every
-    /// removed row before any added row and written once, so a lane stays within the board.
-    /// Never inlined, so that CI can find it in a release binary and check that it is vector code.
+    /// Every removed row must be subtracted before any added row is added, so that a lane never
+    /// holds more rows than a board has pieces, which is all the load check allows for. Never
+    /// inlined, because CI looks for this function in the release binary to check that it is vector
+    /// code.
     #[inline(never)]
     fn moved(&self, parent: &[i16; H], child: &mut [i16; H], removed: &[usize], added: &[usize]) {
         const { assert!(H.is_multiple_of(BLOCK), "a width of whole blocks") };
-        // A row past the layout's own is a zero row in a narrower layout's net, and so a wrong sum
-        // that no index check would catch.
+        // The rows past a smaller layout's own are zero, so reading one would give a wrong sum that
+        // no index check would catch.
         debug_assert!(
             removed
                 .iter()
@@ -261,9 +259,9 @@ impl<const H: usize> Network<H> {
                 .all(|&row| row < self.inputs().rows()),
             "a row outside the layout's"
         );
-        // A quiet move and a capture each run as one pass over rows found once, where the blocks
-        // below find every row again in each. Only past `WIDE` lanes: at `WIDE` the pass measured
-        // slower on arm64.
+        // A quiet move or a capture takes one pass over rows looked up once, where the loop below
+        // looks every row up again for each block. This is only for nets wider than `WIDE`, because
+        // at `WIDE` it measured slower on arm64.
         if H > WIDE {
             match (removed, added) {
                 (&[out], &[into]) => {
@@ -311,9 +309,9 @@ impl<const H: usize> Network<H> {
         }
     }
 
-    /// One perspective's sums from the copy saved for its king's half and bucket: the pieces that
-    /// left since are taken down before those that came are added, so no lane holds more than a
-    /// board's pieces, and the copy is left holding this board.
+    /// Starts from the sums saved for the king's half and bucket and changes only the pieces that
+    /// differ. The saved sums and pieces must both be left as this board's, or the next use would
+    /// start from a mismatch.
     fn refreshed<L: Layout>(
         &self,
         board: &Board,
@@ -343,7 +341,6 @@ impl<const H: usize> Network<H> {
         saved.sums = *sums;
     }
 
-    /// One perspective's sums from every piece on the board.
     fn rebuilt<L: Layout>(&self, board: &Board, persp: Colour, layout: &L) -> [i16; H] {
         let king = board.king_square(persp);
         let mut sums = self.bias;
@@ -363,12 +360,11 @@ impl<const H: usize> Network<H> {
     }
 }
 
-/// One accumulator a ply, allocated once and never resized, its cursor kept in step with the
-/// board's by whoever makes and unmakes the moves.
+/// One accumulator for each ply, allocated once. Whoever makes and unmakes the moves must push and
+/// pop in step with the board.
 pub struct AccumulatorStack<const H: usize = HIDDEN> {
     stack: Box<[Accumulator<H>; MAX_PLY + 1]>,
     top: usize,
-    /// What a perspective is refreshed from when its king crosses; it holds boards this stack saw.
     cache: Cache<H>,
 }
 
@@ -394,7 +390,7 @@ impl<const H: usize> AccumulatorStack<H> {
 
     /// # Panics
     ///
-    /// Past `MAX_PLY` plies, which the search's own bound keeps it from reaching.
+    /// If this would go past `MAX_PLY` plies, which the search's own limit prevents.
     pub fn push(&mut self, net: &Network<H>, dirty: &DirtyPieces, board: &Board) {
         let (parents, children) = self.stack.split_at_mut(self.top + 1);
         let cache = &mut self.cache;
@@ -402,11 +398,11 @@ impl<const H: usize> AccumulatorStack<H> {
         self.top += 1;
     }
 
-    /// A null move changes no piece, so the child is the parent.
+    /// For a null move, which changes no piece.
     ///
     /// # Panics
     ///
-    /// Past `MAX_PLY` plies.
+    /// If this would go past `MAX_PLY` plies.
     pub fn push_unchanged(&mut self) {
         self.stack[self.top + 1] = self.stack[self.top];
         self.top += 1;
@@ -414,13 +410,14 @@ impl<const H: usize> AccumulatorStack<H> {
 
     /// # Panics
     ///
-    /// Below the root, which a make and unmake in step never reach.
+    /// If called at the root, in a build with overflow checks. That cannot happen while every pop
+    /// follows its own push.
     pub fn pop(&mut self) {
         self.top -= 1;
     }
 
-    /// The board a `position` command or a played game move leaves becomes the new root. The saved
-    /// copies start again with it, since the net they were summed with may have changed.
+    /// Makes `board` the new root. The saved copies start again too, because `net` may not be the
+    /// one they were summed with.
     pub fn reset(&mut self, net: &Network<H>, board: &Board) {
         self.top = 0;
         self.stack[0] = net.refresh(board);

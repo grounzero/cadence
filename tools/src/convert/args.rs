@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line into a `Request`: the usage, the adjudication rule, the piece-keep file and
-//! the seed.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +25,6 @@ const NEEDS_VALUES: &str =
 const BINPACK_ALONE: &str = "--binpack and --binpack960 refuse --adjudicate, --swing-cap, \
      --piece-keep, --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
 
-/// A request that asks for nothing yet: no input, no output, and every filter off.
 fn blank() -> Request {
     Request {
         manifests: Vec::new(),
@@ -63,7 +59,6 @@ fn blank() -> Request {
     }
 }
 
-/// A count of 1 to `most`.
 fn count(arg: &str, value: &str, most: usize) -> Result<usize, String> {
     match value.parse::<usize>() {
         Ok(n) if (1..=most).contains(&n) => Ok(n),
@@ -72,7 +67,8 @@ fn count(arg: &str, value: &str, most: usize) -> Result<usize, String> {
     }
 }
 
-/// Shards decide the cap only, and deduplication reads every key at once whatever the shards.
+/// Shards split only the cap's copy counts. Deduplication needs every key in one set, so it cannot
+/// be split.
 fn sharded(request: &Request) -> Result<(), String> {
     if request.copy_shards > 1 && (request.max_copies.is_none() || request.dedup) {
         return Err(
@@ -83,7 +79,7 @@ fn sharded(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
-/// A score of 1 to one under the decided scores, so a position kept at it trains as an evaluation.
+/// A score at `DECIDED_BOUND` or above is dropped as decided, so a ceiling must stay below it.
 fn below_decided(arg: &str, value: &str) -> Result<i16, String> {
     match value.parse::<i16>() {
         Ok(n) if (1..DECIDED_BOUND).contains(&n) => Ok(n),
@@ -91,7 +87,6 @@ fn below_decided(arg: &str, value: &str) -> Result<i16, String> {
     }
 }
 
-/// `matched`, or a count of 1 or more.
 fn parse_take(value: &str) -> Option<Take> {
     match value {
         "matched" => Some(Take::Matched),
@@ -102,9 +97,9 @@ fn parse_take(value: &str) -> Option<Take> {
     }
 }
 
-/// The flags read only beside another: the tables' proven results with the score a proven win is
-/// held at, and binpacks with the count of their positions kept and none of the filters that read
-/// a whole game, values beside it, or a cap decided in shards.
+/// Refuses a flag given without the one it needs. With binpacks it also refuses the filters that
+/// need a game's record or a values file, which a binpack's chains lack, and `--copy-shards`, which
+/// works out the cap from the games alone.
 fn paired(request: &Request) -> Result<(), String> {
     if request.proven.is_some() && request.proven_score.is_none() {
         return Err("--proven goes with --proven-score".to_string());
@@ -141,7 +136,6 @@ fn paired(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
-/// One of the three flags of the Chess960 binpacks.
 fn chess960_flag(request: &mut Request, arg: &str, value: &str) -> Result<(), String> {
     match arg {
         "--binpack960" => request.binpacks960.push(PathBuf::from(value)),
@@ -263,7 +257,6 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `WIN,PLIES,DRAW,PLIES`: the two bounds in centipawns, each with its run of plies.
 fn parse_rule(value: &str) -> Option<Adjudication> {
     let fields: Vec<&str> = value.split(',').collect();
     let [win, win_plies, draw, draw_plies] = fields.as_slice() else {
@@ -278,15 +271,16 @@ fn parse_rule(value: &str) -> Option<Adjudication> {
     (rule.win_cp > 0 && rule.draw_cp >= 0 && rule.win_plies + rule.draw_plies > 0).then_some(rule)
 }
 
-/// `FLOOR,FULL`: the percent kept at no disagreement, and the thousandths at which all are kept.
+/// `FLOOR,FULL`: the percent kept when score and value agree, and the gap, in thousandths of a win
+/// chance, from which every position is kept.
 fn parse_keep(value: &str) -> Option<(u8, u16)> {
     let (floor, full) = value.split_once(',')?;
     let (floor, full) = (floor.parse::<u8>().ok()?, full.parse::<u16>().ok()?);
     (floor <= 100 && (1..=1_000).contains(&full)).then_some((floor, full))
 }
 
-/// A table of `PIECES PERCENT` lines, a piece count it leaves out kept whole, with the file's
-/// SHA-256 for the manifest.
+/// Each line is `PIECES PERCENT`, and a piece count the file leaves out is kept whole. The SHA-256
+/// is for the manifest.
 fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("{}: not text", path.display()))?;
@@ -323,7 +317,6 @@ mod tests {
 
     use super::{Scale, Take, request_from};
 
-    /// The cap is one to 255 copies, and absent unless asked.
     #[test]
     fn the_copies_cap_takes_one_to_255() {
         let ask = |cap: &str| {
@@ -353,8 +346,6 @@ mod tests {
         assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
     }
 
-    /// A mate's ceiling stays below the decided scores, so a mate kept at it trains as an evaluation
-    /// and is not dropped as a decided score.
     #[test]
     fn the_mate_score_stays_below_the_decided_scores() {
         let ask = |n: i16| {
@@ -368,8 +359,6 @@ mod tests {
         assert!(ask(DECIDED_BOUND).is_err_and(|e| e.contains("1 to 31486")));
     }
 
-    /// The selection by disagreement is read only with values to read it from, and its two figures
-    /// are held to their ranges.
     #[test]
     fn the_disagreement_flags_need_values_and_hold_their_ranges() {
         let ask = |extra: &[&str]| {
@@ -413,8 +402,6 @@ mod tests {
         }
     }
 
-    /// The tables' proven results are read only with the score a win is held at, which stays below
-    /// the mate bound, and neither is asked alone.
     #[test]
     fn the_proven_results_come_with_the_score_a_win_is_held_at() {
         let ask = |extra: &[&str]| {
@@ -448,8 +435,6 @@ mod tests {
         }
     }
 
-    /// Binpacks come with a count to keep, a number or `matched`, and refuse the filters that read
-    /// a whole game or values beside it.
     #[test]
     fn binpacks_come_with_a_count_and_without_the_whole_game_filters() {
         let ask = |extra: &[&str]| {
@@ -486,8 +471,6 @@ mod tests {
         }
     }
 
-    /// Chess960 binpacks come with a count, refuse the whole-game filters as binpacks do, and may
-    /// stand in for the manifests.
     #[test]
     fn chess960_binpacks_come_with_a_count_and_may_stand_in_for_the_games() {
         fn with<'a>(extra: &[&'a str]) -> Vec<&'a str> {

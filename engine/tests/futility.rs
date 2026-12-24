@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The margin is what decides: one position twice at one depth, alpha moved a centipawn across the
-//! threshold, skips on one side and none on the other. An exempt quiet check is proved by the mate
-//! it finds, and the counters are on no decision path, so the assertions are exact.
+//! Futility pruning skips a quiet move near the end of a search when the evaluation plus a margin
+//! is still not above alpha. The counters these tests read never affect the search, so they can be
+//! compared exactly.
 
 mod support;
 
@@ -16,21 +16,22 @@ use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
-/// The handcrafted set, every gate here pins: the search below scores with that evaluation.
+/// The handcrafted evaluation's parameters, because every search here scores with that evaluation.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Seven is the first depth every position in the set admits and skips; eight is one past it, so
-/// the next tree change cannot silently empty the gate.
+/// Depth 7 is the first at which every position here skips a move. One ply more leaves room for the
+/// search to change without leaving the test nothing to check.
 const GATE_DEPTH: u32 = 8;
 
-// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
+// No piece here can simply be taken, so the static evaluation is a fair reading of the position.
 use support::MIDDLEGAME;
 
-/// White is three queens down; Ra8 mates along an empty file, quiet and giving check, and every
-/// other quiet move is futile.
+/// White is three queens down, so every quiet move looks futile, but Ra8 is a quiet check that
+/// mates by force. White takes each queen that blocks it with check again.
 const QUIET_MATE: &str = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
 
-/// Inside the null window `(alpha, alpha+1)`, with a table of its own.
+/// Returns the score, then how many nodes the margin admitted, how many moves it skipped and how
+/// many it kept because they give check.
 fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -45,9 +46,9 @@ fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
     )
 }
 
-/// At depth one every child is quiescence, which has no margin rule, so the counters are the root's
-/// own. Alpha sits exactly at `eval + futility_margin(HCE, 1)` and then a centipawn lower; a
-/// rule keyed on anything but the margin answers the same on both.
+/// At depth 1 every child is a quiescence search or is in check, and neither uses this rule, so the
+/// counters show the root alone. Moving alpha by one centipawn across the margin must switch the
+/// rule on and off, which a rule that depended on anything else would not do.
 #[test]
 fn the_margin_is_what_skips_the_move() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
@@ -71,8 +72,8 @@ fn the_margin_is_what_skips_the_move() {
     );
 }
 
-/// Alpha where the null window admits the node, with beta far above it: an open window is a
-/// principal variation node, which every other margin rule refuses too.
+/// An open window means that the node is on the line the search will report, so no margin rule may
+/// skip a move there. Alpha is where a null window does skip.
 #[test]
 fn an_open_window_is_never_futile() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
@@ -86,8 +87,9 @@ fn an_open_window_is_never_futile() {
     assert_eq!(s.futility_skipped(), 0, "an open window skipped moves");
 }
 
-/// The first move is exempt for this reason: without it a node returns the sentinel it started
-/// from, not a wrong score.
+/// `futility_skips` never skips the first move, because a node that searched nothing would return
+/// the placeholder it started from and not a score. The move loop has a check of its own too: it
+/// skips nothing while every move so far loses by force.
 #[test]
 fn a_node_that_skips_everything_still_has_an_answer() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
@@ -104,8 +106,8 @@ fn a_node_that_skips_everything_still_has_an_answer() {
     );
 }
 
-/// Admitted nodes prove the margin's test fires somewhere real; skipped moves prove the loop acts
-/// on it. Never admitted passes neither; admitted only where every move is exempt passes the first.
+/// Both counts are needed, because the margin can admit a node where every move is exempt and
+/// nothing is skipped.
 #[test]
 fn a_middlegame_search_skips_quiet_moves_near_the_horizon() {
     for fen in [
@@ -137,9 +139,8 @@ fn a_middlegame_search_skips_quiet_moves_near_the_horizon() {
     }
 }
 
-/// The mate score can only come from searching a move the margin would skip; the other assertions
-/// show the rule was live. Without the check exemption the same node returns -2,533 and skips 13
-/// moves.
+/// The mate can only be found by searching a move that the margin would skip, so losing the
+/// exemption for checks loses the mate. The other checks show that the rule was active.
 #[test]
 fn a_quiet_check_survives_the_margin_and_the_mate_is_found() {
     let b = board(QUIET_MATE);
@@ -163,9 +164,9 @@ fn a_quiet_check_survives_the_margin_and_the_mate_is_found() {
     );
 }
 
-/// Black threatens Qxg2 mate, Bxc2 is searched first and allows it, and the quiet defences come
-/// after it; none is skipped while every move searched is mated, so the node returns no mate. The
-/// skips show the margin was live once a defence had been searched.
+/// Black threatens mate with Qxg2, and the first move searched, Bxc2, allows it, so skipping the
+/// quiet defences would report a mate that can be avoided. The skip count shows that the rule was
+/// active once a defence had been searched.
 #[test]
 fn no_quiet_move_is_skipped_while_every_move_searched_is_mated() {
     let fen = "8/2k5/8/8/5nq1/8/2r2PPP/1B1N2K1 w - - 0 1";
@@ -185,8 +186,8 @@ fn no_quiet_move_is_skipped_while_every_move_searched_is_mated() {
     );
 }
 
-/// No static evaluation in check, so the exemption is that absence rather than a condition to
-/// remember.
+/// A node in check has no static evaluation, so `None` is what keeps the rule out, and there is no
+/// separate condition to forget.
 #[test]
 fn a_node_in_check_is_never_futile() {
     for depth in 0..8 {
@@ -199,11 +200,9 @@ fn a_node_in_check_is_never_futile() {
     }
 }
 
-/// A node four plies from the horizon searches every move it generates.
 #[test]
 fn no_pruning_past_the_depth_limit() {
-    // Two below the evaluation's own bound, so the gap is as wide as the
-    // scale allows and only the depth can be refusing.
+    // The gap is close to the widest the scale allows, so only the depth limit can be what refuses.
     let eval = -29_000;
     let alpha = 29_000;
     assert!(
@@ -218,8 +217,8 @@ fn no_pruning_past_the_depth_limit() {
     }
 }
 
-/// A mate score is not commensurable with a centipawn margin, and an alpha naming a mate may hold a
-/// shorter one.
+/// A mate score cannot be compared with a margin in centipawns, and with alpha at a mate a skipped
+/// move could be a shorter mate.
 #[test]
 fn a_mate_alpha_refuses_the_margin() {
     for depth in 1..4 {
@@ -236,7 +235,8 @@ fn a_mate_alpha_refuses_the_margin() {
     }
 }
 
-/// A pawn and a half per ply, growing with the search under the node.
+/// The margin grows by the same amount for each ply, because the material a search can win grows
+/// with the number of moves it makes.
 #[test]
 fn the_margin_is_the_documented_margin() {
     assert_eq!(futility_margin(HCE, 1), 150);
@@ -250,8 +250,8 @@ fn the_margin_is_the_documented_margin() {
     }
 }
 
-/// The same quiet move at the same index is a candidate with no exemption in force and not one
-/// under each. Real moves, so `is_noisy` is exercised against the generator.
+/// Each check changes one thing about a move that would be skipped. The moves come from the
+/// generator, so that `is_noisy` is tried on real ones.
 #[test]
 fn each_exemption_alone_keeps_the_move() {
     let quiet = generate_legal(&board(START_FEN))
@@ -272,8 +272,9 @@ fn each_exemption_alone_keeps_the_move() {
     assert!(!futility_skips(true, Move::NULL, 0), "the null move");
 }
 
-/// The margins read the table's score only where its bound says the static evaluation is too low or
-/// too high, never a decisive score, and nothing in check.
+/// An exact score always replaces the evaluation, and a bound only where it shows the evaluation to
+/// be too low or too high. A mate or tablebase score never does, and in check there is no
+/// evaluation to replace.
 #[test]
 fn the_margins_read_the_tables_score_where_its_bound_agrees() {
     let eval = Some(points(40));

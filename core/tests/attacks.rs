@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Exhaustive: a magic that collides on one occupancy is found now, not late or never by sampling.
-//! The oracle computes its own relevant mask, so a square missing from the crate's is still
-//! enumerated, and squares outside the mask get noise the lookup must ignore.
+//! The engine finds the attacks of bishops, rooks and queens with magic numbers, and a bad one can
+//! be wrong for a single arrangement of pieces, so every arrangement that matters is tried on every
+//! square. The expected answers walk along each line instead, and use a mask worked out here, so a
+//! square that the engine's own mask left out is still tried.
 
 mod support;
 
@@ -11,19 +12,13 @@ use cadence_core::bitboard::Bitboard;
 use cadence_core::types::{Colour, Square};
 use support::naive::{BISHOP_DIRS, KING, KNIGHT, ROOK_DIRS, at, coords, leaps, slides};
 
-// ---------------------------------------------------------------------------
-// The oracle
-// ---------------------------------------------------------------------------
-
-// The ray walks and leaps are the naive generator's, written from the definitions in its module.
-
-/// Edge squares dropped: a blocker there changes nothing.
+/// The last square in each direction is left out, because the line ends there whether or not it
+/// holds a piece.
 fn relevant_mask(sq: Square, dirs: &[(i8, i8)]) -> u64 {
     let (f0, r0) = coords(sq);
     let mut out = 0u64;
     for &(df, dr) in dirs {
         let (mut f, mut r) = (f0 + df, r0 + dr);
-        // Stop one short of the edge in this direction.
         while let Some(bit) = at(f + df, r + dr) {
             let _ = bit;
             out |= at(f, r).expect("on board");
@@ -34,7 +29,7 @@ fn relevant_mask(sq: Square, dirs: &[(i8, i8)]) -> u64 {
     out
 }
 
-/// Every subset of `mask`, by the carry-rippler.
+/// Subtracting `mask` and masking again steps through every subset in turn and ends back at 0.
 fn subsets(mask: u64) -> Vec<u64> {
     let mut out = Vec::with_capacity(1 << mask.count_ones());
     let mut s = 0u64;
@@ -55,10 +50,6 @@ fn splitmix(state: &mut u64) -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
-
-// ---------------------------------------------------------------------------
-// Sliders: exhaustive over every subset of every mask
-// ---------------------------------------------------------------------------
 
 fn check_slider(
     name: &str,
@@ -85,7 +76,8 @@ fn check_slider(
                 Bitboard(occ),
                 Bitboard(want)
             );
-            // A mask missing a square fails here for the occupancy that sets it.
+            // These extra pieces stand outside the mask, so they must change nothing. If the mask
+            // had missed a square that matters, the next check would fail.
             let noise = splitmix(&mut rng) & !mask;
             let noisy = occ | noise;
             let want_noisy = slides(sq, noisy, dirs);
@@ -103,7 +95,7 @@ fn check_slider(
             total += 1;
         }
     }
-    // The size of the domain, so a truncated enumeration is visible.
+    // Fails if `subsets` ever stops early and leaves some arrangements untried.
     let expected_total: usize = Square::all()
         .map(|sq| 1usize << relevant_mask(sq, dirs).count_ones())
         .sum();
@@ -141,7 +133,8 @@ fn queen_attacks_are_the_union_of_rook_and_bishop() {
     }
 }
 
-/// A wrong table that is internally consistent still has to match these.
+/// These totals are known from the shape of the board, so they would show a mistake that the
+/// engine's table and the expected answers had in common.
 #[test]
 fn empty_board_slider_totals_match_the_geometry() {
     let rook: u32 = Square::all()
@@ -166,10 +159,6 @@ fn empty_board_slider_totals_match_the_geometry() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Leapers
-// ---------------------------------------------------------------------------
-
 #[test]
 fn knight_attacks_equal_the_eight_deltas_for_every_square() {
     let mut total = 0u32;
@@ -178,7 +167,7 @@ fn knight_attacks_equal_the_eight_deltas_for_every_square() {
         assert_eq!(attacks::knight_attacks(sq).0, want, "knight on {sq}");
         total += want.count_ones();
     }
-    // 336 knight moves on an empty board, a well-known constant.
+    // The number of knight moves on an empty board, a well-known constant.
     assert_eq!(total, 336);
     assert_eq!(attacks::knight_attacks(Square::A1).count(), 2);
     assert_eq!(attacks::knight_attacks(Square::E4).count(), 8);
@@ -192,7 +181,7 @@ fn king_attacks_equal_the_eight_neighbours_for_every_square() {
         assert_eq!(attacks::king_attacks(sq).0, want, "king on {sq}");
         total += want.count_ones();
     }
-    // 420 king moves on an empty board.
+    // The number of king moves on an empty board.
     assert_eq!(total, 420);
     assert_eq!(attacks::king_attacks(Square::A1).count(), 3);
     assert_eq!(attacks::king_attacks(Square::E4).count(), 8);
@@ -216,7 +205,6 @@ fn pawn_attacks_are_the_two_forward_diagonals_and_never_wrap() {
         assert_eq!(attacks::pawn_attacks_bb(Colour::White, sq.bb()).0, white);
         assert_eq!(attacks::pawn_attacks_bb(Colour::Black, sq.bb()).0, black);
     }
-    // The set form is the union of the singles.
     let mut rng = 0xA77A_u64;
     for _ in 0..256 {
         let pawns = Bitboard(splitmix(&mut rng) & splitmix(&mut rng));
@@ -231,7 +219,8 @@ fn pawn_attacks_are_the_two_forward_diagonals_and_never_wrap() {
             );
         }
     }
-    // Named wrap cases.
+    // On the edge files a pawn has one attack, and it must not wrap round to the far side of the
+    // board.
     assert_eq!(
         attacks::pawn_attacks(Colour::White, Square::A2),
         Square::B3.bb()
@@ -262,11 +251,7 @@ fn pawn_attacks_are_the_two_forward_diagonals_and_never_wrap() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// BETWEEN and RAY, all 4,096 pairs
-// ---------------------------------------------------------------------------
-
-/// The direction from `a` to `b` if they share a rank, file or diagonal.
+/// `None` if the squares are the same or share no rank, file or diagonal.
 fn direction(a: Square, b: Square) -> Option<(i8, i8)> {
     let (fa, ra) = coords(a);
     let (fb, rb) = coords(b);
@@ -281,7 +266,7 @@ fn direction(a: Square, b: Square) -> Option<(i8, i8)> {
     }
 }
 
-/// Squares strictly between `a` and `b` along their shared line.
+/// Neither end is included.
 fn naive_between(a: Square, b: Square) -> u64 {
     let Some((df, dr)) = direction(a, b) else {
         return 0;
@@ -299,7 +284,7 @@ fn naive_between(a: Square, b: Square) -> u64 {
     }
 }
 
-/// The whole line through `a` and `b`, edge to edge.
+/// The line runs from edge to edge of the board and includes both squares.
 fn naive_ray(a: Square, b: Square) -> u64 {
     let Some((df, dr)) = direction(a, b) else {
         return 0;
@@ -341,7 +326,7 @@ fn between_is_the_open_segment_for_aligned_pairs_and_empty_otherwise() {
             }
         }
     }
-    // 64 × (14 rook + bishop) directed pairs: 896 + 560.
+    // Counted in both directions, 896 pairs share a rank or file and 560 share a diagonal.
     assert_eq!(aligned_pairs, 896 + 560);
     assert_eq!(attacks::between(Square::A1, Square::A1), Bitboard::EMPTY);
     assert_eq!(attacks::between(Square::A1, Square::A2), Bitboard::EMPTY);
@@ -380,7 +365,7 @@ fn ray_is_the_full_line_for_aligned_pairs_and_empty_otherwise() {
                     attacks::between(a, b),
                     "between({a}, {b}) ⊆ ray({a}, {b})"
                 );
-                // The line is the same for any two of its squares.
+                // Any two squares on a line must give the same line.
                 for c in got {
                     if c != a {
                         assert_eq!(attacks::ray(a, c), got, "ray({a}, {c}) ≠ ray({a}, {b})");

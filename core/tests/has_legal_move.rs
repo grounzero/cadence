@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `has_legal_move(b)` is `!generate_legal(b).is_empty()` wherever it is asked. The walks count
-//! the positions whose only moves come late in the generator, which the early exit must not skip.
+//! `has_legal_move` stops generating as soon as it has a move, so it must not give up before the
+//! pieces whose moves are generated last. The tests count the positions where only such pieces can
+//! move, to be sure that some were tried.
 
 mod support;
 
@@ -17,9 +18,9 @@ const PLIES_PER_WALK: usize = 60;
 struct Seen {
     nodes: usize,
     no_move: usize,
-    /// Every move is a pawn's, the generator's last block.
+    /// Only pawns can move, and the generator comes to pawns last.
     pawn_only: usize,
-    /// No king move, so the answer comes from a later block.
+    /// The king has no move but castling, and the generator tries its other moves first.
     no_king_move: usize,
 }
 
@@ -123,8 +124,7 @@ fn has_legal_move_agrees_along_walks() {
     assert!(seen.no_king_move >= 100, "{seen:?}");
 }
 
-/// The king's only square is its own and the rook's only move is the castle, so the generator's
-/// castling block alone must answer.
+/// The castle is the only legal move here, so only the castling part of the generator can find it.
 #[test]
 fn a_castle_as_the_only_move_is_a_legal_move() {
     let board =

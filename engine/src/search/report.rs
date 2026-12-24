@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `keep_line` is the one item here the search reads back.
+//! What the search prints. Only `keep_line` is read back by the search.
 
 use std::io::Write;
 
@@ -11,7 +11,8 @@ use crate::position::Position;
 use crate::score::{self, Score};
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Under a depth or node limit nothing is written and no clock is read.
+    /// Prints nothing and reads no clock under a depth or node limit, so that such a search behaves
+    /// the same every time.
     pub(super) fn name_current(
         &self,
         m: Move,
@@ -25,7 +26,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.elapsed_ms() < CURRMOVE_AFTER_MS {
             return;
         }
-        // No `depth`: a harness picking lines by `info depth ` would collect these.
+        // Without a depth, so that a program collecting lines that start with `info depth` does not
+        // pick these up.
         let _ = writeln!(
             out,
             "info currmove {} currmovenumber {number}",
@@ -34,19 +36,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let _ = out.flush();
     }
 
-    /// Taken now: the next line's search of the root clears the table's row zero.
+    /// Call this before the root is searched again, which overwrites the line in the table.
     pub(super) fn keep_line(&mut self, mv: Move, score: Score) {
         let pv = self.table.line(0).to_vec();
         self.run.lines.push(RootLine { mv, score, pv });
     }
 
-    /// `multipv` is left out at one line, which is what every rating list reads.
+    /// Rating lists expect no `multipv` when there is only one line.
     pub(super) fn report(&self, board: &mut Position, number: usize, out: &mut dyn Write) {
         self.write_line(board, &self.run.lines[number - 1], number, out);
     }
 
-    /// After `sample`, the set it drew from as `info string` lines, and the played move's own line
-    /// where it is not the first, so the last main line a GUI reads is the move played.
+    /// Call after `choose`, which picks the move played. If that is not the first line's move, its
+    /// line is printed last, because a GUI takes the last one it reads as the move chosen.
     pub(super) fn report_level(&self, board: &mut Position, out: &mut dyn Write) {
         let legal = generate_legal(board);
         for (i, line) in self.run.accepted.iter().enumerate() {
@@ -71,7 +73,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let _ = out.flush();
     }
 
-    /// What the tables make of a line's score where they ranked the root.
     fn shown_score(&self, score: Score) -> Score {
         self.root_rank.map_or(score, |rank| rank.reported(score))
     }
@@ -90,7 +91,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         } else {
             String::new()
         };
-        // Only with tables loaded, so every line a run without them prints is the line it was.
+        // Printed only when tablebases are loaded, so that without them the output stays as
+        // programs expect it.
         let tbhits = self
             .tables
             .map_or(String::new(), |tables| format!(" tbhits {}", tables.hits()));

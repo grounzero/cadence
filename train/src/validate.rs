@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Validation loss from the trainer's own forward pass: each holdout record read back as a position
-//! the trainer can be asked about, scored against the target its training run used.
+//! Reads holdout records back as positions, and scores the trainer's output for each against the
+//! target that its run trained on.
 
 use cadence_core::position::Board;
 use cadence_dataset::trainer::RECORD_LEN;
@@ -11,11 +11,11 @@ use cadence_nnue::{
 
 use crate::export::width_within;
 
-/// A trainer commit for a load that names none, since a checkpoint is not yet given one.
+/// Stands in for the trainer's commit, which a checkpoint does not name yet.
 const UNNAMED: &str = "0000000000000000000000000000000000000000";
 
-/// One holdout record: its position with the side to move as White, which is how a record stores
-/// it, and that side's score and result.
+/// The side to move is always White here, because that is how a record stores a position. The score
+/// and the result are that side's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Example {
     pub fen: String,
@@ -24,15 +24,15 @@ pub struct Example {
     pub result: u8,
 }
 
-/// The FEN letters of the six piece types, in the record's order.
+/// In the order a record numbers the piece types.
 const LETTERS: [char; 6] = ['P', 'N', 'B', 'R', 'Q', 'K'];
 
-/// A record decoded: occupancy, a nibble a piece in square order with bit 3 for the other side's,
-/// then the score and the result.
+/// A record is the occupied squares, four bits for each piece in square order, the score and the
+/// result. Bit 3 of a piece marks it as the other side's.
 ///
 /// # Errors
 ///
-/// A nibble naming no piece, more than 32 pieces, or a result past 2.
+/// Fails on bits that name no piece, more than 32 pieces or a result above 2.
 pub fn example(record: &[u8; RECORD_LEN]) -> Result<Example, String> {
     let mut occupancy = [0; 8];
     occupancy.copy_from_slice(&record[..8]);
@@ -94,8 +94,8 @@ pub fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// The target a training run aims at: `result_share` of it from the game's result, the rest from
-/// the score scaled and squashed.
+/// Must blend the result and the score exactly as the trainer does, or a validation loss could not
+/// be compared with a training loss.
 #[must_use]
 pub fn target(example: &Example, result_share: f32, scale: f32) -> f64 {
     let share = f64::from(result_share);
@@ -103,12 +103,11 @@ pub fn target(example: &Example, result_share: f32, scale: f32) -> f64 {
         + (1.0 - share) * sigmoid(f64::from(example.score) / f64::from(scale))
 }
 
-/// The result share a validation scores its loss at: the run's own unless `given` names another,
-/// as a comparison of nets trained at different blends needs.
+/// A share other than the run's is for comparing nets that were trained with different shares.
 ///
 /// # Errors
 ///
-/// A given share outside [0, 1].
+/// Fails if the given share is outside 0 to 1.
 pub fn score_share(run: f32, given: Option<f32>) -> Result<f32, String> {
     match given {
         Some(share) if !(0.0..=1.0).contains(&share) => {
@@ -119,7 +118,6 @@ pub fn score_share(run: f32, given: Option<f32>) -> Result<f32, String> {
     }
 }
 
-/// What a validation line says of the share its loss was scored at, and whether it is the run's.
 #[must_use]
 pub fn score_note(scored: f32, run: f32) -> String {
     if scored.to_bits() == run.to_bits() {
@@ -129,27 +127,27 @@ pub fn score_note(scored: f32, run: f32) -> String {
     }
 }
 
-/// The trainer's loss for one example: the output's sigmoid against the same blend of result and
-/// scaled score the training run aimed at, squared.
+/// Must be the recipe's own loss, the squared gap between the sigmoid of the output and the target.
 #[must_use]
 pub fn loss(output: f32, example: &Example, result_share: f32, scale: f32) -> f64 {
     let difference = sigmoid(f64::from(output)) - target(example, result_share, scale);
     difference * difference
 }
 
-/// How far a quantised checkpoint's loss may sit from the trainer's own over the same positions,
-/// as a share of the trainer's: rounding moves it far less, and a misread export far more.
+/// How far the quantised loss may be from the trainer's, as a share of the trainer's. Rounding
+/// moves it far less than this, and a misread export far more.
 pub const QUANTISED_MARGIN: f64 = 0.02;
 
-/// Added to the margin, so a loss near zero is not held to the rounding of its own arithmetic.
+/// Added to the margin, because a loss near zero would otherwise be held to its own rounding error.
 pub const QUANTISED_FLOOR: f64 = 1e-6;
 
-/// The loss of a checkpoint's quantised weights over `examples`, scored by the engine's own integer
-/// evaluation, held to `QUANTISED_MARGIN` of the trainer's loss `trainer` over the same examples.
+/// Scores the quantised weights with the engine's own integer evaluation, and compares that loss
+/// with `trainer`, the trainer's own over the same examples.
 ///
 /// # Errors
 ///
-/// Weights the engine's loader refuses, a position that does not parse, or a loss outside the bar.
+/// Fails if the engine's loader refuses the weights, a position does not parse or the loss is
+/// outside the margin.
 pub fn quantised_check(
     quantised: &[u8],
     layout: impl Into<Layout>,
@@ -178,7 +176,6 @@ pub fn quantised_check(
     Ok(loss)
 }
 
-/// The summed loss of the `H`-wide net these weights are, loaded as the engine loads a net.
 fn loaded_sum<const H: usize>(
     quantised: &[u8],
     layout: Layout,
@@ -195,7 +192,6 @@ fn loaded_sum<const H: usize>(
     quantised_sum(&net, examples, result_share, scale)
 }
 
-/// The summed loss of `net`'s own integer evaluation over `examples`.
 fn quantised_sum<const H: usize>(
     net: &Network<H>,
     examples: &[Example],
@@ -214,8 +210,8 @@ fn quantised_sum<const H: usize>(
     Ok(sum)
 }
 
-/// The mean of a checkpoint's logged training losses for its own superbatch, from the
-/// `superbatch,batch,loss` lines the trainer writes beside it.
+/// The trainer's log has one `superbatch,batch,loss` line for each batch it reports, and the result
+/// is the mean over `superbatch`.
 #[must_use]
 pub fn training_loss(log: &str, superbatch: usize) -> Option<f64> {
     let losses: Vec<f64> = log

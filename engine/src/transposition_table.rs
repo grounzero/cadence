@@ -1,64 +1,73 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Open-addressed 64-byte buckets of four slots, indexed by the Zobrist key.
+//! A table of search results, found by the position's Zobrist key, that every search thread reads
+//! and writes without a lock. Each bucket holds four results in one 64-byte cache line.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use cadence_core::Move;
 
-/// What the STC preset passes.
+/// The `Hash` size when the GUI sets none, which is also the size used in tests at the short time
+/// control.
 pub const DEFAULT_HASH_MB: usize = 16;
 
-/// 16,384 buckets: small enough to be useless, large enough to work.
+/// One mebibyte is 16,384 buckets, too few to help much but enough to work.
 pub const MIN_HASH_MB: usize = 1;
 
-/// Past any machine the engine is tested on; the allocation is fallible either way.
+/// 256 GiB, more than any machine the engine is tested on has. A size the machine cannot give is
+/// refused and does not stop the engine.
 pub const MAX_HASH_MB: usize = 1 << 18;
 
-/// The fewest buckets worth a thread of their own in [`Table::clear_with`], four mebibytes.
+/// [`Table::clear_with`] starts a thread only for at least this many buckets, which is four
+/// mebibytes, because fewer are not worth starting one for.
 const CLEAR_CHUNK: usize = 1 << 16;
 
-/// Four sixteen-byte slots fill one cache line, so a whole-bucket probe costs one miss.
+/// Four slots of sixteen bytes fill one cache line, so searching a whole bucket costs one cache
+/// miss.
 const SLOTS: usize = 4;
 
-/// Buckets [`Table::hashfull`] looks at. Four slots each, so the sample is the thousand a
-/// permill is a count of.
+/// How many buckets [`Table::hashfull`] looks at. They hold a thousand slots, so the number in use
+/// is already the count per thousand that UCI asks for.
 const SAMPLE_BUCKETS: usize = 250;
 
-/// Plies of depth one generation of age is worth when choosing a full bucket's victim.
+/// When a full bucket must give up a result, each search that has started since the result was
+/// stored counts against it as much as this many plies of depth.
 const AGE_PENALTY: i32 = 8;
 
 const AGE_MASK: u8 = 0x3F;
 
-/// Fail-soft returns three kinds of value, and a table that does not distinguish them cannot be
-/// probed safely.
+/// A search often proves only that a score is at least or at most some number, so every stored
+/// score must say which it is, or it could not be used safely. None of these is zero, because an
+/// untouched slot reads as zero.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Bound {
-    /// At least the score.
+    /// The true score is this or higher.
     Lower = 1,
-    /// At most the score.
+    /// The true score is this or lower.
     Upper = 2,
-    /// The score is the value.
+    /// The true score is exactly this.
     Exact = 3,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hit {
-    /// Tried first whatever `depth` says: a hit too shallow to answer still names the move that
-    /// answered before.
+    /// Worth trying first even when `depth` is too small for the score to be used, because it was
+    /// the best move found before.
     pub mv: Move,
-    /// Relative to the node it was stored at, not the root.
+    /// A mate or a tablebase result is counted from the node that stored it and not from the root,
+    /// so this must be read with `score::from_tt`.
     pub score: i16,
     pub depth: u8,
     pub bound: Bound,
-    /// The node's static evaluation before any correction, where it read one in reach of the
-    /// field. The evaluation reads nothing the key leaves out, the fifty-move clock among it.
+    /// The node's static evaluation before any correction, or `None` where it had none or one too
+    /// large to store. It is used again wherever the key is the same, so the evaluation must not
+    /// depend on anything the key leaves out, such as the fifty-move count.
     pub eval: Option<i16>,
 }
 
-/// The data word of a slot. Bit 48 is unused, and the fifteen bits above it hold the static
-/// evaluation, zero for none.
+/// One result packed into 64 bits, laid out by the shifts below. Bit 48 is unused, and an
+/// evaluation field of zero means that there is none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(transparent)]
 pub struct Entry(u64);
@@ -70,20 +79,21 @@ const BOUND_SHIFT: u32 = 40;
 const AGE_SHIFT: u32 = 42;
 const EVAL_SHIFT: u32 = 49;
 const EVAL_MASK: u64 = 0x7FFF;
-/// Added to an evaluation as it is stored, so the field's zero is none.
+/// Added to an evaluation when it is stored, so that a field of zero can mean there is none.
 const EVAL_OFFSET: i32 = 1 << 14;
-/// The widest evaluation an entry holds; a wider one is stored as none and read from the board.
+/// The largest evaluation, for either side, that an entry can hold. A larger one is left out and
+/// worked out again from the board.
 pub const MAX_STORED_EVAL: i32 = EVAL_OFFSET - 1;
 
-/// The score of an entry that keeps only its move, below every score a search returns. No probe
-/// cuts on it, whatever its depth or bound.
+/// Takes the place of the score in an entry that keeps only its move. It is below every score a
+/// search returns, and a probe must never use it, whatever the entry's depth or bound.
 pub const MOVE_ONLY: i16 = -32_001;
 
 impl Entry {
-    /// No bound, so it decodes to nothing.
+    /// It has no bound, so [`Entry::decode`] gives `None`.
     pub const EMPTY: Entry = Entry(0);
 
-    /// `age` is masked to six bits.
+    /// Only the lowest six bits of `age` are kept.
     #[must_use]
     pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Entry {
         Entry(
@@ -95,7 +105,8 @@ impl Entry {
         )
     }
 
-    /// The same entry holding `eval`, or holding none where `eval` is past `MAX_STORED_EVAL`.
+    /// Adds `eval` to the entry, or leaves it out when it is past `MAX_STORED_EVAL` for either
+    /// side.
     #[must_use]
     pub const fn with_eval(self, eval: i32) -> Entry {
         if eval < -MAX_STORED_EVAL || eval > MAX_STORED_EVAL {
@@ -115,14 +126,12 @@ impl Entry {
         Entry(bits)
     }
 
-    /// Zero for an untouched slot.
     #[must_use]
     const fn age(self) -> u8 {
         ((self.0 >> AGE_SHIFT) as u8) & AGE_MASK
     }
 
-    /// The bound decides: zero is not a bound, so a never-written slot decodes to nothing whatever
-    /// its other bits say.
+    /// `None` for an untouched slot, whose bound reads as zero.
     #[must_use]
     pub const fn decode(self) -> Option<Hit> {
         let bound = match (self.0 >> BOUND_SHIFT) & 0b11 {
@@ -144,7 +153,9 @@ impl Entry {
     }
 }
 
-/// The lockless read: `Some` only when `word0 ^ word1` is `key` and the data decodes.
+/// Threads share the slots without a lock, so the two words read may come from two different
+/// writes. This check then fails and the read counts as a miss, where otherwise the search would
+/// use another position's result.
 #[must_use]
 pub fn verify(word0: u64, word1: u64, key: u64) -> Option<Hit> {
     if word0 ^ word1 != key {
@@ -153,7 +164,8 @@ pub fn verify(word0: u64, word1: u64, key: u64) -> Option<Hit> {
     Entry::from_bits(word1).decode()
 }
 
-/// One slot: `key ^ data`, then `data`.
+/// `xor_key` holds the position's key combined with `data` by XOR, so that [`verify`] can tell
+/// whether the two words belong together.
 struct Slot {
     xor_key: AtomicU64,
     data: AtomicU64,
@@ -175,8 +187,9 @@ impl Slot {
         )
     }
 
-    /// Under `Relaxed` nothing owes a reader this order; it only avoids widening the window in
-    /// which a new key sits beside old data.
+    /// The order of these two stores is not what makes sharing safe: under `Relaxed` another thread
+    /// may see them in either order, and [`verify`] rejects a mixed pair. Storing the data first
+    /// only avoids lengthening the time in which a new key stands beside old data.
     #[inline]
     fn write(&self, key: u64, entry: Entry) {
         let data = entry.to_bits();
@@ -202,28 +215,28 @@ const _: () = assert!(size_of::<Slot>() == 16);
 const _: () = assert!(size_of::<Bucket>() == 64);
 const _: () = assert!(align_of::<Bucket>() == 64);
 
-/// Never resized: a new size is a new table.
+/// Never resized: a new size needs a new table.
 pub struct Table {
     buckets: Box<[Bucket]>,
     generation: AtomicU8,
 }
 
 impl Table {
-    /// Rounded down to whole buckets; `None` if allocation fails, because an engine that aborts on
-    /// a GUI's oversized request loses the game.
+    /// `mb` is rounded down to whole buckets. `None` if the memory cannot be had, because an engine
+    /// that stopped when a GUI asked for too much would lose the game.
     #[must_use]
     pub fn new(mb: usize) -> Option<Table> {
         let bytes = mb.checked_mul(1 << 20)?;
         Table::with_buckets(bytes / size_of::<Bucket>())
     }
 
-    /// What a request for `asked` mebibytes is held to.
     #[must_use]
     pub fn clamped_mb(asked: usize) -> usize {
         asked.clamp(MIN_HASH_MB, MAX_HASH_MB)
     }
 
-    /// Zero buckets never stores and never hits: the search with no table.
+    /// A table of no buckets stores nothing and finds nothing, so a search with it is a search
+    /// without a table.
     #[must_use]
     pub fn with_buckets(buckets: usize) -> Option<Table> {
         let mut v: Vec<Bucket> = Vec::new();
@@ -245,8 +258,9 @@ impl Table {
         self.buckets.len() * size_of::<Bucket>()
     }
 
-    /// Permill of the slots in the first `SAMPLE_BUCKETS` buckets. Counts a slot ever written, not
-    /// one this search wrote, so within a game it only rises until [`Table::clear`].
+    /// How many slots in a thousand are in use, judged from the first `SAMPLE_BUCKETS` buckets.
+    /// Slots that earlier searches filled count as well, so the number only rises until
+    /// [`Table::clear`].
     #[must_use]
     pub fn hashfull(&self) -> u32 {
         let sampled = SAMPLE_BUCKETS.min(self.buckets.len());
@@ -256,7 +270,8 @@ impl Table {
         let mut used = 0;
         for bucket in &self.buckets[..sampled] {
             for slot in &bucket.slots {
-                // The data word alone: whether a slot was ever written needs no key.
+                // The key is not checked, because the question is only whether the slot was ever
+                // written.
                 let (_, data) = slot.read();
                 used += usize::from(Entry::from_bits(data).decode().is_some());
             }
@@ -264,14 +279,14 @@ impl Table {
         (used * 1000 / (sampled * SLOTS)) as u32
     }
 
-    /// `bench` calls this between positions, which makes its node count independent of position
+    /// The bench calls this between positions, so that its node count does not depend on their
     /// order.
     pub fn clear(&self) {
         self.clear_with(1);
     }
 
-    /// The same table as [`Table::clear`] leaves, emptied by up to `threads` threads at once. A
-    /// thread that cannot be started leaves its share to the caller, so the clear never fails.
+    /// Does what [`Table::clear`] does, with up to `threads` threads at once. A thread that cannot
+    /// be started leaves its share to the caller, so clearing never fails.
     pub fn clear_with(&self, threads: usize) {
         let shares = threads.min(self.buckets.len() / CLEAR_CHUNK).max(1);
         if shares == 1 {
@@ -294,7 +309,8 @@ impl Table {
         self.generation.store(0, Ordering::Relaxed);
     }
 
-    /// Everything stored from now on is one generation younger.
+    /// Must be called once at the start of each search, so that what earlier searches stored counts
+    /// as older.
     pub fn new_search(&self) {
         let next = self.generation.load(Ordering::Relaxed).wrapping_add(1) & AGE_MASK;
         self.generation.store(next, Ordering::Relaxed);
@@ -321,7 +337,7 @@ impl Table {
         self.store_with_eval(key, mv, score, depth, bound, None);
     }
 
-    /// `store`, with the node's static evaluation where it read one.
+    /// As [`Table::store`], and also keeps the node's static evaluation if it has one.
     pub fn store_with_eval(
         &self,
         key: u64,
@@ -349,8 +365,9 @@ impl Table {
                 return;
             };
             if word0 ^ word1 == key {
-                // A deeper result is kept against a shallower bound, which tells the next probe
-                // less, and against any depth-0 store, a quiescence bound or a kept move.
+                // Keep a deeper result when the new one is only a bound, which tells the next probe
+                // less. Keep it also when the new one has depth 0, and so is a quiescence bound or
+                // a move alone.
                 if depth < hit.depth && (bound != Bound::Exact || depth == 0) {
                     return;
                 }
@@ -364,15 +381,16 @@ impl Table {
                 victim = i;
             }
         }
-        // A depth-0 store says less than a deeper one, so it takes no slot still holding one.
+        // A result of depth 0 says less than a deeper one, so it must not push out a deeper one
+        // that is still recent.
         if depth == 0 && worst > 0 {
             return;
         }
         bucket.slots[victim].write(key, fresh);
     }
 
-    /// Asks the processor for the bucket `key` probes, so the probe that follows finds it in cache.
-    /// A hint, which reads and changes nothing a probe can see.
+    /// Asks the processor to start loading the bucket for `key`, so that a probe soon after finds
+    /// it in the cache. It is only a hint and cannot change what a probe finds.
     #[inline]
     pub fn touch(&self, key: u64) {
         if let Some(bucket) = self.bucket(key) {
@@ -386,7 +404,6 @@ impl Table {
     }
 }
 
-/// Every slot as a new table holds it.
 fn empty(buckets: &[Bucket]) {
     for bucket in buckets {
         for slot in &bucket.slots {
@@ -396,14 +413,15 @@ fn empty(buckets: &[Bucket]) {
     }
 }
 
-/// The high half of `key * buckets`, which spreads a key over any bucket count, not only a power of
-/// two.
+/// The high half of `key * buckets` spreads the keys evenly over any number of buckets. A bit mask
+/// would need a power of two, and a `Hash` of 48 would then use only 32.
 #[inline]
 fn bucket_index(key: u64, buckets: usize) -> usize {
     ((u128::from(key) * buckets as u128) >> 64) as usize
 }
 
-/// Generations between `now` and `then`, on the six-bit ring.
+/// A generation is a six-bit number that wraps round, so the difference between two must wrap as
+/// well.
 #[inline]
 const fn age_distance(now: u8, then: u8) -> u8 {
     now.wrapping_sub(then) & AGE_MASK
@@ -421,8 +439,6 @@ mod proofs {
         }
     }
 
-    /// An entry decodes to what built it, its age masked to six bits, its evaluation held where it
-    /// is in reach of the field and none otherwise.
     #[kani::proof]
     fn an_entry_decodes_to_what_built_it() {
         let mv = Move::from_bits(kani::any());
@@ -444,7 +460,6 @@ mod proofs {
         assert!(entry.age() == age & AGE_MASK);
     }
 
-    /// A slot read back answers the key it was written under and no other.
     #[kani::proof]
     fn a_slot_answers_only_its_own_key() {
         let (key, other, data): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
@@ -455,7 +470,8 @@ mod proofs {
         assert!(other == key || verify(word0, word1, other).is_none());
     }
 
-    /// Every key lands in a bucket of a table of one to four buckets, and in none of an empty one.
+    /// Small tables are enough here, because `every_key_indexes_inside_a_table_of_any_size` proves
+    /// the index for every size.
     #[kani::proof]
     #[kani::unwind(6)]
     fn every_key_lands_in_a_bucket() {
@@ -467,7 +483,6 @@ mod proofs {
         assert!(empty.bucket(kani::any()).is_none());
     }
 
-    /// Every address the prefetch is given is a bucket inside the table's own allocation.
     #[kani::proof]
     #[kani::unwind(6)]
     fn every_prefetched_bucket_lies_inside_the_table() {
@@ -484,11 +499,11 @@ mod proofs {
         table.touch(kani::any());
     }
 
-    /// Every key's index is below the bucket count, for every count up to the largest table's.
     #[kani::proof]
     fn every_key_indexes_inside_a_table_of_any_size() {
-        // The largest table holds 2^32 buckets, so a count is one more than a 32-bit value; built
-        // that way, the multiplier is only as wide as a count can be.
+        // The largest table holds 2^32 buckets, so a count is written as one more than a 32-bit
+        // number. That keeps the multiplication the prover works through as narrow as a count
+        // allows.
         assert!(MAX_HASH_MB * (1 << 20) / size_of::<Bucket>() == 1 << 32);
         let buckets = kani::any::<u32>() as usize + 1;
         assert!(bucket_index(kani::any(), buckets) < buckets);

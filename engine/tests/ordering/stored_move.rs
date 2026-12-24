@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The table's move put first, what refusing a move is worth, and what the search does with it.
+//! The move that the transposition table suggests is tried first. It may belong to another
+//! position, so it is used only if it is found among the legal moves.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -13,17 +14,9 @@ use cadence_engine::transposition_table::{self, Bound, Table};
 use super::{deep_fens, dense_fens, search_with, table};
 use crate::support::{self, board};
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Below any depth at which a missing table move changes a node's depth, so the two arms differ in
-/// the table alone.
+/// Shallower than the depth from which a node with no table move is searched less deeply, so the
+/// two searches differ only in their table.
 const DEEP: u32 = 3;
-
-// ---------------------------------------------------------------------------
-// `order_first`, on its own
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_tables_move_goes_to_the_front() {
@@ -59,8 +52,8 @@ fn the_tables_move_goes_to_the_front() {
     assert!(positions > 30 && moves > 1000, "{positions}, {moves}");
 }
 
-/// Stated as the generated list minus the move, not as a rotation, so the gate is not the
-/// implementation written twice.
+/// The expected list is made by leaving the move out, and not by rotating the list as `order_first`
+/// does, so that the test does not repeat the code it checks.
 #[test]
 fn the_rest_of_the_list_keeps_its_generated_order() {
     let mut checked = 0;
@@ -80,8 +73,8 @@ fn the_rest_of_the_list_keeps_its_generated_order() {
     assert!(checked > 1000, "{checked}");
 }
 
-/// No bit pattern is reserved, so this is every move a collision could produce; only the legal ones
-/// are accepted, and the rest leave the list as it was.
+/// Two positions can share a table entry, so the stored move may be any 16-bit value, and every one
+/// of them is tried.
 #[test]
 fn a_move_this_position_does_not_have_is_refused() {
     let mut refused = 0u64;
@@ -116,7 +109,7 @@ fn a_move_this_position_does_not_have_is_refused() {
     assert_eq!(refused + accepted, 65_536 * dense_fens().len() as u64);
 }
 
-/// `Move::NULL` is what an empty slot holds, and no generator emits it.
+/// A table entry with no move holds `Move::NULL`, which is never a legal move.
 #[test]
 fn the_null_move_is_refused_everywhere() {
     for fen in support::corpus_fens() {
@@ -128,20 +121,14 @@ fn the_null_move_is_refused_everywhere() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// What refusing is worth: the two panics it stands in front of
-// ---------------------------------------------------------------------------
-
-/// The two shapes of bogus move `make_move` does not survive.
+/// A move from an empty square and a capture on an empty square. No generator makes either, and
+/// each makes `make_move` panic.
 fn bogus_moves(b: &Board) -> Vec<(Move, &'static str)> {
     let us = b.side_to_move();
     let empty = Square::all().find(|&sq| b.piece_at(sq).is_none());
     let ours = Square::all().find(|&sq| b.piece_at(sq).is_some_and(|p| p.colour() == us));
     let mut out = Vec::new();
     if let (Some(e), Some(o)) = (empty, ours) {
-        // From a square with nothing on it, and on to a square with
-        // nothing on it: one panic each, and neither is a move any
-        // generator can emit.
         out.push((
             Move::new_capture(e, o),
             "make_move: no piece on the from square",
@@ -151,8 +138,8 @@ fn bogus_moves(b: &Board) -> Vec<(Move, &'static str)> {
     out
 }
 
-/// `make_move` reads the mover and victim with `expect`, so in release too an unchecked table move
-/// kills the process.
+/// `make_move` checks for the piece that moves and the piece that is taken in release builds too,
+/// so playing a table move unchecked would end the process.
 #[test]
 fn the_two_bogus_moves_that_would_kill_the_process() {
     let mut checked = 0;
@@ -188,12 +175,9 @@ fn the_two_bogus_moves_that_would_kill_the_process() {
     assert!(checked > 60, "only {checked}");
 }
 
-// ---------------------------------------------------------------------------
-// The seam: what the search does with a table's move
-// ---------------------------------------------------------------------------
-
-/// At depth two the interior nodes are exactly the root's children, so this poisons every key the
-/// search can probe; `depth = 0` means the entry is read for its move alone.
+/// Stores a move for each of the root's children, which at depth 2 are nearly all the nodes below
+/// the root where the main search reads the table. The score is the same in every table, because
+/// the quiescence search of the first iteration may use it although its depth is 0.
 fn poison(b: &mut Position, tt: &Table, pick: impl Fn(&Board) -> Move) {
     for m in generate_legal(b).iter() {
         b.make_move(m);
@@ -203,8 +187,7 @@ fn poison(b: &mut Position, tt: &Table, pick: impl Fn(&Board) -> Move) {
     }
 }
 
-/// The last move `generate_legal` emits here: legal, and last, so that
-/// putting it first is a change.
+/// The last move is chosen because putting it first is a change.
 fn last_legal(b: &Board) -> Move {
     generate_legal(b).iter().last().unwrap_or(Move::NULL)
 }
@@ -218,8 +201,9 @@ fn poisonable() -> Vec<String> {
 
 const POISON_DEPTH: u32 = 2;
 
-/// Against the same table poisoned with `Move::NULL`, so a moved count is the move field's doing
-/// alone. An `order_first` never called passes every gate above and fails this.
+/// The two tables differ only in the move they hold, so a different node count can only come from
+/// the move. The tests above call `order_first` directly, and this one shows that the search uses
+/// the table's move.
 #[test]
 fn the_tables_move_is_read_at_every_interior_node() {
     let fens = poisonable();
@@ -251,7 +235,8 @@ fn the_tables_move_is_read_at_every_interior_node() {
     );
 }
 
-/// Were the move played, `make_move` would panic and this test would abort rather than report.
+/// If the search played such a move `make_move` would panic, so the comparison would not be
+/// reached.
 #[test]
 fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
     let fens = poisonable();
@@ -282,9 +267,8 @@ fn a_move_the_table_cannot_supply_is_ignored_by_the_search() {
     assert!(checked > 60, "only {checked}");
 }
 
-/// Against no table, so it mixes the score's saving with the move's and the sort's: the one gate
-/// that fails if `negamax` never reads the move. The bound sits between this tree's 3,670 nodes of
-/// 3,948 and the 3,802 it reads when `negamax` passes the move by.
+/// The limit is set between measured counts: 3,948 nodes with no table, 3,802 with a table whose
+/// move is ignored and 3,670 with the move used.
 #[test]
 fn the_tables_move_saves_nodes() {
     let fens = deep_fens();

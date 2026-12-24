@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! No adjudication and no ply cap: the fifty-move rule bounds a game, and a game with no result is
-//! worse than a long one.
+//! Plays one game from its start to its end. No game is cut short or judged early, and only the
+//! fifty-move rule bounds its length, because a game with no result is worse than a long one.
 
 use std::io;
 use std::sync::atomic::AtomicBool;
@@ -15,7 +15,6 @@ use crate::search::{Learned, Limits, Search, Settings, Verdict, sealed};
 use crate::syzygy::Tables;
 use crate::transposition_table::Table;
 
-/// Every variant is a rule of chess.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     Mate,
@@ -26,7 +25,7 @@ pub enum Ending {
 }
 
 impl Ending {
-    /// Every ending, each at the index its code names.
+    /// Each must stand at the index its `code` gives, because `from_code` looks it up there.
     pub const ALL: [Ending; 5] = [
         Ending::Mate,
         Ending::Stalemate,
@@ -35,7 +34,7 @@ impl Ending {
         Ending::InsufficientMaterial,
     ];
 
-    /// What a packed record stores, the ending's index in `ALL`.
+    /// Packed records store this number, so an ending's number may never change.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -47,7 +46,6 @@ impl Ending {
         }
     }
 
-    /// The ending a stored code names, `None` for a code no ending has.
     #[must_use]
     pub fn from_code(code: u8) -> Option<Ending> {
         Ending::ALL.get(usize::from(code)).copied()
@@ -65,7 +63,6 @@ impl Ending {
     }
 }
 
-/// From White's point of view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     White,
@@ -74,10 +71,10 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Every outcome, each at the index its code names.
+    /// Each must stand at the index its `code` gives, because `from_code` looks it up there.
     pub const ALL: [Outcome; 3] = [Outcome::White, Outcome::Black, Outcome::Draw];
 
-    /// What a packed record stores, the outcome's index in `ALL`.
+    /// Packed records store this number, so an outcome's number may never change.
     #[must_use]
     pub fn code(self) -> u8 {
         match self {
@@ -87,7 +84,6 @@ impl Outcome {
         }
     }
 
-    /// The outcome a stored code names, `None` for a code no outcome has.
     #[must_use]
     pub fn from_code(code: u8) -> Option<Outcome> {
         Outcome::ALL.get(usize::from(code)).copied()
@@ -103,7 +99,8 @@ impl Outcome {
     }
 }
 
-/// Mate is read first: a mate on the hundredth quiet ply is still a mate.
+/// Mate must be checked before the fifty-move rule, because a mate on the hundredth quiet ply is
+/// still a mate.
 #[must_use]
 pub fn ending(board: &Board) -> Option<(Ending, Outcome)> {
     if generate_legal(board).is_empty() {
@@ -128,8 +125,9 @@ pub fn ending(board: &Board) -> Option<(Ending, Outcome)> {
     None
 }
 
-/// Each move played with its label, `None` where the search did not finish depth 1. Such a search's
-/// score is a fallback of 0 or a partial bound, so it labels nothing.
+/// Each move is kept with its label, or with `None` where the search did not finish depth 1. The
+/// score of such a search is a placeholder of 0 or only a bound, so it says nothing about the
+/// position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Played {
     pub moves: Vec<(Move, Option<Label>)>,
@@ -137,8 +135,9 @@ pub struct Played {
     pub outcome: Outcome,
 }
 
-/// A completed iteration's score from the side to move's point of view, with the move it scored and
-/// its depth. After a stop the move played can be a later root move, which this still does not name.
+/// The score of the last depth the search finished, for the side to move, with the move that has
+/// that score. A search stopped partway through the next depth may play a different move from this
+/// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Label {
     score: Score,
@@ -173,7 +172,8 @@ impl From<Verdict> for Label {
     }
 }
 
-/// From an empty table; what screens a start, `None` if the search did not finish depth 1.
+/// Scores a start for the opening's screen. It searches from an empty table, so that nothing
+/// searched earlier can matter, and gives `None` if the search did not finish depth 1.
 pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
     tt.clear();
     let stop = AtomicBool::new(false);
@@ -183,9 +183,9 @@ pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
     label(&search).map(Label::score)
 }
 
-/// The same board and node count give the same game, whatever `tt` or an earlier game left behind.
-/// One set of histories is lent to every search of the game, so each move starts from what the
-/// moves before it learned, and the first from empty tables.
+/// The same board and node count always give the same game, whatever `tt` held before. One set of
+/// histories is lent to every search of the game, so that each starts from what the moves before it
+/// taught.
 ///
 /// # Panics
 ///
@@ -194,17 +194,19 @@ pub fn play(board: &mut Position, nodes: u64, tt: &Table) -> Played {
     play_as(board, nodes, tt, Switches::default())
 }
 
-/// The settings only datagen's searches may take, each off as play has it.
+/// Both are off in play, and only data generation can turn them on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Switches {
-    /// A quiescence stand-pat cut answers with the stand pat rather than beta.
+    /// Where the evaluation alone reaches beta in the quiescence search, return the evaluation and
+    /// not beta.
     pub stand_pat_fail_soft: bool,
-    /// The margins read the table's score where its bound beats the static evaluation.
+    /// The pruning margins use the table's score where its bound says more than the static
+    /// evaluation.
     pub table_margins: bool,
 }
 
 impl Switches {
-    /// Sets the switch `flag` names from the value it was given, for `run` and `walk` alike.
+    /// Both `run` and `walk` read these flags here, so that they accept the same ones.
     ///
     /// # Errors
     ///
@@ -227,8 +229,8 @@ impl Switches {
     }
 }
 
-/// The one place a setting of the switches becomes a copy of the search: `$run` is evaluated with
-/// `$settings` naming that copy, so a game and a walk cannot choose differently.
+/// The only place where the switches pick a compiled copy of the search, so that a game and a walk
+/// along it cannot pick differently.
 macro_rules! with_copy {
     ($switches:expr, |$settings:ident| $run:expr) => {
         match ($switches.stand_pat_fail_soft, $switches.table_margins) {
@@ -252,7 +254,7 @@ macro_rules! with_copy {
     };
 }
 
-/// As [`play`], with every search's copy compiled for `switches`.
+/// As [`play`], with the copy of the search compiled for `switches`.
 ///
 /// # Panics
 ///
@@ -261,8 +263,8 @@ pub fn play_as(board: &mut Position, nodes: u64, tt: &Table, switches: Switches)
     with_copy!(switches, |settings| play_with(board, nodes, tt, settings))
 }
 
-/// Datagen's copies of the search, one for each setting of [`Switches`], each keeping a later root
-/// move. Private to this module and made from a private field, so play cannot name or make one.
+/// The copies of the search that data generation uses, one for each setting of [`Switches`]. The
+/// type and its field are private to this module, so that play can neither name nor make one.
 #[derive(Clone, Copy, Debug)]
 struct Datagen<const SOFT_STAND_PAT: bool, const TABLE_MARGINS: bool>(());
 
@@ -275,9 +277,9 @@ impl<const SOFT: bool, const TABLE: bool> Settings for Datagen<SOFT, TABLE> {
     type Kept = sealed::Evidence;
 }
 
-/// The move and score datagen's own copy of the search finds at each position of a line, at `nodes`
-/// a search: before each move of `moves` and after the last unless the game has ended there. As a
-/// game does, it clears `tt` at the start and carries the histories, and it plays the given moves.
+/// Searches each position of a line as a game would, clearing `tt` once and carrying the histories
+/// along, but always plays the given move. The position after the last move is searched too, unless
+/// the game has ended there.
 pub fn walk(
     board: &mut Position,
     moves: &[Move],
@@ -290,9 +292,9 @@ pub fn walk(
     ))
 }
 
-/// Datagen's search, `tables` probed in it, at each position of a line's moves that its marks
-/// name and `None` at the rest. As a game does, it clears `tt` first and carries the histories
-/// through every search it makes.
+/// Searches only the positions that `line` marks, with `tables` probed, and gives `None` for the
+/// rest. As in a game, `tt` is cleared once at the start and the histories are carried from search
+/// to search.
 pub fn research(
     board: &mut Position,
     line: (&[Move], &[bool]),
@@ -305,7 +307,6 @@ pub fn research(
     ))
 }
 
-/// As `with_search` sets a game's searches up, with the tables set before the first.
 fn research_with<S: Settings>(
     board: &mut Position,
     (moves, wanted): (&[Move], &[bool]),
@@ -336,8 +337,9 @@ fn research_with<S: Settings>(
     found
 }
 
-/// A game's searches, made for `body`: the table cleared, `nodes` a search, and one set of
-/// histories lent to them all and taken back when `body` returns.
+/// Lends the search one set of histories, because its own are cleared at every run and a game's
+/// must last from move to move. The table is cleared first, so that nothing searched earlier can
+/// matter.
 fn with_search<S: Settings, T>(
     tt: &Table,
     nodes: u64,
@@ -378,7 +380,6 @@ fn walk_with<S: Settings>(
     })
 }
 
-/// The setting is chosen once per game, so neither copy of the search checks it.
 fn play_with<S: Settings>(board: &mut Position, nodes: u64, tt: &Table, settings: S) -> Played {
     with_search(tt, nodes, settings, |search| {
         let mut moves = Vec::new();
@@ -422,15 +423,15 @@ mod tests {
     use crate::eval;
     use crate::search::Play;
 
-    /// Only the side to move's king can move and nothing can be taken, so a horizon node is its
-    /// stand pat alone.
+    /// Only the king can move and there is nothing to take, so the quiescence search has only the
+    /// evaluation to go on.
     const STAND_PAT: &str = "7k/5q2/8/8/1p6/pP6/P7/7K w - - 0 1";
 
-    /// How far each bench position's line runs.
     const KEPT_PLIES: usize = 40;
 
-    /// Walked along the line play's search plays, datagen's searches give the same label at every
-    /// ply and, at some, play a later root move like the completed iteration's in noisiness.
+    /// Along the line play itself chooses, a datagen search may play a later root move, but it must
+    /// give the same label and keep to the same kind of move, quiet or noisy. At least one later
+    /// move must come up, or the test shows nothing.
     #[test]
     fn datagen_s_searches_keep_a_later_root_move_and_every_label() {
         let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
@@ -488,8 +489,6 @@ mod tests {
         search.node_window(&mut board, 0, 1, score::below(beta), beta)
     }
 
-    /// Asked with a window far below its stand pat, play's copy answers with beta and datagen's
-    /// with the stand pat.
     #[test]
     fn a_stand_pat_cut_answers_beta_in_play_s_copy_and_the_stand_pat_in_datagen_s() {
         let board = Board::from_fen(STAND_PAT).expect("a fen");
@@ -520,7 +519,6 @@ mod tests {
     /// Kiwipete, a middlegame with captures on both sides.
     const MARGINS: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-    /// The same search in play's copy and in each of datagen's.
     fn nodes_at<S: Settings>(settings: S, depth: u32) -> u64 {
         let stop = AtomicBool::new(false);
         let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
@@ -534,7 +532,8 @@ mod tests {
         search.nodes()
     }
 
-    /// The table's margins reach the tree in datagen's copy, and its other copies search play's.
+    /// With both switches off the node count must be play's exactly, so that a switch is the only
+    /// thing that sets datagen's search tree apart.
     #[test]
     fn the_tables_margins_reach_datagen_s_copy_and_not_play_s() {
         let play = nodes_at(Play, 6);
@@ -546,8 +545,6 @@ mod tests {
         assert_eq!(nodes_at(Datagen::<false, false>(()), 6), play, "both off");
     }
 
-    /// Each flag sets its own switch from either of its two values, and anything else is refused by
-    /// name.
     #[test]
     fn a_flag_sets_its_switch_and_refuses_another_value() {
         let mut switches = Switches::default();
@@ -571,12 +568,12 @@ mod tests {
         assert_eq!(switches, Switches::default());
     }
 
-    /// Enough for the four copies to play four games, and few enough to play each to its end twice.
+    /// Enough for the four copies to play four different games, and few enough to play each game to
+    /// its end twice.
     const WALKED_NODES: u64 = 2_000;
 
-    /// Under each setting of the switches a walk along a game finds every move and label the game
-    /// recorded, so the walk's copy of the search is the game's. No two settings play one game, or
-    /// a walk sent to another setting's copy would pass.
+    /// No two settings may play the same game, or a walk sent to the wrong copy of the search would
+    /// still pass.
     #[test]
     fn a_walk_along_a_game_finds_its_moves_and_labels_under_every_setting() {
         let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");

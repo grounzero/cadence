@@ -7,13 +7,15 @@ use core::mem::{align_of, size_of};
 use crate::castling::CastleSide;
 use crate::types::{File, PromoPiece, Square};
 
-/// `from` in the low bits makes the history index a mask; flags in the top bits make "noisy" one
-/// `AND`.
+/// Bits 0 to 5 are the start square, 6 to 11 the target and 12 to 15 the kind of move. This order
+/// lets one bit mask give the history tables' index, and another tell a capture or promotion from a
+/// quiet move.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Move(u16);
 
-/// For construction only: nothing decodes a `MoveFlag` from a `Move`.
+/// Only for building a move. To learn what kind a `Move` is, test its bits with the methods below,
+/// because nothing turns them back into a `MoveFlag`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum MoveFlag {
@@ -35,14 +37,14 @@ pub enum MoveFlag {
 }
 
 const FROM_TO: u16 = 0x0FFF;
-/// Set for every capturing flag and no other.
+/// Every kind of move that captures has this bit, and no other kind does.
 const CAPTURE_BIT: u16 = 0x4000;
-/// Set for every promoting flag and no other.
+/// Every kind of move that promotes has this bit, and no other kind does.
 const PROMOTION_BIT: u16 = 0x8000;
 const NOISY_MASK: u16 = CAPTURE_BIT | PROMOTION_BIT;
 
 impl Move {
-    /// A pattern no real move has.
+    /// No real move has these bits, which would mean a move from A1 to A1.
     pub const NULL: Move = Move(0);
 
     #[inline]
@@ -54,8 +56,6 @@ impl Move {
     const fn flag_bits(self) -> u16 {
         self.0 >> 12
     }
-
-    // --- constructors -----------------------------------------------------
 
     #[must_use]
     pub const fn new_quiet(from: Square, to: Square) -> Move {
@@ -72,13 +72,15 @@ impl Move {
         Move::encode(from, to, MoveFlag::Capture)
     }
 
-    /// `to` is the ep square, not the captured pawn's.
+    /// `to` is the empty square where the capturing pawn lands, not the square of the pawn it
+    /// takes.
     #[must_use]
     pub const fn new_en_passant(from: Square, to: Square) -> Move {
         Move::encode(from, to, MoveFlag::EnPassant)
     }
 
-    /// King takes rook: `to` is our own rook's square.
+    /// Castling is written as the king taking its own rook, so `to` is the rook's square and not
+    /// where the king lands.
     #[must_use]
     pub const fn new_castle(king_from: Square, rook_from: Square) -> Move {
         Move::encode(king_from, rook_from, MoveFlag::Castle)
@@ -94,15 +96,13 @@ impl Move {
         Move(Move::encode(from, to, MoveFlag::PromoCapN).0 | ((p as u16) << 12))
     }
 
-    // --- accessors --------------------------------------------------------
-
     #[inline]
     #[must_use]
     pub const fn from_sq(self) -> Square {
         Square::new((self.0 & 63) as u8)
     }
 
-    /// For castling, the own rook's square.
+    /// For castling this is the square of the king's own rook, not where the king lands.
     #[inline]
     #[must_use]
     pub const fn to_sq(self) -> Square {
@@ -121,7 +121,7 @@ impl Move {
         self.0 == 0
     }
 
-    /// False for castling, whose destination holds a friendly rook.
+    /// False for castling, even though a rook stands on its `to` square.
     #[inline]
     #[must_use]
     pub const fn is_capture(self) -> bool {
@@ -168,12 +168,12 @@ impl Move {
         }
     }
 
-    /// Kingside if the rook's file is higher: the king is always between its rooks while it can
-    /// castle.
+    /// Only meaningful for castling. A rook on a higher file than the king castles on the king
+    /// side, and neither of them moves while the right lasts.
     #[inline]
     #[must_use]
     pub const fn castle_side(self) -> CastleSide {
-        // Files compared as discriminants: a derived `PartialOrd` is not const-callable.
+        // Compared as numbers, because a `const fn` cannot call a derived comparison.
         if (self.to_sq().file() as u8) > (self.from_sq().file() as u8) {
             CastleSide::King
         } else {
@@ -187,7 +187,8 @@ impl Move {
         self.0
     }
 
-    /// Any pattern, reserved flags included.
+    /// Takes any bits, even ones no real move has, so check a move read from outside before making
+    /// it.
     #[inline]
     #[must_use]
     pub const fn from_bits(bits: u16) -> Move {
@@ -208,7 +209,7 @@ impl Move {
     }
 }
 
-/// Names the flag, so a wrong flag reads as one rather than as a wrong square.
+/// Names the kind of move, so that a wrong kind cannot be mistaken for a wrong square.
 impl fmt::Debug for Move {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_null() {
@@ -234,19 +235,15 @@ impl fmt::Debug for Move {
     }
 }
 
-// No `Display`, because spelling a castle needs the board, and no `Ord`, because bit order means
-// nothing to a sort.
+// There is no `Display`, because how to write a castling move depends on the board. There is no
+// `Ord`, because sorting moves by their bits would mean nothing.
 
 const _: () = assert!(size_of::<Move>() == 2);
 const _: () = assert!(size_of::<Option<Move>>() == 4);
 const _: () = assert!(FROM_TO == 0x0FFF && NOISY_MASK == 0xC000);
 
-// ---------------------------------------------------------------------------
-// UCI
-// ---------------------------------------------------------------------------
-
-/// Castles as king-to-destination unless that spelling also names a legal quiet move, or the king
-/// does not move.
+/// Castling is written as the king moving to where it lands. With `chess960` set, or where that
+/// text would be wrong, it is written as the king taking its own rook.
 #[must_use]
 pub fn to_uci(m: Move, legal: &MoveList, chess960: bool) -> String {
     if !m.is_castle() || chess960 {
@@ -255,7 +252,8 @@ pub fn to_uci(m: Move, legal: &MoveList, chess960: bool) -> String {
     let kf = m.from_sq();
     let kd = castle_king_destination(m);
     if kd == kf || legal.contains(Move::new_quiet(kf, kd)) {
-        // "g1g1" is not a UCI string, and "f1g1" would name the quiet move.
+        // A king that lands where it stands would give `g1g1`, which is not a UCI move, and `f1g1`
+        // would mean the quiet king move where that is legal.
         return m.to_uci_chess960();
     }
     let mut out = String::with_capacity(4);
@@ -271,14 +269,16 @@ fn castle_king_destination(m: Move) -> Square {
     Square::from_file_rank(file, m.from_sq().rank())
 }
 
-/// Matched against the legal list, which settles promotion, en passant, castling and illegality at
-/// once. Input outside ASCII is refused first, so the byte slicing below never splits a character.
+/// Looks for the text among the legal moves, so promotion, en passant, castling and illegal moves
+/// need no rules here. Text that is not ASCII must be refused first, because the slicing below
+/// would panic inside a longer character.
 #[must_use]
 pub fn parse_uci(legal: &MoveList, s: &str) -> Option<Move> {
     if !s.is_ascii() || (s.len() != 4 && s.len() != 5) {
         return None;
     }
-    // The exact king-takes-rook spelling of any legal move wins.
+    // Must come before castling written as a king move: where `f1g1` could be both, it means the
+    // quiet king move, as it does in `to_uci`.
     if let Some(m) = legal.iter().find(|m| m.to_uci_chess960() == s) {
         return Some(m);
     }
@@ -292,11 +292,7 @@ pub fn parse_uci(legal: &MoveList, s: &str) -> Option<Move> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// MoveList
-// ---------------------------------------------------------------------------
-
-/// The known maximum is 218.
+/// Room to spare: the most moves a legal position is known to have is 218.
 pub const MAX_MOVES: usize = 256;
 
 #[derive(Clone)]
@@ -314,7 +310,8 @@ impl MoveList {
         }
     }
 
-    /// A full list drops the move rather than writing past its end.
+    /// A move that does not fit is dropped without a word, so `MAX_MOVES` has to be enough for
+    /// every position.
     #[inline]
     pub fn push(&mut self, m: Move) {
         if let Some(slot) = self.moves.get_mut(self.len as usize) {
@@ -359,7 +356,7 @@ impl Default for MoveList {
     }
 }
 
-// `len` is `u16`: a `u8` would wrap to zero at 256.
+// `len` is a `u16`, because a `u8` would go back to 0 at 256 moves.
 const _: () = assert!(size_of::<MoveList>() == 514);
 const _: () = assert!(align_of::<MoveList>() == 2);
 
@@ -373,7 +370,8 @@ mod proofs {
         Square::new(index)
     }
 
-    /// Each constructor's move gives back its squares and kind, and round-trips through its bits.
+    /// Kani tries every pair of squares, so `from` and `to` can be the same here, although no real
+    /// move has that. A quiet move from A1 to A1 then has the bits of `Move::NULL`.
     #[kani::proof]
     #[kani::unwind(8)]
     fn a_move_decodes_to_what_built_it() {

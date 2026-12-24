@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A packed chunk: a 512-byte header, one record per game in index order, then a trailer, all
-//! little-endian. A record's bytes depend only on its game, so a regenerated chunk's records match.
+//! The file that self-play games are stored in: a 512-byte header, one record for each game in
+//! order, then a trailer, all little-endian. A record's bytes depend only on its game, so playing
+//! the same games again gives the same records.
 
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::moves::MoveList;
@@ -16,26 +17,26 @@ pub const FORMAT_VERSION: u16 = 1;
 pub const HEADER_LEN: usize = 512;
 pub const TRAILER_LEN: usize = 20;
 
-/// A move whose search did not finish depth 1.
+/// Stands in for the score of a move whose search did not finish depth 1.
 pub const NO_SCORE: i16 = i16::MIN;
 
-/// Every real score lies within it, so none meets [`NO_SCORE`].
+/// No real score is larger than this in size, so none can be mistaken for [`NO_SCORE`].
 pub const SCORE_LIMIT: i16 = 32_000;
 
-/// Both arrays drawn uniformly.
+/// Each side's starting back rank was drawn at random, with every one equally likely.
 pub const KIND_UNIFORM: u8 = 0;
 
-/// The standard array for both sides, by the run's share.
+/// Both sides start from the standard back rank, as a run asks for in a set share of its games.
 pub const KIND_STANDARD: u8 = 1;
 
-/// The standard start's array number.
 pub const STANDARD_ARRAY: u16 = 518;
 
-/// The record's fields before its plies, its length field included.
+/// The length in bytes of a record's fields before its plies, counting its own length field.
 const FIXED: usize = 26;
 
-/// From bits 0 to 5, to bits 6 to 11, promotion bits 12 to 14 and castling bit 15, a castle
-/// spelled king-takes-rook. Its own encoding, so a change to the engine's `Move` cannot move it.
+/// Bits 0 to 5 are the start square, 6 to 11 the target, 12 to 14 the promotion and 15 castling,
+/// written as the king taking its own rook. This is not the engine's own form, so that a change to
+/// `Move` cannot change the files.
 #[must_use]
 pub fn encode_move(m: Move) -> u16 {
     let promotion = m.promotion_piece().map_or(0, |p| p.index() as u16 + 1);
@@ -45,14 +46,15 @@ pub fn encode_move(m: Move) -> u16 {
         | u16::from(m.is_castle()) << 15
 }
 
-/// The legal move these bits name, so a record that decodes is a game the rules allow.
+/// Finds only legal moves, so a game whose every move is found here is one the rules allow.
+/// `GameRecord::decode` does not check that.
 #[must_use]
 pub fn decode_move(legal: &MoveList, bits: u16) -> Option<Move> {
     legal.iter().find(|&m| encode_move(m) == bits)
 }
 
-/// The game itself, its arrays, random plies and moves, so a copy is found whatever its index,
-/// labels or chunk: 16 bytes of their SHA-256.
+/// Made only from the starting back ranks, the random plies and the moves, so that two copies of a
+/// game have the same key even if their scores or their places in the data differ.
 #[must_use]
 pub fn game_key(record: &GameRecord) -> [u8; 16] {
     let mut bytes = Vec::with_capacity(4 + 2 * record.plies.len() + 2 * record.moves.len());
@@ -70,7 +72,6 @@ pub fn game_key(record: &GameRecord) -> [u8; 16] {
     key
 }
 
-/// `<run seed, 16 hex>-<chunk index, 6 digits>.cdg`.
 #[must_use]
 pub fn chunk_name(run_seed: u64, chunk_index: u32) -> String {
     format!("{run_seed:016x}-{chunk_index:06}.cdg")
@@ -95,18 +96,20 @@ pub struct Header {
     pub start_time: u64,
     pub net_sha256: [u8; 32],
     pub modified: u8,
-    /// Of the whole `cfg` feature string, which the 64-byte field cannot hold.
+    /// The hash of the full list of target features the build had, which is too long for the 64
+    /// bytes of `features`.
     pub cfg_sha256: [u8; 32],
-    /// 1 where each quiescence stand-pat cut answered with the stand pat rather than beta, else 0.
-    /// It was a reserved byte, so a chunk written without the switch reads as before.
+    /// A quiescence search can stop because the score for making no capture at all, the stand pat,
+    /// already reaches beta. This is 1 if it then returned that score and 0 if it returned beta,
+    /// and 0 must keep that meaning because older chunks hold it.
     pub stand_pat_fail_soft: u8,
-    /// 1 where the pruning margins read the table's score where its bound beat the static
-    /// evaluation, else 0. It was a reserved byte, so a chunk written without the switch reads as
-    /// before.
+    /// 1 if the pruning margins used the transposition table's score wherever its bound was better
+    /// than the static evaluation, and 0 if they did not. 0 must keep that meaning, because older
+    /// chunks hold it.
     pub table_margins: u8,
 }
 
-/// Where each string field starts and how long it is.
+/// Each text field's first byte in the header, then its length.
 const VERSION_FIELD: (usize, usize) = (28, 32);
 const TARGET_FIELD: (usize, usize) = (60, 32);
 const FEATURES_FIELD: (usize, usize) = (92, 64);
@@ -120,8 +123,8 @@ const RESERVED_AT: usize = 293;
 impl Header {
     /// # Errors
     ///
-    /// A string too long for its field or not ASCII, or a stand-pat or margins byte other than 0
-    /// or 1.
+    /// A text that is too long for its field, is not ASCII or holds a zero byte, or a stand-pat or
+    /// margins byte other than 0 or 1.
     pub fn encode(&self) -> Result<[u8; HEADER_LEN], String> {
         if self.stand_pat_fail_soft > 1 {
             return Err(format!("a stand-pat byte of {}", self.stand_pat_fail_soft));
@@ -158,9 +161,9 @@ impl Header {
 
     /// # Errors
     ///
-    /// A magic, format version or header length not this format's, a string field that is not
-    /// NUL-padded ASCII, a stand-pat or margins byte other than 0 or 1, or a reserved byte that is
-    /// not zero.
+    /// A magic, format version or header length that is not this format's, a text field that is not
+    /// ASCII filled up with zeros, a stand-pat or margins byte other than 0 or 1, or a reserved
+    /// byte that is not 0.
     pub fn decode(b: &[u8; HEADER_LEN]) -> Result<Header, String> {
         if b[0..4] != MAGIC {
             return Err("not a chunk: the magic is wrong".to_string());
@@ -223,7 +226,7 @@ fn put_text(b: &mut [u8], (at, len): (usize, usize), name: &str, text: &str) -> 
     Ok(())
 }
 
-/// NUL-padded: the text ends at the first NUL and only NULs follow it.
+/// The text ends at the first zero byte, and every byte after that must be zero too.
 fn get_text(b: &[u8], (at, len): (usize, usize), name: &str) -> Result<String, String> {
     let field = &b[at..at + len];
     let end = field.iter().position(|&c| c == 0).unwrap_or(len);
@@ -247,7 +250,7 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(word)
 }
 
-/// One game: what replays it and labels its positions.
+/// Everything needed to play one game again and to give each of its positions a score and a result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameRecord {
     pub index: u32,
@@ -255,25 +258,29 @@ pub struct GameRecord {
     pub kind: u8,
     pub white: u16,
     pub black: u16,
-    /// Encoded by [`encode_move`].
+    /// The random moves the game opens with, as [`encode_move`] writes them. They have no scores,
+    /// so they are not in `moves`.
     pub plies: Vec<u16>,
-    /// Each move encoded and its score from the side to move's view, or [`NO_SCORE`].
+    /// Each move as [`encode_move`] writes it, with its score as the side to move sees it, or
+    /// [`NO_SCORE`].
     pub moves: Vec<(u16, i16)>,
-    /// 0 White, 1 Black, 2 draw.
+    /// The winner: 0 for White, 1 for Black, 2 for a draw.
     pub outcome: u8,
-    /// 0 mate, 1 stalemate, 2 repetition, 3 fifty, 4 material.
+    /// How the game ended: 0 mate, 1 stalemate, 2 repetition, 3 the fifty-move rule, 4 too little
+    /// material to mate.
     pub ending: u8,
-    /// Saturating.
+    /// How many starts were refused before this one, or the largest a `u16` holds if there were
+    /// more.
     pub refused: u16,
 }
 
 impl GameRecord {
-    /// The board the first stored move is played from: the two arrays set up, then the random plies
-    /// played. Every reader of a record starts here, so none can replay a game's start differently.
+    /// The board that the first of `moves` is played from. Every reader of a record must start
+    /// here, so that none can set up a game differently.
     ///
     /// # Errors
     ///
-    /// Arrays that give no position, or a random ply the rules do not allow.
+    /// Back ranks that give no position, or a random ply that is not legal.
     pub fn start(&self) -> Result<Board, String> {
         let fen = dfrc_fen(u32::from(self.white), u32::from(self.black));
         let mut board = Board::from_fen(&fen).map_err(|e| format!("{fen}: {e:?}"))?;
@@ -287,7 +294,7 @@ impl GameRecord {
 
     /// # Errors
     ///
-    /// More random plies than a byte counts, or more moves than fit a record's length field.
+    /// More random plies than a byte can count, or more moves than the length field allows.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let plies = u8::try_from(self.plies.len()).map_err(|_| "too many random plies")?;
         let moves = u16::try_from(self.moves.len()).map_err(|_| "too many moves")?;
@@ -317,12 +324,12 @@ impl GameRecord {
         Ok(b)
     }
 
-    /// The record at the start of `b`, and how many bytes it took.
+    /// Gives the record at the start of `b`, and how many bytes it takes up.
     ///
     /// # Errors
     ///
-    /// A length past the end of `b`, a CRC that does not hold, counts that disagree with the
-    /// length, or a field out of its range.
+    /// A length that is too short or runs past the end of `b`, a CRC that does not match, counts
+    /// that disagree with the length, or a field out of its range.
     pub fn decode(b: &[u8]) -> Result<(GameRecord, usize), String> {
         if b.len() < 2 {
             return Err("a record's length runs past the end".to_string());
@@ -368,7 +375,6 @@ impl GameRecord {
         Ok((record, total))
     }
 
-    /// Every field inside its range, a score inside the limit or no score at all.
     fn check(&self) -> Result<(), String> {
         let index = self.index;
         if self.kind > KIND_STANDARD {
@@ -408,7 +414,7 @@ impl GameRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trailer {
     pub games: u32,
-    /// The moves of the game proper, summed over the chunk.
+    /// The number of moves in all the games together, without their random plies.
     pub plies: u64,
     pub header_crc: u32,
 }
@@ -439,7 +445,6 @@ impl Trailer {
     }
 }
 
-/// A complete chunk, read and held together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {
     pub header: Header,
@@ -448,9 +453,6 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    /// The header's bytes, then the records, then the trailer naming their counts and the header's
-    /// CRC.
-    ///
     /// # Errors
     ///
     /// A header or a record that cannot be encoded.
@@ -474,9 +476,9 @@ impl Chunk {
 
     /// # Errors
     ///
-    /// Any part that does not decode, a trailer whose counts or header CRC disagree with what it
-    /// closes, more games than the header planned, indices not `0..count` in order, a record whose
-    /// random plies are not the header's count, or a byte after the trailer.
+    /// Any part that does not decode, a trailer that disagrees with the header or the records
+    /// before it, more games than the header planned, games out of order, a record with a different
+    /// number of random plies from the header's, or a byte after the trailer.
     pub fn read(b: &[u8]) -> Result<Chunk, String> {
         if b.len() < HEADER_LEN + TRAILER_LEN {
             return Err("shorter than a header and a trailer".to_string());
@@ -515,7 +517,6 @@ impl Chunk {
     }
 }
 
-/// Records end to end with nothing after the last, held to the header.
 fn read_records(header: &Header, mut body: &[u8]) -> Result<Vec<GameRecord>, String> {
     let mut records = Vec::new();
     while !body.is_empty() {
@@ -537,8 +538,9 @@ fn read_records(header: &Header, mut body: &[u8]) -> Result<Vec<GameRecord>, Str
     Ok(records)
 }
 
-/// The records a `.tmp` holds whole: each read while its length fits and its CRC holds, and the
-/// byte count they take, where a torn last record is cut.
+/// `body` is what follows the header of a `.tmp` file that a stopped run left behind. Gives the
+/// complete records at its start and how many bytes of `body` they take up, which is where to cut
+/// it.
 #[must_use]
 pub fn whole_records(body: &[u8]) -> (Vec<GameRecord>, usize) {
     let mut records = Vec::new();
@@ -595,8 +597,6 @@ mod tests {
         }
     }
 
-    /// The start is the arrays' position with the random plies played, and a ply no rule allows is
-    /// refused by its bits.
     #[test]
     fn a_record_starts_after_its_random_plies() {
         let arrays = dfrc_fen(u32::from(STANDARD_ARRAY), 77);
@@ -624,8 +624,8 @@ mod tests {
         assert_eq!(refused, Err("random ply 0xffff is not legal".to_string()));
     }
 
-    /// A castle king-takes-rook, the four promotions, an en passant capture and a move with no
-    /// score, built by hand so no search can move the bytes.
+    /// Holds one of each kind of move that is stored in a special way. It is written out by hand,
+    /// so that a change to the search cannot change its bytes.
     fn hand_built() -> GameRecord {
         let castle = Move::new_castle(square("b1"), square("a1"));
         let promotions = [
@@ -653,7 +653,8 @@ mod tests {
         }
     }
 
-    /// The format on disk, pinned: a change to the engine's `Move` or to the layout fails here.
+    /// Files already on disk use these bytes, so a change to the layout, or one to `Move` that
+    /// reaches the files, must fail here.
     #[test]
     fn a_hand_built_record_encodes_to_its_pinned_bytes() {
         let castle = Move::new_castle(square("b1"), square("a1"));
@@ -797,8 +798,6 @@ mod tests {
         assert!(GameRecord::decode(&standard.encode().expect("encodes")).is_err());
     }
 
-    /// Every legal move from the start decodes back to itself, and bits naming no legal move
-    /// decode to nothing.
     #[test]
     fn a_move_decodes_only_against_its_legal_list() {
         let board = Board::from_fen(START_FEN).expect("the start");
@@ -810,7 +809,6 @@ mod tests {
         assert_eq!(decode_move(&legal, rook), None);
     }
 
-    /// A torn `.tmp` keeps exactly the records whole before the cut, at every byte.
     #[test]
     fn whole_records_keep_exactly_what_is_complete_at_every_cut() {
         let mut second = hand_built();

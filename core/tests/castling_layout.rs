@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every layout field over all 960 arrays and both colours, against a naive statement of the rules.
-//! The census of corpus section 5, 552 castles moving one piece and 1,368 both, makes clearing both
-//! origins before setting either destination a rule about 28.7% of DFRC castles.
+//! Checks every field of `CastlingLayout` for all 960 start arrays and both colours against the
+//! castling rules written out plainly. In 552 of each colour's 1,920 castles one of the two pieces
+//! does not move, so no code may assume that both do.
 
 mod support;
 
@@ -10,10 +10,6 @@ use cadence_core::bitboard::Bitboard;
 use cadence_core::castling::{CastleSide, CastlingLayout, CastlingRights, ci};
 use cadence_core::types::{Colour, File, OptSquare, Rank, Square};
 use support::generative as generate;
-
-// ---------------------------------------------------------------------------
-// ci and CastlingRights
-// ---------------------------------------------------------------------------
 
 #[test]
 fn slot_order_is_the_fen_token_order() {
@@ -58,7 +54,6 @@ fn rights_predicates_over_all_sixteen_values() {
         for mask in 0..16u8 {
             assert_eq!(r.masked(mask).bits(), bits & mask);
         }
-        // Masking can only remove.
         assert_eq!(r.masked(0xFF), r);
         assert_eq!(r.masked(0), CastlingRights::NONE);
     }
@@ -73,11 +68,7 @@ fn rights_predicates_over_all_sixteen_values() {
     assert!(!CastlingRights::NONE.any(Colour::White));
 }
 
-// ---------------------------------------------------------------------------
-// The layout, over all 960 arrays × both colours
-// ---------------------------------------------------------------------------
-
-/// Both ends included.
+/// Includes both ends.
 fn segment(a: Square, b: Square) -> Bitboard {
     assert_eq!(a.rank(), b.rank());
     let (lo, hi) = if a.file() <= b.file() { (a, b) } else { (b, a) };
@@ -93,7 +84,7 @@ fn segment(a: Square, b: Square) -> Bitboard {
 
 struct Array {
     king: Square,
-    /// Kingside rook, queenside rook.
+    /// The kingside rook comes first.
     rooks: [Square; 2],
 }
 
@@ -165,8 +156,6 @@ fn destinations_are_fixed_by_side_and_paths_are_the_closed_segments() {
                 assert_eq!(layout.must_be_empty[i], must, "{ctx}: must_be_empty");
                 assert!(!layout.must_be_empty[i].contains(kf), "{ctx}: excludes kf");
                 assert!(!layout.must_be_empty[i].contains(rf), "{ctx}: excludes rf");
-                // The rook side of the king is where the king travels; the
-                // squares behind the king are never required empty.
                 assert!(
                     (layout.must_be_empty[i] & !Bitboard::rank(rank)).is_empty(),
                     "{ctx}: must_be_empty stays on the back rank"
@@ -199,7 +188,8 @@ fn update_mask_clears_exactly_the_rights_a_move_touching_the_square_kills() {
                 "array {n}: update_mask[{sq}]"
             );
         }
-        // A rook capturing the other rook kills both rights in one AND.
+        // When a castling rook takes the other side's castling rook, one move costs each side a
+        // right.
         let all = CastlingRights::ALL;
         let wk = rooks[ci(Colour::White, CastleSide::King)]
             .get()
@@ -224,7 +214,6 @@ fn update_mask_clears_exactly_the_rights_a_move_touching_the_square_kills() {
             after.has(Colour::Black, CastleSide::Queen),
             "array {n}: untouched"
         );
-        // A king move kills both of its rights and nothing of the opponent's.
         let wkf = kings[Colour::White.index()].get().expect("king");
         let after = all.masked(layout.update_mask[wkf.index()]);
         assert_eq!(
@@ -235,8 +224,8 @@ fn update_mask_clears_exactly_the_rights_a_move_touching_the_square_kills() {
     }
 }
 
-/// The two colours are mirrors, so a rank-8 mirroring bug shows as one colour's census disagreeing
-/// with the other's.
+/// Counted for each colour apart, because a mistake made only on the eighth rank would show as
+/// Black's counts differing from White's.
 #[test]
 fn degenerate_castle_census_is_552_one_piece_1368_two_piece_0_zero_piece() {
     for c in Colour::ALL {
@@ -273,7 +262,6 @@ fn degenerate_castle_census_is_552_one_piece_1368_two_piece_0_zero_piece() {
         assert_eq!(one, 552, "{c:?}: castles where exactly one piece moves");
         assert_eq!(two, 1368, "{c:?}: castles where both pieces move");
         assert_eq!(zero, 0, "{c:?}: castles where neither piece moves");
-        // Both shapes exist, and neither is rare.
         assert_eq!(king_still + rook_still, 552, "{c:?}");
         assert!(king_still > 0 && rook_still > 0, "{c:?}");
     }
@@ -294,8 +282,7 @@ fn absent_rights_have_no_geometry_and_reject_any_occupancy() {
         assert_eq!(none.update_mask[sq.index()] & 0b1111, 0b1111, "{sq}");
     }
 
-    // One right only: the other three slots are absent, and the layout for
-    // the one present slot is what the full layout has.
+    // With only one right given, the other three slots must stay as `none` leaves them.
     let partial = CastlingLayout::new(
         [OptSquare::some(Square::E1), OptSquare::NONE],
         [

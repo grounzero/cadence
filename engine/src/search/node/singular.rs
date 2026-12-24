@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Whether the table's move is singular: the node searched again without it, shallower and on a
-//! null window below the stored score, either falls short and the move is extended, or cuts.
+//! The table's move is singular if no other move comes close to its stored score. To find out, the
+//! node is searched again without that move, less deeply, and this second search is called its
+//! verification.
 
 use cadence_core::Move;
 
@@ -12,10 +13,9 @@ use crate::search::{Expected, Search};
 use crate::transposition_table::Hit;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `Ok` says whether the table's move is singular: this node searched again without it falls
-    /// short of the singular beta. `Err` is the node's value, after a stop or where the search
-    /// without it reaches a singular beta at or above beta and within the tablebases' `ceiling`,
-    /// which multicut returns.
+    /// `Ok` says whether the table's move is singular, so that the caller can extend it. `Err` ends
+    /// the node with the value inside, either because the search was stopped or because another
+    /// move beats `beta` too, which is called multicut.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -29,7 +29,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
             return Ok(false);
         };
-        // An open window's verification is expected to fail low where the move is singular.
+        // The verification's window is closed, so a PV node's kind cannot be kept. It becomes
+        // `All`, because the verification fails low when the move is singular; any other node
+        // keeps its own.
         let kind = if kind == Expected::Pv {
             Expected::All
         } else {
@@ -39,8 +41,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.run.aborted {
             return Err(ABORTED);
         }
-        // A decided beta is a mate or a table's result, which no shallower search vouches for, and
-        // a ceiling under the singular beta is a proof that the bound is wrong.
+        // When `beta` is a mate or tablebase score, a shallower search is not enough to end the
+        // node. A ceiling below the singular beta means the tablebases prove that score wrong.
         if v >= s_beta && s_beta >= beta && !score::is_decisive(beta) && s_beta <= ceiling {
             self.stats.multicut_cutoffs.add_one();
             return Err(s_beta);
@@ -48,8 +50,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         Ok(v < s_beta)
     }
 
-    /// This node again at the verification depth with `excluded` left out, on the null window
-    /// below the singular beta. The slot is cleared before an abort is read.
+    /// The move's slot is cleared before the stop is checked, so that a stopped search does not
+    /// leave a move marked as left out.
     pub(super) fn singular(
         &mut self,
         board: &mut Position,
@@ -64,7 +66,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let before = self.run.nodes;
         self.verifying += 1;
         self.excluded[ply] = excluded;
-        // The verification writes its own, shallower room at this ply, and the node's is put back.
+        // The verification is at the same ply, so it overwrites this limit with one for its own
+        // lower depth.
         let reach = self.reach[ply];
         let at = verification_depth(depth);
         let v = self.negamax(board, at, ply, score::below(s_beta), s_beta, kind);

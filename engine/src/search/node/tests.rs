@@ -11,15 +11,15 @@ use crate::eval;
 use crate::position::Position;
 use crate::score::{self, INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in, points};
 use crate::search::{Play, Search, Settings, StoredInLoop};
-// The call record exists in a debug build alone, so the tests that read it are built there too.
+// Calls are recorded only in debug builds, so the tests that read them exist only there too.
 #[cfg(debug_assertions)]
 use crate::search::{Call, Expected, Via};
 use crate::transposition_table::{Bound, Hit, Table};
 
 const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
 
-/// Far above either position's value, so no preamble rule cuts the node and every child is
-/// searched as the parent asked.
+/// Far above what either position is worth, so that no early exit ends the node and every child is
+/// searched as its parent asked.
 #[cfg(debug_assertions)]
 const HIGH: Score = points(2_000);
 
@@ -30,7 +30,6 @@ fn searcher<'a>(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
     search
 }
 
-/// Every call recorded at one ply, in order: at the ply below a call site, its children alone.
 #[cfg(debug_assertions)]
 fn at(search: &Search<'_>, ply: usize) -> Vec<Call> {
     search
@@ -41,8 +40,7 @@ fn at(search: &Search<'_>, ply: usize) -> Vec<Call> {
         .collect()
 }
 
-/// Below the reduction's depth, so every child is a full-depth null window and takes the
-/// opposite of a cut parent, and a cut under an all parent.
+/// Too shallow for any reduction, so every child is searched at full depth.
 #[cfg(debug_assertions)]
 #[test]
 fn a_null_window_node_hands_its_children_the_other_kind() {
@@ -69,7 +67,6 @@ fn a_null_window_node_hands_its_children_the_other_kind() {
     }
 }
 
-/// One late move searched alone from the middlegame at depth four, and the calls one ply below.
 #[cfg(debug_assertions)]
 fn late_move_alone(base: u32, alpha: Score, parent: Expected) -> Vec<Call> {
     let stop = AtomicBool::new(false);
@@ -85,14 +82,14 @@ fn late_move_alone(base: u32, alpha: Score, parent: Expected) -> Vec<Call> {
     at(&search, 1)
 }
 
-/// The reduced search's child is expected to cut whatever the parent, and the re-search a
-/// reduced move earns runs at full depth and flips the parent. A high alpha is never beaten, so
-/// nothing is searched again; a low one always is.
+/// With a high alpha the reduced move never beats it, so nothing is searched again. With a low one
+/// it always does, and is.
 #[cfg(debug_assertions)]
 #[test]
 fn a_reduced_late_moves_child_is_a_cut_node_and_its_re_search_flips_the_parent() {
     use Expected::{All, Cut, Pv};
-    // Two plies off four, one more at a cut parent and one taken back at a PV parent.
+    // The reduction takes two plies off four. A cut parent takes one more, and a PV parent gives
+    // one back.
     let cases = [
         (HIGH, Cut, vec![(Via::Reduced, Cut, 1)]),
         (HIGH, All, vec![(Via::Reduced, Cut, 2)]),
@@ -121,7 +118,6 @@ fn a_reduced_late_moves_child_is_a_cut_node_and_its_re_search_flips_the_parent()
     }
 }
 
-/// With no reduction the move is searched once, at full depth, flipping the parent.
 #[cfg(debug_assertions)]
 #[test]
 fn an_unreduced_late_move_is_searched_once_at_full_depth() {
@@ -166,7 +162,8 @@ fn the_null_moves_child_is_an_all_node() {
     assert_eq!(read, [(None, Expected::All)]);
 }
 
-/// A queen left to a pawn: the capture clears any raised beta, so the reduced search runs.
+/// A pawn can take a queen for nothing, so the capture beats any target and the reduced search must
+/// run.
 #[cfg(debug_assertions)]
 #[test]
 fn probcuts_child_flips_the_parent() {
@@ -196,13 +193,13 @@ fn probcuts_child_flips_the_parent() {
     }
 }
 
-/// Deep enough, and beta far enough above the child's evaluation, that the nodes below the null
-/// move search quiet moves to a cutoff and so write the rows they read.
+/// Chosen so that the nodes below the null move search quiet moves until one cuts, and so use the
+/// history rows this test reads.
 const DEPTH: u32 = 9;
 const BETA: Score = points(300);
 
-/// A null move at ply 1 over the frame an earlier node left there, its static evaluation planted
-/// above beta: the child reads no move one ply up and the root's move two plies up.
+/// An earlier node left a move recorded at ply 1. The null move there must hide it, while the
+/// root's move two plies up stays visible.
 #[test]
 fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     let stop = AtomicBool::new(false);
@@ -214,13 +211,14 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     search.root_depth = DEPTH;
     search.make(&mut board, 0, m);
     let root_frame = search.heuristics.frames[0].expect("the root move's frame");
-    // Black's king onto a1, which no move below the null move can be.
+    // Stands for Black's king moving to a1, which no move below the null move can be, so the test
+    // can recognise it.
     let stale = 11 * 64;
     search.heuristics.frames[1] = Some(stale);
     search.heuristics.evals[1] = Some(score::raised_by(BETA, 200));
     let _ = search.null_move(&mut board, DEPTH, 1, score::below(BETA), BETA, false);
 
-    // Nodes below it try their own, but only after this one was admitted.
+    // Nodes below try null moves of their own, but only once this one has been made.
     assert!(
         search.stats.null_attempts.get() > 0,
         "the null move was refused"
@@ -253,8 +251,8 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     );
 }
 
-/// A ply clear of both ends, so the bounds below are `mated_in(3)` = -31,997 and `mate_in(4)` =
-/// 31,996.
+/// Any ply away from both ends will do. The limits here are `mated_in(3)` = -31,997 and
+/// `mate_in(4)` = 31,996.
 const PLY: usize = 3;
 
 #[test]
@@ -267,7 +265,6 @@ fn a_full_window_is_narrowed_to_being_mated_here_and_mating_next() {
         mate_window(1, -INFINITE, INFINITE),
         Ok((points(-31_999), points(31_998)))
     );
-    // Inside both bounds nothing moves.
     assert_eq!(
         mate_window(PLY, points(-100), points(100)),
         Ok((points(-100), points(100)))
@@ -290,8 +287,8 @@ fn an_alpha_at_or_above_mating_next_is_answered_by_that_bound() {
     assert_eq!(mate_window(PLY, score::above(best), INFINITE), Err(best));
 }
 
-/// An open window the clamp would leave one point wide stays as it was, at either end; one it
-/// would leave two points wide is narrowed.
+/// A node's kind is read from the width of its window, so an open window must never become one
+/// point wide.
 #[test]
 fn an_open_window_is_never_narrowed_to_one_point() {
     let (worst, best) = (mated_in(PLY), mate_in(PLY + 1));
@@ -321,8 +318,8 @@ fn an_open_window_is_never_narrowed_to_one_point() {
     );
 }
 
-/// The deepest ply a node reaches the table at, since a node at `MAX_PLY` returns before it.
-/// Mating at the next ply there is `mate_in(MAX_PLY)`, the edge of the mate range.
+/// A node at `MAX_PLY` returns before it looks at the table, so this is the deepest ply that
+/// matters. A mate on the next ply is then right at the edge of the mate scores.
 #[test]
 fn the_deepest_ply_bounds_the_window_at_the_edge_of_the_mate_range() {
     let ply = MAX_PLY - 1;
@@ -342,8 +339,6 @@ fn the_deepest_ply_bounds_the_window_at_the_edge_of_the_mate_range() {
     );
 }
 
-/// A null window touching a bound from outside is answered by it, and one just inside passes
-/// through unchanged.
 #[test]
 fn a_null_window_is_answered_at_a_bound_and_unchanged_just_inside_it() {
     let (worst, best) = (mated_in(PLY), mate_in(PLY + 1));
@@ -359,11 +354,11 @@ fn a_null_window_is_answered_at_a_bound_and_unchanged_just_inside_it() {
     );
 }
 
-/// A queen against a bare king, whose search is the one that stalled.
+/// A queen against a lone king, where there is nearly always another check to give.
+/// `checks_from_ahead` keeps those checks from being extended, so the search stays small.
 const QUEEN_ENDING: &str = "8/2k5/8/8/8/8/1Q6/K7 w - - 0 1";
 
-/// One node searched from a fresh table holding only `planted` as its move at depth 0, which no
-/// probe cuts on: its value, the entry it leaves and whether the stored move cut.
+/// The planted entry has depth 0, so that no probe can use its score and only its move is read.
 fn planted_node<S: Settings>(
     settings: S,
     fen: &str,
@@ -386,8 +381,8 @@ fn planted_node<S: Settings>(
     )
 }
 
-/// The stored move's own search against the move loop searching it first, over every legal move
-/// planted and every window: the value, the bound and the entry written.
+/// Both ways of searching the table's move must give the same score, bound and stored entry,
+/// whichever legal move is planted.
 fn the_two_paths_agree(fen: &str, depth: u32, windows: &[(Score, Score)]) -> (usize, usize) {
     let board = Board::from_fen(fen).expect("a fen");
     let (mut compared, mut cut) = (0, 0);
@@ -405,8 +400,7 @@ fn the_two_paths_agree(fen: &str, depth: u32, windows: &[(Score, Score)]) -> (us
     (compared, cut)
 }
 
-/// The full window and null windows just under, at and over the position's static evaluation, so
-/// some stored moves cut and some do not.
+/// Windows around the static evaluation, so that some planted moves cut and some do not.
 fn windows(fen: &str) -> [(Score, Score); 4] {
     let e = eval::evaluate(&Board::from_fen(fen).expect("a fen"));
     [
@@ -417,8 +411,8 @@ fn windows(fen: &str) -> [(Score, Score); 4] {
     ]
 }
 
-/// At depth 1 every child is quiescence, which reads no history, so the moves after the stored one
-/// are ordered alike on both paths and the whole node must agree, cut or not.
+/// At depth 1 every child is a quiescence search, which reads no history. The later moves are then
+/// ordered the same both ways, so the whole node must agree.
 #[test]
 fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
     for fen in [
@@ -434,8 +428,8 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_1() {
     }
 }
 
-/// At depth 2 the stored move's children are depth-1 nodes, which agree on both paths. None writes
-/// the history the root's side reads, so the later moves are ordered alike and the node agrees.
+/// At depth 2 the table's move leads to depth 1 nodes, which write no history that the side at the
+/// root reads. The later moves are then still ordered the same both ways.
 #[test]
 fn the_stored_move_path_agrees_with_the_move_loop_at_depth_2() {
     for fen in [MIDDLEGAME, QUEEN_ENDING] {
@@ -447,8 +441,8 @@ fn the_stored_move_path_agrees_with_the_move_loop_at_depth_2() {
     }
 }
 
-/// At depth 3 the stored move's grandchildren write the history the root's quiet moves are keyed
-/// by, so the paths agree only where both key those moves after the stored move's search.
+/// At depth 3 searching the table's move does change the history the later moves are ranked by. The
+/// two ways agree only if both rank them after that search.
 #[test]
 fn the_stored_move_path_agrees_with_the_move_loop_at_depth_3() {
     for fen in [MIDDLEGAME, QUEEN_ENDING] {

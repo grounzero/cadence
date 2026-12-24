@@ -21,7 +21,8 @@ STANDARD = {
     "pos5": "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
     "pos6": "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
 }
-# Section: the FEN's columns, the depth-1 count's column and how many depths follow it.
+# For each section, the columns that hold a FEN, the column of the count at depth 1, and how many
+# depths a row has from there.
 DEPTHS = {"dfrc-arrays": ((2,), 3, 5), "immediate-castles": ((3,), 5, 4), "castling-legality": ((2,), 3, 3),
           "edge-cases": ((0,), 1, 4), "castling-rights-capture": ((0,), 4, 4), "fen-notation": ((0, 1), 2, 4),
           "move-capacity": ((0,), 1, 4)}

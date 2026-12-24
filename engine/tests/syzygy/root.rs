@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A root ranked by the tables: what it reports, the counter, fastest wins, threads, five pieces.
+//! Before a search the tables rank the root's moves, and only the best-ranked are searched. A win
+//! that needs more than a hundred half-moves without a capture or a pawn move (a zeroing move) is
+//! only a draw, so the fifty-move counter decides much of the ranking.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -19,8 +21,9 @@ use super::{
 };
 use crate::support::{self, Engine, board, table};
 
-/// No move here mates or zeroes, so at a counter of 99 every win runs past the hundredth half-move:
-/// a cursed win, still ranked above every draw.
+/// No move here mates or zeroes the counter, so from 99 every win comes after the hundredth
+/// half-move. That is a cursed win: drawn by the fifty-move rule, and still ranked above every
+/// other draw.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_win_the_fifty_move_counter_forbids_ranks_as_no_win() {
@@ -32,12 +35,11 @@ fn a_win_the_fifty_move_counter_forbids_ranks_as_no_win() {
     let mut late = board("8/8/8/3k4/8/8/7Q/K7 w - - 99 80");
     let ranked = tables.rank_root(&mut late, &[]).unwrap();
     assert_eq!(ranked.best, Rank::CursedWin);
-    // A queen given away is a draw, which a cursed win still outranks.
+    // Giving the queen away is a plain draw, so the cursed win must rank above it.
     let hanging = parse_uci(&generate_legal(&late), "h2d6").unwrap();
     assert!(!ranked.moves.contains(&hanging));
 }
 
-/// The root keeps only its best rank, inside a `searchmoves` list where one is given.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn the_root_keeps_its_best_rank_within_the_list_it_is_given() {
@@ -55,8 +57,9 @@ fn the_root_keeps_its_best_rank_within_the_list_it_is_given() {
     assert_eq!(ranked.moves, vec![kb1]);
 }
 
-/// The board keeps an en passant square after every double push, takers or not, and the crate is
-/// handed it as it is, so a push with no capturer must still be ranked and not refused.
+/// The board keeps an en passant square after every double push, even where no pawn can take, and
+/// the crate is given it as it is. A push that no pawn can take must still be ranked and not
+/// refused.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_double_push_with_no_capturer_is_ranked() {
@@ -73,8 +76,9 @@ fn a_double_push_with_no_capturer_is_ranked() {
     assert_eq!(ranked.moves, vec![a2a4]);
 }
 
-/// With the ranking settled no node probes, and with distances missing every node after a zeroing
-/// move does: either way the mate is found and reported as a mate, above the band.
+/// With distances the root is settled and the search asks no table; without them the main search
+/// asks after a capture or a pawn move. Either way it must find the mate and report it as one,
+/// above any tablebase score.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_mate_outranks_a_tablebase_win() {
@@ -107,7 +111,6 @@ fn a_mate_outranks_a_tablebase_win() {
     let _ = std::fs::remove_dir_all(wdl_only);
 }
 
-/// The score the last finished iteration prints from `fen` at `depth`, with the tables in `dir`.
 fn reported_score(dir: &Path, fen: &str, depth: u32) -> String {
     let (scores, _) = scores(dir, fen, depth);
     scores
@@ -123,8 +126,8 @@ fn centipawns(score: &str) -> Score {
         .map_or_else(|| panic!("not a centipawn score: {score}"), score::points)
 }
 
-/// A lone minor piece cannot mate, so the table reads a draw that the evaluation, a piece up, does
-/// not; the root reports the table's 0.
+/// A lone minor piece cannot mate, so the table gives a draw where the evaluation sees an extra
+/// piece.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_drawn_root_the_tables_rank_reports_a_draw() {
@@ -138,8 +141,8 @@ fn a_drawn_root_the_tables_rank_reports_a_draw() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A rook against a bare king is won and too long to mate out at depth 6, so the root reports the
-/// table's win and the side being mated its loss, in the band and short of a mate.
+/// A rook against a bare king wins, but not by a mate within depth 6. The root therefore reports
+/// the table's result, in the band below the mates.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_won_root_the_tables_rank_reports_the_table_s_win_and_a_lost_one_its_loss() {
@@ -154,7 +157,6 @@ fn a_won_root_the_tables_rank_reports_the_table_s_win_and_a_lost_one_its_loss() 
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A mate the search finds outranks the table's win, so a ranked root still reports it as a mate.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_mate_the_search_finds_at_a_ranked_root_is_reported_as_the_mate() {
@@ -166,8 +168,9 @@ fn a_mate_the_search_finds_at_a_ranked_root_is_reported_as_the_mate() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// At a counter of 99 no move here mates or zeroes, so every win runs past the hundredth half-move:
-/// the WDL files alone must rank and report the draw the counter makes, for either side.
+/// No move here mates or zeroes the counter, so from 99 every win comes after the hundredth
+/// half-move. A WDL file says only that the position is won, so the ranking must see the draw for
+/// itself.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_wdl_only_root_at_the_counter_s_end_ranks_and_reports_the_draw() {
@@ -191,14 +194,16 @@ fn a_wdl_only_root_at_the_counter_s_end_ranks_and_reports_the_draw() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The fixtures' rook endings store rounded distances, so a move whose lands on the hundredth
-/// half-move ranks above every move certain to be drawn or lost beyond it, for either side.
+/// The rook endings here store rounded distances, which may be one ply short. A move that lands
+/// exactly on the hundredth half-move may still be in time, so it must rank above every move that
+/// is certainly worse.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_rounded_distance_on_the_hundredth_half_move_outranks_the_certain_outcomes_beyond_it() {
     let only = fixture_set("rounded");
     let tables = loaded(&only.display().to_string());
-    // Ra5 and Ke2 read 26 plies to zeroing and every other move 28.
+    // Ra5 and Ke2 read 26 plies to zeroing, which lands on 100 from here, and every other move
+    // reads 28.
     let won = "8/8/8/3k4/8/8/8/R3K3 w - - 73 80";
     let mut b = board(won);
     let ranked = tables.rank_root(&mut b, &[]).unwrap();
@@ -208,7 +213,8 @@ fn a_rounded_distance_on_the_hundredth_half_move_outranks_the_certain_outcomes_b
     for m in ["a1a5", "e1e2"] {
         assert!(ranked.moves.contains(&parse_uci(&legal, m).unwrap()), "{m}");
     }
-    // Kb2 reads 17 plies to the rook side's zeroing and Ka2 11, so only Kb2 may hold.
+    // After Kb2 the rook's side reads 17 plies to zeroing and after Ka2 only 11, so only Kb2 may
+    // reach the draw.
     let lost = "8/8/8/8/8/8/8/K1rk4 w - - 82 80";
     let mut b = board(lost);
     let ranked = tables.rank_root(&mut b, &[]).unwrap();
@@ -228,8 +234,8 @@ fn a_rounded_distance_on_the_hundredth_half_move_outranks_the_certain_outcomes_b
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A won root keeps only its fastest wins, here the two moves that read 26 plies to zeroing where
-/// every other win reads 28, and a lost root keeps every losing move.
+/// The two moves kept read 26 plies to zeroing and every other win reads 28, so a win that wastes
+/// time is never searched. A lost root is not narrowed this way.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_won_root_keeps_only_its_fastest_wins_and_a_lost_root_every_loss() {
@@ -249,7 +255,7 @@ fn a_won_root_keeps_only_its_fastest_wins_and_a_lost_root_every_loss() {
     assert_eq!(ranked.moves.len(), generate_legal(&lost).len());
 }
 
-/// The position `moves` reach from `fen`, its history kept so a repetition reads as one.
+/// The history is kept, so that a repetition is seen as one.
 fn replay(fen: &str, moves: &[Move]) -> Board {
     let mut b = board(fen);
     for &m in moves {
@@ -258,7 +264,7 @@ fn replay(fen: &str, moves: &[Move]) -> Board {
     b
 }
 
-/// The engine's move at a fixed depth among the moves the root keeps, as `go` gives them.
+/// Set up as `go` does it: only the moves the root keeps, and the tables.
 fn engine_move(tables: &Tables, ranked: &Ranked, fen: &str, moves: &[Move]) -> Move {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -268,7 +274,6 @@ fn engine_move(tables: &Tables, ranked: &Ranked, fen: &str, moves: &[Move]) -> M
     search.run(&mut Position::new(replay(fen, moves)), &mut Vec::new())
 }
 
-/// Among the loser's best-ranked moves, the one that leaves the winner furthest from zeroing.
 fn longest_resistance(tables: &Tables, game: &mut Board, moves: &[Move]) -> Move {
     let mut longest = None;
     for &m in moves {
@@ -284,9 +289,9 @@ fn longest_resistance(tables: &Tables, game: &mut Board, moves: &[Move]) -> Move
     longest.expect("a move for the loser").0
 }
 
-/// Each won position is played out by the engine at a fixed depth against the tables' longest
-/// resistance, and mated within the fifty-move rule. Each stretch between zeroing moves takes no
-/// more plies than its distance at the start, and one more where a rounded distance wastes one.
+/// The engine plays each won position out at a fixed depth against the defence that the tables say
+/// lasts longest. From one zeroing move to the next it may take at most one ply more than the
+/// distance at the start, because a rounded distance can hide one.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_won_ending_is_converted_within_the_fifty_move_rule_making_progress_every_move() {
@@ -338,8 +343,9 @@ fn a_won_ending_is_converted_within_the_fifty_move_rule_making_progress_every_mo
     }
 }
 
-/// Part-way through the counter the WDL files cannot say whether a win outlasts it, so the root
-/// reports the search's own score; at a zeroed counter, or through a zeroing move, the table's.
+/// With the counter part-way a table of results alone cannot say whether a win comes in time, so
+/// the root must report the search's own score. With the counter at zero, or where a capture or a
+/// pawn move wins, the table's result is certain.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_wdl_only_root_reports_the_table_only_where_the_counter_leaves_it_exact() {
@@ -364,8 +370,9 @@ fn a_wdl_only_root_reports_the_table_only_where_the_counter_leaves_it_exact() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Every thread is given the primary's root filter and its probing, whether the tables rank the
-/// root or the root is past the limit and only the search below it probes.
+/// Every thread must be given the same root moves and the same tables. At a limit of 7 the tables
+/// rank the root and the search asks none; at 3 the root has too many pieces, so only the search
+/// below it asks.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn every_search_thread_is_given_the_primary_s_filter_and_probing_with_tables() {
@@ -394,14 +401,14 @@ fn every_search_thread_is_given_the_primary_s_filter_and_probing_with_tables() {
             given[0].ends_with(&format!(" probes {probes}")),
             "{given:?}"
         );
-        // A ranked root keeps its two captures; past the limit the root is unfiltered.
+        // A ranked root keeps its two winning captures. Past the limit it is not ranked, so nothing
+        // is filtered.
         assert_eq!(given[0].contains(" filter [] "), probes, "{given:?}");
     }
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// `searchmoves` narrows the tables' ranking too, so a won root searched only through moves that
-/// draw reports the draw and plays one of them.
+/// The position is won, but only by moves the list leaves out, so the answer must be a draw.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn searchmoves_with_tables_ranks_and_reports_only_the_moves_named() {
@@ -426,8 +433,8 @@ fn searchmoves_with_tables_ranks_and_reports_only_the_moves_named() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// `go mate` stops on the mate the search finds at a ranked root and reports it as the mate, and a
-/// lost root the search finds mated reports the mate against it.
+/// A mate the search finds outranks the table's result, so a ranked root must report it, whichever
+/// side is mated.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_ranked_root_reports_a_mate_for_either_side_under_go_mate_or_depth() {
@@ -445,8 +452,8 @@ fn a_ranked_root_reports_a_mate_for_either_side_under_go_mate_or_depth() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Past the probe limit the root is not ranked, and a win the search reads from a table below it is
-/// printed as the band's large centipawn score, short of a mate.
+/// The root has more pieces than the limit allows, so it is not ranked, and the win comes from a
+/// table asked below it.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn an_unranked_root_prints_a_table_win_found_below_it_in_the_band() {
@@ -462,8 +469,7 @@ fn an_unranked_root_prints_a_table_win_found_below_it_in_the_band() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// A root whose budget is spent before its first probe is not ranked: the search answers alone,
-/// with a legal move and its own score rather than the table's.
+/// With no time left the root is not ranked, so the search answers alone, with its own score.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_root_with_no_time_left_is_not_probed() {
@@ -479,8 +485,8 @@ fn a_root_with_no_time_left_is_not_probed() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// The ranking asks before each probe and stops at the first no, so a stop or a spent budget waits
-/// for one probe at most rather than for every move the root has.
+/// `go_on` is asked before each probe, so a stop or a spent budget waits for one probe at most and
+/// not for one per move.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn the_root_ranking_stops_between_probes_when_told() {
@@ -496,8 +502,7 @@ fn the_root_ranking_stops_between_probes_when_told() {
     assert!(tables.rank_root_while(&mut b, &[], &|| true).is_some());
 }
 
-/// A drawn rank reads 0 whatever the search found, and a won or lost one the table's score unless
-/// the search found a mate for the side the table says wins.
+/// A mate from the search replaces the table's score only for the side the table says wins.
 #[test]
 fn a_ranked_root_reports_the_table_s_verdict_unless_the_search_mated() {
     for rank in [Rank::Draw, Rank::CursedWin, Rank::BlessedLoss] {
@@ -512,8 +517,8 @@ fn a_ranked_root_reports_the_table_s_verdict_unless_the_search_mated() {
     assert_eq!(Rank::Loss.reported(mate_in(3)), tb_loss_in(1));
 }
 
-/// A five-piece pawn ending where each king move wins and the e-pawn's push draws. At a counter of
-/// 89 only the wins ten plies from zeroing still end inside the hundredth half-move.
+/// Every king move wins here and the push of the e-pawn draws. From a counter of 89 only the wins
+/// ten plies from zeroing still come in time.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_five_piece_pawn_ending_keeps_only_the_wins_its_counter_allows() {
@@ -550,8 +555,8 @@ fn a_five_piece_pawn_ending_keeps_only_the_wins_its_counter_allows() {
     }
 }
 
-/// Black's last move was d7d5, so e5 takes en passant, and that wins as e6 does; without the square
-/// only e6 wins.
+/// Black's last move was d7-d5, so the pawn on e5 may take en passant, and that wins as e6 does.
+/// Without that right only e6 wins.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn an_en_passant_capture_in_a_five_piece_ending_is_ranked() {
@@ -566,9 +571,9 @@ fn an_en_passant_capture_in_a_five_piece_ending_is_ranked() {
     assert_eq!(spelled(&ranked.moves), ["e5e6"]);
 }
 
-/// Every quiet move into a loss is ranked at the counters putting its end a ply inside, on and a
-/// ply past the hundredth half-move. A rounded distance on it may be a ply longer, so it ranks
-/// below a certain win, and these five-piece tables must store at least one.
+/// The counter is set so that each distance ends one ply before, on and one ply after the hundredth
+/// half-move. On it a rounded distance may be one ply too long, so it ranks below a certain win,
+/// and the test means nothing unless at least one is rounded.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_rounded_five_piece_distance_on_the_hundredth_half_move_is_not_a_certain_win() {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The fixture is the single source of every expected value: test files hold only selectors,
-//! because a selector that stops matching fails loudly and a transcribed number that drifts fails
-//! silently. Embedded with `include_str!`, so the tests cannot run against a stale or missing copy.
+//! Expected values come from one fixture file, and a test picks its row by a few words of the row's
+//! text. Words that match nothing fail the test at once, while a number copied into a test could be
+//! wrong without anyone noticing.
 
-// Each test binary in this directory uses a different subset of this module.
+// Each test file uses only part of this module, so every one of them leaves something unused.
 #![allow(dead_code)]
 
 pub mod generative;
@@ -25,12 +25,8 @@ pub fn board(fen: &str) -> Board {
     Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
 }
 
-// ---------------------------------------------------------------------------
-// Fixture structure
-// ---------------------------------------------------------------------------
-
-/// Addressed by the name in the info string, never by the section: editing the document cannot
-/// silently repoint a test at different data.
+/// A block is found by the name on its opening line and never by its place in the file, so moving
+/// blocks about cannot point a test at other data.
 fn blocks() -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut fence: Option<(String, Vec<String>)> = None;
@@ -91,19 +87,15 @@ fn number(field: &str) -> u64 {
         .unwrap_or_else(|e| panic!("`{field}` is not a number: {e}"))
 }
 
-// ---------------------------------------------------------------------------
-// Section 1: standard perft suite
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 pub struct StandardPosition {
     pub name: String,
     pub fen: String,
-    /// Ascending.
+    /// Depth and node count, shallowest first.
     pub nodes: Vec<(u32, u64)>,
 }
 
-/// Keyed lowercased: the tables say `Kiwipete` and the TSV block says `kiwipete`.
+/// Keys are in lower case, because the tables write `Kiwipete` and the TSV block writes `kiwipete`.
 fn standard_fens() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for line in FIXTURE.lines() {
@@ -115,7 +107,7 @@ fn standard_fens() -> BTreeMap<String, String> {
         if cells.len() != 3 {
             continue;
         }
-        // A data row is `| <index> | <name> | `<fen>` |`.
+        // The heading and divider rows have no number in the first cell.
         if cells[0].parse::<u32>().is_err() {
             continue;
         }
@@ -127,8 +119,8 @@ fn standard_fens() -> BTreeMap<String, String> {
     out
 }
 
-/// Parsed only to check the two serializations against each other; the TSV block is what the tests
-/// assert with.
+/// Read only to check that the fixture's two copies of these counts agree. The tests compare
+/// against the TSV block.
 pub fn standard_summary_table() -> Vec<(String, u32, u64)> {
     let mut out = Vec::new();
     for line in FIXTURE.lines() {
@@ -145,7 +137,7 @@ pub fn standard_summary_table() -> Vec<(String, u32, u64)> {
             continue;
         }
         for (i, cell) in cells[1..].iter().enumerate() {
-            // An empty cell is a depth this corpus records no value for.
+            // An empty cell means that no count is recorded at that depth.
             if cell.is_empty() {
                 continue;
             }
@@ -195,15 +187,11 @@ pub fn standard(name: &str) -> StandardPosition {
         .unwrap_or_else(|| panic!("Section 1 has no position named `{name}`"))
 }
 
-// ---------------------------------------------------------------------------
-// Section 2: DFRC start arrays
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 pub struct DfrcArray {
-    /// Scharnagl index of White's back rank.
+    /// White's back rank, by its number in Scharnagl's list of the 960 start arrays.
     pub wid: u32,
-    /// Scharnagl index of Black's back rank.
+    /// Black's back rank, by its number in the same list.
     pub bid: u32,
     pub fen: String,
     pub nodes: Vec<(u32, u64)>,
@@ -235,15 +223,12 @@ pub fn dfrc(wid: u32, bid: u32) -> DfrcArray {
         .unwrap_or_else(|| panic!("Section 2 has no array {wid}/{bid}"))
 }
 
-// ---------------------------------------------------------------------------
-// Section 3: DFRC castling legality
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 pub struct CastlingCase {
-    /// Whether *any* castling move is legal in this position.
+    /// Whether any castling move is legal here, not whether the position is.
     pub legal: bool,
-    /// The castling move in king-takes-rook notation, when one is legal.
+    /// Written as Chess960 writes a castle: the king's square, then the square of the rook it
+    /// castles with.
     pub castling: Option<String>,
     pub fen: String,
     pub nodes: Vec<(u32, u64)>,
@@ -305,8 +290,8 @@ impl Stm {
     }
 }
 
-/// Every rule appears once per colour, because a rank-8 mirroring bug otherwise passes every White
-/// position. The keyword selects the rule; `stm` selects which mirror.
+/// The fixture holds each rule twice, for White and mirrored for Black, because a mistake made only
+/// on the eighth rank would pass every White position. `stm` picks which of the two.
 pub fn castling_case(keyword: &str, stm: Stm) -> CastlingCase {
     let mut hits: Vec<CastlingCase> = castling_cases()
         .into_iter()
@@ -321,7 +306,6 @@ pub fn castling_case(keyword: &str, stm: Stm) -> CastlingCase {
     hits.pop().expect("checked above")
 }
 
-/// Both mirrors of the rule `keyword` selects.
 pub fn castling_pair(keyword: &str) -> Vec<CastlingCase> {
     castling_cases()
         .into_iter()
@@ -329,7 +313,9 @@ pub fn castling_pair(keyword: &str) -> Vec<CastlingCase> {
         .collect()
 }
 
-/// The pairs proving king-to-destination notation ambiguous, one per colour.
+/// Positions where the king can castle or simply step to the square castling would take it to, so
+/// writing a castle as the king's new square would name two moves. Each is a FEN with its legal
+/// moves.
 pub fn ambiguity_proofs() -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     let mut fen: Option<String> = None;
@@ -351,10 +337,6 @@ pub fn ambiguity_proofs() -> Vec<(String, Vec<String>)> {
     );
     out
 }
-
-// ---------------------------------------------------------------------------
-// Section 4: check, evasion, promotion and en-passant edge cases
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct EdgeCase {
@@ -398,15 +380,17 @@ pub fn edge_case(keyword: &str) -> EdgeCase {
 #[derive(Clone, Debug)]
 pub struct ExpectedMoves {
     pub fen: String,
-    /// The count the fixture states in parentheses.
+    /// The count written beside the list, which `corpus_integrity.rs` checks against the list
+    /// itself.
     pub stated_count: usize,
     pub moves: Vec<String>,
-    /// The `--` commentary under the list, joined into one line.
+    /// The notes under the list, which start with `--`.
     pub annotation: String,
 }
 
 impl ExpectedMoves {
-    /// Parsed from the one shape the fixture uses: `<move> and <move> give check`.
+    /// Takes the moves written before the words `give check`, so a note worded any other way gives
+    /// none.
     pub fn checking_moves(&self) -> Vec<String> {
         let Some(idx) = self.annotation.find("give check") else {
             return Vec::new();
@@ -478,7 +462,7 @@ pub fn expected_move_lists() -> Vec<ExpectedMoves> {
                     .moves
                     .extend(moves.split_whitespace().map(str::to_string));
             } else {
-                // A continuation line of a wrapped move list.
+                // A long move list runs on over several lines.
                 entry
                     .moves
                     .extend(trimmed.split_whitespace().map(str::to_string));
@@ -501,17 +485,13 @@ pub fn expected_moves(fen: &str) -> ExpectedMoves {
         .unwrap_or_else(|| panic!("Section 4 has no expected move list for `{fen}`"))
 }
 
-// ---------------------------------------------------------------------------
-// Immediate-castle claims, FEN notation, rights-by-capture, capacity, divide
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 pub struct ImmediateCastle {
     pub wid: u32,
     pub bid: u32,
     pub stm: Stm,
     pub fen: String,
-    /// King-takes-rook.
+    /// The king's square, then the rook's.
     pub castling: String,
     pub nodes: Vec<(u32, u64)>,
 }
@@ -592,9 +572,8 @@ pub fn fen_notation(keyword: &str) -> FenNotation {
 #[derive(Clone, Debug)]
 pub struct RightsCapture {
     pub fen: String,
-    /// King-takes-rook UCI.
     pub mv: String,
-    /// The castling field, Shredder notation, before and after `mv`.
+    /// The castling field of the FEN before and after `mv`, with each rook named by its file.
     pub before: String,
     pub after: String,
     pub nodes: Vec<(u32, u64)>,
@@ -636,7 +615,7 @@ pub fn rights_capture(keyword: &str) -> RightsCapture {
     hits.pop().expect("checked above")
 }
 
-/// The 218-move position.
+/// The position with the most legal moves known, 218.
 pub fn move_capacity() -> EdgeCase {
     let r = tsv("move-capacity");
     assert_eq!(r.len(), 1, "move-capacity should hold exactly one position");
@@ -676,7 +655,7 @@ pub fn divides() -> Vec<DivideRow> {
         .collect()
 }
 
-/// Sorted by move.
+/// Sorted by move, so that a sorted list from the engine can be compared line by line.
 pub fn divide(name: &str, depth: u32) -> Vec<(String, u64)> {
     let mut rows: Vec<(String, u64)> = divides()
         .into_iter()
@@ -688,14 +667,14 @@ pub fn divide(name: &str, depth: u32) -> Vec<(String, u64)> {
     rows
 }
 
-/// The geometry of an en-passant capture that resolves a check.
+/// An en passant capture that answers a check by taking the pawn that gives it.
 #[derive(Clone, Debug)]
 pub struct EpEvasion {
     pub fen: String,
-    /// King-takes-rook UCI.
     pub mv: String,
     pub checker: String,
-    /// The target set a naive evasion generator searches; `mv`'s destination is not in it.
+    /// The checking piece's square and any between it and the king, where a piece other than the
+    /// king must usually land to answer the check. The en passant capture lands outside them.
     pub mask: Vec<String>,
     pub reason: String,
 }
@@ -724,13 +703,10 @@ pub fn ep_evasions() -> Vec<EpEvasion> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Tier selection
-// ---------------------------------------------------------------------------
-
 pub const FAST_STANDARD_MAX_DEPTH: u32 = 5;
-/// Five, not four: most start arrays cannot castle before depth five. About 98M nodes, against the
-/// standard suite's 469M in this tier.
+/// In 11 of the 20 start arrays neither side can castle before depth 5, so a limit of 4 would leave
+/// castling untested there. This is about 97 million nodes, against 480 million for the standard
+/// positions at their limit.
 pub const FAST_DFRC_MAX_DEPTH: u32 = 5;
 
 #[must_use]
@@ -751,15 +727,12 @@ pub fn deeper_than(nodes: &[(u32, u64)], max_depth: u32) -> Vec<(u32, u64)> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Assertions against the engine
-// ---------------------------------------------------------------------------
-
 fn labelled_board(label: &str, fen: &str) -> Board {
     Board::from_fen(fen).unwrap_or_else(|e| panic!("{label}: FEN rejected ({e:?})\n  {fen}"))
 }
 
-/// Reports every mismatch: one wrong depth is a different bug from a whole position wrong.
+/// Reports every depth that is wrong and not only the first, because one wrong depth and a whole
+/// position wrong point to different faults.
 pub fn assert_perft(label: &str, fen: &str, rows: &[(u32, u64)]) {
     assert!(
         !rows.is_empty(),
@@ -783,7 +756,7 @@ pub fn assert_perft(label: &str, fen: &str, rows: &[(u32, u64)]) {
     );
 }
 
-/// King-takes-rook spelling, sorted.
+/// Sorted, with a castle written as the king's square and then the rook's.
 #[must_use]
 pub fn legal_uci(label: &str, fen: &str) -> Vec<String> {
     let b = labelled_board(label, fen);
@@ -810,13 +783,14 @@ pub fn legal_moves(label: &str, fen: &str) -> Vec<(String, Move)> {
     moves
 }
 
-/// As a set, naming what is missing and what is spurious: a count can be right by cancellation.
+/// Compares the moves and not only how many there are, because one missing and one extra would
+/// leave the count right.
 pub fn assert_move_list(label: &str, expected: &[String], got: &[String]) {
     let want: std::collections::BTreeSet<&String> = expected.iter().collect();
     let have: std::collections::BTreeSet<&String> = got.iter().collect();
     let missing: Vec<&&String> = want.difference(&have).collect();
     let spurious: Vec<&&String> = have.difference(&want).collect();
-    // Length separately: a generator emitting every move twice has an identical set.
+    // The sets alone would not show a move that was generated twice.
     assert_eq!(
         got.len(),
         expected.len(),
@@ -878,8 +852,9 @@ pub fn legal_move_named(label: &str, fen: &str, uci: &str) -> Move {
         .1
 }
 
-/// Every selector matches a row and every row exactly one selector. Per-selector uniqueness is not
-/// enough: two selectors can resolve to one row and leave a third untested.
+/// Every row must be reached by exactly one selector, and every selector must reach a row. Checking
+/// only that each selector finds one row would miss two that find the same row and leave another
+/// untested.
 pub fn assert_selectors_partition(label: &str, selectors: &[&str], reasons: &[String]) {
     let mut uncovered: Vec<&String> = Vec::new();
     let mut multiply_covered: Vec<(String, Vec<&str>)> = Vec::new();

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The main search's picker against the sort it replaces: the same moves in the same order, ties
-//! included, and SEE computed only for noisy candidates examined in rank order.
+//! The picker hands the main search its moves one at a time, and must give the same order as a
+//! plain sort of the whole list, which is kept in the test support. It must also work out an
+//! exchange, with `see`, only for the captures and promotions whose turn has come.
 
 mod support;
 
@@ -19,8 +20,8 @@ use cadence_engine::static_exchange::{self, see};
 use cadence_engine::transposition_table::{self, Table};
 use support::board;
 
-/// The corpus and every position one move from it, about eleven hundred, so that losing captures,
-/// promotions and long quiet lists all occur.
+/// The positions one move on from the corpus are added so that losing captures, promotions and long
+/// lists of quiet moves all occur.
 fn corpus_and_children() -> Vec<String> {
     let mut out = Vec::new();
     for fen in support::corpus_fens() {
@@ -35,14 +36,15 @@ fn corpus_and_children() -> Vec<String> {
     out
 }
 
-/// A real search's tables: both sides' butterfly rows, and for each side to move the continuation
-/// row at each offset that scores the most of its moves.
+/// Each continuation row is the one that scores the most of that side's moves, so that it really
+/// changes the order.
 struct Searched {
     butterfly: [Vec<i32>; 2],
     continuation: [[Vec<i16>; 2]; 2],
 }
 
-/// Searched once and shared, so the quiet moves are ranked as a search ranks them.
+/// The scores come from a real search, made once and shared, so that the quiet moves are ranked as
+/// they would be in play.
 fn searched() -> &'static Searched {
     static SEARCHED: OnceLock<Searched> = OnceLock::new();
     SEARCHED.get_or_init(|| {
@@ -79,7 +81,6 @@ fn searched_history() -> [Vec<i32>; 2] {
     searched().butterfly.clone()
 }
 
-/// The butterfly row alone, which is the sort's order of before the continuation history.
 fn butterfly(history: &[Vec<i32>; 2]) -> [Tables<'_>; 2] {
     [
         Tables::butterfly(&history[0]),
@@ -87,7 +88,6 @@ fn butterfly(history: &[Vec<i32>; 2]) -> [Tables<'_>; 2] {
     ]
 }
 
-/// The butterfly row and both offsets' continuation rows, planted from a real search.
 fn in_context(side: Colour, history: &[i32]) -> Tables<'_> {
     let rows = &searched().continuation[side.index()];
     Tables {
@@ -96,7 +96,7 @@ fn in_context(side: Colour, history: &[i32]) -> Tables<'_> {
     }
 }
 
-/// The two quiet moves generated last, where an unordered list would try them last.
+/// Taken from the end of the list, where an unsorted list would try them last.
 fn late_killers(b: &Board) -> [Move; 2] {
     let q: Vec<Move> = generate_legal(b).iter().filter(|m| !m.is_noisy()).collect();
     match q.len() {
@@ -106,14 +106,16 @@ fn late_killers(b: &Board) -> [Move; 2] {
     }
 }
 
-/// The node's list as the search holds it after the table's move is put in front.
+/// The list as the search has it once the table's move is in front, and the index where the rest
+/// begins.
 fn node_list(b: &Board, tt_move: Move) -> (MoveList, usize) {
     let mut list = generate_legal(b);
     let start = usize::from(order_first(&mut list, tt_move));
     (list, start)
 }
 
-/// The sequence the picker yields, and the exchanges it had read when it yielded each move.
+/// Returns the moves in the order they were handed out, and how many exchanges had been worked out
+/// by each one.
 fn picked(
     b: &Board,
     mut list: MoveList,
@@ -143,8 +145,7 @@ fn sorted(
     list.iter().collect()
 }
 
-/// Every position with no table move and with its last legal move planted as the table's, with no
-/// killers and with two planted late, ranked by the side to move's view.
+/// Tries every position with and without a table move, and with and without killers.
 fn each_node(
     views: &[Tables<'_>; 2],
     mut check: impl FnMut(&str, &Board, MoveList, usize, [Move; 2], &Tables<'_>),
@@ -182,8 +183,8 @@ fn the_picker_yields_the_sorted_order_in_every_position() {
     assert!(nodes > 4_000, "only {nodes} nodes checked");
 }
 
-/// The search's history moves while the moves ahead of the quiet ones are searched, so the picker
-/// asks for it once, at the first quiet move that is not a killer, and never where there is none.
+/// The history changes while the earlier moves are searched, so the picker must ask for it only
+/// when it reaches the first quiet move that is not a killer, and only once.
 #[test]
 fn the_quiet_moves_are_keyed_once_when_the_first_is_reached() {
     let history = searched_history();
@@ -226,8 +227,8 @@ fn the_quiet_moves_are_keyed_once_when_the_first_is_reached() {
     );
 }
 
-/// A planted row is where the picker and the oracle would first disagree, so both offsets carry one
-/// that scores many of the side's moves.
+/// The continuation rows are where the picker and the plain sort are most likely to differ, so both
+/// rows used here score many of the side's moves.
 #[test]
 fn the_picker_yields_the_oracles_order_with_planted_context() {
     let history = searched_history();
@@ -256,8 +257,9 @@ fn the_picker_yields_the_oracles_order_with_planted_context() {
     );
 }
 
-/// The control: an empty view, and a butterfly row with no continuation row, are the sort's order
-/// before the continuation history.
+/// The picker must also agree with the sort where it is given no continuation row. A search from
+/// the root never does that: the root has no picker, and a null move, which leaves no row, is never
+/// played at the root or straight after another.
 #[test]
 fn with_no_context_every_key_is_the_butterflys() {
     let history = searched_history();
@@ -272,8 +274,8 @@ fn with_no_context_every_key_is_the_butterflys() {
     }
 }
 
-/// Every quiet move at one history score, so the quiet band is a single tie, beside the noisy
-/// moves of equal MVV-LVA key the corpus already holds.
+/// Every quiet move has the same score here, so all of them tie. The corpus already has noisy moves
+/// that tie.
 #[test]
 fn ties_fall_in_generation_order() {
     let flat = [vec![300; SPAN], vec![300; SPAN]];
@@ -302,9 +304,9 @@ fn ties_fall_in_generation_order() {
     );
 }
 
-/// SEE is computed only for noisy candidates examined while selecting the next move, in rank order,
-/// and never for lower-ranked, unvisited ones: none for the table's move, every noisy move ranked at
-/// or above a winning one when it is yielded, and each noisy move once by the end.
+/// An exchange takes time to work out and the node may be cut off before it matters, so it is
+/// worked out only for the noisy move next in line, the best-ranked first. None is worked out for
+/// the table's move.
 #[test]
 fn see_is_computed_only_for_noisy_candidates_examined_in_rank_order() {
     let history = searched_history();
@@ -344,8 +346,8 @@ fn see_is_computed_only_for_noisy_candidates_examined_in_rank_order() {
     );
 }
 
-/// Each move's verdict is its exchange read below zero for a noisy move past the table's, and false
-/// for the table's move, which is yielded unread, and for every quiet move.
+/// The table's move is handed out before its exchange is worked out, so `lost` must be false for it
+/// even where it does lose material.
 #[test]
 fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
     let history = searched_history();
@@ -366,8 +368,8 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
     assert!(losing > 1_000, "only {losing} losing verdicts asked");
 }
 
-/// Every exchange a search reads is one the picker, `ProbCut`, the quiescence search or the evasion
-/// sort counts where it reads it, so the main search's loop reads none of its own.
+/// The total counts every exchange worked out anywhere, so if the main search's own loop worked one
+/// out, the two sides would differ.
 #[test]
 fn a_search_reads_each_exchange_where_it_is_counted() {
     use support::MIDDLEGAME;
@@ -398,8 +400,8 @@ fn fresh() -> [Slot; MAX_MOVES] {
     [Slot::default(); MAX_MOVES]
 }
 
-/// The picker's sequence over `slots`, held to each move of the list exactly once and to the sort's
-/// order, by the butterfly row alone and again with continuation rows planted.
+/// Checks the picker without and then with continuation rows, and returns the order it gave without
+/// them. `slots` is passed in so that a test can leave another list's entries in it.
 fn checked(
     b: &Board,
     list: &MoveList,
@@ -509,7 +511,6 @@ fn an_empty_list_yields_nothing() {
     assert_eq!(picker.exchanges(), 0);
 }
 
-/// A quiet move and a capture, each alone, with and without being the table's move.
 #[test]
 fn a_single_move_list_yields_it_once() {
     let b = board(&support::standard_fen("kiwipete"));
@@ -539,7 +540,7 @@ fn an_all_quiet_list_is_the_sorted_order() {
     }
 }
 
-/// Only the losing captures of positions holding two or more, so the list is one band.
+/// Positions with fewer than two losing captures are left out, because they have no order to check.
 #[test]
 fn an_all_losing_capture_list_is_the_sorted_order() {
     let mut cases = 0;
@@ -562,7 +563,7 @@ fn an_all_losing_capture_list_is_the_sorted_order() {
     assert!(cases > 20, "only {cases} lists of losing captures");
 }
 
-/// Every promotion loses to the rook, so all four fall in the losing promotions' band.
+/// The rook on a8 takes back on e8, so all four promotions lose material.
 #[test]
 fn losing_underpromotions_keep_the_sorted_order() {
     let b = board("r6k/4P3/8/8/8/8/8/4K3 w - - 0 1");
@@ -626,8 +627,8 @@ fn a_list_near_max_moves_is_the_sorted_order() {
     }
 }
 
-/// One row of slots, left holding a longer list's entries, then reused for a shorter list, with and
-/// without the table's move at its head.
+/// The search uses the same slots again at its next node, so what a longer list left there must not
+/// affect a shorter one.
 #[test]
 fn a_reused_row_poisoned_by_a_longer_list_keeps_the_sorted_order() {
     let history = searched_history();
@@ -651,8 +652,8 @@ fn a_reused_row_poisoned_by_a_longer_list_keeps_the_sorted_order() {
     }
 }
 
-/// The capture ranked first loses and the one ranked second wins, so both are examined before the
-/// first noisy move is yielded, and nothing more by the end.
+/// The capture ranked first loses material and the second does not, so both exchanges are needed
+/// before a capture can be handed out, and none after that.
 #[test]
 fn a_high_ranked_losing_capture_before_a_winning_one_costs_two_see_calls() {
     let b = board("4k3/8/2p5/3r4/4n3/6N1/8/K2Q4 w - - 0 1");
@@ -681,7 +682,6 @@ fn a_high_ranked_losing_capture_before_a_winning_one_costs_two_see_calls() {
     assert_eq!(picker.exchanges(), 2, "each noisy move once");
 }
 
-/// A start at or past the list's end leaves the list as it was, as the sort did.
 #[test]
 fn sort_from_leaves_a_list_alone_from_a_start_at_or_past_its_end() {
     let b = board(&support::standard_fen("kiwipete"));

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A stopped search's marker is no score, so a debug build refuses it wherever a score is
-//! classified.
+//! A stopped node returns `ABORTED`, which is not a score. A debug build panics where it is
+//! classified as a mate or a decided score, or stored in the table, but a plain comparison does not
+//! catch it.
 
 use cadence_engine::score::{self, ABORTED};
 
-/// Classifying the marker is a bug, which a debug build catches where it happens.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "not a score")]
@@ -13,7 +13,7 @@ fn the_stopped_marker_is_refused_where_a_score_is_classified() {
     let _ = score::is_decisive(ABORTED);
 }
 
-/// Its negation too, which is what a parent reading the stopped child would hold.
+/// The negation is what a node holds after reading a stopped child.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "not a score")]
@@ -21,7 +21,8 @@ fn the_negated_marker_is_refused_too() {
     let _ = score::is_mate(-ABORTED);
 }
 
-/// Storing it is refused as well, so no table entry can hold it.
+/// Every score passes through `to_tt` on its way into the table, so refusing the marker there keeps
+/// it out.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "not a score")]

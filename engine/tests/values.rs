@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence datagen values` on a chunk built here from random legal games: the file it writes is
-//! tied to the chunk and holds one value for every stored move.
+//! `cadence datagen values` writes a file for a chunk of games, tied to it by checksum and holding
+//! one value for every stored move. The chunk here is built from random legal games.
 
 #![cfg(feature = "packed-datagen")]
 
@@ -29,7 +29,6 @@ fn scratch(name: &str) -> support::Scratch {
     support::Scratch::new(&format!("values-{name}"))
 }
 
-/// A legal game from a Chess960 start: random plies, then up to `length` random moves.
 fn game(rng: &mut Rng, index: u32, length: usize) -> GameRecord {
     let white = u16::try_from(rng.below(960)).expect("below 960");
     let black = u16::try_from(rng.below(960)).expect("below 960");
@@ -144,9 +143,9 @@ fn another_kind_of_value_or_no_directory_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Each value is the evaluation of the position its move was played from, and the first of them the
-/// position the record's arrays and random plies reach. The game is replayed here by hand, so the
-/// function's own replay is held to another.
+/// A move's value is the evaluation of the position it was played from, and the first such position
+/// comes after the start and the random plies. The game is played again here by hand, so the
+/// function's own replay is compared with another.
 #[test]
 fn a_game_s_values_are_those_of_its_positions_after_the_random_plies() {
     let mut rng = Rng::new(11);

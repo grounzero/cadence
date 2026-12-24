@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Built at compile time from a fixed seed, so two builds agree.
+//! The random numbers that are combined into the key of a position. They are made at compile time
+//! from a fixed seed, so that every build has the same ones.
 
 use crate::castling::CastlingRights;
 use crate::random::splitmix64;
 use crate::types::{File, Piece, Square};
 
-/// Changing it invalidates any stored record that carried keys.
+/// Changing this changes every key, which makes any saved file that holds keys useless.
 const SEED: u64 = 0x00CA_DE7C_E5EE_D002;
 
-/// Drawn in this order, which the keys depend on.
+/// The numbers are drawn in this order, so drawing any of them earlier or later changes the keys.
 struct Tables {
     piece: [[u64; 64]; 12],
     side: u64,
@@ -53,7 +54,8 @@ const fn build() -> Tables {
     let mut rook = [[0u64; 8]; 4];
     let mut i = 0;
     while i < 4 {
-        // Even indices are king side, whose standard rook stands on the h-file.
+        // Even indices are the king side, as `castling::ci` numbers them, where the standard rook
+        // stands on the h file.
         let standard = if i % 2 == 0 { 7 } else { 0 };
         let mut file = 0;
         while file < 8 {
@@ -75,7 +77,8 @@ const fn build() -> Tables {
 
 static TABLES: Tables = build();
 
-/// The same keys at compile time, for a table built from them there.
+/// For `cycles`, which builds a table from these keys at compile time, when [`piece`] and [`side`]
+/// cannot be called.
 #[must_use]
 pub(crate) const fn piece_and_side_keys() -> ([[u64; 64]; 12], u64) {
     let tables = build();
@@ -88,29 +91,30 @@ pub fn piece(piece: Piece, sq: Square) -> u64 {
     TABLES.piece[piece.index()][sq.index()]
 }
 
-/// Mixed in when Black is to move.
+/// Part of the key when Black is to move.
 #[inline]
 #[must_use]
 pub fn side() -> u64 {
     TABLES.side
 }
 
-/// One key per rights set: losing a right XORs the old set's key out and the new one's in.
+/// There is one number for each set of rights and not one for each right, so losing a right means
+/// replacing the whole number.
 #[inline]
 #[must_use]
 pub fn castling(rights: CastlingRights) -> u64 {
     TABLES.castling[rights.zobrist_index()]
 }
 
-/// The file of the rook right `right` belongs to, indexed as `castling::ci` indexes the rights.
-/// Zero on a standard layout's file, so a standard position keys its rights set alone.
+/// `right` is numbered as `castling::ci` numbers the rights. The result is 0 for a rook on its
+/// standard file, so the key of a standard position takes nothing from here.
 #[inline]
 #[must_use]
 pub fn castling_rook(right: usize, file: File) -> u64 {
     TABLES.rook[right][file.index()]
 }
 
-/// Only when a capture is available.
+/// Part of the key only when an en passant capture is legal.
 #[inline]
 #[must_use]
 pub fn ep(file: File) -> u64 {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two share only the board they read: the naive one applies each move to a copy of the
-//! placement and tests king safety with its own ray walks, so a disagreement names the move.
-//! Duplicates are caught separately: a doubled move has the right set and the wrong count.
+//! Compares `generate_legal` with `support::naive`, which shares only the board with it: it plays
+//! each move on a copy of the pieces and looks for attacks on the king with its own code. A
+//! disagreement therefore names the move that is wrong.
 
 mod support;
 
@@ -44,7 +44,6 @@ fn assert_same_moves(label: &str, board: &mut Board) {
         "{label}: generate_legal emitted a move twice\n  {}\n  {fast_uci:?}",
         board.to_fen(cadence_core::FenStyle::Shredder)
     );
-    // The same flag bits, not just the spellings.
     let mut fast_bits: Vec<u16> = fast.iter().map(|m| m.to_bits()).collect();
     let mut slow_bits: Vec<u16> = slow.iter().map(|m| m.to_bits()).collect();
     fast_bits.sort_unstable();
@@ -99,8 +98,8 @@ fn generate_legal_matches_the_naive_generator_along_walks() {
             if legal.is_empty() {
                 break;
             }
-            // Prefer the rare kinds, as the position walk does, so castling,
-            // en passant and promotion are compared often rather than by luck.
+            // Rare kinds of move are chosen half the time there is one, because purely random games
+            // seldom reach them.
             let rare: Vec<Move> = legal
                 .iter()
                 .filter(|m| m.is_castle() || m.is_en_passant() || m.is_promotion())
@@ -123,9 +122,9 @@ fn generate_legal_matches_the_naive_generator_along_walks() {
 
 #[test]
 fn generate_legal_matches_the_naive_generator_with_the_opponent_in_check() {
-    // Unreachable positions `from_fen` accepts, where the two once differed. The second family has
-    // the kings adjacent, where the enemy king attacks ours as well as standing on a square we can
-    // move to.
+    // No game reaches these positions, but `from_fen` accepts them. In every second one drawn the
+    // kings touch, so the enemy king gives check and also stands on a square that the king could
+    // otherwise move to.
     let mut rng = generate::Rng::new(0x1E9A_3000_0000_0003);
     let mut compared = 0usize;
     let mut touching = 0usize;

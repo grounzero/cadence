@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The output layer's weighted sum of squared clamped lanes, sixteen lanes a step in 256-bit
-//! registers where the build has AVX2, with [`output_dot_twin`] as the safe reference everywhere.
+//! The sum that the neural network's output layer is made of. Where the build has AVX2 it is worked
+//! out sixteen values at a time in 256-bit registers, and [`output_dot_twin`] is the safe version
+//! that it must always agree with.
 
-/// Lanes of `i16` in one 256-bit register.
+/// How many `i16` values one 256-bit register holds. Each of those places is called a lane.
 pub const LANES: usize = 16;
 
-/// The sum over lanes of `c * w * c`, each `c` the lane's sum clamped to `[0, ceiling]` and each
-/// `c * w` taken in `i16`; slices of other lengths or builds without AVX2 take the twin.
+/// Adds up `c * w * c` over all lanes, where `c` is the lane's value from `sums` limited to
+/// `[0, ceiling]` and `c * w` is taken in `i16`. A length that is not a multiple of [`LANES`], or a
+/// build without AVX2, uses the twin.
 ///
-/// The contract: for slices of equal length whose every `c * w` fits an `i16` and whose total of
-/// `|c * w * c|` fits an `i32`, the result is exactly the twin's.
+/// The contract: for a `ceiling` of 0 or more and slices of equal length, whose every `c * w` fits
+/// an `i16` and whose total of `|c * w * c|` fits an `i32`, the result is exactly the twin's.
 ///
 /// # Panics
 ///
-/// If the slices differ in length. The twin panics, in a debug build, on an overflow the contract
-/// excludes.
+/// If the slices differ in length. The twin also panics on a negative `ceiling` and, in a debug
+/// build, on an overflow, both of which the contract rules out.
 #[inline]
 #[must_use]
 pub fn output_dot(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
@@ -28,8 +30,7 @@ pub fn output_dot(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
     output_dot_twin(sums, weights, ceiling)
 }
 
-/// The safe twin of [`output_dot`]: the same arithmetic one lane at a time, in the order the
-/// output layer has always summed it.
+/// The safe twin of [`output_dot`], which does the same arithmetic one lane at a time.
 #[inline]
 #[must_use]
 pub fn output_dot_twin(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
@@ -42,8 +43,8 @@ pub fn output_dot_twin(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
         .sum()
 }
 
-/// The blocks of sixteen lanes the wide form loads, step by step, from the front of both slices:
-/// whole steps only, each block a part of its slice.
+/// Gives only whole blocks of sixteen lanes and leaves out any lanes after the last one. Each block
+/// lies inside its slice, which is what makes the loads in `wide` safe.
 #[cfg(any(kani, test, all(target_arch = "x86_64", target_feature = "avx2")))]
 #[inline]
 fn steps<'a>(
@@ -56,8 +57,9 @@ fn steps<'a>(
         .zip(weights.as_chunks::<LANES>().0)
 }
 
-/// Sixteen lanes a step: clamp, multiply by the weight in 16 bits, multiply by the clamp again
-/// with adjacent pairs added into 32 bits, and accumulate; the eight sums are added at the end.
+/// Multiplies by the weight first, because the contract says that this product fits in 16 bits. The
+/// second multiplication then adds neighbouring pairs into 32 bits, which leaves eight sums to add
+/// together at the end.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(kani)))]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -100,7 +102,7 @@ fn wide(sums: &[i16], weights: &[i16], ceiling: i16) -> i32 {
 mod tests {
     use super::{LANES, output_dot, output_dot_twin, steps};
 
-    /// A fixed stream of words, so every run checks the same lanes.
+    /// Gives the same numbers for the same seed, so that every run checks the same lanes.
     fn stream(seed: u64) -> impl FnMut() -> u64 {
         let mut state = seed;
         move || {
@@ -111,8 +113,8 @@ mod tests {
         }
     }
 
-    /// Sums across the clamp's both ends and weights up to 64 in size, the load check's bound for
-    /// a full block of 512 lanes.
+    /// The sums go past both ends of the clamp. The weights go up to 64 in size, the most that the
+    /// check on loading a net allows for all 512 lanes of a full block at once.
     fn lanes(len: usize, seed: u64) -> (Vec<i16>, Vec<i16>) {
         let mut next = stream(seed);
         let mut draw = |span: u64| i16::try_from(next() % span).expect("a span inside i16");
@@ -136,7 +138,8 @@ mod tests {
         }
     }
 
-    /// Every lane at the clamp's top with the largest weight, the sum the load check allows at most.
+    /// Every lane is at the top of the clamp, with the largest weight that the check on loading a
+    /// net allows for all 512 lanes at once.
     #[test]
     fn the_largest_allowed_sum_matches_the_twin() {
         for weight in [64_i16, -64] {
@@ -148,7 +151,6 @@ mod tests {
         }
     }
 
-    /// Lanes below the floor count nothing, whatever their weight.
     #[test]
     fn a_lane_below_zero_counts_nothing() {
         let s = vec![-1_i16; 64];
@@ -156,7 +158,6 @@ mod tests {
         assert_eq!(output_dot(&s, &w, 255), 0);
     }
 
-    /// A length that is not whole steps takes the twin, and so agrees with it.
     #[test]
     fn a_partial_length_takes_the_twin() {
         for len in [1, 15, 17, 100] {
@@ -169,7 +170,6 @@ mod tests {
         }
     }
 
-    /// Other ceilings clamp alike in both forms.
     #[test]
     fn each_ceiling_clamps_alike() {
         let (s, w) = lanes(256, 11);
@@ -181,9 +181,8 @@ mod tests {
         }
     }
 
-    /// Random lengths, sums across the whole range and the largest weights the contract allows at
-    /// each length, the primitive against its twin every time: the fuzzing 2.6 asks of a primitive
-    /// that takes input.
+    /// This is the fuzzing that `unsafe` code needs when it takes data. The weights go up to 64 in
+    /// size, or less where a long slice needs that to stay inside the contract.
     #[test]
     fn random_inputs_within_the_contract_match_the_twin() {
         let mut next = stream(0x5eed_0001);
@@ -207,8 +206,6 @@ mod tests {
         }
     }
 
-    /// The blocks are the slices' whole steps, in order and side by side, and a partial step is
-    /// left out.
     #[test]
     fn the_steps_are_the_whole_blocks_in_order() {
         let s: Vec<i16> = (0..40).collect();
@@ -229,9 +226,9 @@ mod tests {
 mod proofs {
     use super::{LANES, output_dot, output_dot_twin, steps};
 
-    /// The contract on one whole step of sixteen lanes, under Kani where the wide form is the
-    /// twin: within the load check's bounds no product or sum overflows, which Kani checks at
-    /// every operation, so the sum is exact.
+    /// Proves that in one step of sixteen lanes, with no weight above 64 in size, no product or sum
+    /// overflows, so the result is exact. Kani runs the twin and not `wide`, and a net that loads
+    /// may hold single weights of up to 127.
     #[kani::proof]
     #[kani::unwind(17)]
     fn no_lane_overflows_within_the_load_checks_bounds() {
@@ -245,8 +242,8 @@ mod proofs {
         assert!(got.unsigned_abs() <= 16 * 255 * 255 * 64);
     }
 
-    /// Every block the wide form loads lies inside its slice, for slices of equal length up to
-    /// four steps, whole or not, and there is one block a whole step.
+    /// Proves that every block `wide` loads lies inside its slice, and that there is one block for
+    /// each whole step. It covers slices of equal length up to four steps, whole or not.
     #[kani::proof]
     #[kani::unwind(6)]
     fn every_load_stays_inside_both_slices() {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A ponderhit reproduced in process, alone in a test binary of its own so no other test's search
-//! competes for the cores it is timed on. The search must stop where a fresh search with the same
-//! iteration times would, stepped through each iteration, its deadlines moved by the time pondered.
+//! A `ponderhit` says that the opponent played the move being pondered. The search must then stop
+//! exactly where one that never pondered would have with the same iteration times, and these tests
+//! have a binary of their own so that no other test's search competes for the cores while they are
+//! timed.
 
 mod support;
 
@@ -20,7 +21,8 @@ use cadence_engine::transposition_table::Table;
 
 use support::HEDGEHOG;
 
-/// Sudden death, an increment, a move count and a fixed time, each pondered.
+/// One of each kind of clock: no increment, an increment, a number of moves to the next time
+/// control, and a fixed time for the move.
 const PONDERS: [&str; 4] = [
     "ponder wtime 6000 btime 6000",
     "ponder wtime 6000 btime 6000 winc 60 binc 60",
@@ -28,17 +30,19 @@ const PONDERS: [&str; 4] = [
     "ponder movetime 900",
 ];
 
-/// Short of the soft budget, inside one iteration, and well past the hard one.
+/// From before the soft time limit to well past the hard one.
 const PONDERED_MS: [u64; 4] = [150, 600, 1500, 3000];
 
-/// The hit is timed when it is read, just before the raiser reads the clock, so the offset the
-/// search used lies this far before the raise at most: two readings, each rounded to milliseconds.
+/// The hit is timed just before the test reads the clock for `raised`, so the search may have used
+/// a time up to this much earlier. Each of the two readings is rounded to a millisecond.
 const TIMED_WITHIN_MS: u64 = 2;
 
-/// How far past a deadline the search may answer: its clock checks and a stalled runner.
+/// How late the search may answer after a deadline, for the time between its clock checks and for a
+/// busy test machine.
 const LATE_MS: u64 = 150;
 
-/// An info line's `time` and the search's own reading at that iteration differ by this at most.
+/// The `time` on an `info` line and the search's own record of the same iteration are read at
+/// slightly different moments, so they may differ by this much.
 const READ_APART_MS: u64 = 20;
 
 fn limits(s: &str) -> Limits {
@@ -63,19 +67,20 @@ fn info_times(out: &[u8]) -> Vec<u64> {
         .collect()
 }
 
-/// What one reproduced hit leaves to compare.
 struct Hit {
-    /// From the search's own record, in ms from when pondering began.
+    /// When each iteration ended, from the search's own record, in milliseconds since pondering
+    /// began.
     ladder: Vec<u64>,
-    /// The `time` of each iteration's `info` line, from the same origin.
+    /// The `time` on each iteration's `info` line, counted from the same moment.
     reported: Vec<u64>,
-    /// Completed iterations in a row on one move, at each completed iteration.
+    /// How many iterations in a row had chosen the same move, at the end of each iteration.
     runs: Vec<usize>,
-    /// Thousandths of the soft budget the scores so far earn, at each completed iteration.
+    /// How far the scores so far stretch the soft time limit, at the end of each iteration, in
+    /// thousandths.
     scales: Vec<u64>,
-    /// When the flag was raised, in ms from the origin.
+    /// When the hit was given, in milliseconds since pondering began.
     raised: u64,
-    /// When the search returned, in ms from the origin.
+    /// When the search returned, counted from the same moment.
     returned: u64,
 }
 
@@ -124,20 +129,20 @@ fn reproduce(ponder: &str, pondered: u64) -> Hit {
     }
 }
 
-/// How a fresh search over the same iteration times would end.
+/// How a search that never pondered would end, given the same iteration times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
-    /// At the hit, with this many completed: one of the iterations pondered would not have started
-    /// the next, and the deepest costs nothing more.
+    /// As soon as the hit comes, with this many iterations completed. A fresh search would have
+    /// stopped after one of those, and answering from the deepest costs no more time.
     AtHit(usize),
-    /// Between iterations, after this many.
+    /// Between two iterations, after this many.
     After(usize),
-    /// Inside the next iteration, at the hard deadline, after this many.
+    /// In the middle of an iteration, at the hard time limit, after this many were completed.
     AtHard(usize),
 }
 
-/// The fresh search's decisions over `ladder`, its deadlines moved by `offset`, taken one iteration
-/// at a time in order: every one pondered, at the hit, then one after each completed iteration.
+/// Takes the decisions one iteration at a time: for every one completed while pondering, and then
+/// after each later one. `offset` is the time pondered, by which both deadlines move.
 fn fresh(
     clocked: &Limits,
     ladder: &[u64],
@@ -169,8 +174,8 @@ fn fresh(
     End::AtHard(ladder.len())
 }
 
-/// The record is the search's, timed from when pondering began, so it is the input a fresh search
-/// with the same iteration times would decide on.
+/// What the search decides after the hit rests on these times, so they must count from when
+/// pondering began and not from the hit.
 #[test]
 fn a_ponderhit_keeps_the_iteration_times_from_the_ponder() {
     for pondered in PONDERED_MS {
@@ -194,8 +199,9 @@ fn a_ponderhit_keeps_the_iteration_times_from_the_ponder() {
     }
 }
 
-/// The search stops where that fresh search would and when: at once where an iteration pondered
-/// would not have started the next, else at the iteration or the moved hard deadline it ends on.
+/// If a fresh search would have stopped during the pondering, this one must answer at once.
+/// Otherwise it must stop after the same iteration, or at the hard time limit moved by the time
+/// pondered.
 #[test]
 fn a_ponderhit_stops_where_and_when_a_fresh_search_with_the_same_times_would() {
     for ponder in PONDERS {

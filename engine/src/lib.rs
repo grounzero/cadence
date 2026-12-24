@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The binary in `main.rs` is a thin dispatcher over this library.
+//! The engine is a library so that tests can call it directly; the program in `main.rs` only picks
+//! a subcommand.
 
 #![forbid(unsafe_code)]
 

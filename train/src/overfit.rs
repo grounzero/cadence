@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The overfit test's set and bar: a small consistent set the recipe must memorise at the result
-//! share's own meaning, beside a reading of how far a real set's loss falls below a constant guess.
+//! A test of the recipe itself: trained on a small set whose targets are consistent, it must
+//! memorise them. Beside that, it reads how far the loss on real data falls below that of a
+//! constant guess.
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
@@ -15,37 +16,37 @@ use cadence_dataset::trainer::{RECORD_LEN, encode};
 
 use crate::validate::{Example, example, sigmoid, target};
 
-/// Positions in the synthetic set, each a distinct network input with one target.
+/// Each position is a different network input with one target.
 pub const SYNTHETIC_POSITIONS: usize = 64;
 
-/// How far a memorised position's output may sit from its target, as a probability.
+/// The furthest a memorised position's output may be from its target, as a probability.
 pub const MEMORISED: f64 = 0.02;
 
-/// How far, on average, the memorised outputs must sit from the reading with the shares swapped,
-/// so the trainer's meaning of the result share is the one the recipe states.
+/// The outputs must be further than this, on average, from the targets with the two shares swapped.
+/// That shows the trainer means the same by the result share as the recipe does.
 pub const BLEND_GAP: f64 = 0.1;
 
-/// Records the constant guess is read over, from the start of the data.
+/// The constant guess is worked out from this many records at the start of the data.
 pub const REAL_SAMPLE: usize = 100_000;
 
-/// The record's occupancy and piece bytes, which with the side to move as White are the network's
-/// whole input.
+/// The bytes of a record that hold the pieces. The side to move is always stored as White, so these
+/// are the network's whole input.
 const INPUT: usize = 24;
 
-/// What the synthetic part read: the largest distance from a target, and the mean distance from
-/// the swapped reading's targets.
+/// `worst` is the largest distance from a target. `swapped` is the mean distance from the targets
+/// with the two shares swapped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SyntheticReading {
     pub worst: f64,
     pub swapped: f64,
 }
 
-/// The synthetic set's records, from random legal games under `seed`, with scores and results drawn
-/// apart so that the two shares' readings disagree.
+/// Scores and results are drawn independently, so that swapping the two shares gives different
+/// targets.
 ///
 /// # Panics
 ///
-/// Never: the standard start's FEN is the board's own.
+/// Never, because the start position always parses.
 #[must_use]
 pub fn synthetic(seed: u64) -> Vec<[u8; RECORD_LEN]> {
     let mut rng = Rng::new(seed);
@@ -77,12 +78,12 @@ fn mean(sum: f64, n: usize) -> f64 {
         .map_or(f64::NAN, |n| sum / f64::from(n))
 }
 
-/// The synthetic part's bar on the trained outputs, one a set example in order.
+/// `outputs` must be in the order of `examples`.
 ///
 /// # Errors
 ///
-/// An output farther than `MEMORISED` from its target, or outputs as near the swapped reading as
-/// within `BLEND_GAP`, either way with the reading.
+/// Fails if an output is further than `MEMORISED` from its target, or the outputs are within
+/// `BLEND_GAP` of the swapped targets on average.
 pub fn synthetic_bar(
     outputs: &[f32],
     examples: &[Example],
@@ -117,7 +118,7 @@ pub fn synthetic_bar(
     Ok(reading)
 }
 
-/// The best constant guess's loss over `examples`: their targets' mean squared deviation.
+/// The best constant guess is the mean of the targets, so its loss is their variance.
 #[must_use]
 pub fn constant_loss(examples: &[Example], result_share: f32, scale: f32) -> f64 {
     let targets: Vec<f64> = examples
@@ -129,8 +130,7 @@ pub fn constant_loss(examples: &[Example], result_share: f32, scale: f32) -> f64
     mean(squares, targets.len())
 }
 
-/// The real part's reading: the trained loss, the best constant guess's and their ratio, which
-/// stays a reading until real self-play data has measured what a good net reaches.
+/// The ratio is only reported, because no figure has been set for what a good net should reach.
 #[must_use]
 pub fn real_reading(trained: f64, constant: f64) -> String {
     format!(
@@ -140,11 +140,11 @@ pub fn real_reading(trained: f64, constant: f64) -> String {
     )
 }
 
-/// The first `n` records across `data` in order, decoded.
+/// Reads across the files in the order given.
 ///
 /// # Errors
 ///
-/// A file that cannot be read, or a record that does not decode.
+/// Fails if a file cannot be read or a record does not decode.
 pub fn first_records(data: &[&Path], n: usize) -> Result<Vec<Example>, String> {
     let mut out = Vec::new();
     for path in data {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Every rustc command line in a verbose cargo build log must resolve to the target's baseline with
-# the features named, and name no target-cpu. Usage: check-features.sh TARGET FEATURES LOG
+# Checks that every rustc command line in a verbose cargo build log resolves to the target's
+# baseline with the features named, and that none names a target-cpu. Usage: check-features.sh
+# TARGET FEATURES LOG
 set -eu
 target=$1
 features=$2
@@ -17,7 +18,8 @@ done
 n=0
 while read -r line; do
   name=$(echo "$line" | grep -oE -- '--crate-name [^ ]+')
-  # A target-cpu brings in features no target-feature names, whatever those resolve to.
+  # A target-cpu turns on features that no target-feature flag names, so it is refused whatever
+  # those flags resolve to.
   cpu=$(echo "$line" | grep -oE "target-cpu=[^ '\`\"]+" || true)
   if [ -n "$cpu" ]; then
     echo "::error::$name was built with $cpu, which brings in features no flag names"

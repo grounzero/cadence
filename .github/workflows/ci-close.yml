@@ -1,6 +1,7 @@
 # Cancels a pull request's ci run when the pull request is closed or merged, by joining the concurrency
-# group that run holds, spelled from the pull request's number: a merged pull request's closed event carries
-# the base branch as its ref, and a group spelled from that cancelled main's own run.
+# group that the run holds. The group is built from the pull request's number, because a merged pull
+# request's closed event carries the base branch as its ref, and a group built from that would cancel
+# main's own run.
 name: ci-close
 
 on:

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The round trip alone would pass a numbering in which castling reads as a capture, so the
-//! predicates are checked per constructor. `MoveList` is filled to 256, where a `u8` length would
-//! wrap to zero, which the corpus's 218-move position cannot reach.
+//! Packing a move and unpacking it would still agree if castling were marked as a capture, so each
+//! kind of move is also checked for what it says it is. `MoveList` is filled to 256 moves, where a
+//! length kept in a `u8` would wrap to 0; no known position has more than 218.
 
 use cadence_core::castling::CastleSide;
 use cadence_core::moves::{MAX_MOVES, Move, MoveList, parse_uci, to_uci};
 use cadence_core::types::{PromoPiece, Square};
 
-/// What a constructor builds, from which every predicate value follows.
+/// What each constructor should build. The expected answers come from this and not from the move's
+/// bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Quiet,
@@ -42,7 +43,8 @@ struct Shape {
     kind: Kind,
 }
 
-// Function pointers cannot capture, so each promotion piece gets its own fn.
+// `Shape::make` is a plain function pointer and cannot carry a piece, so each promotion piece has a
+// function of its own.
 fn pn(f: Square, t: Square) -> Move {
     Move::new_promotion(f, t, PromoPiece::Knight)
 }
@@ -144,14 +146,10 @@ fn shapes() -> Vec<Shape> {
     out
 }
 
-/// `from == to` included: `from_bits` accepts any pattern.
+/// Includes pairs where both squares are the same, because `from_bits` accepts any pattern.
 fn all_pairs() -> impl Iterator<Item = (Square, Square)> {
     Square::all().flat_map(|f| Square::all().map(move |t| (f, t)))
 }
-
-// ---------------------------------------------------------------------------
-// Encode / decode
-// ---------------------------------------------------------------------------
 
 #[test]
 fn every_constructor_round_trips_over_all_4096_pairs() {
@@ -193,11 +191,11 @@ fn every_constructor_round_trips_over_all_4096_pairs() {
             );
         }
     }
-    // 13 constructors × 4,096 pairs, all distinct.
     assert_eq!(seen.len(), 13 * 4096);
 }
 
-/// Reserved flags included, because the table stores whatever it was given.
+/// Includes the flags that no move uses, because the transposition table gives back whatever bits
+/// it was given.
 #[test]
 fn from_bits_is_total_and_to_bits_inverts_it() {
     for bits in 0..=u16::MAX {
@@ -208,15 +206,11 @@ fn from_bits_is_total_and_to_bits_inverts_it() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The flag truth table
-// ---------------------------------------------------------------------------
-
 #[test]
 fn flag_predicates_match_the_constructor_for_every_shape() {
     for shape in shapes() {
-        // Two representative pairs are enough for the predicates: they read
-        // only the nibble, and the round-trip test already covers all pairs.
+        // Two pairs are enough, because these methods do not depend on the squares and the
+        // round-trip test covers every pair.
         for (from, to) in [(Square::E2, Square::E4), (Square::H7, Square::G8)] {
             let m = (shape.make)(from, to);
             let ctx = format!("{} {from}{to} = {m:?}", shape.name);
@@ -249,7 +243,7 @@ fn flag_predicates_match_the_constructor_for_every_shape() {
     }
 }
 
-/// Stated on their own so a failure names them.
+/// Repeats some of the cases above so that a failure names them.
 #[test]
 fn castling_is_not_a_capture_and_en_passant_is() {
     let castle = Move::new_castle(Square::E1, Square::H1);
@@ -288,7 +282,6 @@ fn null_move_is_the_zero_pattern_and_only_it() {
     assert!(!Move::NULL.is_castle());
     assert!(!Move::NULL.is_noisy());
     assert_eq!(Move::from_bits(0), Move::NULL);
-    // Only the all-zero pattern is null: a1a1 with any other flag is not.
     for bits in 1..=u16::MAX {
         assert!(
             !Move::from_bits(bits).is_null(),
@@ -298,10 +291,6 @@ fn null_move_is_the_zero_pattern_and_only_it() {
     assert!(!Move::new_quiet(Square::A1, Square::A2).is_null());
     assert!(!Move::new_quiet(Square::B1, Square::A1).is_null());
 }
-
-// ---------------------------------------------------------------------------
-// castle_side, derived from the files
-// ---------------------------------------------------------------------------
 
 #[test]
 fn castle_side_is_kingside_iff_the_rook_file_is_higher() {
@@ -321,7 +310,7 @@ fn castle_side_is_kingside_iff_the_rook_file_is_higher() {
             pairs += 1;
         }
     }
-    // 8 ranks × 8 × 7 ordered pairs.
+    // 8 ranks, with 8 squares for the king and 7 left for the rook on each.
     assert_eq!(pairs, 8 * 56);
     assert_eq!(
         Move::new_castle(Square::E1, Square::H1).castle_side(),
@@ -331,7 +320,8 @@ fn castle_side_is_kingside_iff_the_rook_file_is_higher() {
         Move::new_castle(Square::E1, Square::A1).castle_side(),
         CastleSide::Queen
     );
-    // b1/c1: the rook is kingside even though it is on the queen's half.
+    // A rook on c1 is on the kingside of a king on b1, although c1 is on the queen's half of the
+    // board.
     assert_eq!(
         Move::new_castle(Square::B1, Square::C1).castle_side(),
         CastleSide::King
@@ -345,10 +335,6 @@ fn castle_side_is_kingside_iff_the_rook_file_is_higher() {
         CastleSide::Queen
     );
 }
-
-// ---------------------------------------------------------------------------
-// Spelling
-// ---------------------------------------------------------------------------
 
 #[test]
 fn king_takes_rook_spelling_is_from_to_and_a_promotion_suffix() {
@@ -432,19 +418,18 @@ fn debug_names_the_squares_and_the_flag() {
         "b7c8n[PromoCapN]"
     );
     assert_eq!(format!("{:?}", Move::NULL), "0000[Null]");
-    // A reserved nibble is named as such rather than misread as a real flag.
+    // A flag that no move uses must be shown as such and not as a real kind of move.
     assert_eq!(
         format!("{:?}", Move::from_bits(0x3000)),
         "a1a1[Reserved(0b0011)]"
     );
 }
 
-/// An ordinary castle spells as king-to-destination unless the king does not move or a quiet king
-/// move to that destination is also legal.
+/// In ordinary chess a castle is written as the king's move to its new square. Where the king does
+/// not move, or could also step to that square, it is written as the king taking its rook.
 #[test]
 fn standard_spelling_of_castling_depends_on_the_position() {
-    // Standard array: e1h1 castle, no other king move to g1. Non-960 says
-    // "e1g1", 960 says "e1h1"; both parse in both modes.
+    // The usual case: the king has no other move to g1.
     let castle = Move::new_castle(Square::E1, Square::H1);
     let mut legal = MoveList::new();
     legal.push(castle);
@@ -459,8 +444,8 @@ fn standard_spelling_of_castling_depends_on_the_position() {
         Some(Move::new_quiet(Square::E1, Square::F1))
     );
 
-    // The ambiguity proof: Kf1, Rh1, g1 empty. f1g1 is a legal quiet move,
-    // so the castle cannot be spelled f1g1 in either mode.
+    // King on f1 and g1 empty: f1g1 is an ordinary king move, so the castle must not be written
+    // that way.
     let castle = Move::new_castle(Square::F1, Square::H1);
     let quiet = Move::new_quiet(Square::F1, Square::G1);
     let mut legal = MoveList::new();
@@ -476,8 +461,7 @@ fn standard_spelling_of_castling_depends_on_the_position() {
     );
     assert_eq!(parse_uci(&legal, "f1h1"), Some(castle));
 
-    // Kg1, Rh1: the king does not move, so "g1g1" is not a UCI string and
-    // the spelling falls back to king-takes-rook.
+    // King already on g1: "g1g1" is not a move in UCI.
     let castle = Move::new_castle(Square::G1, Square::H1);
     let mut legal = MoveList::new();
     legal.push(castle);
@@ -485,7 +469,6 @@ fn standard_spelling_of_castling_depends_on_the_position() {
     assert_eq!(to_uci(castle, &legal, true), "g1h1");
     assert_eq!(parse_uci(&legal, "g1h1"), Some(castle));
 
-    // Queenside, Black: Ke8, Ra8. Non-960 "e8c8", 960 "e8a8".
     let castle = Move::new_castle(Square::E8, Square::A8);
     let mut legal = MoveList::new();
     legal.push(castle);
@@ -494,7 +477,7 @@ fn standard_spelling_of_castling_depends_on_the_position() {
     assert_eq!(parse_uci(&legal, "e8c8"), Some(castle));
     assert_eq!(parse_uci(&legal, "e8a8"), Some(castle));
 
-    // Kb1, Rc1: the rook is kingside; king to g1, non-960 "b1g1".
+    // The rook on c1 is on the kingside of the king on b1, so the king goes to g1.
     let castle = Move::new_castle(Square::B1, Square::C1);
     let mut legal = MoveList::new();
     legal.push(castle);
@@ -525,13 +508,11 @@ fn ordinary_moves_spell_the_same_in_both_modes_and_parsing_rejects_illegal_input
             assert_eq!(parse_uci(&legal, &s), Some(m), "{m:?} via `{s}`");
         }
     }
-    // Promotions are distinguished by their suffix, and a bare "e7e8" is not
-    // any of them.
+    // A promotion must name its piece, so "e7e8" alone matches neither of them.
     assert_eq!(parse_uci(&legal, "e7e8q"), Some(promo));
     assert_eq!(parse_uci(&legal, "e7e8n"), Some(under));
     assert_eq!(parse_uci(&legal, "e7e8"), None);
     assert_eq!(parse_uci(&legal, "e7e8r"), None, "not in the list");
-    // Not legal, malformed, or the null move.
     assert_eq!(parse_uci(&legal, "e2e3"), None);
     assert_eq!(parse_uci(&legal, "0000"), None);
     assert_eq!(parse_uci(&legal, ""), None);
@@ -541,8 +522,8 @@ fn ordinary_moves_spell_the_same_in_both_modes_and_parsing_rejects_illegal_input
     assert_eq!(parse_uci(&MoveList::new(), "e2e4"), None);
 }
 
-/// Refused before anything is sliced, so a character spanning byte 2 of a four-byte input cannot
-/// panic. Each is four or five bytes, the lengths that reach the slicing.
+/// `parse_uci` cuts the text at byte 2, which would panic inside a character longer than one byte.
+/// Each input here is four or five bytes long, because any other length is refused before that.
 #[test]
 fn parsing_refuses_input_outside_ascii() {
     let mut legal = MoveList::new();
@@ -560,10 +541,6 @@ fn parsing_refuses_input_outside_ascii() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// MoveList
-// ---------------------------------------------------------------------------
-
 #[test]
 fn move_list_holds_its_full_capacity_without_wrapping() {
     let mut list = MoveList::new();
@@ -579,7 +556,7 @@ fn move_list_holds_its_full_capacity_without_wrapping() {
         assert_eq!(list.len(), i + 1, "len after {} pushes", i + 1);
         assert!(!list.is_empty());
     }
-    // 256, not 0.
+    // A length kept in a `u8` would have wrapped to 0 here.
     assert_eq!(list.len(), MAX_MOVES);
     assert_eq!(list.as_slice().len(), MAX_MOVES);
     assert_eq!(list.as_slice(), moves.as_slice());
@@ -594,7 +571,6 @@ fn move_list_holds_its_full_capacity_without_wrapping() {
     assert_eq!(MoveList::default().len(), 0);
 }
 
-/// One past capacity is refused rather than written past the end.
 #[test]
 fn a_full_move_list_refuses_another_move() {
     let mut list = MoveList::new();

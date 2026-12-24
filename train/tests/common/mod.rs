@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Packed datasets built from random legal games, and their conversion by the real
-//! `cadence-tools`, shared by the tests that need the converter's own output.
+//! Builds packed datasets from random legal games and converts them with the real `cadence-tools`,
+//! for the tests that need its output.
 
 #![allow(
     dead_code,
@@ -27,8 +27,8 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A legal game: its arrays by kind, random plies, then up to `length` random moves with scores
-/// drawn small, and now and then none, a mate or an exact zero.
+/// Most scores are small, but now and then one is missing, a mate or an exact zero. The converter
+/// drops the missing ones and the mates, and keeps the zeros.
 pub fn game(rng: &mut Rng, index: u32, kind: u8, length: usize) -> GameRecord {
     let (white, black) = if kind == 1 {
         (518, 518)
@@ -99,7 +99,7 @@ pub fn header(run_seed: u64, chunk_index: u32) -> Header {
     }
 }
 
-/// Chunks with their sidecars and a manifest listing them, as `datagen verify --manifest` writes it.
+/// Writes the chunks, a hash file beside each and a manifest, as `datagen verify --manifest` does.
 pub fn dataset(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>]) -> PathBuf {
     std::fs::create_dir_all(dir).expect("a dataset directory");
     let mut rows = String::new();
@@ -133,14 +133,14 @@ pub fn games(seed: u64, count: u32, kind: impl Fn(u32) -> u8) -> Vec<GameRecord>
     (0..count).map(|i| game(&mut rng, i, kind(i), 60)).collect()
 }
 
-/// The `cadence-tools` binary `CADENCE_TOOLS` names, which a workspace build leaves in `target/debug`.
+/// `CADENCE_TOOLS` must name the `cadence-tools` binary, which a workspace build leaves in
+/// `target/debug`.
 pub fn tools() -> PathBuf {
     std::env::var_os("CADENCE_TOOLS")
         .map(PathBuf::from)
         .expect("CADENCE_TOOLS names the cadence-tools binary these tests run")
 }
 
-/// The one unit `cadence-tools convert` publishes under `out` for the dataset at `manifest`.
 pub fn convert_unit(manifest: &Path, out: &Path) -> PathBuf {
     let run = Command::new(tools())
         .arg("convert")

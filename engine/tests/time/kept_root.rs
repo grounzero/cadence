@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The root move and score kept across iterations.
+//! A search keeps the root move and score of every completed iteration. The time rules read them to
+//! see how long the move has stood and how far the score has fallen.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -15,7 +16,8 @@ use cadence_engine::transposition_table::Table;
 use super::{HASH_MB, assert_the_run_is_the_trailing_one, searched};
 use crate::support::{self, Engine, HEDGEHOG};
 
-/// Unlike the ladder this costs no clock read, so it is kept under every limit.
+/// Recording these reads no clock, so it is done under every limit, where the iterations' times are
+/// not.
 #[test]
 fn the_root_of_every_completed_iteration_is_recorded() {
     searched(HEDGEHOG, Limits::depth(6), |s, _| {
@@ -46,8 +48,8 @@ fn the_root_of_every_completed_iteration_is_recorded() {
     });
 }
 
-/// An entry written before the abort check, or from a cut-off iteration, disagrees with what the
-/// caller is handed.
+/// An entry written before the stop is checked, or for an iteration cut short, would differ from
+/// what the search returns.
 #[test]
 fn the_last_entry_is_what_the_search_returns() {
     for limits in [Limits::depth(7), {
@@ -66,8 +68,8 @@ fn the_last_entry_is_what_the_search_returns() {
     }
 }
 
-/// Under `infinite` only the abort exits, so the condition holds by construction; the coverage is
-/// that an iteration completed before the flag.
+/// Under `infinite` only a stop ends the search, so the iteration running then is always cut short.
+/// The test needs one to have been completed first.
 #[test]
 fn an_abandoned_iteration_leaves_no_entry() {
     let stop = AtomicBool::new(false);
@@ -97,8 +99,8 @@ fn an_abandoned_iteration_leaves_no_entry() {
     });
 }
 
-/// The fallback move is not an iteration's result, and a run of one over it would claim the root
-/// move stood an iteration.
+/// The move played here is a fallback and no iteration's result. Counting it would claim that the
+/// move had stood for an iteration.
 #[test]
 fn a_search_that_completes_no_iteration_keeps_nothing() {
     let stop = AtomicBool::new(true);
@@ -116,12 +118,11 @@ fn a_search_that_completes_no_iteration_keeps_nothing() {
     assert!(generate_legal(&board).iter().any(|m| m == best));
 }
 
-/// The position with one legal move: the root cannot change, so the run is
-/// every iteration.
+/// One legal move, so the root move cannot change and the run is every iteration.
 const FORCED: &str = "7k/8/8/8/8/8/6q1/K7 w - - 0 1";
 
-/// A reader returning the whole length passes every stable position, so the set must hold one whose
-/// root move moved.
+/// Code that returned the whole count would pass wherever the move never changed, so at least one
+/// position here must change its move.
 #[test]
 fn the_run_counts_the_iterations_that_kept_the_move() {
     searched(FORCED, Limits::depth(6), |s, _| {
@@ -146,14 +147,14 @@ fn the_run_counts_the_iterations_that_kept_the_move() {
     );
 }
 
-/// Kiwipete and a pawn ending, both from the bench set, so the positions
-/// the run is read on are ones this repository already searches.
+/// This and the pawn ending below come from the bench's list, so they are positions the project
+/// already searches.
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
 const ENDING: &str = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
 
-/// Cleared with the killers, history and correction table, so a carried run cannot claim the root
-/// stood since a position never seen.
+/// Cleared at the start of every search, so that a new position does not inherit how long another
+/// position's move had stood.
 #[test]
 fn the_entries_do_not_survive_into_the_next_search() {
     let stop = AtomicBool::new(false);
@@ -179,8 +180,8 @@ fn the_entries_do_not_survive_into_the_next_search() {
     );
 }
 
-/// It carries the clock, and once parsed as an ordinary clocked search it answered a move nobody
-/// had asked for.
+/// A `go ponder` carries a clock, but no move is wanted before `ponderhit` or `stop`, so that clock
+/// must give it no budget.
 #[test]
 fn a_ponder_does_not_answer_on_its_own_budget() {
     let limits = Limits {
@@ -200,8 +201,8 @@ fn a_ponder_does_not_answer_on_its_own_budget() {
         "a parsed `go ponder` still took a budget from the clock"
     );
 
-    // End to end: the clock here would end an ordinary search inside 100 ms, and a ponder is
-    // still going when `stop` arrives.
+    // Through the binary: this clock would end an ordinary search within 100 ms, and the ponder
+    // must still be running when `stop` arrives.
     let mut e = support::Engine::spawn();
     e.send("position startpos");
     e.send("go ponder wtime 200 btime 200");
@@ -218,8 +219,7 @@ fn a_ponder_does_not_answer_on_its_own_budget() {
     );
     e.quit();
 
-    // And `ponderhit` is the other way it is told. The same ponder, released by the hit rather
-    // than by `stop`, answers on the clock the `go ponder` carried.
+    // `ponderhit` must release it too, and it then answers on the clock that `go ponder` carried.
     let out = Engine::within(Duration::from_secs(20), || {
         let mut e = Engine::spawn();
         e.send("position startpos");
@@ -241,8 +241,9 @@ fn a_ponder_does_not_answer_on_its_own_budget() {
     );
 }
 
-/// A parallel `go` builds its own searches, so a primary without the flag plays on until `stop`: a
-/// loss on time that every default-`Threads` test passes.
+/// With several threads too, the search that answers must be given the hit flag, or the answer
+/// comes only from the session's deadline watch, once the whole hard budget is spent. The limit
+/// here is too long to tell the two apart.
 #[test]
 fn a_ponderhit_is_answered_at_more_than_one_thread() {
     let out = Engine::within(Duration::from_secs(30), || {
@@ -267,8 +268,9 @@ fn a_ponderhit_is_answered_at_more_than_one_thread() {
     );
 }
 
-/// A ponder that has run out of iterations waits, and a hit arriving then must still be answered,
-/// or the bridge waits on a move that never comes and the clock runs out.
+/// A ponder that has finished its iterations waits to be told, and a hit that comes then must end
+/// that wait. Otherwise the answer comes only from the session's deadline watch, once the whole
+/// hard budget is spent.
 #[test]
 fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
     for threads in [1, 2] {
@@ -279,7 +281,8 @@ fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
             e.sync();
             e.send("go ponder depth 1 wtime 20000 btime 20000");
             let seen = e.read_until("info depth 1 ");
-            // Past the root loop's own read of the hit, so only the wait can answer it.
+            // By now the iterations are over and the search is only waiting, so it is the wait that
+            // must take the hit in.
             std::thread::sleep(Duration::from_millis(200));
             assert!(
                 !seen.iter().any(|l| l.starts_with("bestmove")),
@@ -297,9 +300,8 @@ fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
     }
 }
 
-/// After a hit `time` counts from the `go`, as `nodes` does, so a line's `time` exceeds the time
-/// since the hit by the pondering. The hit is absorbed after the first iteration line that follows
-/// it, so the second is the one that can tell.
+/// After a hit `time` still counts from the `go`, as `nodes` does, so it includes the time
+/// pondered. Two lines are read, in case the first was written before the search took the hit in.
 #[test]
 fn the_time_reported_after_a_ponderhit_counts_from_the_go() {
     const PONDERED_MS: u64 = 600;
@@ -347,7 +349,8 @@ fn info_time(line: &str) -> u64 {
         .unwrap_or_else(|| panic!("no time in {line:?}"))
 }
 
-/// Unset, every test above runs on the constant; set, it reaches both paths `budget` has.
+/// `budget` takes the overhead off a `movetime` and off a clock in two places, and a value that is
+/// set must reach both.
 #[test]
 fn a_set_move_overhead_reaches_the_movetime_and_the_clock_paths() {
     let movetime = Limits {

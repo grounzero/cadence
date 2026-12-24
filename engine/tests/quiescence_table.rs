@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Quiescence reads the table before its stand pat, cutting only away from the PV, and writes a
-//! bound by beta at depth 0, never an exact one. An entry that keeps only its move cuts nowhere.
+//! The quiescence search reads the transposition table before it evaluates, but takes no score from
+//! it on the principal variation. It stores its own result as a bound at depth 0, and never as an
+//! exact score.
 
 mod support;
 
@@ -13,14 +14,14 @@ use cadence_engine::search::{Limits, Search};
 use cadence_engine::transposition_table::{Bound, MOVE_ONLY, Table};
 use support::table;
 
-// Captures on both sides, out of check, and far from any mate.
+// Both sides can capture here, neither is in check, and no mate is near.
 use cadence_engine::score::points;
 use support::MIDDLEGAME;
 
-/// Nowhere near what the middlegame is worth, so only the table can return it.
+/// Far from what this position is worth, so that only the table can have given it.
 const PLANTED: i16 = 777;
 
-/// The value at depth 0 and ply 1, and the cutoffs the table gave.
+/// Returns the score at depth 0 and ply 1, and how many nodes the table ended.
 fn quiesce(tt: &Table, fen: &str, alpha: Score, beta: Score) -> (Score, u64) {
     let stop = AtomicBool::new(false);
     let mut b = support::position(fen);
@@ -51,7 +52,7 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
         quiesce(&upper, MIDDLEGAME, points(-100), points(-99)),
         (-points(i32::from(PLANTED)), 1)
     );
-    // Above beta, so only the window keeps it out.
+    // The stored bound is above this beta too, so only the open window can keep it from being used.
     let (value, cutoffs) = quiesce(&lower, MIDDLEGAME, points(-1_000), points(500));
     assert_ne!(
         value,
@@ -83,8 +84,8 @@ fn a_clock_of_ninety_takes_no_cutoff_from_the_table() {
     assert_eq!(cutoffs, 0);
 }
 
-/// A stand-pat cut stores beta as a lower bound, a node failing low its best as an upper bound,
-/// and a full window neither as exact; each keeps the evaluation it read.
+/// Even a score inside the window must be stored as a bound. The evaluation is stored with it, so
+/// that it need not be worked out again.
 #[test]
 fn quiescence_stores_a_bound_by_beta_at_depth_0_with_its_evaluation() {
     for (alpha, beta, bound) in [
@@ -127,8 +128,9 @@ fn a_second_quiescence_search_reads_the_evaluations_the_first_stored() {
     );
 }
 
-/// At a clock of 98 every child of the root reaches the fifty-move draw at any depth, so each entry
-/// there keeps only its move, the main search's and quiescence's alike.
+/// At a count of 98 half-moves every child of the root can reach the fifty-move draw, so its score
+/// would be wrong at a lower count. The main search and the quiescence search must then both store
+/// only the move.
 #[test]
 fn a_result_that_reaches_the_fifty_move_draw_keeps_only_its_move() {
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 98 1";

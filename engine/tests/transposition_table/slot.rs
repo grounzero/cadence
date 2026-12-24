@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The slot codec and the mate scale.
+//! How an entry is packed into its two words, and how a mate score is stored so that it reads
+//! correctly at any ply.
 
 use std::sync::atomic::AtomicBool;
 
@@ -15,11 +16,7 @@ use cadence_engine::transposition_table::{self, Bound, Entry};
 use super::{bench_position, table};
 use crate::support::{self, Rng};
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Both ends of every field, a promotion, the null move, and a pattern that is not a move.
+/// Both ends of every field, with a promotion, the null move, and bits that are no move at all.
 fn packable() -> Vec<(Move, i16, u8, Bound)> {
     let moves = [
         Move::NULL,
@@ -45,10 +42,6 @@ fn packable() -> Vec<(Move, i16, u8, Bound)> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// The slot codec
-// ---------------------------------------------------------------------------
-
 #[test]
 fn an_entry_round_trips_through_the_two_words() {
     let mut rng = Rng::new(0x7A11_0C10);
@@ -72,8 +65,8 @@ fn an_entry_round_trips_through_the_two_words() {
     assert!(checked >= 1000, "only {checked} packings checked");
 }
 
-/// An entry stored without a static evaluation leaves bit 48 and the field above it zero, which
-/// reads as none.
+/// An entry stored with no static evaluation must leave these bits at zero, because zero is how a
+/// reader knows that there is none.
 #[test]
 fn the_unused_bits_of_a_slot_are_zero() {
     for (mv, score, depth, bound) in packable() {
@@ -84,8 +77,7 @@ fn the_unused_bits_of_a_slot_are_zero() {
     }
 }
 
-/// The static evaluation comes back as stored where it is in reach of the field, and as none past
-/// it, from an entry and through a table.
+/// An evaluation too large for its field must read as none, and not as some other number.
 #[test]
 fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     let max = transposition_table::MAX_STORED_EVAL;
@@ -111,9 +103,8 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     assert_eq!(t.probe(key).and_then(|h| h.eval), None);
 }
 
-/// A node the next iteration visits again takes its static evaluation from the table, under the net
-/// and under the handcrafted evaluation; a debug build reads the board again at each and fails on a
-/// difference.
+/// A debug build also works out the evaluation from the board each time it is taken from the table,
+/// and fails where the two differ.
 #[test]
 fn a_node_visited_again_takes_its_static_evaluation_from_the_table() {
     let fen = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
@@ -131,8 +122,8 @@ fn a_node_visited_again_takes_its_static_evaluation_from_the_table() {
     }
 }
 
-/// Two writes' words combined are what a race produces, so this is testable without one; every
-/// single-bit corruption of an intact pair must miss too.
+/// A torn read is one word from each of two writes, which is what a race between threads leaves, so
+/// it can be built here without a race. A change to any single bit must be refused too.
 #[test]
 fn a_torn_read_is_rejected() {
     let mut rng = Rng::new(0xB01D_FACE);
@@ -147,7 +138,7 @@ fn a_torn_read_is_rejected() {
         let data_b = Entry::new(mv_b, sc_b, d_b, b_b, 4).to_bits();
         let (word0_a, word0_b) = (key_a ^ data_a, key_b ^ data_b);
 
-        // Without this the rest passes against a `verify` that always says no.
+        // Without this the rest would pass against a `verify` that always refuses.
         assert!(transposition_table::verify(word0_a, data_a, key_a).is_some());
         assert!(transposition_table::verify(word0_b, data_b, key_b).is_some());
 
@@ -163,8 +154,6 @@ fn a_torn_read_is_rejected() {
             mixed += 1;
         }
 
-        // Every single-bit flip of either word, on the first few samples:
-        // 128 corruptions each, all of which must miss.
         if i < 8 {
             for bit in 0..64 {
                 assert!(
@@ -183,7 +172,7 @@ fn a_torn_read_is_rejected() {
     assert_eq!(flipped, 8 * 128);
 }
 
-/// The bound field is zero, and zero is not a bound.
+/// An empty slot is all zeros, and zero is no bound, which is how it is told from an entry.
 #[test]
 fn an_untouched_slot_is_never_a_hit() {
     let mut rng = Rng::new(0x0E11_0000);
@@ -202,11 +191,8 @@ fn an_untouched_slot_is_never_a_hit() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The mate scale
-// ---------------------------------------------------------------------------
-
-/// Stored at the root's scale it would report a mate that never arrives.
+/// A mate kept at its distance from the root would be wrong at any other ply, and would promise a
+/// mate that never comes.
 #[test]
 fn a_mate_score_is_stored_relative_to_its_node() {
     let mut checked = 0;

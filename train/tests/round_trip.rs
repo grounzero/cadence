@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What `cadence-tools convert` writes, read back through the trainer's own reader and input
-//! mapping: every record is a position of the source games, with the mover's score and result.
+//! Reads what `cadence-tools convert` writes back through the trainer's own reader and input
+//! mapping, and compares it with the source games.
 
 mod common;
 
@@ -20,11 +20,12 @@ use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
 use cadence_dataset::trainer::RECORD_LEN;
 use common::{convert_unit, dataset, games, scratch};
 
-/// The two inputs as the trainer maps them, sorted, then the mover's score and result.
+/// The features of both perspectives as the trainer maps them, sorted, then the mover's score and
+/// result.
 type Seen = (Vec<(usize, usize)>, i16, u8);
 
-/// Every scored position of the games, as the converter is meant to write it, keyed as the trainer
-/// reads it and kept with the side that was to move.
+/// Every scored position of the games as the converter should write it, with the side that was to
+/// move.
 fn meant(chunks: &[Vec<GameRecord>]) -> HashMap<Seen, Vec<Colour>> {
     let mut out: HashMap<Seen, Vec<Colour>> = HashMap::new();
     for record in chunks.iter().flatten() {
@@ -51,7 +52,8 @@ fn meant(chunks: &[Vec<GameRecord>]) -> HashMap<Seen, Vec<Colour>> {
                     })
                     .collect();
                 inputs.sort_unstable();
-                // White's win, Black's win or a draw, then read as the mover's loss, draw or win.
+                // A game record holds White's win, Black's win or a draw, but the trainer reads the
+                // mover's loss, draw or win.
                 let result = match record.outcome {
                     2 => 1,
                     o if (o == 0) == (mover == Colour::White) => 2,
@@ -65,7 +67,7 @@ fn meant(chunks: &[Vec<GameRecord>]) -> HashMap<Seen, Vec<Colour>> {
     out
 }
 
-/// One pass over `path` through the trainer's reader, which cycles until told to stop.
+/// The trainer's reader repeats a file until it is told to stop, so this stops it after one pass.
 fn read(path: &Path) -> Vec<ChessBoard> {
     let len = std::fs::metadata(path).expect("written").len();
     assert_eq!(len % RECORD_LEN as u64, 0, "{}", path.display());
@@ -81,8 +83,9 @@ fn read(path: &Path) -> Vec<ChessBoard> {
     boards
 }
 
-/// A converter that flipped the board for Black to move and left its score or result unflipped
-/// writes records no position matches, which is what this catches and the converter's tests cannot.
+/// A converter that flipped the board for Black to move, but not the score or the result, would
+/// write records that match no position. The converter's own tests count results for the mover, but
+/// never read a record back through the trainer's code.
 #[test]
 fn the_trainer_reads_each_record_as_the_converter_meant_it() {
     let dir = scratch("round-trip");

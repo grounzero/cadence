@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A static evaluation is wrong in ways that repeat, so the difference is held per pawn structure,
-//! per each side's other pieces and per side to move, and offered back to any rule comparing a
-//! static score against a bound.
+//! A static evaluation is wrong in ways that repeat, so the average error is kept for each pawn
+//! structure and for each side's other pieces, separately for each side to move. The search adds it
+//! to the evaluation before comparing that with a bound.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, PieceType};
@@ -10,40 +10,43 @@ use cadence_core::{Colour, PieceType};
 use crate::score;
 use crate::tune::{Tunable, Tunables};
 
-/// Enough that a game's pawn keys rarely collide, small enough to sit in cache beside the history.
+/// Large enough that the pawn structures of one game rarely share a slot, and small enough to stay
+/// in cache beside the history.
 const TABLE_SLOTS: usize = 1 << 14;
 
-/// So the weighted mean does not round a small persistent correction away.
+/// A slot holds this many units for each point of evaluation, so that the weighted mean does not
+/// round a small, steady correction away.
 pub const GRAIN: i32 = 256;
 
-/// The weighted mean's denominator. An observation moves an entry at most the weight's ceiling,
-/// `correction_max_weight`, over this of the distance to itself.
+/// A weight is a fraction of this. The tunable `correction_max_weight` caps the weight of one
+/// update, so one result moves a slot at most that fraction of the way to it.
 const WEIGHT_UNIT: i32 = 256;
 
-/// Keeps a corrected evaluation off the decided scale, below the mates and the tablebase band. It
-/// bounds each table and their sum.
+/// Small enough that a corrected evaluation can never be read as a mate or a tablebase score, which
+/// the assertion below checks. It bounds each table's slots and also the sum of the three.
 pub const MAX_CORRECTION: i32 = 256;
 const _: () = assert!(
     score::value(score::MAX_EVAL) + MAX_CORRECTION < score::value(score::TB_WIN_IN_MAX_PLY)
 );
 
-/// Holds [`fold`]'s products inside an `i32` at any weight up to [`WEIGHT_UNIT`].
+/// Keeps the products in [`fold`] inside an `i32` at any weight up to [`WEIGHT_UNIT`].
 const DELTA_CEILING: i32 = 4096;
 const _: () = assert!(
     (LIMIT as i64 + DELTA_CEILING as i64 * GRAIN as i64) * (WEIGHT_UNIT as i64) < i32::MAX as i64
 );
 
-/// The pawn table, then one for each side's other pieces, each with a half per side to move.
+/// One table for the pawns and one for each side's other pieces.
 const TABLES: usize = 3;
 
-/// The most one table's slot holds, which an update clamps it to.
+/// The most one slot may hold.
 const LIMIT: i32 = MAX_CORRECTION * GRAIN;
 
-/// What a position reads the tables by, taken once per node.
+/// Worked out once at a node and passed along, because [`CorrectionKeys::of`] hashes every piece
+/// set but the pawns'.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CorrectionKeys {
     pub pawn: u64,
-    /// Indexed by colour: that side's knights, bishops, rooks, queens and king.
+    /// Indexed by colour. The king counts among a side's other pieces.
     pub non_pawn: [u64; 2],
 }
 
@@ -61,8 +64,8 @@ impl CorrectionKeys {
     }
 }
 
-/// Read from the piece sets rather than kept move by move. Each multiply spreads its low bits
-/// upward and the rotation brings them back down, where the index reads them.
+/// A multiply only carries bits upward, so the rotation brings them back down to where the index is
+/// read from.
 fn non_pawn_key(board: &Board, colour: Colour) -> u64 {
     const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut key = 0_u64;
@@ -80,7 +83,8 @@ fn non_pawn_key(board: &Board, colour: Colour) -> u64 {
     key ^ (key >> 29)
 }
 
-/// Per `Search`, not shared between threads, which keeps a node count a function of the code.
+/// Each search has its own and shares it with no other thread, which keeps the node count dependent
+/// on the code alone.
 pub struct CorrectionHistory {
     slots: Box<[i32]>,
 }
@@ -97,21 +101,18 @@ impl CorrectionHistory {
         self.slots.fill(0);
     }
 
-    /// For the gates: whether every entry reads as a new table's.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
         self.slots.iter().all(|&v| v == 0)
     }
 
-    /// For the gates: the correction a position reads, from its own keys and side to move.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn correction_at(&self, board: &Board) -> i32 {
         self.correction(&CorrectionKeys::of(board), board.side_to_move())
     }
 
-    /// For the gates: an update at a position, from its own keys and side to move.
     #[cfg(feature = "counters")]
     pub fn update_at(&mut self, tunables: &Tunables, board: &Board, delta: i32, depth: u32) {
         self.update(
@@ -123,7 +124,8 @@ impl CorrectionHistory {
         );
     }
 
-    /// The tables' sum, so a structure seen before still corrects a new set of pieces in part.
+    /// The three tables are added, so a pawn structure seen before still gives part of a correction
+    /// when the other pieces are new.
     #[must_use]
     pub fn correction(&self, keys: &CorrectionKeys, side: Colour) -> i32 {
         read(
@@ -134,8 +136,8 @@ impl CorrectionHistory {
         )
     }
 
-    /// A deeper search is a better opinion, so it moves each table's entry further, up to the
-    /// weight ceiling.
+    /// A deeper search is better evidence, so it moves each slot further, up to the cap on its
+    /// weight.
     pub fn update(
         &mut self,
         tunables: &Tunables,
@@ -157,7 +159,8 @@ impl CorrectionHistory {
         ]
     }
 
-    /// Separate halves per side: the evaluation corrected is already relative to the side to move.
+    /// Each side to move has its own half of a table, because the evaluation being corrected is
+    /// from that side's point of view.
     fn index(table: usize, key: u64, side: Colour) -> usize {
         (table * 2 + side.index()) * TABLE_SLOTS + (key % TABLE_SLOTS as u64) as usize
     }
@@ -169,7 +172,7 @@ impl Default for CorrectionHistory {
     }
 }
 
-/// A weighted mean of the slot and the delta, whose weight grows with depth up to the ceiling.
+/// A weighted mean of the old slot and `delta`, so older results fade as new ones arrive.
 fn fold(tunables: &Tunables, slot: i32, delta: i32, depth: u32) -> i32 {
     let widest = tunables
         .get(Tunable::CorrectionMaxDelta)
@@ -194,8 +197,8 @@ fn read(sum: i32) -> i32 {
 mod proofs {
     use super::*;
 
-    /// Any sum of three slots reads within `MAX_CORRECTION`, too little to make an evaluation
-    /// decisive.
+    /// No three slots can add up to a correction that turns an evaluation into a mate or a
+    /// tablebase score.
     #[kani::proof]
     fn a_corrected_evaluation_is_never_decisive() {
         let slot = || {
@@ -210,7 +213,6 @@ mod proofs {
         assert!(!score::is_decisive(score::corrected_by(eval, correction)));
     }
 
-    /// An update keeps its slot within the limit, for any delta and depth.
     #[kani::proof]
     fn an_update_keeps_its_slot_in_bounds() {
         let mut tunables = Tunables::DEFAULT;
@@ -223,7 +225,6 @@ mod proofs {
         assert!((-LIMIT..=LIMIT).contains(&next));
     }
 
-    /// Every table, key and side index a slot of the tables.
     #[kani::proof]
     fn every_key_indexes_a_slot() {
         let side = if kani::any() {

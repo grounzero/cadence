@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The count decides, shown by one position searched twice with only the count changed. A given-up
-//! move is never searched again, so every exemption is gated twice, as arithmetic and as a
-//! decision; `lmp_count` never falls below `REDUCTION_INDEX`, so no move the reduction spares is
-//! deleted.
+//! Late move pruning gives up the quiet moves that come after a certain count in a node's list. A
+//! move given up is never looked at again, so its exemptions are tested in the arithmetic, in a
+//! real search, or in both.
 
 mod support;
 
@@ -23,22 +22,24 @@ use cadence_engine::search::{
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
-/// The handcrafted set, every gate here pins: the search below scores with that evaluation.
+/// The handcrafted evaluation's parameters, because every search but the last scores with that
+/// evaluation.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Depth five is the shallowest at which every position gives moves up; seven leaves margin, so a
-/// tree change cannot silently empty the gate.
+/// Depth 5 is the first at which every position here gives up a move. Two plies more leave room for
+/// the search to change without leaving the test nothing to check.
 const GATE_DEPTH: u32 = 7;
 
-// The same position the reduction and margin gates use, so the three rules are asked about one
+// The reduction and futility tests use this position too, so that all three rules are tried on one
 // tree.
 use support::MIDDLEGAME;
 
-/// The gate reads the mating move's place in the sorted list rather than assuming one: here its
-/// rank, not the evaluation, is what would delete it.
+/// Ra8 is a quiet check that mates by force, because White takes each queen that blocks it with
+/// check again. It comes so late in the list that the count alone would give it up.
 const QUIET_MATE: &str = "6k1/5ppp/8/8/8/8/1qqq4/R5K1 w - - 0 1";
 
-/// Inside the null window `(alpha, alpha+1)`, with a table of its own.
+/// Returns the score, then how many nodes the rule admitted, how many moves it gave up and how many
+/// it kept because they give check.
 fn one_node(fen: &str, depth: u32, alpha: Score) -> (Score, u64, u64, u64) {
     window_node(fen, depth, alpha, score::above(alpha))
 }
@@ -52,8 +53,8 @@ fn window_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64,
     (score, s.lmp_nodes(), s.lmp_skipped(), s.lmp_kept_check())
 }
 
-/// A quiet non-killer at the index the count names is given up, and the same move one index lower
-/// is not. A rule keyed on anything but the count answers the same on both.
+/// The same move one place earlier must be kept, which a rule that depended on anything but the
+/// count would not do.
 #[test]
 fn the_count_is_what_gives_the_move_up() {
     let quiet = generate_legal(&board(START_FEN))
@@ -75,7 +76,8 @@ fn the_count_is_what_gives_the_move_up() {
     }
 }
 
-/// Both halves are asserted, since the first alone would hold if the reduction's threshold moved.
+/// A move too early in the list to be reduced must not be given up either. Both limits are checked,
+/// because the count alone would still pass if the reduction's limit moved.
 #[test]
 fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
     let quiet = generate_legal(&board(START_FEN))
@@ -106,7 +108,7 @@ fn nothing_is_deleted_that_the_reduction_will_not_shorten() {
     }
 }
 
-/// A node with more search under it searches more moves before giving the rest up.
+/// The deeper the search below a node, the more moves it tries before it gives up the rest.
 #[test]
 fn the_count_is_the_documented_count() {
     assert_eq!(lmp_count(HCE, 1), 3);
@@ -125,8 +127,8 @@ fn the_count_is_the_documented_count() {
     }
 }
 
-/// A node with more moves than any count admits is refused above the limit, so only the limit
-/// refuses.
+/// At depth 9 a node of 256 moves is far past the count, so only the depth limit can be what
+/// refuses it.
 #[test]
 fn no_pruning_past_the_depth_limit() {
     assert!(
@@ -141,7 +143,7 @@ fn no_pruning_past_the_depth_limit() {
     }
 }
 
-/// Every move in check is an evasion, and a wrong skip loses a mate defence.
+/// In check every move is a way out of it, so giving one up could miss the only defence to mate.
 #[test]
 fn a_node_in_check_never_gives_a_move_up() {
     for depth in 0..12 {
@@ -154,7 +156,8 @@ fn a_node_in_check_never_gives_a_move_up() {
     }
 }
 
-/// A PV node's line is the one reported, so a move it gives up is one the result never saw.
+/// A PV node is on the line the search will report, so a move given up there would be missing from
+/// the result.
 #[test]
 fn a_pv_node_never_gives_a_move_up() {
     for depth in 0..12 {
@@ -167,9 +170,8 @@ fn a_pv_node_never_gives_a_move_up() {
     }
 }
 
-/// At depth one the root is the only node the rule can admit, a checking move's child being in
-/// check, so the window alone decides. Alpha sits far above the evaluation, where no static rule
-/// returns before the loop.
+/// At depth 1 only the root can be admitted, because the only other nodes at that depth are in
+/// check. Alpha is far above the evaluation, so that no earlier rule cuts the root.
 #[test]
 fn the_same_node_is_admitted_at_a_null_window_and_not_at_an_open_one() {
     let (_, null_window, _, _) = one_node(MIDDLEGAME, 1, points(1000));
@@ -179,7 +181,8 @@ fn the_same_node_is_admitted_at_a_null_window_and_not_at_an_open_one() {
     assert_eq!(skipped, 0, "the open-window node gave a move up");
 }
 
-/// Which makes the node-level question worth asking once.
+/// A node with no more moves than the count has nothing to give up, so the rule is switched off for
+/// the whole node.
 #[test]
 fn a_node_inside_the_count_is_not_admitted() {
     for depth in 1..=8 {
@@ -195,8 +198,8 @@ fn a_node_inside_the_count_is_not_admitted() {
     }
 }
 
-/// The same quiet move at the same index is a candidate with no exemption in force and not one
-/// under each. Real moves, so `is_noisy` is exercised against the generator.
+/// Each check changes one thing about a move that would be given up. The moves come from the
+/// generator, so that `is_noisy` is tried on real ones.
 #[test]
 fn each_exemption_alone_keeps_the_move() {
     let list = generate_legal(&board(START_FEN));
@@ -233,9 +236,9 @@ fn each_exemption_alone_keeps_the_move() {
     assert!(!lmp_skips(from, noisy, [Move::NULL; 2], 8), "noisy");
 }
 
-/// At the root of a depth-one search only the root can be admitted, and alpha a point under the
-/// futility margin above the evaluation keeps futility and every cut out of its loop, so each quiet
-/// past the count is asked. Kiwipete sorts more captures ahead of its quiets than the count.
+/// Kiwipete has more captures ahead of its quiet moves than the count, so counting them would give
+/// up quiet moves that should be searched. Alpha is one point below where futility pruning starts,
+/// so that only this rule gives moves up.
 #[test]
 fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
     let fen = support::standard_fen("kiwipete");
@@ -264,8 +267,8 @@ fn captures_ahead_of_the_quiets_do_not_spend_the_count() {
     );
 }
 
-/// Admitted nodes prove the node-level question fires; given-up moves prove the loop acts. Never
-/// admitted passes neither; admitted only where every late move is exempt passes the first.
+/// Both counts are needed, because the rule can admit a node where every late move is exempt and
+/// nothing is given up.
 #[test]
 fn a_middlegame_search_gives_up_late_quiet_moves() {
     for fen in [
@@ -297,13 +300,12 @@ fn a_middlegame_search_gives_up_late_quiet_moves() {
     }
 }
 
-/// The mate score can only come from searching a move the count would delete. No skip is asserted
-/// here, since the mate cuts before any move behind it; without the check exemption the node
-/// returns -2,233.
+/// The mate can only be found by searching a move that the count would give up. No other move need
+/// be given up here, because the mate ends the node before any later move is reached.
 #[test]
 fn a_quiet_check_survives_the_count_and_the_mate_is_found() {
-    // Read off the search's own sort from a fresh state, so the gate cannot pass because the mating
-    // move sorted inside the count.
+    // The mating move's place is read from the sort and not assumed, so the test cannot pass
+    // because the move came early enough to be searched anyway.
     let b = board(QUIET_MATE);
     let mut list = generate_legal(&b);
     picker::sort_from(&b, &mut list, 0, [Move::NULL; 2], &picker::Tables::none());
@@ -326,8 +328,8 @@ fn a_quiet_check_survives_the_count_and_the_mate_is_found() {
     );
 }
 
-/// The count never reaches the first move, so a failure here is the sentinel returned, not a wrong
-/// score.
+/// The count never reaches the first move, and the move loop skips nothing while every move so far
+/// loses by force. Either one alone keeps the node from returning the placeholder it started from.
 #[test]
 fn a_node_that_gives_moves_up_still_has_an_answer() {
     let (score, nodes, skipped, _) = one_node(MIDDLEGAME, 2, points(0));
@@ -339,8 +341,7 @@ fn a_node_that_gives_moves_up_still_has_an_answer() {
     );
 }
 
-/// With alpha a decided loss a skipped quiet move may be the one defence against a mate, so no
-/// count gives one up there.
+/// When alpha is a decided loss, a quiet move given up may be the only defence to a mate.
 #[test]
 fn a_node_with_alpha_a_decided_loss_gives_no_move_up() {
     for alpha in [-MATE_IN_MAX_PLY, -TB_WIN_IN_MAX_PLY] {
@@ -357,8 +358,8 @@ fn a_node_with_alpha_a_decided_loss_gives_no_move_up() {
     );
 }
 
-/// With alpha a decided win a skip can only fail the winning side's node low, never claim a win it
-/// lacks, so the count applies there as anywhere.
+/// When alpha is a decided win, giving a move up can only make the node fail low. It cannot report
+/// a win that is not there.
 #[test]
 fn a_node_with_alpha_a_decided_win_gives_moves_up() {
     for alpha in [TB_WIN_IN_MAX_PLY, MATE_IN_MAX_PLY, mate_in(1)] {
@@ -371,8 +372,8 @@ fn a_node_with_alpha_a_decided_win_gives_moves_up() {
     }
 }
 
-/// At depth one the root is the only node the rule can admit, a checking move's child being in
-/// check; with alpha a decided win it gives late quiet moves up and fails low, claiming no win.
+/// At depth one the root is the only node that can give moves up. The check extension can give a
+/// child depth too, but that child is in check, where the rule does not apply.
 #[test]
 fn a_root_with_alpha_a_decided_win_gives_late_quiet_moves_up() {
     let alpha = TB_WIN_IN_MAX_PLY;
@@ -385,8 +386,8 @@ fn a_root_with_alpha_a_decided_win_gives_late_quiet_moves_up() {
     );
 }
 
-/// The quiet check that starts the mate is kept with alpha a decided win too, so the node asked
-/// whether it has a mate still finds one.
+/// When alpha is a decided win the node is asked whether it has a mate, so the quiet check that
+/// starts one must still be searched.
 #[test]
 fn a_quiet_check_survives_the_count_at_a_decided_win_alpha() {
     let (score, nodes, _, kept) = one_node(QUIET_MATE, 3, MATE_IN_MAX_PLY);
@@ -398,9 +399,9 @@ fn a_quiet_check_survives_the_count_at_a_decided_win_alpha() {
     );
 }
 
-/// Black threatens mate in one, and one quiet White move that gives no check stops every such
-/// mate, sorted past the count. Asked on the mate scale whether White escapes, a depth-one node can
-/// return mated in one only by giving that move up.
+/// Black threatens mate in one, and a single White move stops it, which is quiet, gives no check
+/// and comes late in the list. A node at depth 1 can report being mated in one only if it gives
+/// that move up.
 #[test]
 fn the_only_defence_against_mate_is_not_given_up() {
     for (fen, defence) in [
@@ -433,9 +434,8 @@ fn the_only_defence_against_mate_is_not_given_up() {
     }
 }
 
-/// Black threatens Qxg2 mate and White has quiet defences (Nh4, Ne1 and g3 among them). Searched
-/// with the shipped net at depth two and a null window, the node may give quiet moves up, but not
-/// return a mate for a position that is not lost.
+/// Black threatens mate with Qxg2, and White has quiet defences such as Nh4, Ne1 and g3. The node
+/// may give quiet moves up, but it must not report a mate that White can avoid.
 #[test]
 fn a_node_that_gives_moves_up_returns_no_mate_for_a_position_not_lost() {
     let fen = "r3kbnr/p1p2ppp/1pp3q1/4p3/4P3/3P1N1b/PPP2PP1/RNBQ1RK1 w ha - 0 8";

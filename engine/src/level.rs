@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiled in so a tune cannot change what the engine is. Integers only: `exp` on `f64` is not
-//! reproducible across hosts.
+//! The strength levels of `UCI_Elo`: a full search finds several good lines, and the move is drawn
+//! from them with the worse lines less likely. Only integers are used, because `exp` on an `f64`
+//! gives different results on different machines.
 
 use cadence_core::random::splitmix64;
 
-/// Also the lowest number the option accepts.
+/// The lowest level, and the lowest value `UCI_Elo` accepts.
 pub const MIN_ELO: u32 = 1000;
 
-/// Far enough below full strength that the top rung is still a level; full strength is the option's
-/// absence.
+/// Far enough below full strength that the highest level still weakens the engine. Full strength is
+/// what `UCI_LimitStrength` gives when it is off.
 pub const MAX_ELO: u32 = 1800;
 
-/// `margin` is centipawns below the best line; `halving` is the deficit at which a candidate is
-/// half as likely as the best.
+/// A move is drawn from the best `candidates` lines, leaving out any more than `margin` centipawns
+/// below the best. A line `halving` centipawns below the best is half as likely as the best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub candidates: usize,
@@ -27,8 +28,9 @@ pub struct Rung {
     pub policy: Policy,
 }
 
-/// Chosen by a rule fixed before the reading, taken on the net: eight lines within one margin at
-/// every rung, the temperature solved so that expected centipawn loss falls geometrically.
+/// Fixed in the code and not tunable, so that a tune cannot change what a level means. Every level
+/// draws from the same lines, and `halving` was solved for so that the expected loss in centipawns
+/// falls by a constant factor from one level to the next.
 pub const LADDER: &[Rung] = &[
     Rung {
         elo: 1000,
@@ -72,7 +74,8 @@ pub const LADDER: &[Rung] = &[
     },
 ];
 
-/// A rating between rungs resolves down, so a number never buys strength it did not ask for.
+/// A rating between two levels gets the lower one, so the engine is never stronger than was asked
+/// for.
 #[must_use]
 pub fn policy(elo: u32) -> Policy {
     let mut chosen = LADDER[0].policy;
@@ -84,24 +87,25 @@ pub fn policy(elo: u32) -> Policy {
     chosen
 }
 
-/// A weight is a table lookup and a shift, which keeps the choice free of floating point.
+/// The weight of the best line, as a fixed-point one.
 pub const ONE: u64 = 1 << 20;
 const STEPS: i64 = 16;
 
-/// Compiled in, because computing it is the float this module avoids.
+/// `ONE` divided by two to the power of `i / 16`, for the part of a deficit that is less than a
+/// whole halving. The values are written out because working them out would need floating point.
 const DECAY: [u64; 16] = [
     1048576, 1004120, 961548, 920782, 881744, 844361, 808563, 774282, 741455, 710020, 679917,
     651091, 623487, 597053, 571740, 547500,
 ];
 
-/// Far enough down is zero rather than a rounding of it.
+/// Halves with every `halving` centipawns of `deficit`, down to zero.
 #[must_use]
 pub fn weight(deficit: i32, halving: i32) -> u64 {
     let deficit = i64::from(deficit.max(0));
     let halving = i64::from(halving.max(1));
     let steps = deficit * STEPS / halving;
     let shift = steps / STEPS;
-    // Past sixty-three halvings the shift is undefined and the weight zero anyway.
+    // The weight reaches zero long before 63 halvings, and a shift by 64 or more would overflow.
     if shift >= 63 {
         return 0;
     }
@@ -113,7 +117,8 @@ pub fn weight(deficit: i32, halving: i32) -> u64 {
     DECAY[fraction] >> shift
 }
 
-/// The seed is the position, not the process, so a complaint about a move can be reproduced.
+/// `seed` must come from the position and not from the process or the clock, so that a move someone
+/// asks about can be reproduced.
 ///
 /// # Panics
 ///
@@ -123,11 +128,12 @@ pub fn choose(deficits: &[i32], halving: i32, seed: u64) -> usize {
     assert!(!deficits.is_empty(), "no candidates to choose among");
     let weights: Vec<u64> = deficits.iter().map(|d| weight(*d, halving)).collect();
     let total: u64 = weights.iter().sum();
-    // Every candidate rounded to nothing; the best line is the honest answer.
+    // Every weight was rounded down to zero, so the best line is played.
     if total == 0 {
         return 0;
     }
-    // One draw from the seed, which turns a position into a number and carries no state.
+    // The generator is started from the seed for this one draw and is not kept, so no earlier move
+    // can affect it.
     let mut ticket = splitmix64(seed).0 % total;
     for (i, w) in weights.iter().enumerate() {
         if ticket < *w {
@@ -207,8 +213,9 @@ mod tests {
         }
     }
 
-    /// Sixteen seeds' choices, computed apart from this crate with splitmix64's first output as the
-    /// draw. A build that drew otherwise would choose other moves for the same position and rung.
+    /// The expected choices were computed outside this crate, from splitmix64's first output for
+    /// each seed. A build that drew differently would play other moves for the same position and
+    /// level.
     #[test]
     fn the_choice_is_the_same_for_a_seed_on_every_build() {
         let pick = |seed| choose(&[0, 20, 45, 90], 19, seed);

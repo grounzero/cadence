@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The packed writer: chunks of games under a run seed, closed whole, paused or stopped by files in
-//! its directory. A kill leaves a `.tmp` of whole records that `repair` closes.
+//! Writes games into packed chunks, and is paused or stopped by files placed in the run's
+//! directory. A chunk gets its final name only when it is whole, and a run that is killed leaves a
+//! `.tmp` whose complete records `repair` can still save.
 
 mod chunk;
 mod repair;
@@ -24,14 +25,13 @@ pub use repair::{repair, repair_with};
 pub use run::{Player, Written, run, utc};
 pub use settings::{Build, Settings, build_refusal, parse_seed, settings_from_args};
 
-/// The chunk index's seed is the run seed's game seed at that index.
 #[must_use]
 pub fn chunk_seed(run_seed: u64, chunk_index: u32) -> u64 {
     game_seed(run_seed, u64::from(chunk_index))
 }
 
-/// The first draw of a game's stream, made whatever the share so the rest of the stream does not
-/// depend on it.
+/// Must be the first number drawn for a game, and is drawn whatever the share is, so that changing
+/// the share does not change the numbers that follow.
 pub fn start_kind(rng: &mut Rng, share: u8) -> u8 {
     if rng.below(100) < usize::from(share) {
         KIND_STANDARD
@@ -40,8 +40,8 @@ pub fn start_kind(rng: &mut Rng, share: u8) -> u8 {
     }
 }
 
-/// A function of the chunk seed, the index, the share and the net alone, whatever `tt` held before;
-/// the handcrafted evaluation plays where `net` is `None`.
+/// Every argument but `tt` decides the game, and what `tt` held before never matters, so that
+/// `verify` can play any game again.
 #[must_use]
 pub fn play(
     chunk_seed: u64,
@@ -55,8 +55,8 @@ pub fn play(
     play_with(chunk_seed, index, share, switches, tt, &probe, net)
 }
 
-/// `probe` screens a start, so a test can refuse some. The switches reach the game's searches and
-/// not the screen's, so every setting draws the same starts.
+/// `switches` reach the game's searches and not the screen's, so that every setting draws the same
+/// starts. `probe` screens a start and is passed in so that a test can refuse some.
 ///
 /// # Panics
 ///
@@ -94,14 +94,13 @@ pub fn play_with(
     }
 }
 
-/// The label's score as a record holds it beside `played`, and `NO_SCORE` where the search finished
-/// no depth. The score is the label's move's, which the filter reads beside the played move's
-/// noisiness, so the two moves must agree in it.
+/// The dataset's filter leaves out a position by whether the move played is noisy, a capture or a
+/// promotion. The score belongs to the label's move, so the two moves must agree in that.
 ///
 /// # Panics
 ///
-/// If the label's move and `played` differ in noisiness, if the score lies outside the record's
-/// range, or if it is decided and not a mate. No search of a game loads a table.
+/// If the two moves differ in noisiness, if the score is outside the range a record holds, or if it
+/// is a tablebase result, which cannot come up because no search of a game loads the tables.
 fn stored_score(played: Move, label: Option<Label>) -> i16 {
     label.map_or(NO_SCORE, |label| {
         let (named, s) = (label.mv(), label.score());
@@ -154,8 +153,8 @@ mod tests {
         assert_eq!(stored(score::mated_in(0)), -32_000);
     }
 
-    /// The later-move rule plays a move like the completed iteration's in noisiness, and the record
-    /// holds that iteration's score beside it.
+    /// A stopped search may play a later move than the one its score belongs to, so a record must
+    /// take the pair where both moves are of one kind.
     #[test]
     fn a_label_for_another_move_of_the_same_kind_is_held_beside_the_move_played() {
         assert_eq!(

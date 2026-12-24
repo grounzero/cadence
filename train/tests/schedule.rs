@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two learning-rate schedules start and end at the same rates, the stepped one falling five
-//! times and the cosine never rising.
-
 use bullet_lib::trainer::schedule::lr::LrScheduler;
 use bullet_lib::trainer::schedule::wdl::WdlScheduler;
 use cadence_train::schedule::{FINAL_LR, INITIAL_LR, cosine, cosine_from, share, stepped};
@@ -37,8 +34,6 @@ fn the_steps_fall_five_times_and_the_cosine_never_rises() {
     assert!((2..=40).all(|sb| c.lr(0, sb) <= c.lr(0, sb - 1)));
 }
 
-/// A run that continues another starts its cosine at the rate it is given and ends where the
-/// recipe's does, never rising between.
 #[test]
 fn a_continued_run_falls_from_its_own_first_rate_to_the_same_last_one() {
     let c = cosine_from(0.000_01, 4);
@@ -50,8 +45,6 @@ fn a_continued_run_falls_from_its_own_first_rate_to_the_same_last_one() {
     );
 }
 
-/// The result share runs on a line from its first value to its last, and with the two equal it is
-/// that value to the bit in every superbatch, as the constant share was.
 #[test]
 fn the_result_share_runs_on_a_line_and_equal_ends_are_a_constant() {
     let rising = share(0.3, 0.7);

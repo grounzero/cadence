@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs on the naive generator, so it can fail before `generate_legal` exists. The key against a
-//! recomputation is the assertion with teeth: under copy-make, unmake restoring the key is nearly
-//! tautological.
+//! The moves come from `support::naive`, so these tests do not depend on `generate_legal`. The
+//! strongest check is that the running key equals one worked out from the pieces, because taking a
+//! move back only returns to a key that was saved.
 
 mod support;
 
@@ -26,12 +26,11 @@ fn mailbox(board: &Board) -> [Option<Piece>; 64] {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one node, every property, in reading order"
+    reason = "checks one position for every property in turn, which reads best in one piece"
 )]
 fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
     let fen = board.to_fen(FenStyle::Shredder);
 
-    // The key, and the key as a function of the position.
     assert_eq!(
         board.key(),
         board.recompute_key(),
@@ -77,8 +76,8 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
         );
     }
 
-    // The ep rule, stated directly at this node: the square hashes exactly where the independent
-    // generator offers a capture onto it.
+    // The key must include the en passant square exactly when `support::naive` finds a legal
+    // capture there.
     let us = board.side_to_move();
     let ep_capturable = legal.iter().copied().any(Move::is_en_passant);
     let mut fields: Vec<&str> = fen.split_whitespace().collect();
@@ -98,7 +97,6 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
         );
     }
 
-    // Castling, both sides, against the naive predicate.
     for s in CastleSide::ALL {
         assert_eq!(
             board.can_castle(us, s),
@@ -150,8 +148,8 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
             "{ctx}: fullmove number"
         );
 
-        // Rights: a right survives iff it was held and the move touched
-        // neither the king's nor that rook's origin square.
+        // A right is kept only if the move neither leaves nor lands on the square of that king or
+        // that rook.
         for c in Colour::ALL {
             for s in CastleSide::ALL {
                 let kf = layout.king_from[c.index()].get();
@@ -166,7 +164,6 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
             }
         }
 
-        // The ep square is set after a double push and only then.
         if m.is_double_push() {
             let ep = Square::new(
                 u8::try_from(usize::midpoint(m.from_sq().index(), m.to_sq().index()))
@@ -177,7 +174,8 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
             assert_eq!(board.ep_square(), None, "{ctx}: ep square cleared");
         }
 
-        // DirtyPieces replays the mailbox: all subs, then all adds.
+        // Every removal comes before any addition, because when castling one piece can land on the
+        // square that the other leaves.
         let after_mailbox = mailbox(board);
         let entries = dirty.as_slice();
         assert!(!entries.is_empty(), "{ctx}: empty delta for a real move");
@@ -262,8 +260,8 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
     assert_eq!(board.ply(), before_ply);
 }
 
-/// A castle, en passant or promotion is taken half the time when available: a uniform walk from a
-/// start array reaches those branches rarely or never.
+/// Chooses a castle, an en passant capture or a promotion half the time there is one, because
+/// purely random games from a start position seldom or never reach them.
 fn pick(legal: &[Move], rng: &mut generate::Rng) -> Move {
     let rare: Vec<Move> = legal
         .iter()
@@ -320,8 +318,8 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
         kinds[0], kinds[1], kinds[2], kinds[3], kinds[4]
     );
     assert!(nodes >= WALKS * 20, "walks ended early: {nodes} nodes");
-    // The walks must have played every kind of move, or a make_move branch
-    // went untested.
+    // A move played here was one of the legal moves made and unmade at that position, so these show
+    // that each kind was tested.
     assert!(kinds[0] > 0, "no castling played");
     assert!(kinds[1] > 0, "no en passant played");
     assert!(kinds[2] > 0, "no promotion played");
@@ -329,7 +327,6 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
     assert!(kinds[4] > 0, "no double push played");
 }
 
-/// After e2e4 the ep square is set either way, but the key differs only when a black pawn can take.
 #[test]
 fn en_passant_key_is_mixed_in_only_when_a_capture_is_available() {
     let e2e4 = Move::new_double_push(Square::E2, Square::E4);
@@ -367,7 +364,6 @@ fn en_passant_key_is_mixed_in_only_when_a_capture_is_available() {
     assert_eq!(capturable.key(), with_ep.key());
     assert_eq!(capturable.key(), capturable.recompute_key());
 
-    // Unmake restores the pre-push key in both cases.
     quiet.unmake_move(e2e4);
     capturable.unmake_move(e2e4);
     assert_eq!(
@@ -382,7 +378,6 @@ fn en_passant_key_is_mixed_in_only_when_a_capture_is_available() {
             .expect("fen")
             .key()
     );
-    // The two mirrored for Black.
     let d7d5 = Move::new_double_push(Square::D7, Square::D5);
     let mut b = Board::from_fen("4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1").expect("fen");
     b.make_move(d7d5);
@@ -401,11 +396,12 @@ fn en_passant_key_is_mixed_in_only_when_a_capture_is_available() {
     );
 }
 
-/// These exercise clearing both origins before setting either destination.
+/// In some of these castles one piece lands on the square the other started from, so `make_move`
+/// must clear both squares before it fills either. In others one of the two pieces does not move.
 #[test]
 fn degenerate_castles_make_and_unmake_by_hand() {
     let cases = [
-        // fen, castle move, king_to, rook_to
+        // FEN, castling move, the king's new square, the rook's new square
         (
             "4k3/8/8/8/8/8/8/6KR w H - 0 1",
             "g1h1",
