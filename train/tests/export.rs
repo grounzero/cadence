@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A checkpoint laid out as the trainer saves it, exported and loaded by the engine: the weights
-//! arrive unchanged, and each fault the export refuses is named.
+//! Exports a checkpoint laid out as the trainer saves it, and loads the result with the engine.
 
 use std::path::Path;
 use std::process::Command;
@@ -17,8 +16,8 @@ use cadence_train::export::{
 
 const TRAINER: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The weights of a seeded net in the trainer's order, padded as the pinned trainer pads a saved
-/// file: its name repeated from the first byte past the weights.
+/// The weights are in the trainer's order. The padding is the trainer's own name, repeated from the
+/// first byte after them, as the pinned trainer writes it.
 fn checkpoint() -> Vec<u8> {
     let mut bytes = Network::seeded(3, Provenance::SelfPlay).to_bytes()[HEADER_LEN..].to_vec();
     let fill = b"bullet";
@@ -28,7 +27,6 @@ fn checkpoint() -> Vec<u8> {
     bytes
 }
 
-/// The fold under the plain layout, which every checkpoint built here has.
 fn fold(saved: &[u8], raw: &[u8], factor: f32) -> Result<Vec<u8>, ExportError> {
     fold_under(saved, raw, Inputs::Plain, factor)
 }
@@ -104,8 +102,6 @@ fn each_fault_is_refused_by_name() {
     ));
 }
 
-/// The command reads the record its run wrote beside the checkpoints: trained against manifest A,
-/// a checkpoint exports with A and is refused with B, and nothing is written.
 #[test]
 fn an_export_refuses_a_manifest_its_run_did_not_verify() {
     let dir = std::env::temp_dir().join(format!("cadence-export-verified-{}", std::process::id()));
@@ -156,7 +152,6 @@ fn an_export_refuses_a_manifest_its_run_did_not_verify() {
     assert_eq!(*canary.provenance(), Provenance::Canary);
 }
 
-/// A canary net is exported only from data the converter wrote, as a self-play net is.
 #[test]
 fn a_canary_exports_only_from_converted_data() {
     let saved = checkpoint();
@@ -180,8 +175,6 @@ fn a_canary_exports_only_from_converted_data() {
     assert_eq!(*back.provenance(), Provenance::Canary);
 }
 
-/// A checkpoint of the wide width exports to a file the engine loads at that width, its weights
-/// unchanged.
 #[test]
 fn a_wide_checkpoint_exports_at_its_width() {
     let mut saved =
@@ -205,7 +198,7 @@ fn a_wide_checkpoint_exports_at_its_width() {
     assert_eq!(&file[HEADER_LEN..], &saved[..payload]);
 }
 
-/// The checkpoint's weights as the trainer saves them unquantised: each word over its scale.
+/// The trainer's unquantised file holds each word divided by its scale.
 fn unquantised(saved: &[u8]) -> Vec<u8> {
     let words = PAYLOAD_LEN / 2;
     let outputs = words - 2 * cadence_nnue::HIDDEN - 1;
@@ -225,8 +218,7 @@ fn unquantised(saved: &[u8]) -> Vec<u8> {
     raw
 }
 
-/// A factor of 1 folds to the checkpoint itself; another scales the output layer alone, each word
-/// rounded once; and weights that are not the checkpoint's, or do not fit, are refused by name.
+/// A factor of 1 must give back the checkpoint itself. Any other changes the output layer alone.
 #[test]
 fn a_scale_factor_folds_into_the_output_layer_alone() {
     let saved = checkpoint();
@@ -292,9 +284,8 @@ fn a_scale_factor_folds_into_the_output_layer_alone() {
     );
 }
 
-/// The export writes the layout its run recorded into the header's layout byte: plain for a run
-/// that recorded none, mirrored for one that recorded it. A bucketed run's checkpoint is longer, so
-/// this one is refused by its length, and a record naming no layout writes nothing.
+/// A run that recorded no layout is plain. A bucketed run's checkpoint is longer, so this one is
+/// then refused by its length.
 #[test]
 fn an_export_writes_the_layout_its_run_recorded() {
     let dir = std::env::temp_dir().join(format!("cadence-export-inputs-{}", std::process::id()));
@@ -351,8 +342,6 @@ fn an_export_writes_the_layout_its_run_recorded() {
     );
 }
 
-/// A checkpoint of the third width exports to a file the engine loads at that width, its weights
-/// unchanged, and its padded length names no other width.
 #[test]
 fn a_third_width_checkpoint_exports_at_its_width() {
     let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);
@@ -377,8 +366,8 @@ fn a_third_width_checkpoint_exports_at_its_width() {
     assert_eq!(&file[HEADER_LEN..], &saved[..payload]);
 }
 
-/// A bucketed checkpoint at the narrow width: its quantised words, padded as the trainer pads them,
-/// its raw file holding each bucket's own columns alone, and the columns the buckets share.
+/// Returns the quantised file, the raw file, which holds only each bucket's own columns, and the
+/// columns that the buckets share.
 fn bucketed_checkpoint() -> (Vec<u8>, Vec<u8>, Vec<f32>) {
     let hidden = cadence_nnue::HIDDEN;
     let payload = Inputs::Bucketed.payload_len(hidden);
@@ -406,8 +395,6 @@ fn bucketed_checkpoint() -> (Vec<u8>, Vec<u8>, Vec<f32>) {
     (saved, raw, shared)
 }
 
-/// Folding adds each shared column into every bucket's rows and leaves the words after the first
-/// layer as they were; shared columns or raw weights that are not the checkpoint's are refused.
 #[test]
 fn the_shared_columns_fold_into_every_bucket() {
     let (saved, raw, shared) = bucketed_checkpoint();

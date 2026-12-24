@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The binpack layout: blocks of chains, each a packed position with its move, score, ply, result
-//! and counter, then a bit stream of moves and scores coded against the position before each.
+//! The binpack layout: a file is a list of blocks, and a block is a list of chains. A chain is a
+//! stem, which is a packed position with its move, score, ply, result and fifty-move count, then a
+//! bit stream of moves and scores, each coded against the position before it.
 
 use std::io::{self, Read};
 
@@ -12,22 +13,22 @@ use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
 use cadence_core::{Bitboard, Colour, Move, PieceType, Square, generate_legal};
 
-/// The score a minimised file gives a position that joins two chains and is not data.
+/// A file made smaller by its writer gives this score to a position that only joins two chains and
+/// is not training data.
 pub(super) const NO_SCORE: i16 = 32_002;
 
 const MAGIC: [u8; 4] = *b"BINP";
 const HEADER: usize = 8;
 const STEM: usize = 32;
-/// A stem and the movetext's count, the least a chain takes.
+/// A stem and the count of the moves after it, the least a chain can take.
 const SMALLEST: usize = STEM + 2;
-/// The longest payload taken as sane, far past the mebibyte a writer closes a block at.
+/// A longer block is taken for a damaged file, because writers close a block at about one mebibyte.
 const LONGEST: usize = 1 << 27;
 
-/// One position a chain holds, the move played from it, and what the file stores beside it.
 pub(super) struct Position<'a> {
     pub(super) board: &'a Board,
     pub(super) played: Move,
-    /// From the side to move's point of view, `NO_SCORE` for a position to skip.
+    /// From the side to move's point of view. `NO_SCORE` marks a position to skip.
     pub(super) score: i16,
     pub(super) ply: u16,
     /// The game's result for the side to move: 1 a win, 0 a draw, -1 a loss.
@@ -35,20 +36,18 @@ pub(super) struct Position<'a> {
     pub(super) first: bool,
 }
 
-/// What reading on from a block boundary found.
 pub(super) enum Block {
-    /// A whole block, its header included.
+    /// Its header is included.
     Whole(Vec<u8>),
-    /// The file ends inside a block after this many of its bytes.
+    /// The file ends inside a block, after this many of the block's bytes.
     Cut(u64),
     End,
 }
 
-/// The next block of `file`, read whole.
-///
 /// # Errors
 ///
-/// A read that fails, a block that does not open with its letters, or a length past any writer's.
+/// Fails on a read error, a block without its four opening letters or a length that no writer would
+/// give.
 pub(super) fn next_block(file: &mut impl Read) -> Result<Block, String> {
     let mut header = [0; HEADER];
     let got = fill(file, &mut header)?;
@@ -74,7 +73,8 @@ pub(super) fn next_block(file: &mut impl Read) -> Result<Block, String> {
     Ok(Block::Whole(block))
 }
 
-/// Bytes read into `buf` until it is full or the file ends, and how many.
+/// Reads until `buf` is full or the file ends, because one `read` may return fewer bytes than
+/// asked.
 fn fill(file: &mut impl Read, buf: &mut [u8]) -> Result<usize, String> {
     let mut got = 0;
     while got < buf.len() {
@@ -88,11 +88,9 @@ fn fill(file: &mut impl Read, buf: &mut [u8]) -> Result<usize, String> {
     Ok(got)
 }
 
-/// Every position of every chain in a whole `block`, in order, each through `each`.
-///
 /// # Errors
 ///
-/// A chain that does not decode, or bytes left over after the last chain.
+/// Fails if a chain does not decode or bytes are left over after the last one.
 pub(super) fn walk(block: &[u8], each: &mut dyn FnMut(&Position)) -> Result<(), String> {
     let mut at = HEADER;
     while at < block.len() {
@@ -105,7 +103,7 @@ pub(super) fn walk(block: &[u8], each: &mut dyn FnMut(&Position)) -> Result<(), 
     Ok(())
 }
 
-/// One chain from the start of `bytes`, and the bytes it took.
+/// Returns the number of bytes the chain took.
 fn chain(bytes: &[u8], each: &mut dyn FnMut(&Position)) -> Result<usize, String> {
     let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let (mut ply, mut result) = (word(28) & 0x3fff, result_of(word(28) >> 14)?);
@@ -162,7 +160,7 @@ fn position(
     }
 }
 
-/// The result field's two bits, undone from the signed mapping.
+/// The two bits hold the result in the same signed mapping that `unmap` undoes.
 fn result_of(bits: u16) -> Result<i8, String> {
     match bits {
         0 => Ok(0),
@@ -172,27 +170,28 @@ fn result_of(bits: u16) -> Result<i8, String> {
     }
 }
 
-/// The signed mapping undone: an even number is half itself, an odd one minus half of one more.
+/// Undoes the format's signed mapping, in which 0, 1, 2, 3 and 4 stand for 0, -1, 1, -2 and 2.
 fn unmap(u: u16) -> i16 {
     let u = i32::from(u);
     let v = if u % 2 == 0 { u / 2 } else { -(u + 1) / 2 };
     i16::try_from(v).unwrap_or(i16::MIN)
 }
 
-/// A position's score from its coded difference: the writer stores this score plus the previous
-/// one, each from its own side to move, and every sum wraps at 16 bits.
+/// The writer stores this score plus the previous one, each from its own side to move. The sum
+/// wraps at 16 bits, as the writer's does.
 fn next_score(stored: u16, previous: i16) -> i16 {
     unmap(stored).wrapping_sub(previous)
 }
 
-/// The rights the format's codec holds, K, Q, k and q: set by a coded rook's corner and dropped
-/// by square alone, so in a Chess960 game they count a king's choices and are not its rights.
+/// The castling rights the format itself keeps, in the order K, Q, k and q. It drops them by square
+/// alone, so in a Chess960 game they may not be real rights, but they still set how many choices a
+/// king's move is coded among.
 #[derive(Clone, Copy)]
 struct Coded([bool; 4]);
 
 impl Coded {
-    /// A move from or to e1 drops both of white's, h1 its short and a1 its long, as rank 8 does
-    /// black's.
+    /// The format looks only at squares: a move from or to e1 drops both of White's rights, h1 the
+    /// short one and a1 the long one, and rank 8 does the same for Black.
     fn drop(&mut self, played: Move) {
         for sq in [played.from_sq().index(), played.to_sq().index()] {
             let gone: &[usize] = match sq {
@@ -210,22 +209,22 @@ impl Coded {
         }
     }
 
-    /// Whether `us` holds its long right and its short one.
+    /// Returns the long right, then the short one.
     fn held(self, us: Colour) -> (bool, bool) {
         let at = if us == Colour::White { 0 } else { 2 };
         (self.0[at + 1], self.0[at])
     }
 }
 
-/// Whether the format plays this stem castle wrongly: it castles short only with the rook on the
-/// h-file, so a short castle whose rook stands elsewhere lands on the long side.
+/// The format castles short only when the rook is on the h-file. It plays any other short castle to
+/// the long side, so the moves after it cannot be read.
 fn misplayed(played: Move) -> bool {
     let (king, rook) = (played.from_sq().index() % 8, played.to_sq().index() % 8);
     played.is_castle() && rook > king && rook != 7
 }
 
-/// The 24 packed bytes as a board, with the counter and ply the stem gives and the en-passant
-/// square they hold as it stands, and the codec's rights beside it.
+/// The en-passant square is taken as the file gives it. The format's castling rights are returned
+/// beside the board, because in a Chess960 game the board may not hold them.
 fn unpack(
     packed: &[u8],
     counter: u8,
@@ -237,7 +236,7 @@ fn unpack(
         return Err("more than 32 pieces".to_string());
     }
     let mut grid = ['.'; 64];
-    // The rights in the order a placement names them: K, Q, k, q.
+    // The rights are in the order K, Q, k, q.
     let (mut black, mut rights, mut passed) = (false, [false; 4], None);
     let mut coded = 0_u64;
     let mut rest = occupied;
@@ -274,8 +273,9 @@ fn unpack(
             }
         };
     }
-    // The board holds only rights it can be shown to play: king on e1 or e8 with its coded rook in
-    // the corner, as the codec's own castle is, or the rook the stem's castle names.
+    // The board gets only the rights it can use. They are a king on e1 or e8 with its coded rook in
+    // the corner, which is the only castle the format can play after the stem, or the rook that the
+    // stem's own castle names.
     let corners = [
         (4, 'K', 7, 'R'),
         (4, 'K', 0, 'R'),
@@ -310,7 +310,7 @@ fn unpack(
     Ok((board, Coded(rights)))
 }
 
-/// The pieces of a 64-square grid, a1 first, as a placement field from rank 8 down.
+/// `grid` starts at a1, but a placement is written from rank 8 down.
 fn placement(grid: &[char; 64]) -> String {
     let mut text = String::new();
     for rank in (0..8).rev() {
@@ -337,14 +337,12 @@ fn placement(grid: &[char; 64]) -> String {
     text
 }
 
-/// A square's name from its number, a1 being 0.
 fn name(sq: usize) -> String {
     let file = char::from(b'a' + (sq % 8) as u8);
     let rank = char::from(b'1' + (sq / 8) as u8);
     format!("{file}{rank}")
 }
 
-/// The stem's move as the legal move of `board` it names, `None` for no move.
 fn stem_move(board: &Board, raw: u16) -> Result<Option<Move>, String> {
     if raw == 0 {
         return Ok(None);
@@ -362,7 +360,6 @@ fn stem_move(board: &Board, raw: u16) -> Result<Option<Move>, String> {
     found.map(Some)
 }
 
-/// The legal move of `board` from `from` to `to` that `kind` takes.
 fn legal(board: &Board, from: u16, to: u16, kind: impl Fn(Move) -> bool) -> Result<Move, String> {
     let (from, to) = (usize::from(from), usize::from(to));
     generate_legal(board)
@@ -373,14 +370,13 @@ fn legal(board: &Board, from: u16, to: u16, kind: impl Fn(Move) -> bool) -> Resu
         .ok_or_else(|| missing(from, to))
 }
 
-/// Why no legal move answers a coded one, built only when none does.
 fn missing(from: usize, to: usize) -> String {
     let (from, to) = (name(from), name(to));
     format!("no legal move of its kind from {from} to {to}")
 }
 
-/// The en-passant square after `played`, kept only where the side now to move has a pawn whose
-/// capture there leaves its king clear of every enemy slider.
+/// The format keeps the en-passant square only when the side to move can capture there without
+/// opening its king to a slider. A move's index depends on it, so this must follow the same rule.
 fn passed_after(board: &Board, played: Move) -> Option<Square> {
     if !played.is_double_push() {
         return None;
@@ -408,7 +404,7 @@ fn passed_after(board: &Board, played: Move) -> Option<Square> {
     None
 }
 
-/// The number of bits a field of `choices` values takes.
+/// The number of bits it takes to tell `choices` values apart.
 fn width(choices: u32) -> u32 {
     if choices <= 1 {
         0
@@ -417,7 +413,7 @@ fn width(choices: u32) -> u32 {
     }
 }
 
-/// The square of `set` at index `n` in square order.
+/// Counts from the lowest square of `set`, starting at 0.
 fn nth(set: Bitboard, n: u32) -> Option<Square> {
     let mut rest = set;
     for _ in 0..n {
@@ -426,14 +422,13 @@ fn nth(set: Bitboard, n: u32) -> Option<Square> {
     rest.lsb()
 }
 
-/// A movetext's bits, each byte's most significant first.
+/// Each byte is read from its most significant bit.
 struct Bits<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl Bits<'_> {
-    /// The next field of `width` bits, its most significant bit first.
     fn read(&mut self, width: u32) -> Result<u32, String> {
         let mut value = 0;
         for _ in 0..width {
@@ -447,7 +442,6 @@ impl Bits<'_> {
         Ok(value)
     }
 
-    /// The next field of `width` bits, refused when it is not below `choices`.
     fn index(&mut self, choices: u32) -> Result<u32, String> {
         let value = self.read(width(choices))?;
         if value >= choices {
@@ -457,8 +451,8 @@ impl Bits<'_> {
     }
 }
 
-/// A variable-length number: groups of five bits, the first a flag that another follows and the
-/// other four the next four bits up, the least significant group first.
+/// A number is stored in groups of five bits, the lowest group first. A group's first bit says
+/// whether another follows, and the other four are the number's next four bits.
 fn varint(bits: &mut Bits) -> Result<u16, String> {
     let mut value = 0_u32;
     for group in 0..4 {
@@ -471,7 +465,6 @@ fn varint(bits: &mut Bits) -> Result<u16, String> {
     Err("a score of more than four groups".to_string())
 }
 
-/// The next move of a movetext, read against `board` before it is played.
 fn coded_move(
     board: &Board,
     coded: Coded,
@@ -516,7 +509,8 @@ fn coded_move(
                 let to = nth(candidates, value).ok_or("no such square")?;
                 return legal(board, from_index, to_index(to), ordinary);
             }
-            // Castling is the fixed pair of squares, king to rook, whatever square the king is on.
+            // A castle is always coded as the king on e1 or e8 going to the rook's corner, wherever
+            // the king stands.
             let rook = if value == count && long { 0 } else { 7 };
             let back = if us == Colour::White { 0 } else { 56 };
             legal(board, back + 4, back + rook, Move::is_castle)
@@ -536,8 +530,7 @@ fn coded_move(
     }
 }
 
-/// A pawn's candidate squares: its captures of enemy pieces or onto the en-passant square, and
-/// its single and, from its first rank, double step where the squares are empty.
+/// Must be exactly the squares the format counts, because a move is stored as an index into them.
 fn pawn_targets(board: &Board, from: Square, passed: Option<Square>) -> Bitboard {
     let us = board.side_to_move();
     let enemy = board.by_colour(us.flip()) | passed.map_or(Bitboard::EMPTY, Square::bb);
@@ -562,8 +555,9 @@ mod tests {
 
     use super::{Bits, Block, NO_SCORE, next_block, next_score, unmap, varint, walk, width};
 
-    /// A stem of `fen`'s position with the rooks on `coded` holding a right, its move `raw`, a score
-    /// of zero at ply 20 in a drawn game, and `count` moves of movetext to follow.
+    /// Packs `fen` as a stem: `coded` holds the squares of the rooks with a castling right, `raw`
+    /// is the move and `count` is how many moves follow. The score is 0, the ply 20 and the game a
+    /// draw.
     fn stem(fen: &str, coded: &[usize], raw: u16, count: u16) -> Vec<u8> {
         let board = Board::from_fen(fen).expect("a position");
         let black = board.side_to_move() == Colour::Black;
@@ -595,7 +589,6 @@ mod tests {
         bytes
     }
 
-    /// `chains` as one block.
     fn block(chains: &[Vec<u8>]) -> Vec<u8> {
         let body = chains.concat();
         let mut bytes = b"BINP".to_vec();
@@ -604,9 +597,8 @@ mod tests {
         bytes
     }
 
-    /// Four Chess960 castles as stem moves, king to rook, each followed by one reply: the three the
-    /// format plays rightly go on, and the short one with its rook off the h-file stands alone but
-    /// is refused with a movetext after it.
+    /// Each castle is written as the king taking its own rook. The format plays the first three
+    /// correctly, but nothing can follow a short castle whose rook is off the h-file.
     #[test]
     fn a_chess960_castle_in_a_stem_is_played_and_one_the_format_misplays_ends_its_chain() {
         let cases = [
@@ -652,12 +644,13 @@ mod tests {
         assert!(walk(&on, &mut |_| {}).is_err_and(|e| e.contains("on the other side")));
     }
 
-    /// A rook coded beside a king off the e-file gives the board no right, yet the codec counts it
-    /// among the king's choices after the king has moved, which only the codec's own rule keeps.
+    /// The board gives no castling right to a king off the e-file. The format still counts the
+    /// coded rook among the king's choices, which changes how many bits each king move takes.
     #[test]
     fn the_codec_s_rights_count_a_king_s_choices_where_the_board_holds_none() {
         let fen = "4k3/8/8/8/8/8/8/5K1R w - - 0 1";
-        // Black's king e8 to d7, the first of five, then White's king f2 to f1, the second of nine.
+        // Black's king goes from e8 to d7, the first of five choices, then White's from f2 to f1,
+        // the second of nine.
         let movetext = vec![0b0000_0000, 0b1000_1000, 0b0000_0000];
         let bytes = block(&[[stem(fen, &[7], 0x0534, 2), movetext].concat()]);
         let mut seen = Vec::new();
@@ -725,8 +718,7 @@ mod tests {
         assert!(walk(&longer, &mut |_| {}).is_err());
     }
 
-    /// The signed mapping, the widths of a field, and the sum a writer stores wrapping at 16 bits:
-    /// two neighbouring skipped positions decode to the skip value only with wrapping.
+    /// Two skipped positions in a row decode to the skip value only if the sum wraps at 16 bits.
     #[test]
     fn mappings_widths_and_wrapping_sums_decode_as_the_note_gives_them() {
         let pairs = [(0, 0), (1, -1), (2, 1), (3, -2), (4, 2)];
@@ -754,7 +746,7 @@ mod tests {
         assert_eq!(next_score(10, 30), -25);
     }
 
-    /// 291 is three groups: 3 with the flag, 2 with the flag, then 1 alone.
+    /// 291 is 3 + 2 * 16 + 1 * 256: groups 3 and 2 with the flag set, then 1 without it.
     #[test]
     fn a_number_of_several_groups_reads_least_significant_first() {
         let stream = [0b1001_1100, 0b1000_0010, 0b0000_0000];

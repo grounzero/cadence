@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Installs the release binary for this system once its checksum and bench match the release's, or
-# builds Cadence from source at the release's tag with --source or where the release has no binary for
-# this system, on Linux, macOS, and Windows under Git Bash or WSL. It asks before building, installing
-# a compiler or Rust, replacing an install, changing the PATH or downloading tablebases, unless --yes
-# is given.
+# Installs Cadence on Linux, macOS, and Windows under Git Bash or WSL. It takes the release's binary
+# once its checksum and bench match the release's, or builds from source at the release's tag with
+# --source or where the release has no binary for this system.
+#
+# It asks before building, installing a compiler or Rust, replacing an install, changing the PATH or
+# downloading tablebases, unless --yes is given. --tables downloads them without asking, and
+# --build, --generic or --source replaces another build of the same version without asking.
 
 set -u
 
 REPO=grounzero/cadence
 REPO_URL="https://github.com/$REPO.git"
 ISSUES_URL="https://github.com/$REPO/issues"
-# The servers below are replaced only as check_urls allows, so a test can serve its own.
+# A test can put servers of its own in place of those below, but only as check_urls allows.
 API_URL="https://api.github.com/repos/$REPO/releases"
-# GitHub redirects this to the latest stable release's page, whose address ends in its tag.
+# GitHub redirects this to the page of the latest stable release, whose address ends in its tag.
 LATEST_URL="https://github.com/$REPO/releases/latest"
 RELEASES_URL="https://github.com/$REPO/releases/download"
 ASSETS_URL=$RELEASES_URL
 TABLES_URL="https://tablebase.lichess.ovh/tables/standard"
-# How long a binary's bench, and its answer to uci, may take before it is stopped, in seconds.
+# The longest that a binary's bench, and its answer to uci, may take in seconds before it is
+# stopped.
 BENCH_SECONDS=600
 UCI_SECONDS=30
-# The 290 tables of five pieces or fewer, in bytes, so their progress has a total before any arrives.
+# The size in bytes of the 290 tables of five pieces or fewer, so that the progress shown has a
+# total from the start.
 TABLES_BYTES=983957920
 MARK="# Added by the Cadence installer"
-# The workspace version these scripts ship with, which CI holds to Cargo.toml, so a version cut
-# changes it here too.
+# The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
+# version must be changed here too.
 INSTALLER_VERSION="0.7.2"
 
 YES=0
@@ -99,7 +103,7 @@ compiler or Rust, replacing an install, changing your PATH or downloading tableb
 EOF
 }
 
-# First on every run and first in the log, so any output says which installer wrote it.
+# Printed before anything else on every run, so that any output says which installer wrote it.
 echo "Cadence installer $INSTALLER_VERSION"
 
 while [ $# -gt 0 ]; do
@@ -130,7 +134,8 @@ case "$BUILD" in
     "" | avx512 | avx2 | generic) ;;
     *) echo "--build takes avx512, avx2 or generic" >&2; exit 2 ;;
 esac
-# The build named on the command line, which an install of another build at the same version yields to.
+# The build named on the command line, which replaces an install of another build at the same
+# version.
 ASKED=$BUILD
 ASKED_VERSION=$VERSION
 
@@ -156,7 +161,8 @@ case "$(uname -m)" in
     aarch64 | arm64) ARCH=aarch64 ;;
     *) echo "This processor, $(uname -m), is not one Cadence is built for." >&2; exit 1 ;;
 esac
-# A shell under Rosetta reports x86_64 on Apple silicon, which runs the arm64 build natively.
+# Under Rosetta, a shell on Apple silicon reports x86_64, but the processor runs the arm64 build
+# natively.
 if [ "$OS" = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=aarch64; fi
 
 if [ "$OS" = windows ]; then
@@ -174,14 +180,16 @@ else
 fi
 STATE="$DATA_DIR/install-state"
 WORK="$DATA_DIR/build.$$"
-# --dir as one absolute spelling without trailing slashes, so the state records one name for a folder.
+# Makes --dir one absolute path without trailing slashes, so that the record names a folder in only
+# one way.
 if [ -n "$PREFIX" ]; then
     [ "$OS" != windows ] || PREFIX=$(cygpath -u "$PREFIX")
     case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
     while [ "$PREFIX" != / ] && [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX=${PREFIX%/}; done
 fi
 
-# The outermost folder `mkdir -p` would make for a path, or nothing where the path is there already.
+# Prints the outermost folder that `mkdir -p` would have to make for a path, or nothing if the path
+# exists.
 first_missing() {
     local dir=$1 top=""
     while [ -n "$dir" ] && [ ! -d "$dir" ]; do
@@ -191,7 +199,8 @@ first_missing() {
     printf '%s' "$top"
 }
 
-# Removes an empty folder and the empty ones above it, up to the outermost one this installer made.
+# Removes an empty folder and the empty ones above it, up to the outermost one that this installer
+# made.
 remove_made() {
     local dir=$1 top=$2
     [ -n "$top" ] || return 0
@@ -212,7 +221,7 @@ LOG="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
 OUT="$LOG.out"
 : > "$LOG" || { echo "Cannot write the log at $LOG." >&2; exit 1; }
 
-# The home folder is written as ~ in every spelling the platform uses, so the log names no user.
+# The home folder is written as ~ in every form the platform uses, so that the log names no user.
 HOME_UNIX=""
 HOME_WIN=""
 HOME_MIXED=""
@@ -240,7 +249,7 @@ say() { printf '%s\n' "$*"; log "$*"; }
 step() { say ""; say "== $*"; }
 fail() { say "Error: $*"; exit 1; }
 
-# Shown as it runs and written to the log with its exit status.
+# Shows a command's output as it runs, and writes it to the log with the exit status.
 run() {
     log "\$ $*"
     "$@" 2>&1 | tee "$OUT"
@@ -250,8 +259,8 @@ run() {
     return "$rc"
 }
 
-# A process and every process it started: each is stopped before its children are read, so none
-# escapes by starting another, and Windows ends its native processes' tree itself.
+# Stops a process and every process it started. Each is frozen before its children are listed, so
+# that none escapes by starting another, but Windows ends the whole tree by itself.
 kill_tree() {
     local child
     if [ "$OS" = windows ]; then
@@ -265,19 +274,20 @@ kill_tree() {
     kill -KILL "$1" 2> /dev/null
 }
 
-# Runs a command in the work folder for at most SECONDS, its input from one file, its output to
-# another and its errors to OUT. On expiry its process tree is killed and LIMITED is 1.
+# Runs a command in the work folder for at most SECONDS, with its input from one file, its output to
+# another and its errors to OUT. If the time runs out, its process tree is killed and LIMITED is 1.
 limited() {
     local seconds=$1 input=$2 output=$3
     shift 3
     LIMITED=0
     (cd "$WORK" && exec "$@") < "$input" > "$output" 2> "$OUT" &
-    # Bash names a child a signal stopped on its own stderr as it reaps it, which the reason in WHY
-    # says better, so the watch runs with that stream shut.
+    # When a signal stops a child, bash prints a line about it on its own stderr. WHY says it
+    # better, so that stream is shut while the child is watched.
     watch_child "$!" "$seconds" 2> /dev/null
 }
 
-# Waits for a child of limited, for at most SECONDS, returning its exit status or 124.
+# Waits at most SECONDS for a child that limited started, and returns its exit status, or 124 if the
+# time ran out.
 watch_child() {
     local pid=$1 seconds=$2 ticks=0
     while kill -0 "$pid"; do
@@ -299,7 +309,7 @@ finish() {
     rm -rf "$WORK"
     if [ "$rc" -eq 0 ] || [ "$STOPPED" = 1 ]; then
         if [ "$KEEP_LOG" = 1 ]; then echo "The log is at $LOG."; else rm -f "$LOG"; fi
-        # The uninstall's own log was the last thing in them, so they go once it does.
+        # These can be removed only now, because the uninstall's own log was the last thing in them.
         if [ "$CLEAN_DIRS" = 1 ] && [ "$KEEP_LOG" != 1 ]; then
             local dir
             for dir in "$LOG_DIR" "$DATA_DIR/syzygy" "$DATA_DIR"; do
@@ -322,7 +332,7 @@ stop() {
     exit 1
 }
 
-# Yes or no, the default in capitals; --yes takes the default.
+# Asks a yes or no question, with the default in capitals. --yes takes the default.
 ask() {
     local question=$1 default=$2 hint reply
     if [ "$default" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
@@ -344,7 +354,7 @@ ask() {
     done
 }
 
-# A numbered choice whose answer is left in CHOICE; --yes takes the first.
+# Asks for one of several numbered choices and leaves the answer in CHOICE. --yes takes the first.
 choose() {
     local question=$1 i=1 reply option
     shift
@@ -369,8 +379,8 @@ choose() {
     done
 }
 
-# The state's lines without the byte order mark and carriage returns install.ps1 wrote before the two
-# scripts shared one format.
+# Prints the install record's lines. Earlier versions of install.ps1 wrote a byte order mark and
+# carriage returns, which are removed here.
 state_lines() {
     tr -d '\r' < "$STATE" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//"
 }
@@ -380,8 +390,9 @@ state_get() {
     state_lines | sed -n "s/^$1=//p" | head -n 1
 }
 
-# A value already held is not written again, so a second run leaves the file as it was. The file is
-# UTF-8 without a byte order mark, its paths Windows ones on Windows, as install.ps1 writes it.
+# Writes nothing if the value is already there, so that a second run leaves the file as it was.
+# install.ps1 reads the same file, so it is UTF-8 without a byte order mark and holds Windows paths
+# on Windows.
 state_set() {
     [ ! -f "$STATE" ] || [ "$(state_get "$1")" != "$2" ] || return 0
     mkdir -p "$DATA_DIR" || fail "cannot create $DATA_DIR"
@@ -389,7 +400,7 @@ state_set() {
         && mv -f "$STATE.new" "$STATE" || fail "cannot write $STATE"
 }
 
-# A folder this installer made, kept from the first run that made it.
+# Records a folder that this installer made, unless an earlier run has recorded one.
 state_made() {
     [ -n "$2" ] && [ -z "$(state_get "$1")" ] || return 0
     state_set "$1" "$(shown "$2")"
@@ -400,21 +411,21 @@ state_unset() {
     { state_lines | grep -v "^$1="; true; } > "$STATE.new" && mv -f "$STATE.new" "$STATE" || fail "cannot write $STATE"
 }
 
-# A path from the state as this shell names it; on Windows either script's form, and the /c/ form
-# earlier versions of this one wrote, reads as the same file.
+# Prints a recorded path as this shell names it. On Windows the record may hold a Windows path, or
+# the /c/ form that earlier versions of this script wrote.
 state_path() {
     local value
     value=$(state_get "$1")
     if [ "$OS" = windows ] && [ -n "$value" ]; then cygpath -u "$value"; else printf '%s' "$value"; fi
 }
 
-# Whether two paths are one file or folder, by the file itself where both exist, so a link, a
-# trailing slash or a second spelling of a folder is still that folder.
+# Whether two paths are one file or folder. Where both exist the file itself is compared, so a link,
+# a trailing slash or another spelling makes no difference.
 same_file() {
     [ "$1" -ef "$2" ] || same_path "$1" "$2"
 }
 
-# Windows names a file the same in any case.
+# Windows takes a name in any mix of upper and lower case for the same file.
 same_path() {
     if [ "$OS" = windows ]; then
         [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
@@ -432,13 +443,15 @@ checksum() {
         | awk '{print $1}'
 }
 
-# A quiet wget says nothing when it fails, so its exit status is put into words for said().
+# A quiet wget says nothing when it fails, so its exit status is put into words that said can read.
 download() {
     local rc=0 header=""
     rm -f "$OUT.headers"
-    # GitHub's API limits requests by address unless they carry a token, so GITHUB_TOKEN is sent there.
+    # GitHub's API limits requests by address unless they carry a token, so GITHUB_TOKEN is sent
+    # there and nowhere else.
     case "$1" in https://api.github.com/*) [ -z "${GITHUB_TOKEN:-}" ] || header="Authorization: Bearer $GITHUB_TOKEN" ;; esac
-    # An https address is never followed to a plain one, nor read over TLS older than 1.2.
+    # curl may not follow an https address to a plain one, nor use TLS older than 1.2 for it. The
+    # wget branch below sets no such limit.
     local secure=""
     case "$1" in https://*) secure="--proto =https --tlsv1.2" ;; esac
     if command -v curl > /dev/null 2>&1; then
@@ -448,7 +461,8 @@ download() {
             curl -fsSL $secure -D "$OUT.headers" -o "$2" "$1"
         fi
     elif command -v wget > /dev/null 2>&1; then
-        # wget's exit status does not tell a 404 from a 500, so its status line is read from -S.
+        # wget's exit status does not tell a 404 from a 500, so the status line is read from what -S
+        # prints.
         local code
         if [ -n "$header" ]; then
             wget -q -S --header="$header" -O "$2" "$1" 2> "$OUT.wget" || rc=$?
@@ -470,7 +484,8 @@ download() {
     fi
 }
 
-# Why the last download failed, in plain words and parentheses, or nothing; the raw text is logged.
+# Prints why the last download failed, in plain words and in parentheses, or nothing. The raw text
+# is in the log.
 said() {
     local last code
     last=$(tail -n 1 "$OUT" 2>/dev/null | tr -d '\r')
@@ -493,8 +508,9 @@ said() {
     esac
 }
 
-# Runs an attempt up to four times, 3, 10 and 30 seconds apart, while it fails with any status but 1, a
-# refusal another try would not change; 2 is a failure all four times. WHAT, where given, tells the user.
+# Runs a command up to four times, 3, 10 and 30 seconds apart, until it succeeds or returns 1, a
+# refusal that another try would not change. It returns 2 if all four failed, and with WHAT, if that
+# is given, tells the user before each new try.
 retry_once() {
     local what=$1 rc=0 wait
     shift
@@ -509,7 +525,9 @@ retry_once() {
     done
 }
 
-# One download, the reason it failed left in TROUBLE: 1 is the server's refusal, 2 the network's.
+# Downloads one file and leaves the reason for a failure in TROUBLE. It returns 1 if the server
+# refused with a 4xx status, and 2 if the network failed or the server answered with any other
+# error.
 download_once() {
     log "\$ download $1"
     if download "$1" "$2" 2> "$OUT"; then
@@ -519,8 +537,8 @@ download_once() {
     fi
     TROUBLE=$(said)
     redact < "$OUT" >> "$LOG"
-    # Each response's status line and the headers that name the server that answered, so an odd status
-    # can be traced to GitHub, a proxy or this script's reading of it.
+    # Logs each response's status line and the headers that name the server that answered. An odd
+    # status can then be traced to GitHub, to a proxy or to how this script read it.
     [ ! -s "$OUT.headers" ] || tr -d '\r' < "$OUT.headers" \
         | grep -iE '^(HTTP/|server:|via:|x-github-request-id:|x-cache|x-served-by:|location:)' \
         | sed -e 's/[?].*//' -e 's/^/  response: /' | redact >> "$LOG"
@@ -528,22 +546,24 @@ download_once() {
     return 2
 }
 
-# A download tried again, up to four times, where it failed for the network rather than for the server's
-# answer, the reason left in TROUBLE: 1 is the server's refusal, and 2 the network's failure every time.
+# Downloads a file, trying up to four times unless the server refuses with a 4xx status. It leaves
+# the reason in TROUBLE, and returns 1 for a refusal and 2 for the network or any other server
+# error.
 fetch() {
     TROUBLE=""
     retry_once "" download_once "$1" "$2"
 }
 
-# A download the install needs, failed four times for the network, stops the run.
+# Stops the run when a download has failed four times, for the network or for an error at the
+# server. The tablebases' downloads use it too, after Cadence is installed.
 offline() {
     fail "could not download $1$TROUBLE, after trying four times. $NETWORK_HINT"
 }
 
 NETWORK_HINT="Check the network connection, or a proxy or firewall in the way, then run this again"
 
-# A release file that does not match what the release published stops the run, and nothing is built
-# in its place, since a download that was changed on its way may be changed again.
+# Stops the run when a file does not match what the release published. Nothing is built in its
+# place, because a download that was changed on its way may be changed again.
 tampered() {
     say "$1."
     say "The file may be corrupt, or tampered with on its way here, so it is not installed, and Cadence is not built from source in its place."
@@ -575,8 +595,9 @@ system_report() {
     log "cpu: ${cpu:-unknown}, $(uname -m)"
 }
 
-# CADENCE_RELEASES_URL may name only this repository's releases, and the other servers stay as they
-# are, unless --test-urls lets a test name its own; whichever is in use is said.
+# CADENCE_RELEASES_URL may name only this repository's releases, and no other server may be
+# replaced, unless --test-urls lets a test name its own. The script prints where release files and
+# tables come from, and any other server only when a test has replaced it.
 check_urls() {
     if [ -n "${CADENCE_RELEASES_URL:-}" ]; then
         case "$CADENCE_RELEASES_URL" in
@@ -604,7 +625,8 @@ check_urls() {
     fi
 }
 
-# A release's x.y.z or x.y.z-rc.n, or with --source a test base's x.y.z+n, which has no release.
+# A release is x.y.z or x.y.z-rc.n. With --source a test base, x.y.z+n, is allowed too, which has no
+# release.
 check_version() {
     [ -n "$VERSION" ] || return 0
     if printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+'; then
@@ -628,9 +650,9 @@ describe_system() {
     printf '%s on %s' "$os" "$arch"
 }
 
-# The x86-64 build this processor runs, from the features each needs: avx512 (AVX-512F and AVX-512BW
-# beside avx2's), avx2 (AVX2, BMI1, LZCNT and POPCNT), generic (POPCNT) or none, with LACKS naming what
-# avx2 misses and LACKS512 what avx512 adds and is missing; unread where none can be read.
+# Sets LEVEL to the x86-64 build that this processor runs: avx512, avx2, generic or none, or unread
+# if its features cannot be read. LACKS names what is missing for the AVX2 build, and LACKS512 what
+# else is missing for the AVX-512 build.
 x86_level() {
     local flags="" f
     LACKS=""
@@ -645,8 +667,9 @@ x86_level() {
         LEVEL=unread
         return
     fi
-    # /proc/cpuinfo names LZCNT abm, and on Windows prints abm only on AMD. Every processor with AVX2
-    # has LZCNT, so on Windows AVX2 stands for it, as install.ps1 does where .NET cannot read it.
+    # /proc/cpuinfo calls LZCNT abm, and on Windows lists it only for AMD processors. Every
+    # processor with AVX2 has LZCNT, so on Windows AVX2 stands for it, as it does in install.ps1
+    # where .NET cannot read it.
     case " $flags " in *" abm "*) flags="$flags lzcnt" ;; esac
     if [ "$OS" = windows ]; then
         case " $flags " in *" avx2 "*) flags="$flags lzcnt" ;; esac
@@ -714,7 +737,7 @@ confirm_system() {
 
 # --- The release binary ------------------------------------------------------------------------
 
-# The release's name for this system's binary, or nothing where no release builds one.
+# Prints the release's name for this system's binary, or nothing if no release has one.
 release_name() {
     case "$OS-$ARCH-$BUILD" in
         linux-x86_64-avx512) printf 'linux-x86-64-avx512' ;;
@@ -729,8 +752,9 @@ release_name() {
     esac
 }
 
-# The version GitHub's latest release redirects to, in LATEST, read from the Location of its answer
-# without following it; one that is not x.y.z leaves LATEST empty, and no answer returns 2.
+# Leaves in LATEST the version that GitHub's latest release redirects to, read from the answer
+# without following it. LATEST is empty if that is not x.y.z, and the function returns 2 for no
+# answer or a 5xx one.
 latest_once() {
     local answer code location tag secure="" rc=0
     LATEST=""
@@ -762,7 +786,7 @@ latest_once() {
     if printf '%s' "$tag" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then LATEST=$tag; fi
 }
 
-# GitHub's latest release is the newest stable one, never a pre-release, and one is always published.
+# GitHub's latest release is the newest stable one and never a pre-release. One is always published.
 find_release() {
     step "Finding the release"
     if [ -n "$VERSION" ]; then
@@ -775,7 +799,7 @@ find_release() {
     [ -n "$LATEST" ] || fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one"
     VERSION=$LATEST
     say "The latest stable release is $VERSION."
-    # The installer's own version is offered only where a release of it publishes its SHA256SUMS.
+    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
     if [ "$VERSION" != "$INSTALLER_VERSION" ]; then
         if fetch "$ASSETS_URL/$INSTALLER_VERSION/SHA256SUMS" "$WORK/installer-sums"; then
             say "This installer comes with Cadence $INSTALLER_VERSION; --version $INSTALLER_VERSION installs that one instead."
@@ -785,8 +809,9 @@ find_release() {
     fi
 }
 
-# The release's SHA256SUMS in the work folder, downloaded once; a release without one has no binary
-# that can be checked, which stops the run, unless asked with "tolerant" only to name a file.
+# Downloads the release's SHA256SUMS into the work folder, once. A release without one has no binary
+# that can be checked, so the run stops, unless the caller passes "tolerant" because it only wants
+# to name a file.
 release_sums() {
     [ ! -s "$WORK/SHA256SUMS" ] || return 0
     local rc=0
@@ -799,32 +824,34 @@ release_sums() {
     fi
 }
 
-# The SHA-256 the release's SHA256SUMS gives a file, or nothing.
+# Prints the SHA-256 that SHA256SUMS gives a file, or nothing.
 listed() {
     awk -v f="$1" '{sub(/\r$/, "")} $2 == f || $2 == "*" f {print $1; exit}' "$WORK/SHA256SUMS"
 }
 
-# Every release has a build for each system release_name names, so a SHA256SUMS that gives one no
-# SHA-256 is damaged, which stops the run as a mismatch does and never builds from source.
+# Every release has a build for each system that release_name names, except for AVX-512 before
+# 0.7.0, which try_binary deals with before it calls this. Any other SHA256SUMS with no SHA-256 for
+# a build is damaged, so the run stops as it does for a mismatch.
 sums_entry() {
     printf '%s' "$2" | grep -qxE '[0-9a-f]{64}' \
         || tampered "Release $VERSION's SHA256SUMS gives no SHA-256 for $1, which every release of $VERSION has, so the file is damaged"
 }
 
-# Whether this version's releases have AVX-512 builds, which came with 0.7.0.
+# Whether this version's releases have AVX-512 builds, which begin with 0.7.0.
 avx512_released() {
     [ "$(version_order "$VERSION" 0.7.0)" != -1 ]
 }
 
-# The file the release's SHA256SUMS gives a SHA-256 to, or nothing.
+# Prints the file that has this SHA-256 in SHA256SUMS, or nothing.
 listed_as() {
     awk -v s="$1" '$1 == s {f = $2; sub(/^\*/, "", f); print f; exit}' "$WORK/SHA256SUMS"
 }
 
-# The release workflow attests every binary it builds, run at the version's tag, and gh checks that
-# attestation where it is installed and signed in. Only gh's refusal leaves WHY: any other answer is a
-# warning, and the checksum and the bench still hold the file.
-# gh's own words for each refusal, as it prints them in English.
+# The release workflow attests every binary, which is a signed statement of where it was built, and
+# gh can check that if it is installed and signed in. Only a refusal by gh fails and leaves WHY, and
+# any other answer is a warning, because the checksum and the bench still check the file.
+#
+# GH_REFUSAL holds gh's own words for each refusal, as it prints them in English.
 GH_REFUSAL='verifying with issuer|HTTP 404: Not Found \(https://api\.github\.com/repos/[^ ]+/attestations/sha256:'
 attested() {
     local file=$1 rc last identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$VERSION"
@@ -844,13 +871,14 @@ attested() {
         say "Its build attestation verifies: GitHub's release workflow built it at the tag $VERSION."
         return 0
     fi
-    # A refusal: the signature, or the workflow and tag it names, does not verify, or GitHub holds no
-    # attestation for this file's digest.
+    # This is a refusal: the signature, or the workflow and tag it names, does not verify, or GitHub
+    # holds no attestation for this file.
     if grep -qE "$GH_REFUSAL" "$OUT"; then
         WHY="$file's build attestation does not verify ($last)"
         return 1
     fi
-    # gh exits 4 when it is not signed in, and an older gh does not know the command or its options.
+    # gh exits with 4 when it is not signed in, and an older gh does not know the command or its
+    # options.
     if [ "$rc" -eq 4 ]; then
         say "Warning: Its build attestation was not verified: gh is installed but not signed in (gh auth login)."
     elif grep -qE 'unknown (command|flag|shorthand flag)' "$OUT"; then
@@ -861,8 +889,9 @@ attested() {
     return 0
 }
 
-# Leaves the checked binary in BUILT, or the reason there is none for this system in WHY. A binary
-# that does not match the release, or cannot run here, stops the run instead.
+# Leaves the checked binary in BUILT, or in WHY the reason that there is none for this system. A
+# binary that does not match the release stops the run, and so does one that cannot run here, unless
+# a lower build may be tried in its place.
 try_binary() {
     local name file want which next
     name=$(release_name)
@@ -875,7 +904,7 @@ try_binary() {
     file="cadence-$VERSION-$name$EXE"
     release_sums
     want=$(listed "$file")
-    # A release from before the AVX-512 builds has none, and the AVX2 build it has also runs here.
+    # A release older than the AVX-512 builds has none, and its AVX2 build runs here too.
     if [ -z "$want" ] && [ "$BUILD" = avx512 ] && ! avx512_released; then
         if [ -n "$ASKED" ]; then
             WHY="Release $VERSION has no AVX-512 binary, as no release before 0.7.0 has."
@@ -889,8 +918,9 @@ try_binary() {
     fi
     sums_entry "$file" "$want"
     say "Release $VERSION has a binary for this system: $file."
-    # One that cannot run here gives way to the tier below it, AVX-512 to AVX2 to generic, unless a
-    # build was asked for by name; a timeout is no sign a lower tier would run, so it stops.
+    # A binary that cannot run here is replaced by the build below it, AVX-512 by AVX2 and AVX2 by
+    # generic, unless a build was asked for by name. A timeout stops the run, because it is no sign
+    # that a lower build would run.
     while ! check_release_file "$file" "$want"; do
         say "$file cannot be used here: $WHY."
         next=""
@@ -905,7 +935,8 @@ try_binary() {
             BUILD=$which
         fi
         if [ -z "$next" ]; then
-            # The case a user would report, so the log stays, as for a binary the system refused.
+            # A user would report this case, so the log is kept, as it is for a binary that the
+            # system refused.
             KEEP_LOG=1
             [ "$ARCH" != x86_64 ] || [ "$BUILD" = generic ] || [ -n "$ASKED" ] || [ "$OS" = macos ] \
                 || say "--generic takes the generic build instead, for any x86-64 with POPCNT."
@@ -922,8 +953,9 @@ try_binary() {
     FROM=release
 }
 
-# Holds a release binary to SHA256SUMS, its attestation and its bench, and returns 1 with the reason
-# in WHY where it cannot run here; a file that does not match the release stops the run.
+# Checks a release binary against SHA256SUMS, its attestation and its bench. It returns 1, with the
+# reason in WHY, if the file cannot run here, and stops the run if the file does not match the
+# release.
 check_release_file() {
     local file=$1 want=$2 got rc
     step "Checking $file"
@@ -938,7 +970,7 @@ check_release_file() {
     attested "$file" || tampered "$WHY"
     want=$(listed bench.txt)
     [ -n "$want" ] || tampered "Release $VERSION's SHA256SUMS lists no bench.txt to check $file against"
-    # A lower tier tried after the first is held to the bench.txt already fetched.
+    # A build tried after the first is checked against the bench.txt already fetched.
     if [ ! -f "$WORK/bench.txt" ] || [ "$(checksum "$WORK/bench.txt")" != "$want" ]; then
         rc=0
         fetch "$ASSETS_URL/$VERSION/bench.txt" "$WORK/bench.txt" || rc=$?
@@ -1116,8 +1148,9 @@ check_rust() {
     esac
 }
 
-# The tag the source is fetched at, the version asked for or found, checked against the repository's,
-# and in TAGGED the commit its annotated tag names, which every release has; a test base's may be plain.
+# Checks that the repository has a tag for the version, and leaves in TAGGED the commit that an
+# annotated tag names. A release's tag must be annotated, but a test base's may be plain, which
+# leaves TAGGED empty.
 resolve_tag() {
     local tags
     retry_once "Listing the releases at $REPO_URL" list_tags \
@@ -1129,15 +1162,15 @@ resolve_tag() {
             *) fail "there is no release $VERSION at $REPO_URL" ;;
         esac
     fi
-    # An annotated tag is listed twice, the second time peeled to the commit it names.
+    # An annotated tag is listed twice, the second time with the commit that it names.
     TAGGED=$(awk -v r="refs/tags/$VERSION^{}" '$2 == r {print $1; exit}' "$WORK/tags")
     case "$VERSION" in *+*) return 0 ;; esac
     printf '%s' "$TAGGED" | grep -Eqx '[0-9a-f]{40}' \
         || fail "the tag $VERSION at $REPO_URL is not an annotated tag naming a commit, as a release's is, so it is not built"
 }
 
-# The repository's tags, each annotated one also peeled to its commit, into the work folder, tried as a
-# download is.
+# Writes the repository's tags, and the commit of each annotated one, into the work folder. A
+# failure returns 2, so that retry_once tries again as it does for a download.
 list_tags() {
     log "\$ git ls-remote --tags $REPO_URL"
     git ls-remote --tags "$REPO_URL" > "$WORK/tags" 2> "$OUT" && return 0
@@ -1145,7 +1178,8 @@ list_tags() {
     return 2
 }
 
-# The version's tag into the source folder, tried as a download is.
+# Fetches the version's tag into the source folder. A failure returns 2, so that retry_once tries
+# again as it does for a download.
 fetch_tag() {
     run git -C "$SRC" fetch --quiet --depth 1 origin "+refs/tags/$VERSION:refs/tags/$VERSION" || return 2
 }
@@ -1156,15 +1190,15 @@ fetch_source() {
     rm -rf "$SRC"
     run git -c init.defaultBranch=main init --quiet "$SRC" || fail "could not create $SRC"
     run git -C "$SRC" remote add origin "$REPO_URL" || fail "could not name the repository in $SRC"
-    # A release names itself from its annotated tag, so the tag is fetched as itself.
+    # The build names itself from the release's annotated tag, so the tag is fetched as itself.
     retry_once "Fetching Cadence $VERSION" fetch_tag \
         || fail "could not fetch Cadence $VERSION, after trying four times. $NETWORK_HINT"
     run git -C "$SRC" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$VERSION" \
         || fail "could not check out Cadence $VERSION"
 }
 
-# The fetched source must be the commit the release's annotated tag names, and match what the release
-# publishes, before anything is built from it; a test base has no release to match.
+# The source must be the commit that the release's tag names, and must match what the release
+# publishes, before anything is built from it. A test base has no release to match.
 check_commit() {
     local got
     got=$(git -C "$SRC" rev-parse HEAD 2> /dev/null) || fail "could not read the commit Cadence $VERSION was fetched at"
@@ -1181,7 +1215,7 @@ check_commit() {
     check_released "$got"
 }
 
-# A file the release's SHA256SUMS lists, fetched into the work folder and held to its SHA-256 there.
+# Fetches a file that the release's SHA256SUMS lists into the work folder, and checks its SHA-256.
 release_file() {
     local want rc=0
     want=$(listed "$1")
@@ -1191,8 +1225,8 @@ release_file() {
     [ "$(checksum "$WORK/$1")" = "$want" ] || tampered "The release's $1 does not match its SHA256SUMS"
 }
 
-# The source is held to the release's bench.txt, and to the commit its SOURCE names where SHA256SUMS
-# lists one, each file held to SHA256SUMS. A version with no SHA256SUMS has no release to hold it to.
+# Checks the source against the release's bench.txt and against the commit that its SOURCE names, if
+# the release has one. A version with no SHA256SUMS has no release to check against.
 check_released() {
     local got=$1 rc=0 released own named
     if [ ! -s "$WORK/SHA256SUMS" ]; then
@@ -1225,12 +1259,11 @@ check_released() {
     say "Release $VERSION's SOURCE names commit $got, the one fetched."
 }
 
-# Whether rustup holds a toolchain for a channel.
 has_toolchain() {
     rustup toolchain list 2> /dev/null | grep -q "^$1-"
 }
 
-# The toolchain this run added, recorded for the uninstall to name.
+# Records the toolchain that this run added, so that the uninstall can name it.
 toolchain_added() {
     [ -n "$ADDING" ] || return 0
     state_set installed_toolchain "Rust $ADDING, which 'rustup toolchain uninstall $ADDING' removes"
@@ -1241,7 +1274,7 @@ prepare_toolchain() {
     step "The Rust toolchain"
     local pinned
     pinned=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$SRC/rust-toolchain.toml" 2> /dev/null)
-    # A toolchain this run adds is recorded once it is there, so the uninstall can name it.
+    # A toolchain that this run adds is recorded only once it is there.
     ADDING=""
     if [ -n "$pinned" ] && ! has_toolchain "$pinned"; then ADDING=$pinned; fi
     if (cd "$SRC" && run rustup toolchain install); then
@@ -1256,8 +1289,8 @@ prepare_toolchain() {
     log "target: $TRIPLE"
 }
 
-# The rustflags a config file of the repository gives the target, one to a line, from an array of
-# strings or a string of words; a rustflags key in any other form fails, with status 2.
+# Prints the rustflags that a config file of the repository sets for the target, one on each line.
+# It reads an array of strings or one string of words, and fails with status 2 on any other form.
 repo_flags() {
     [ -f "$1" ] || return 0
     awk -v t="[target.$TRIPLE]" '
@@ -1302,7 +1335,7 @@ build() {
             fi
             ;;
         avx512)
-            # A version from before the AVX-512 builds has no settings for them, and its AVX2 ones
+            # A version older than the AVX-512 builds has no settings for them, but its AVX2 ones
             # run here.
             if grep -q "^\[target\.$TRIPLE\]" "$SRC/.cargo/x86-64-avx512.toml" 2>/dev/null; then
                 args="$args --config .cargo/x86-64-avx512.toml"
@@ -1319,11 +1352,13 @@ build() {
             fi
             ;;
     esac
-    # The repository's own flags, in the order Cargo would join them, given as CARGO_ENCODED_RUSTFLAGS,
-    # which takes the place of every other source: RUSTFLAGS, a target's variable and any config file.
+    # The repository's own flags, in the order Cargo would join them, are passed in
+    # CARGO_ENCODED_RUSTFLAGS. That variable takes the place of every other source: RUSTFLAGS, a
+    # target's own variable and any config file.
     local flags encoded file
     flags="CARGO_TARGET_$(printf '%s' "$TRIPLE" | tr '[:lower:]-' '[:upper:]_')_RUSTFLAGS"
-    # A rustflags key this script cannot read would build by flags it never saw, so nothing is built.
+    # If this script cannot read a rustflags key, the build would run without those flags, so
+    # nothing is built.
     for file in $files; do
         repo_flags "$SRC/$file" > /dev/null \
             || fail "$file sets rustflags for $TRIPLE in a form this script cannot read, so nothing is built"
@@ -1331,15 +1366,15 @@ build() {
     encoded=$(for file in $files; do repo_flags "$SRC/$file"; done | awk '{printf "%s%s", (NR > 1 ? "\037" : ""), $0}')
     log "rustflags: $(printf '%s' "$encoded" | tr '\037' ' ')"
     (cd "$SRC" && run env -u RUSTFLAGS -u "$flags" CARGO_ENCODED_RUSTFLAGS="$encoded" cargo $args) || fail "the build failed"
-    # Where rustup installed the toolchain as the build started, it is there now.
+    # rustup may have installed the toolchain only as the build started, so this looks again.
     [ -z "$ADDING" ] || ! has_toolchain "$ADDING" || toolchain_added
     BUILT="$SRC/target/release/cadence$EXE"
     [ -f "$BUILT" ] || fail "the build left no binary at $BUILT"
     FROM=source
 }
 
-# Leaves in ID the name a binary gives in answer to uci, or nothing, and its exit status in UCI_RC;
-# LIMITED is 1 where no answer came in time.
+# Leaves in ID the name that a binary gives in answer to uci, or nothing, and in UCI_RC its exit
+# status. LIMITED is 1 if no answer came in time.
 id_name() {
     printf 'uci\nquit\n' > "$WORK/uci.in"
     limited "$UCI_SECONDS" "$WORK/uci.in" "$WORK/uci.out" "$1"
@@ -1348,8 +1383,8 @@ id_name() {
     ID=$(tr -d '\r' < "$WORK/uci.out" | sed -n 's/^id name //p' | head -n 1)
 }
 
-# A program the system will not start, said in plain words, which stops the run; what the system
-# answered is in the log, which is kept.
+# Stops the run for a program that the system will not start, and says so in plain words. The
+# system's own answer is in the log, which is kept.
 refused() {
     local name
     name=$(basename "$1")
@@ -1362,7 +1397,8 @@ refused() {
     stop "Installing Cadence here needs this machine's administrator, or a machine without that policy."
 }
 
-# Runs a binary's bench and asks its name, leaving the reason in WHY if either is not the one wanted.
+# Runs a binary's bench and asks for its name, and leaves the reason in WHY if either is not the one
+# wanted.
 bench_and_name() {
     local bin=$1 want=$2 name=$3 rc got first answer
     FAULT=run
@@ -1371,8 +1407,9 @@ bench_and_name() {
     limited "$BENCH_SECONDS" /dev/null "$WORK/bench.out" "$bin" bench
     rc=$?
     redact < "$OUT" >> "$LOG"
-    # A program the system would not start leaves only the shell's own lines naming it, whose exit
-    # status differs between versions of bash. Only a denial is a policy; any other is the binary's.
+    # When the system will not start a program, only the shell's own message says so, and its exit
+    # status differs between versions of bash. A denial means that a policy or the folder forbids it
+    # and stops the run, and anything else counts only against this binary.
     if [ "$rc" -ne 0 ]; then
         answer=$(grep -F "$(basename "$bin"): " "$OUT")
         case "$answer" in
@@ -1403,7 +1440,7 @@ bench_and_name() {
     log "bench: exit $rc, ${got:-nothing}; bench.txt: $want"
     if [ "$rc" -ne 0 ]; then
         first=$(head -n 1 "$OUT" | tr -d '\r')
-        # 128 plus SIGILL's 4.
+        # 132 is 128 plus 4, the number of SIGILL.
         [ "$rc" -ne 132 ] || first="an illegal instruction, one this processor lacks"
         WHY="it stopped in its bench with exit $rc${first:+ ($first)}"
         return 1
@@ -1419,8 +1456,8 @@ bench_and_name() {
         WHY="it did not answer uci within $UCI_SECONDS seconds, so it was stopped"
         return 1
     fi
-    # One that stops while answering cannot run here, as one stopping in its bench cannot; only one
-    # that runs and names itself otherwise is a mismatch.
+    # A binary that stops while it answers cannot run here, as one that stops in its bench cannot.
+    # Only one that runs and gives another name is a mismatch.
     if [ "$UCI_RC" -ne 0 ]; then
         first=$(head -n 1 "$OUT" | tr -d '\r')
         [ "$UCI_RC" -ne 132 ] || first="an illegal instruction, one this processor lacks"
@@ -1435,7 +1472,8 @@ bench_and_name() {
     say "The bench counts $got nodes, as bench.txt says, and the engine calls itself $ID."
 }
 
-# A release calls itself by its version; a test base's build is the version's -dev- at its commit.
+# A release calls itself by its version. A test base's build calls itself by the version's -dev-
+# name and its commit.
 verify() {
     step "Checking the build"
     local name="Cadence $VERSION"
@@ -1448,8 +1486,8 @@ verify() {
 
 # --- The install -------------------------------------------------------------------------------
 
-# Where the binary goes, in DEST and TARGET: --dir's folder, the folder the state records the binary
-# in while it is still there, or the default.
+# Sets DEST and TARGET, where the binary goes: --dir's folder, or the recorded folder while the
+# binary is still there, or the default.
 target_path() {
     local previous
     previous=$(state_path binary)
@@ -1465,8 +1503,8 @@ target_path() {
     TARGET="$DEST/cadence$EXE"
 }
 
-# A version as five numbers that sort in release order: a candidate before its release, and a test
-# base after the release it follows.
+# Prints a version as five numbers that sort in release order. A candidate sorts before its release,
+# and a test base after the release that it follows.
 version_key() {
     printf '%s\n' "$1" | awk -F '[.+-]' '
         /-rc\./ {print $1, $2, $3, 0, $5; next}
@@ -1474,14 +1512,14 @@ version_key() {
         {print $1, $2, $3, 1, 0}'
 }
 
-# -1, 0 or 1 as the first version is older than, the same as or newer than the second.
+# Prints -1, 0 or 1 when the first version is older than, the same as or newer than the second.
 version_order() {
     { version_key "$1"; version_key "$2"; } | awk '
         NR == 1 {for (i = 1; i <= 5; i++) a[i] = $i + 0; next}
         {for (i = 1; i <= 5; i++) if (a[i] != $i + 0) {print (a[i] < $i + 0) ? -1 : 1; exit}; print 0}'
 }
 
-# The build a release binary is, from its name.
+# Prints which build a release binary is, from its name.
 build_of() {
     case "$1" in
         *-avx512 | *-avx512.exe) printf avx512 ;;
@@ -1491,9 +1529,9 @@ build_of() {
     esac
 }
 
-# The version this script recorded installing at TARGET, in INSTALLED, and its build and whether it
-# came from a release binary or source in HELD, trusted only while the file there has the SHA-256
-# recorded with it. The file itself is never run.
+# Leaves in INSTALLED the version recorded for TARGET, and in HELD its build and whether it came
+# from a release or from source. The record is trusted only while the file has the SHA-256 recorded
+# with it, and the file itself is never run.
 installed_version() {
     local sum
     INSTALLED=""
@@ -1510,8 +1548,9 @@ installed_version() {
     HELD="$(state_get build) $(state_get from)"
 }
 
-# The published release binary with this SHA-256 in RELEASED, by the digests GitHub's API lists for
-# every release's files; where that list cannot be read it fails, with the reason in UNLISTED.
+# Leaves in RELEASED the published binary with this SHA-256, from the digests that GitHub's API
+# lists for the newest 100 releases. It fails, with the reason in UNLISTED, if that list cannot be
+# read.
 released_as() {
     RELEASED=""
     UNLISTED=""
@@ -1524,8 +1563,8 @@ released_as() {
         index($0, d) && n != "" {sub(/^[[:space:]]*"name":[[:space:]]*"/, "", n); sub(/".*/, "", n); print n; exit}')
 }
 
-# The installers before this one recorded the path alone, so their install is known by its SHA-256
-# among the release's binaries, and recorded as this script records it; otherwise it may be replaced.
+# Earlier installers recorded only the binary's path, so their install is recognised by its SHA-256
+# among the release's binaries and then recorded in full. Any other file there may be replaced.
 earlier_install() {
     local sum name="" default=n
     step "The installed Cadence"
@@ -1547,8 +1586,8 @@ earlier_install() {
             else
                 say "An earlier installer put Cadence at $(shown "$TARGET") without recording its version."
             fi
-            # Its version unknown, it is replaced by default only with the newest release, and only
-            # where it is some other release's binary rather than a file put there by hand.
+            # The version is unknown, so the file is replaced by default only with the newest
+            # release, and only if it is another release's binary and not one put there by hand.
             if [ -z "$ASKED_VERSION" ]; then
                 if ! released_as "$sum"; then
                     say "The list of published releases could not be read$UNLISTED, so whether it is a release's binary is not known."
@@ -1570,9 +1609,9 @@ earlier_install() {
     esac
 }
 
-# The same version installed stops the run as up to date, unless another build or a build from source
-# is asked for; an older one is upgraded unless declined, and a newer one is kept unless a downgrade
-# is asked for.
+# If the same version is installed the run stops as up to date, unless another build or a build from
+# source is asked for. An older one is upgraded unless declined, and a newer one is kept unless a
+# downgrade is asked for.
 compare_installed() {
     target_path
     installed_version
@@ -1582,8 +1621,8 @@ compare_installed() {
     case "$(version_order "$INSTALLED" "$VERSION")" in
         0)
             local build=${HELD% *}
-            # A baseline build was made where the target has no AVX2 or generic settings, so every build
-            # asked for there is that one.
+            # A baseline build was made for a target with no AVX2 or generic settings, so any build
+            # asked for there is that same one.
             if [ "$ARCH" = x86_64 ] && [ -n "$ASKED" ] && [ "$build" != "$BUILD" ] && [ "$build" != baseline ]; then
                 say "Cadence $VERSION is installed at $(shown "$TARGET")${build:+ in the $build build}, and the $BUILD build is asked for, so it is replaced."
                 REPLACE=1
@@ -1623,7 +1662,8 @@ install_binary() {
     esac
     MADE_BIN=$(first_missing "$DEST")
     mkdir -p "$DEST" || fail "cannot create $DEST"
-    # A file this script has no record of is never run to ask its name, since it may not be Cadence.
+    # A file that this script has no record of is never run to ask its name, because it may not be
+    # Cadence.
     if [ -e "$TARGET" ] && [ "$REPLACE" != 1 ]; then
         say "There is already a file at $(shown "$TARGET"), whose version this script has no record of."
         local default=n
@@ -1636,7 +1676,7 @@ install_binary() {
     if [ -n "$previous" ] && [ -e "$previous" ] && ! same_file "$previous" "$TARGET"; then
         retire_previous "$previous"
     fi
-    # Whatever the steps above did, the install ends with the checked binary at the target.
+    # Whatever the steps above did, the install must end with the checked binary at the target.
     want=$(checksum "$BUILT")
     if [ ! -f "$TARGET" ] || [ "$(checksum "$TARGET")" != "$want" ]; then
         say "The binary at $(shown "$TARGET") was missing or changed after the install, so it is copied again."
@@ -1650,15 +1690,16 @@ install_binary() {
     state_set sha256 "$(checksum "$TARGET")"
     state_set build "${MADE:-$BUILD}"
     state_set from "$FROM"
-    # The folders this run made, so an uninstall removes them once they are empty.
+    # The folders that this run made are recorded, so that an uninstall can remove them once they
+    # are empty.
     state_made made_bin "$MADE_BIN"
     state_made made_data "$MADE_DATA"
     state_made made_log "$MADE_LOG"
     say "Installed $(shown "$TARGET")."
 }
 
-# The profile the user's shell reads. Terminal on macOS starts bash as a login shell, which reads
-# only the first of these that exists, so a new ~/.bash_profile would hide ~/.profile.
+# Prints the profile that the user's shell reads. Terminal on macOS starts bash as a login shell,
+# which reads only the first of these that exists, so a new ~/.bash_profile would hide ~/.profile.
 shell_rc() {
     local file
     case "${SHELL##*/}" in
@@ -1677,9 +1718,12 @@ shell_rc() {
     esac
 }
 
-# The user PATH edited as the registry holds it, so a %VARIABLE% in it stays unexpanded and the value
-# keeps its kind, or goes once empty; CADENCE_ADD adds a folder and CADENCE_REMOVE removes one. Clearing
-# a variable never set then tells running programs the environment changed, as .NET does on setting one.
+# Edits the user PATH as the registry holds it, so that a %VARIABLE% in it stays unexpanded and the
+# value keeps its kind, or is deleted once empty. CADENCE_ADD adds a folder and CADENCE_REMOVE
+# removes one.
+#
+# Clearing a variable that was never set then tells running programs that the environment changed,
+# as .NET does whenever it sets one.
 USER_PATH_EDIT=$(cat <<'EOF'
 $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
@@ -1692,7 +1736,7 @@ $k.Close()
 EOF
 )
 
-# A folder other than the default is the caller's to manage, so the offer defaults to no there.
+# A folder other than the default is the user's own to manage, so the offer defaults to no there.
 offer_path() {
     local dest default=y
     dest=$(dirname "$TARGET")
@@ -1706,7 +1750,7 @@ offer_path() {
     if [ "$OS" = windows ]; then
         local win held
         win=$(cygpath -w "$dest")
-        # The user PATH a new terminal reads, which this one does not see until it is opened again.
+        # The user PATH that a new terminal reads, which this terminal does not see.
         held=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User')" 2> /dev/null | tr -d '\r')
         if printf '%s\n' "$held" | tr ';' '\n' | grep -qixF -- "$win"; then
             say "$win is already on your user PATH, for each new terminal."
@@ -1722,7 +1766,7 @@ offer_path() {
         local rc line
         rc=$(shell_rc)
         line="export PATH=\"$dest:\$PATH\""
-        # An earlier run's line, under its marker, is not added twice.
+        # A line that an earlier run wrote under its marker is not added twice.
         if [ -f "$rc" ] && grep -qxF -- "$MARK" "$rc" && grep -qxF -- "$line" "$rc"; then
             say "$rc already adds $dest to your PATH, for each new terminal."
             state_set path_rc "$rc"
@@ -1730,7 +1774,8 @@ offer_path() {
             return
         fi
         ask "Add $dest to your PATH in $rc, so a terminal finds cadence?" "$default" || return 0
-        # A profile this script makes goes at the uninstall, once its line is gone and it is empty.
+        # A profile that this script makes is deleted at the uninstall, once its line is gone and it
+        # is empty.
         [ -e "$rc" ] || state_set path_rc_made yes
         printf '\n%s\n%s\n' "$MARK" "$line" >> "$rc" || fail "could not write $rc"
         state_set path_rc "$rc"
@@ -1739,12 +1784,12 @@ offer_path() {
     fi
 }
 
-# Removes the PATH line under this script's marker from a profile, asking first unless told "now";
-# only the marked line goes, so the same line written by hand stays.
+# Removes the PATH line under this script's marker from a profile, and asks first unless told "now".
+# Only the marked line goes, so the same line written by hand stays.
 remove_path_line() {
     local rc=$1 line=$2 how=$3
     [ -n "$rc" ] && [ -f "$rc" ] || return 0
-    # The blank line this script wrote before its marker goes with the marker and the line.
+    # The blank line that this script wrote before its marker goes with it.
     CADENCE_LINE=$line CADENCE_MARK=$MARK awk '
         held {
             held = 0
@@ -1770,7 +1815,8 @@ remove_path_line() {
     rm -f "$rc.cadence"
 }
 
-# Removes a folder this script added to the Windows user PATH, asking first unless told "now".
+# Removes a folder that this script added to the Windows user PATH, and asks first unless told
+# "now".
 remove_path_windows() {
     local win=$1 how=$2 held
     held=$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User')" 2> /dev/null | tr -d '\r')
@@ -1785,15 +1831,15 @@ remove_path_windows() {
     fi
 }
 
-# A copy an earlier run installed in another folder, offered for removal with the PATH entry this
-# script added for it, so the state names one install and the uninstall leaves nothing behind.
+# Offers to remove a copy that an earlier run installed in another folder, with the PATH entry this
+# script added for it. The record then names one install, and the uninstall leaves nothing behind.
 retire_previous() {
     local previous=$1 folder win sum default=y
     [ ! "$previous" -ef "$TARGET" ] || return 0
     folder=$(dirname "$previous")
     sum=$(state_get sha256)
     say "An earlier run installed Cadence at $(shown "$previous")."
-    # A copy that is no longer the file recorded there may be the user's own, so it is kept by default.
+    # A copy that is not the file recorded there may be the user's own, so it is kept by default.
     if [ -z "$sum" ]; then
         say "No SHA-256 was recorded for it, so it may not be the file installed there."
         default=n
@@ -1820,7 +1866,7 @@ retire_previous() {
     fi
 }
 
-# The kept copies the state records, one slot name a line.
+# Prints the slot name of each kept copy in the record, one on each line.
 kept_slots() {
     [ -f "$STATE" ] || return 0
     state_lines | sed -n 's/^\(kept[0-9][0-9]*\)_binary=.*/\1/p'
@@ -1834,14 +1880,15 @@ is_kept() {
     return 1
 }
 
-# A copy the user keeps stays in the state under a slot of its own, with the PATH entries this script
-# added for its folder, so the uninstall can still offer to remove them.
+# Records a copy that the user keeps under a slot of its own, with the PATH entries this script
+# added for its folder. The uninstall can then still offer to remove them.
 keep_previous() {
     local previous=$1 folder=$2 sum=$3 last slot win key
     last=$(kept_slots | sed 's/^kept//' | sort -n | tail -n 1)
     slot=kept$((${last:-0} + 1))
     state_set "${slot}_binary" "$(shown "$previous")"
-    # Only a sum the copy still matches marks it as the file installed there.
+    # The SHA-256 is recorded only while the copy matches it, because it marks the copy as the file
+    # that was installed.
     [ -z "$sum" ] || [ "$(checksum "$previous")" != "$sum" ] || state_set "${slot}_sha256" "$sum"
     if [ -n "$(state_get path_line)" ] && [ "$(state_get path_line)" = "export PATH=\"$folder:\$PATH\"" ]; then
         for key in path_rc path_line path_rc_made; do
@@ -1856,8 +1903,8 @@ keep_previous() {
     fi
 }
 
-# A kept copy installed over becomes the install the state records, and its PATH entries go back to
-# the keys an install's own use where those are free.
+# A kept copy that is installed over becomes the recorded install. Its PATH entries go back to the
+# keys that an install uses, where those are free.
 forget_kept() {
     local slot key
     for slot in $(kept_slots); do
@@ -1870,8 +1917,8 @@ forget_kept() {
     done
 }
 
-# A kept copy, offered at the uninstall with the PATH entries this script added for it; yes by default
-# only while it is still the file installed there. What stays is added to KEPT_LEFT.
+# Offers to remove a kept copy at the uninstall, with its PATH entries. The default is yes only
+# while it is still the file that was installed, and what stays is added to KEPT_LEFT.
 uninstall_kept() {
     local slot=$1 bin sum rc line win default=n left=0 key
     bin=$(state_path "${slot}_binary")
@@ -1914,7 +1961,7 @@ uninstall_kept() {
     [ "$left" = 1 ] || { state_unset "${slot}_binary"; state_unset "${slot}_sha256"; }
 }
 
-# Each command on a line of its own, so it can be copied whole.
+# Each command is printed on a line of its own, so that it can be copied whole.
 added_to_path() {
     say "Added. This terminal will not find cadence until you open a new one. To run it here now:"
     case "$TARGET" in *" "*) say "\"$TARGET\"" ;; *) say "$TARGET" ;; esac
@@ -1922,7 +1969,7 @@ added_to_path() {
     say "$1"
 }
 
-# How many tables a download left in the folder the state records; all 290 is a finished one.
+# Prints how many tables a download left in the recorded folder. A finished download has all 290.
 tables_held() {
     local dir file n=0
     dir=$(state_path tables)
@@ -1934,8 +1981,8 @@ tables_held() {
     printf '%s\n' "$n"
 }
 
-# A download the state records that stopped part way: some tables, or a table half fetched, in its
-# folder. A folder emptied or removed since is not offered again.
+# Whether a recorded download stopped part way, which leaves some tables, or half of one, in its
+# folder. A folder that was emptied or removed since is not offered again.
 tables_unfinished() {
     local held file
     [ -n "$(state_get tables)" ] || return 1
@@ -1963,14 +2010,14 @@ offer_tables() {
         ask "Download them now?" "$default" || { say "Skipped."; return 0; }
     fi
     local dir="$DATA_DIR/syzygy/3-4-5" sum file group count checked=0 fetched=0 bytes=0
-    # Recorded before anything is fetched, so a download that stops is offered again.
+    # Recorded before anything is fetched, so that a download which stops is offered again.
     mkdir -p "$dir" || fail "cannot create $dir"
     state_set tables "$(shown "$dir")"
     local rc=0
     fetch "$TABLES_URL/sha256" "$WORK/sha256" || rc=$?
     [ "$rc" != 2 ] || offline "the tables' published checksums"
     [ "$rc" = 0 ] || fail "could not download the tables' published checksums$TROUBLE"
-    # Every name becomes a path below, so each must be a table's name and each sum a SHA-256.
+    # Every name becomes a path below, so each must be a table's file name and each sum a SHA-256.
     awk '{n = $2; sub(/\.rtb[wz]$/, "", n); gsub(/v/, "", n); if (length(n) <= 5) print}' \
         "$WORK/sha256" > "$WORK/3-4-5.sha256"
     count=$(wc -l < "$WORK/3-4-5.sha256" | tr -d ' ')
@@ -1983,7 +2030,7 @@ offer_tables() {
             *.rtbw) group=3-4-5-wdl ;;
             *) group=3-4-5-dtz ;;
         esac
-        # A table already here and matching its checksum is kept as it is.
+        # A table that is already here and matches its checksum is kept.
         if [ ! -f "$dir/$file" ] || [ "$(checksum "$dir/$file")" != "$sum" ]; then
             rc=0
             fetch "$TABLES_URL/$group/$file" "$dir/$file.part" || rc=$?
@@ -2036,7 +2083,8 @@ uninstall() {
     bin=$(state_path binary)
     recorded=$bin
     [ -n "$bin" ] || bin="${PREFIX:-$DEFAULT_PREFIX}/cadence$EXE"
-    # A kept copy where an install would be is offered as the kept copy it is, below.
+    # A kept copy that stands where an install would be is offered further down, as the kept copy it
+    # is.
     if [ -z "$recorded" ] && is_kept "$bin"; then
         :
     elif [ -e "$bin" ]; then
@@ -2044,7 +2092,7 @@ uninstall() {
         if [ -n "$recorded" ]; then
             ! ask "Remove $(shown "$bin")?" y || remove=1
         else
-            # A file this script has no record of may not be its own, as the install side holds too.
+            # A file that this script has no record of may not be its own.
             say "There is no install record, so $(shown "$bin") may not be one this installer put there: it is removed only if you answer yes here, and --yes alone keeps it."
             if [ "$YES" != 1 ] && ask "Remove $(shown "$bin")?" n; then remove=1; fi
         fi
@@ -2092,7 +2140,8 @@ uninstall() {
     else
         state_unset tables
     fi
-    # What this script installed to build Cadence is the user's to keep or remove, so it is named.
+    # What this script installed to build Cadence is for the user to keep or remove, so it is only
+    # named.
     for key in installed_compiler installed_rust installed_toolchain; do
         what=$(state_get "$key")
         [ -z "$what" ] || say "To build Cadence, this installer also installed $what."
@@ -2100,7 +2149,8 @@ uninstall() {
     if [ -n "$kept" ]; then
         [ ! -f "$STATE" ] || say "The install record at $(shown "$STATE") is kept for what stays:${kept#,}."
     else
-        # The folders the first install made go once empty, after the record that names them.
+        # The folders that the first install made are removed once they are empty, after the record
+        # that names them.
         MADE_DATA=$(state_path made_data)
         MADE_LOG=$(state_path made_log)
         rm -f "$STATE"
@@ -2134,8 +2184,8 @@ confirm_system
 if [ "$SOURCE" != 1 ] || [ -z "$VERSION" ]; then find_release; fi
 compare_installed
 if [ "$UP_TO_DATE" = 1 ]; then
-    # Up to date, the run stops, and only tablebases asked for by name or a download that stopped are
-    # still fetched.
+    # When Cadence is up to date the run stops here, and still fetches only tables asked for by name
+    # or a download that stopped.
     if [ "$TABLES" = 1 ] || tables_unfinished; then offer_tables; fi
     exit 0
 fi

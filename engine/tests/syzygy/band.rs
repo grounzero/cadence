@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two options, an unreadable path, and the score band no search rule may read as a mate.
+//! A tablebase win or loss is scored in a band of its own, above every evaluation and below every
+//! mate, and no rule of the search may mistake it for either. The tests of the two UCI options are
+//! here too.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::MAX_PLY;
-use cadence_engine::corrhist::MAX_CORRECTION;
+use cadence_engine::correction_history::MAX_CORRECTION;
 use cadence_engine::eval::evaluate;
 use cadence_engine::score::{
     self, MAX_EVAL, TB_WIN, TB_WIN_IN_MAX_PLY, from_tt, is_decisive, is_mate, mate_in, mated_in,
@@ -31,7 +33,6 @@ fn uci_declares_the_two_options() {
     e.quit();
 }
 
-/// A directory that cannot be read is named and probes nothing; the session goes on.
 #[test]
 fn a_path_that_cannot_be_read_is_named_and_probes_nothing() {
     let mut e = Engine::spawn();
@@ -54,8 +55,8 @@ fn a_path_that_cannot_be_read_is_named_and_probes_nothing() {
     e.quit();
 }
 
-/// Every tablebase win sits above every evaluation and below every mate, and the table keeps it
-/// relative to the node it was found at.
+/// The transposition table counts these scores from the node they were found at, as it does a mate,
+/// so they must also survive being stored and read back.
 #[test]
 fn the_band_lies_between_the_evaluations_and_the_mates() {
     assert!(tb_win_in(0) < mate_in(MAX_PLY));
@@ -71,7 +72,8 @@ fn the_band_lies_between_the_evaluations_and_the_mates() {
     assert!(!is_decisive(score::raised_by(MAX_EVAL, MAX_CORRECTION)));
 }
 
-/// Futility and the probe cut would fire at a tablebase bound if it were read as an evaluation.
+/// Futility pruning and `ProbCut` would both act at a tablebase bound if it were read as an
+/// evaluation.
 #[test]
 fn a_tablebase_bound_refuses_the_margins() {
     for ply in 1..8 {
@@ -99,9 +101,9 @@ fn a_tablebase_bound_refuses_the_margins() {
     }
 }
 
-/// Kxd5, searched first, leaves a rook ending the table scores lost, and each quiet king move keeps
-/// the knight on the board, where no table answers. None is skipped while every move searched loses
-/// to a table, so the node returns an evaluation and not the table's loss.
+/// Kxd5 is searched first and reaches a rook ending the table scores as lost, while a quiet king
+/// move keeps the knight on the board, where no table answers. If the quiet moves were skipped, the
+/// node would return the table's loss as its own.
 #[test]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table() {
@@ -111,7 +113,8 @@ fn no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table() {
         tables.probe_wdl(&board("7r/8/8/3K4/8/8/8/k7 b - - 0 1")),
         Some(Wdl::Win)
     );
-    // At clock one the node itself is not probed; the capture's child, at clock zero, is.
+    // At half-move 1 no table is asked about the node itself. The capture sets the count back to
+    // zero, so one is asked about the position after it.
     let fen = "7r/8/8/3n4/4K3/8/8/k7 w - - 1 1";
     let alpha = score::raised_by(evaluate(&board(fen)), futility_margin(&Tunables::HCE, 2));
     let stop = AtomicBool::new(false);
@@ -137,7 +140,6 @@ fn no_quiet_move_is_skipped_while_every_move_searched_loses_to_a_table() {
     let _ = std::fs::remove_dir_all(only);
 }
 
-/// Every Rust file under `dir`, its subdirectories included, as its path and text.
 fn sources(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
     for entry in std::fs::read_dir(dir).expect("a source directory") {
         let path = entry.expect("an entry").path();
@@ -150,9 +152,9 @@ fn sources(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
     }
 }
 
-/// The rules that keep a margin or a learner off the decided scale read `is_decisive`; `is_mate`
-/// is left to spelling a mate, `go mate` and datagen. Every file of the search is read, so a rule
-/// in a new one is held too.
+/// A rule that keeps a margin or a learned table away from decided scores must ask `is_decisive`,
+/// because `is_mate` misses the tablebase results. Every file of the search is read, so a rule in a
+/// new file is checked too.
 #[test]
 fn no_search_rule_reads_the_mate_scale_alone() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

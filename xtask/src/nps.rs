@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cargo xtask nps`: the speed a test's clock is scaled by, measured as the worker measures it.
+//! `cargo xtask nps`: measures the speed that a test's clock is scaled by, in the way the test
+//! worker measures it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use crate::{repo_root, usage};
 
-// The harness scales each clock by `scale_nps / measured`, so a stale `scale_nps` plays every
-// game at the wrong clock unnoticed; this measures it when a test is created, as a tool and not
-// a gate, since the figure depends on the machine as much as the code.
+// OpenBench, which runs the tests, scales each clock by `scale_nps / measured`. A stale `scale_nps`
+// plays every game at the wrong clock with nothing to show it, so it is measured here when a test
+// is created.
 //
-// It copies OpenBench's shape (`Client/bench.py` `run_benchmark`,
-// `Client/worker.py` `determine_scale_factor`):
+// This is a tool and not a check, because the figure depends on the machine as much as on the code.
 //
-//   * a round is `concurrency` copies at once, and its figure is their mean;
-//   * min, max and spread show contention, which the mean hides;
-//   * one round per binary, as `sets=1`;
-//   * dev before base, so under `BASE` the divisor is the second, warmed figure,
-//     and the flat tail of the pairs is the figure to enter.
+// It copies OpenBench's shape (`Client/bench.py` `run_benchmark`, `Client/worker.py`
+// `determine_scale_factor`):
+//
+// - a round is `concurrency` copies at once, and its figure is their mean;
+// - the minimum, the maximum and the spread show whether the copies slowed each other, which the
+//   mean hides;
+// - each binary has one round, as `sets=1` gives it;
+// - the new version runs before the base, so the base's figure, which divides the clock under
+//   `BASE`, comes from a warm machine. The figure to enter is the one that later pairs settle on.
 
-/// The SPRT worker's `-T`: the figure depends on concurrency, so it is measured at the
-/// worker's.
+/// The test worker's own `-T`. The speed depends on how many copies run at once, so it must be
+/// measured at the same number.
 const DEFAULT_CONCURRENCY: usize = 6;
 
-/// Each pair is dev then base, as the worker benches before every workload.
+/// The worker benches the new version and then the base. A pair copies that with two rounds of one
+/// binary, and the second is the one that counts.
 const DEFAULT_PAIRS: usize = 5;
 
 struct Round {
@@ -116,7 +121,7 @@ fn run_round(binary: &Path, copies: usize) -> Result<Round, String> {
             .lines()
             .last()
             .ok_or_else(|| "bench printed nothing".to_string())?;
-        // `<nodes> nodes <nps> nps`, the line CI and OpenBench both parse.
+        // The last line is `<nodes> nodes <nps> nps`, which CI and OpenBench both parse too.
         let f: Vec<&str> = last.split_whitespace().collect();
         if f.len() != 4 || f[1] != "nodes" || f[3] != "nps" {
             return Err(format!(
@@ -220,7 +225,7 @@ pub(crate) fn nps(args: &[String]) -> ExitCode {
 
     let mut divisors = Vec::with_capacity(args.pairs);
     let mut copy_spreads = Vec::with_capacity(args.pairs * 2);
-    // Across rounds as well as within, because the closing line claims both.
+    // Compared across rounds as well as within one, because the closing line claims both.
     let mut nodes: Option<u64> = None;
     for pair in 1..=args.pairs {
         let round = || match run_round(&args.binary, args.concurrency) {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the inference costs on the machine in hand at each width: nanoseconds an accumulator update
-//! and an evaluation, each over the bench positions and walks from them, and their share of a node.
+//! Measures what the neural network costs on this machine at each width: the time to update its
+//! accumulator, the running sums that each move changes, the time to evaluate, and the share of a
+//! node that both take.
 
 mod support;
 
@@ -11,17 +12,17 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{DirtyPieces, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 use cadence_nnue::net::HEADER_LEN;
 use cadence_nnue::{Accumulator, AnyNetwork, HIDDEN, Network, Provenance, WIDE, WIDER};
 
-/// Each round runs at least this long, so the clock's resolution is far below what it reads.
+/// Each round runs at least this long, so that the clock's resolution hardly matters.
 const ROUND: Duration = Duration::from_millis(120);
 const ROUNDS: usize = 9;
-/// Positions a bench root contributes, itself included.
+/// How many positions each bench position gives, itself included.
 const WALK: usize = 12;
 const NODES: u64 = 200_000;
 
@@ -33,7 +34,7 @@ fn float(n: u64) -> f64 {
     n as f64
 }
 
-/// Nanoseconds a call: repetitions doubled until a round reaches `ROUND`, then the median round.
+/// Nanoseconds for each call, as the median of the rounds.
 fn per_call(calls: usize, mut pass: impl FnMut()) -> f64 {
     let mut reps = 1;
     loop {
@@ -59,7 +60,6 @@ fn per_call(calls: usize, mut pass: impl FnMut()) -> f64 {
     rounds[ROUNDS / 2]
 }
 
-/// Each bench root and the positions of a random walk from it, a dead end restarting the walk.
 fn walks() -> Vec<Board> {
     let mut rng = Rng::new(0x2026_1115_0000_0001);
     let mut set = Vec::new();
@@ -81,7 +81,8 @@ fn walks() -> Vec<Board> {
     set
 }
 
-/// Nodes, static evaluations, null moves and seconds over every bench position at `NODES`.
+/// Returns the nodes, the static evaluations, the null moves and the seconds, summed over the bench
+/// positions.
 fn searched(net: Option<&AnyNetwork>) -> (u64, u64, u64, f64) {
     let (mut nodes, mut evals, mut nulls, mut seconds) = (0, 0, 0, 0.0);
     for fen in cadence_engine::bench::positions() {
@@ -107,8 +108,8 @@ fn searched(net: Option<&AnyNetwork>) -> (u64, u64, u64, f64) {
     (nodes, evals, nulls, seconds)
 }
 
-/// One width's costs printed under it, `any` being `net` as a search takes it; answers the
-/// nanoseconds a node of its search.
+/// `any` is the same net as `net`, in the form a search takes. Returns the nanoseconds for each
+/// node of the search.
 fn report<const H: usize>(net: &Network<H>, any: &AnyNetwork, set: &[Board]) -> f64 {
     let parents: Vec<Accumulator<H>> = set.iter().map(|b| net.refresh(b)).collect();
     let mut moves: Vec<(usize, DirtyPieces, Board)> = Vec::new();
@@ -131,7 +132,8 @@ fn report<const H: usize>(net: &Network<H>, any: &AnyNetwork, set: &[Board]) -> 
     });
     let (nodes, evals, nulls, seconds) = searched(Some(any));
     let evals_per_node = float(evals) / float(nodes);
-    // Every node but a null move's child is reached by a make, so by one update.
+    // A move costs one update and a null move none. This counts slightly too many updates, because
+    // the root needs none and a move that is searched again is made only once.
     let updates_per_node = float(nodes - nulls) / float(nodes);
     let node = seconds * 1e9 / float(nodes);
     let share = (update * updates_per_node + evaluation * evals_per_node) / node;
@@ -150,8 +152,8 @@ fn report<const H: usize>(net: &Network<H>, any: &AnyNetwork, set: &[Board]) -> 
     node
 }
 
-/// A 512-wide net's lanes followed by lanes of zeros to the third width, which scores every position
-/// as the net it came from and so searches the same tree.
+/// A 512-wide net widened to the third width with lanes of zeros. It scores every position as the
+/// first net does, so both search the same tree.
 fn padded(net: &Network<WIDE>) -> Network<WIDER> {
     const INPUTS: usize = cadence_core::features::NUM_INPUTS;
     let bytes = net.to_bytes();
@@ -166,7 +168,8 @@ fn padded(net: &Network<WIDE>) -> Network<WIDER> {
         .expect("a padded net loads")
 }
 
-/// A reading for an idle machine in the release profile; it asserts nothing about speed.
+/// Means something only on an idle machine in a release build. Of the times it prints, it checks
+/// only that they are above zero.
 #[test]
 #[ignore = "a timing: cargo test --release -p cadence-engine --test nnue_timing -- --ignored --nocapture"]
 fn the_inference_cost_per_call_and_per_node() {
@@ -184,7 +187,7 @@ fn the_inference_cost_per_call_and_per_node() {
         "width {WIDE} against {HIDDEN}: {:+.1}% a node of search",
         (wide_node / narrow_node - 1.0) * 100.0
     );
-    // The same net at two widths plays one search, so the difference is the width's cost alone.
+    // The two nets search the same tree, so the difference in time is the cost of the width alone.
     let wider = Arc::new(padded(&wide));
     let wider_node = report(&wider, &AnyNetwork::from(Arc::clone(&wider)), &set);
     let same = searched(Some(&AnyNetwork::from(Arc::clone(&wide)))).0;

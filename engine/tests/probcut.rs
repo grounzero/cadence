@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The probe happens, every cut was verified by a reduced search rather than the quiescence screen
-//! alone, and the full window refuses it through a counter that sees the refusal decide. The
-//! counters are on no decision path, so the assertions are exact.
+//! `ProbCut` ends a node early when a capture, searched less deeply, already scores well above
+//! beta. The counters these tests read never affect the search, so they can be compared exactly.
 
 mod support;
 
@@ -10,18 +9,19 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_engine::score::{self, MATE_IN_MAX_PLY, mate_in, points};
 use cadence_engine::search::{Limits, bound_for, probcut_bound};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::table;
 
-/// The compiled-in values every gate here pins.
+/// The parameters a net's search starts from, used here only to test `probcut_bound`. The searches
+/// below score with the handcrafted evaluation, which reads parameters of its own.
 const DEFAULT: &Tunables = &Tunables::DEFAULT;
 
-/// Past the rule's minimum by enough that the probe runs at several depths, still a fraction of a
-/// second in debug.
+/// Far enough past the rule's smallest depth that it is tried at several depths, and still quick in
+/// a debug build.
 const GATE_DEPTH: u32 = 8;
 
-/// Once the depth asked for is known to have completed.
+/// Calls `check` only once the search is known to have reached the depth asked for.
 fn searched(fen: &str, check: impl FnOnce(&cadence_engine::search::Search<'_>)) {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -37,8 +37,8 @@ fn searched(fen: &str, check: impl FnOnce(&cadence_engine::search::Search<'_>)) 
     check(&s);
 }
 
-/// The start position cut once under the hand-written table and not at all under the fitted one, a
-/// knife-edge; this Italian cuts 113 and 167 times, Kiwipete 279 and 221.
+/// Each of these gives many cuts, over a hundred when they were counted, so a small change to the
+/// search cannot leave none. The start position gives one at most, so it is not used.
 fn fens() -> [String; 2] {
     [
         "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10".to_string(),
@@ -46,8 +46,7 @@ fn fens() -> [String; 2] {
     ]
 }
 
-/// Attempts prove the conditions admit the probe; cutoffs prove a shallow capture search stands
-/// above the raised beta. Never admitted passes neither, never cutting only the first.
+/// Both counts are needed, because a rule that is tried but never cuts does nothing.
 #[test]
 fn a_middlegame_search_cuts_through_the_capture_probe() {
     for fen in fens() {
@@ -66,8 +65,8 @@ fn a_middlegame_search_cuts_through_the_capture_probe() {
     }
 }
 
-/// The quiescence screen only picks captures for the reduced search, so a cut without one would be
-/// the screen cutting on a horizon score.
+/// The quiescence search only chooses which captures get the reduced search. A cut without that
+/// search would rest on a score from captures alone.
 #[test]
 fn every_cut_is_a_reduced_search_that_ran() {
     for fen in fens() {
@@ -87,8 +86,8 @@ fn every_cut_is_a_reduced_search_that_ran() {
     }
 }
 
-/// A principal-variation node wants the exact score, which a shallow bound is not. On the Italian,
-/// since Kiwipete's refusals came and went with the evaluation.
+/// A node on the principal variation needs an exact score, and this rule gives only a bound. The
+/// Kiwipete position is not used, because whether it has such a node changes with the evaluation.
 #[test]
 fn the_full_window_refuses_the_probe() {
     searched(&fens()[0], |s| {
@@ -138,7 +137,7 @@ fn the_bound_refuses_what_the_rule_may_not_touch() {
         "a raised beta that crosses onto the mate scale"
     );
 
-    // Admission is a floor on depth: once a depth admits, every deeper one does.
+    // The rule has a smallest depth and no largest one.
     let first = (0..=deep)
         .find(|&d| probcut_bound(DEFAULT, Some(points(0)), d, points(0), points(1)).is_some())
         .expect("some depth admits");
@@ -149,8 +148,8 @@ fn the_bound_refuses_what_the_rule_may_not_touch() {
     );
 }
 
-/// Arithmetic that left `negamax` under the line-count limit, pinned so the extraction is a gate's
-/// business.
+/// A score can fall outside the window that was searched, and `bound_for` says what it then proves:
+/// that the true score is at least that, at most that, or exactly that.
 #[test]
 fn a_fail_soft_value_carries_the_bound_its_window_says() {
     assert_eq!(

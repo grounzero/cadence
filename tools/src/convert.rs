@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Datasets of packed chunks to the trainer's position records: each chunk held to its manifest
-//! first, then filtered, split by game and shuffled from a recorded seed. The outputs are published
-//! as one unit, a directory whose manifest is written last.
+//! Turns datasets of packed chunks into the trainer's position records. Every chunk is checked
+//! against its manifest before a record is read, and the output directory is published whole or not
+//! at all.
 
 mod args;
 mod binpack;
@@ -19,7 +19,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::random::{Rng, splitmix64};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::stamp;
@@ -36,15 +36,17 @@ use self::plan::{GamePlan, for_each_game, plan_games};
 use self::report::{Beside, manifest, report, write_synced};
 use self::values::{Source, Sources};
 
-/// The unit published, and the line reporting it when the sync after its rename failed.
+/// `unconfirmed` holds a message when the rename worked but the sync after it failed. The unit is
+/// then in place, but a power cut could still lose it.
 #[derive(Debug)]
 pub struct Converted {
     pub unit: PathBuf,
     pub unconfirmed: Option<String>,
 }
 
-/// Where a game's scores decide it: this many centipawns for one side over this many plies running,
-/// or every score under the draw bound over its own run. A run of 0 plies turns its half off.
+/// The rule that decides a game by its scores: one side at `win_cp` centipawns or more for
+/// `win_plies` plies in a row, or every score under `draw_cp` for `draw_plies` in a row. A run of 0
+/// plies turns that half off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adjudication {
     pub win_cp: i16,
@@ -53,22 +55,22 @@ pub struct Adjudication {
     pub draw_plies: usize,
 }
 
-/// How many binpack positions a conversion keeps: a count, or as many as its games gave.
+/// How many binpack positions to keep. `Matched` keeps as many as were kept from everything read
+/// before them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Take {
     Count(u64),
     Matched,
 }
 
-/// How a binpack's score field is read: Q scaled to 32,000, or the plain conversion's centipawns,
-/// 660.6 Q / (1 - 0.9751875 Q^10), undone to Q.
+/// How a binpack stores a score. `Q` is an expected score from -1 to 1, times 32,000, and `Plain`
+/// is the centipawns 660.6 Q / (1 - 0.9751875 Q^10), which reading turns back into Q.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scale {
     Q,
     Plain,
 }
 
-/// What the command line asks.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub manifests: Vec<PathBuf>,
@@ -79,60 +81,67 @@ pub struct Request {
     pub score_cap: Option<i16>,
     pub swing_cap: Option<i16>,
     pub dedup: bool,
-    /// At most this many training copies of a network input, the games visited in a seeded order.
+    /// The most training copies kept of one network input; the holdout keeps every copy. A position
+    /// and its colour-flipped mirror are the same input, so they share one count.
     pub max_copies: Option<u8>,
-    /// The report's figures by key and by input read from 1 key in this many, and scaled by it.
+    /// The report counts repeats across games, overlaps and copies of a network input from one key
+    /// in this many and scales them up, which saves memory in a large conversion. Repeats within
+    /// one game are always counted in full.
     pub report_sample: u32,
-    /// Games cut after the ply their scores first hold the rule, in `adjudicate_share` percent of
-    /// games; the result stays the game's own.
+    /// A game is cut after the ply where its scores first meet the rule, in `adjudicate_share`
+    /// percent of games. Its result stays the one it was played to.
     pub adjudicate: Option<Adjudication>,
     pub adjudicate_share: u8,
-    /// The percent of positions kept at each piece count, and the table file's SHA-256.
+    /// The percent of positions kept at each piece count, and the SHA-256 of the file that says so.
     pub piece_keep: Option<([u8; PIECE_ROWS], String)>,
-    /// The slope, in centipawns, at which a score is read as the mover's chance of winning.
+    /// The slope, in centipawns, that turns a score into a win chance. A position is then skipped
+    /// at random, more often the further that chance is from the result its record would hold.
     pub contradiction_skip: Option<u16>,
-    /// The magnitude a mate score is kept at, where without it the position is dropped.
+    /// The size of the score a mate is kept at, with the mate's own sign. Without it, a position
+    /// with a mate score is dropped, unless `proven` or `researched` replaces the score.
     pub mate_score: Option<i16>,
-    /// A directory of values files, one a chunk, and the per mille a value is scaled by.
+    /// A directory with one values file for each chunk. `values_scale` is in thousandths.
     pub values: Option<PathBuf>,
     pub values_scale: u16,
-    /// The percent kept of positions whose score and value agree, rising in a straight line to
-    /// every position at this many thousandths of a win chance apart.
+    /// The percent kept of positions whose score and value agree, and the gap, in thousandths of a
+    /// win chance, from which every position is kept. Between the two the share rises in a straight
+    /// line.
     pub disagreement_keep: Option<(u8, u16)>,
-    /// A second training copy of a position this many thousandths apart or more.
+    /// From this gap up, in thousandths of a win chance, a training position is written twice.
     pub disagreement_copy: Option<u16>,
-    /// A directory of the tables' proven results, one file a chunk, each taken as its position's
-    /// target, a win's score held at `proven_score` and a draw's at zero.
+    /// A directory of the results the endgame tables prove, one file for each chunk. A proven
+    /// result replaces the game's result and the score, which becomes `proven_score` for a win and
+    /// 0 for a draw.
     pub proven: Option<PathBuf>,
     pub proven_score: Option<i16>,
-    /// A directory of re-searched scores, one file a chunk, each a kept position's label, and a
-    /// decided one a proven result where `proven_score` is given.
+    /// A directory of re-searched scores, one file for each chunk, each replacing a position's
+    /// score. One that decides the game counts as a proven result if `proven_score` is given, and
+    /// is dropped if not.
     pub researched: Option<PathBuf>,
-    /// Binpack files whose positions are read after the games, and how many of them are kept.
+    /// Read after the games and after `binpacks960`.
     pub binpacks: Vec<PathBuf>,
     pub binpack_take: Option<Take>,
-    /// Binpack files of Chess960 games, read after the games and before `binpacks`, their
-    /// positions counted with the games' Chess960 starts, and how many of them are kept.
+    /// Binpack files of Chess960 games, read after the games and before `binpacks`. Their positions
+    /// are counted with the games' Chess960 starts.
     pub binpacks960: Vec<PathBuf>,
     pub binpack960_take: Option<u64>,
     pub binpack960_scale: Option<Scale>,
-    /// Games read at once, each on its own thread; the records and their order are the same at any
-    /// count.
+    /// The records and their order are the same at any count.
     pub threads: usize,
-    /// Passes the cap's table is held in, one shard of network inputs each, before the records are
-    /// written; the records are the same at any count.
+    /// Counts the copies in this many parts, each in its own pass over the games, so that only one
+    /// part is in memory at a time. The records are the same at any count.
     pub copy_shards: usize,
 }
 
-/// Games each thread reads before the batch is kept in order: a few hundred thousand positions a
-/// thread at most, so a batch stays small beside the converter's tables.
+/// Each thread reads this many games before the batch is written out. That is a few hundred
+/// thousand positions at most, so a batch stays small beside the converter's tables.
 const BATCH_GAMES: usize = 256;
 
 const NO_COMMIT: &str =
     "this binary was built with no commit known; convert runs only from a git checkout";
 
-/// Why this build may not convert, or `None`. A manifest names the commit of the converter that
-/// wrote it, and a build made outside a git checkout knows none.
+/// A manifest names the commit of the converter that wrote it, so a build that does not know its
+/// own commit may not convert.
 #[must_use]
 fn build_refusal(commit_full: &str) -> Option<&'static str> {
     if commit_full.len() == 40 && commit_full.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -143,8 +152,8 @@ fn build_refusal(commit_full: &str) -> Option<&'static str> {
 
 /// # Errors
 ///
-/// A build with no commit known, a command line that does not parse, or a conversion that fails;
-/// nothing is published then.
+/// Fails if this build knows no commit, the command line does not parse or the conversion fails.
+/// Nothing is published then.
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(why) = build_refusal(env!("CADENCE_TOOLS_COMMIT_FULL")) {
         return Err(why.to_string());
@@ -181,13 +190,12 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The whole conversion up to its published unit's path; `steps` renames the unit and syncs, so a
-/// test can make the rename fail or read the order.
+/// `steps` does the last syncs and the rename, so a test can make one fail or read their order.
 ///
 /// # Errors
 ///
-/// Any refusal before a record is read, a copied game or chunk, repeats past `REPEAT_BAR`, a record
-/// that does not replay, or a file that cannot be written; nothing is published then.
+/// Fails if an input is refused, a chunk or a game appears twice, repeats pass `REPEAT_BAR`, a
+/// record does not replay or a file cannot be written. Nothing is published then.
 pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, String> {
     let sets = request
         .manifests
@@ -208,9 +216,6 @@ pub fn convert(request: &Request, steps: &mut dyn Steps) -> Result<Converted, St
     converted
 }
 
-/// Every chosen game's positions through the filters and kept, in batches, then the binpacks'
-/// positions into the last counts; the values sources and the binpacks read are returned for the
-/// manifest.
 fn visit(
     request: &Request,
     sets: &[Dataset],
@@ -247,7 +252,8 @@ fn visit(
         )?);
     }
     if let Some(take) = request.binpack_take {
-        // Matched counts what came before it, the Chess960 files' positions with the games'.
+        // `Matched` counts everything kept so far, from the games and the Chess960 files, so these
+        // files must be read last.
         let want = match take {
             Take::Count(n) => n,
             Take::Matched => games
@@ -265,8 +271,9 @@ fn visit(
     Ok((sources, read))
 }
 
-/// The cap's answers, one pass over every game for each shard of network inputs, so that a pass
-/// holds only its shard's table and the records come out as one table would have written them.
+/// Works out in advance which copies the cap keeps, in one pass over every game for each shard of
+/// network inputs. Only one shard's table is in memory at a time, and the answers are the ones a
+/// single table would give.
 fn decide(
     request: &Request,
     sets: &[Dataset],
@@ -304,16 +311,15 @@ fn decide(
     Ok(all)
 }
 
-/// Every chosen game met in order and handed to `flush` in batches, each emptied after; the
-/// values sources are returned for the manifest's digests of them.
+/// The sources returned have recorded every file they read, which the manifest's digests need.
 fn in_batches(
     request: &Request,
     sets: &[Dataset],
     plan: &GamePlan,
     mut flush: impl FnMut(&[Game]) -> Result<(), String>,
 ) -> Result<Sources, String> {
-    // A cap keeps the copies it meets first, so with one the games are met in a seeded order rather
-    // than the datasets' own, which would favour whichever was listed first.
+    // A cap keeps the copies it meets first, so with one the games are visited in a seeded order.
+    // In the datasets' own order it would favour whichever dataset was listed first.
     let order = request
         .max_copies
         .map(|_| splitmix64(request.shuffle_seed ^ VISIT_SALT).0);
@@ -339,8 +345,8 @@ fn in_batches(
 
 type Found = Vec<Result<Vec<Candidate>, String>>;
 
-/// Each game's candidates, read on up to `--threads` threads at once and returned in the games'
-/// order, with the counts their reading made, summed by dataset and start kind.
+/// Returns the games' candidates in the games' own order, so the records are the same at any thread
+/// count.
 fn read_batch(
     request: &Request,
     games: &[Game],
@@ -383,7 +389,6 @@ fn read_batch(
     Ok((total, all))
 }
 
-/// What a unit read beside its games, for its report and manifest.
 fn beside<'a>(sources: &mut Sources, binpacks: &'a [binpack::Read]) -> Beside<'a> {
     Beside {
         values: sources.values.as_mut().map(Source::digest),
@@ -393,9 +398,8 @@ fn beside<'a>(sources: &mut Sources, binpacks: &'a [binpack::Read]) -> Beside<'a
     }
 }
 
-/// The two passes over the positions, into `staging`, and the unit published from it: each file
-/// synced and the manifest last, then the directory synced, renamed whole to its version id and
-/// its parent synced, so a failure before the rename publishes nothing.
+/// Every file is synced before the directory is renamed into place, and its parent is synced after.
+/// A failure before the rename therefore publishes nothing.
 fn convert_into(
     request: &Request,
     sets: &[Dataset],
@@ -512,7 +516,7 @@ mod tests {
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::generate_legal;
     use cadence_core::position::Board;
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
     use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, encode_move};
     use cadence_dataset::durable::{Logged, Step};
     use cadence_dataset::sha256::{hex, sha256};
@@ -531,7 +535,6 @@ mod tests {
         }
     }
 
-    /// The header of chunk 0 of run 1, planned at two games.
     pub(super) fn test_header() -> Header {
         Header {
             commit: [1; 20],
@@ -557,8 +560,7 @@ mod tests {
         }
     }
 
-    /// Two short games in a chunk of `dir`, its sidecar and manifest, and the request that converts
-    /// them to `dir/out`.
+    /// Writes a dataset of two short games into `dir` and returns the request that converts it.
     fn fixture(dir: &Path) -> Request {
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).expect("a scratch directory");
@@ -616,7 +618,8 @@ mod tests {
         }
     }
 
-    /// A manifest names the stand pat only where it failed soft, and each header must agree.
+    /// A manifest names the stand pat only when it fails soft, so a missing line means it fails
+    /// hard.
     #[test]
     fn a_header_and_its_manifest_agree_on_the_stand_pat() {
         let dir =
@@ -644,7 +647,8 @@ mod tests {
         }
     }
 
-    /// A manifest names the margins only where they read the table, and each header must agree.
+    /// A manifest names the margins only when they read the table, so a missing line means they are
+    /// static.
     #[test]
     fn a_header_and_its_manifest_agree_on_the_margins() {
         let dir =
@@ -672,8 +676,6 @@ mod tests {
         }
     }
 
-    /// A rename that fails leaves neither the unit nor its staging behind, and one that works has the
-    /// unit's entries synced before it and the unit's name synced after it.
     #[test]
     fn a_failed_rename_publishes_nothing() {
         let dir = std::env::temp_dir().join(format!("cadence-convert-unit-{}", std::process::id()));
@@ -700,8 +702,6 @@ mod tests {
         );
     }
 
-    /// A directory sync that fails before the unit's rename publishes nothing, and one that fails
-    /// after it leaves the unit published and says its durability is unconfirmed.
     #[test]
     fn a_failed_sync_publishes_nothing_before_the_rename_and_is_reported_after_it() {
         let dir = std::env::temp_dir().join(format!("cadence-convert-sync-{}", std::process::id()));
@@ -727,7 +727,6 @@ mod tests {
         assert!(note.contains("published, durability unconfirmed"), "{note}");
     }
 
-    /// Eight random plies and 32 random moves from the standard start, each move scored 5.
     fn short_game(index: u32, seed: u64) -> GameRecord {
         let mut rng = Rng::new(seed);
         let mut board = Board::from_fen(&dfrc_fen(518, 518)).expect("the start");

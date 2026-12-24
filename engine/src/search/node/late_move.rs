@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A later move's null-window search, reduced first and re-run at full depth when it beats alpha.
+//! Late move reductions: moves late in the order are searched less deeply first, because they
+//! rarely matter.
 
 use crate::position::Position;
 use crate::score::{self, Score};
@@ -8,10 +9,10 @@ use crate::search::depth::{cut_node_reduction, history_reduction, pv_reduction, 
 use crate::search::{Expected, Search, Via};
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// A reduced search that beats alpha is re-run at full depth before it is believed.
+    /// A reduced search that beats alpha is repeated at full depth before it is believed.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing these separately measured +0.21% faster than a shared node type (pull request 233 timing, 2026-11-08)"
+        reason = "passing these as separate values measured 0.21% faster than grouping them in a shared type"
     )]
     pub(super) fn late_move(
         &mut self,
@@ -24,8 +25,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         pv: bool,
         kind: Expected,
     ) -> Option<Score> {
-        // The history term first, then the PV and cut-node terms on what each leaves, each counted
-        // where it acted.
+        // The order matters: each step adjusts what the one before left, and none may create a
+        // reduction where there was none.
         let shifted = history_reduction(&self.tunables, base, history);
         self.stats.history_reduced_less.add_if(shifted < base);
         self.stats.history_reduced_more.add_if(shifted > base);

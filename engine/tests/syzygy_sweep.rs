@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Real searches with every five-man table, asked whether any node's window disagrees with the kind
-//! it was searched as. It reads the full set `CADENCE_SYZYGY_PATH` names, which CI fetches.
+//! A node on the principal variation must have an open window, and any other node one a point wide.
+//! Real searches with every five-piece table check that here, so the test needs the full set in
+//! `CADENCE_SYZYGY_PATH`.
 
 mod support;
 
@@ -15,7 +16,8 @@ use cadence_engine::search::Limits;
 use cadence_engine::syzygy::Tables;
 use support::{Rng, position, table};
 
-/// Six-man materials whose captures fall into five-man tables.
+/// Six pieces with the kings, so no table covers the root and a capture leads into the five-piece
+/// tables.
 const MATERIALS: [(&str, &str); 8] = [
     ("RP", "rp"),
     ("RB", "rn"),
@@ -27,12 +29,12 @@ const MATERIALS: [(&str, &str); 8] = [
     ("RP", "bp"),
 ];
 
-/// Searched to this depth, where a seeded set of three hundred hit the mismatch twenty times before
-/// the table floor kept the window open.
+/// Deep enough to meet the fault: over three hundred positions, twenty searches reached the
+/// mismatch when a table's floor could narrow an open window to one point.
 const DEPTH: u32 = 9;
 const POSITIONS: usize = 300;
 
-/// A placement as the board field of a FEN, from (square, piece) pairs, square 0 being a1.
+/// Square 0 is a1.
 fn placement(pieces: &[(usize, char)]) -> String {
     let mut ranks = Vec::new();
     for rank in (0..8).rev() {
@@ -58,7 +60,6 @@ fn placement(pieces: &[(usize, char)]) -> String {
     ranks.join("/")
 }
 
-/// An empty square, on ranks two to seven for a pawn.
 fn free(rng: &mut Rng, pieces: &[(usize, char)], pawn: bool) -> usize {
     loop {
         let s = if pawn {
@@ -72,7 +73,6 @@ fn free(rng: &mut Rng, pieces: &[(usize, char)], pawn: bool) -> usize {
     }
 }
 
-/// The next legal position outside the tables, with the side to move chosen by the walk.
 fn next_position(rng: &mut Rng, tables: &Tables) -> String {
     loop {
         let (white, black) = MATERIALS[rng.below(MATERIALS.len())];
@@ -108,11 +108,10 @@ fn next_position(rng: &mut Rng, tables: &Tables) -> String {
     }
 }
 
-/// What the panic hook caught, read after each search.
 static CAUGHT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// A debug build checks every call's kind against its window, so a mismatch is a panic the hook
-/// catches; any other panic is counted beside it.
+/// A debug build panics where a node's kind and window disagree, so each search runs with its
+/// panics caught. Any other panic is a failure too.
 #[test]
 #[ignore = "reads a full five-man set from CADENCE_SYZYGY_PATH"]
 fn real_searches_never_give_a_pv_node_a_null_window() {

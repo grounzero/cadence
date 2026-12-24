@@ -15,7 +15,7 @@ use crate::level;
 use crate::search::{Learned, PonderHit};
 use crate::syzygy::{self, Tables};
 use crate::time;
-use crate::tt::{self, Table};
+use crate::transposition_table::{self, Table};
 use crate::tune::{self, Tunables};
 
 mod answer;
@@ -30,65 +30,69 @@ pub use line::{DISCARDED_HEAD_BYTES, Line, MAX_LINE_BYTES, read_line};
 
 use say::say;
 
-/// The version half is `version::VERSION`, not the package version, so a build off a release tag
-/// names its commit.
 const ENGINE_NAME: &str = "Cadence";
+/// Not the package's version, so that a build made away from a release tag names its commit.
 const ENGINE_VERSION: &str = crate::version::VERSION;
 const ENGINE_AUTHOR: &str = "grounzero";
 const ENGINE_REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
-/// The only value for which a search is reproducible, and what `bench`, rating lists and every SPRT
-/// play.
+/// The only count at which a search can be repeated exactly, and what `bench`, rating lists and
+/// every strength test (SPRT) use.
 pub const DEFAULT_THREADS: usize = 1;
 
-/// Each reserves `SEARCH_STACK_BYTES` of stack, so the ceiling is a real resource claim.
+/// Each thread reserves `SEARCH_STACK_BYTES` of stack, which for this many comes to sixteen
+/// gibibytes.
 pub const MAX_THREADS: usize = 1024;
 
-/// Five seconds, far beyond any pipe or network a GUI or a bridge adds.
+/// Far more than any pipe, network or bridge between the engine and a GUI adds to a move.
 pub const MAX_MOVE_OVERHEAD_MS: u64 = 5_000;
 
 pub struct Session {
-    /// At ply zero, with the game history `position` replayed into it.
+    /// Always at ply zero, with the game so far in its history, where repetitions are looked for.
     board: Board,
-    /// Output spelling only; both spellings are always accepted on input.
+    /// Changes only how castling is written out, as both spellings are always accepted as input.
     chess960: bool,
-    /// Kept across the game. `Hash` replaces it; `ucinewgame` clears it.
+    /// Kept from one move to the next. `forget` clears it and `Hash` replaces it.
     tt: Arc<Table>,
-    /// The histories, one set per thread, kept and emptied with the table. Lent to the search
-    /// thread for a `go` and returned when it is joined, so it is empty while a search runs.
+    /// One set of histories for each thread, kept and emptied with the table. They are lent to the
+    /// search thread for a `go` and come back when it is joined, so this is empty while a search
+    /// runs.
     learned: Vec<Learned>,
     multipv: usize,
-    /// A boolean, not a sentinel rating, so no arithmetic on a rating can turn the feature on.
+    /// A switch of its own and not a special rating, so that no arithmetic on a rating can turn it
+    /// on.
     limit_strength: bool,
-    /// Read only where `limit_strength` is set, so its value alone reaches nothing.
+    /// Read only where `limit_strength` is set, so its value alone changes nothing.
     elo: u32,
-    /// Decides whether `bestmove` offers a ponder move. Off by default, as every rating list and
-    /// SPRT plays.
+    /// Whether `bestmove` also names a move to ponder on. Off by default, because rating lists and
+    /// strength tests play without pondering.
     ponder: bool,
     threads: usize,
-    /// A net's set, handed to every search a `go` starts and to nothing else; the handcrafted
-    /// evaluation's search reads its own, frozen.
+    /// Used only by a search that a net scores, because the handcrafted evaluation's search has its
+    /// own fixed set.
     tunables: Tunables,
     move_overhead: u64,
-    /// Loaded on `setoption` and handed to each search; `None` probes nothing.
+    /// `None` where no table is loaded, and then nothing is probed.
     tables: Option<Arc<Tables>>,
     syzygy_path: String,
     nnue: NetOptions,
     probe_limit: usize,
-    /// Until `stop`, `position`, the next `go`, or shutdown joins it; it may already have finished.
+    /// May already have finished, and stays here until `stop_search` takes it. That joins the
+    /// thread, unless it is held up, and then it is left to end by itself.
     search: Option<Running>,
-    /// Why the last `position` command failed, until a valid one clears it; every `go` meanwhile
-    /// answers `bestmove 0000` and searches nothing.
+    /// Why the last `position` command failed. Until a valid one clears this, every `go` answers
+    /// `bestmove 0000` and searches nothing.
     refused: Option<String>,
-    /// What a move of this game lost beyond the engine's own thinking, measured from the clocks
-    /// `go` gives; `ucinewgame` forgets it.
+    /// How many milliseconds of clock a move of this game loses beyond the engine's own thinking,
+    /// worked out from the clocks that `go` gives. `ucinewgame` forgets it.
     lag: Option<u64>,
-    /// The last move answered on a clock of its own side, which the next `go` reads the lag from.
+    /// The last move answered on the engine's own clock, from which the next `go` works out the
+    /// lag.
     played: Option<Played>,
 }
 
-/// A move answered on a clock: whose, what that clock and increment were, and how long the
-/// engine took.
+/// `clock` and `inc` are what the side that moved had when its clock started, and `spent` is how
+/// long the engine took, all in milliseconds.
 #[derive(Clone, Copy)]
 struct Played {
     side: Colour,
@@ -97,8 +101,8 @@ struct Played {
     spent: u64,
 }
 
-/// A clocked search not yet answered, and when its side's clock started: at `go`, or at the
-/// `ponderhit` that made a ponder a move.
+/// A search on a clock that has not answered yet. `from` is when that clock started: at the `go`,
+/// or at the `ponderhit` that turned a ponder into a move.
 #[derive(Clone, Copy)]
 struct Thinking {
     side: Colour,
@@ -108,32 +112,34 @@ struct Thinking {
     pondering: bool,
 }
 
-/// `Use NNUE`, `EvalFile`, the net that file loaded and the net the build ships.
+/// `on` is the option `Use NNUE` and `file` is the option `EvalFile`.
 #[derive(Default)]
 struct NetOptions {
-    /// On by default only where the build ships a net, so a build without one scores every search
-    /// with the handcrafted evaluation until it is set.
+    /// On by default only where the build ships a net. Any other build scores with the handcrafted
+    /// evaluation until this is on and `EvalFile` has loaded a net.
     on: bool,
     file: String,
-    /// The shipped net until a file loads, and again once `EvalFile` is emptied or refuses a file.
+    /// The net `EvalFile` loaded, or the shipped net where it names no file or one that was
+    /// refused.
     net: Option<AnyNetwork>,
-    /// The SHA-256 of the bytes `net` came from, which tells one net from another.
+    /// The SHA-256 of the bytes `net` came from, by which a change of net is noticed.
     key: Option<[u8; 32]>,
-    /// `None` where the build ships no net, else that net and its digest, or why it was refused.
+    /// `None` where the build ships no net, and an error where its loader refused the one it ships.
     shipped: Option<Result<Shipped, String>>,
 }
 
-/// The net a build ships and the SHA-256 of its bytes.
+/// The net and the SHA-256 of its bytes.
 type Shipped = (AnyNetwork, [u8; 32]);
 
 struct Running {
     stop: Arc<AtomicBool>,
     ponder_hit: Arc<PonderHit>,
-    /// The histories it was lent, and when it printed its `bestmove`.
+    /// Returns the histories it was lent, and when it printed its `bestmove`.
     thread: JoinHandle<(Vec<Learned>, Instant)>,
     thinking: Option<Thinking>,
     answer: Arc<answer::Answer>,
-    /// The hard budget a `ponderhit` brings, taken by the first one.
+    /// The longest a search may run after a `ponderhit`. The first one takes it, so that a second
+    /// starts no other deadline.
     hit_hard: Option<std::time::Duration>,
 }
 
@@ -152,10 +158,12 @@ impl Session {
         Session::shipping(EMBEDDED)
     }
 
-    /// A session whose build ships the net in `net`, which is empty where it ships none.
+    /// `net` holds the bytes of the net the build ships, empty where it ships none, and is passed
+    /// in so that a test can ship another.
     fn shipping(net: &[u8]) -> Session {
         #[allow(clippy::expect_used, reason = "the default table is sixteen mebibytes")]
-        let tt = Table::new(tt::DEFAULT_HASH_MB).expect("the default transposition table");
+        let tt = Table::new(transposition_table::DEFAULT_HASH_MB)
+            .expect("the default transposition table");
         Session {
             board: start_position(),
             chess960: false,
@@ -204,19 +212,18 @@ impl Session {
         &self.tt
     }
 
-    /// For the gates: the per-move lag this game has measured.
+    /// For tests only.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn measured_lag(&self) -> Option<u64> {
         self.lag
     }
 
-    /// `false` on `quit`.
+    /// Returns `false` on `quit`.
     pub fn handle_line(&mut self, line: &str) -> bool {
-        // A byte-order mark some editors and pipes put first is not part of the command.
+        // Some editors and pipes put a byte-order mark first, and it is not part of the command.
         let line = line.strip_prefix('\u{feff}').unwrap_or(line);
-        // A GUI may send arbitrary spacing, so split on whitespace rather than trusting the line's
-        // shape.
+        // A GUI may put any amount of space between two words.
         let mut tokens = line.split_whitespace();
         let Some(command) = tokens.next() else {
             return true;
@@ -225,30 +232,29 @@ impl Session {
             "uci" => {
                 say(format_args!("id name {ENGINE_NAME} {ENGINE_VERSION}"));
                 say(format_args!("id author {ENGINE_AUTHOR}"));
-                // A GUI offers a Chess960 game only to an engine that declares this one.
+                // A GUI offers Chess960 games only to an engine that declares this option.
                 say(format_args!(
                     "option name UCI_Chess960 type check default false"
                 ));
-                // Honoured, not only advertised: the OpenBench presets pass Hash=16 at STC and
-                // Hash=64 at LTC, and an ignored option would have both sides play the default.
+                // OpenBench sends 16 for its short tests and 64 for its long ones, so an engine
+                // that declared this option and ignored it would be tested at the default size
+                // without anyone being told.
                 say(format_args!(
                     "option name Hash type spin default {} min {} max {}",
-                    tt::DEFAULT_HASH_MB,
-                    tt::MIN_HASH_MB,
-                    tt::MAX_HASH_MB
+                    transposition_table::DEFAULT_HASH_MB,
+                    transposition_table::MIN_HASH_MB,
+                    transposition_table::MAX_HASH_MB
                 ));
-                // Helpers reach the primary only through the table. The default stays at one, which
-                // every rating list and SPRT plays.
                 say(format_args!(
                     "option name Threads type spin default {DEFAULT_THREADS} min 1 max {MAX_THREADS}"
                 ));
-                // The maximum is the longest move list the generator returns; a root with fewer
-                // reports the moves it has.
+                // No position has more moves than `MAX_MOVES`, and a root with fewer reports the
+                // moves it has.
                 say(format_args!(
                     "option name MultiPV type spin default 1 min 1 max {MAX_MOVES}"
                 ));
-                // The number is inert without the boolean, so a GUI can send an opponent's rating
-                // without changing how the engine plays.
+                // `UCI_Elo` does nothing until this is on, so a GUI may send a rating without
+                // changing how the engine plays.
                 say(format_args!(
                     "option name UCI_LimitStrength type check default false"
                 ));
@@ -258,8 +264,8 @@ impl Session {
                     level::MIN_ELO,
                     level::MAX_ELO
                 ));
-                // Off by default: pondering doubles one side's thinking, which is why every rating
-                // list disables it.
+                // Off by default because rating lists play without pondering, which lets a side
+                // think on the other side's time too.
                 say(format_args!("option name Ponder type check default false"));
                 say(format_args!(
                     "option name Move Overhead type spin default {} min 0 max {MAX_MOVE_OVERHEAD_MS}",
@@ -284,12 +290,13 @@ impl Session {
                     "option name UCI_EngineAbout type string default {ENGINE_NAME} \
                      {ENGINE_VERSION} by {ENGINE_AUTHOR}, {ENGINE_REPOSITORY}"
                 ));
-                // From the table `cadence spsa` prints, so a tuner's names are the names declared
-                // here, in a tune's build only.
+                // These come from the table that `cadence spsa` prints, so a tuner's names are
+                // always names declared here. Only a build made for tuning has any.
                 for param in tune::offered() {
                     say(format_args!("{}", param.uci_option()));
                 }
-                // A refused shipped net leaves the handcrafted evaluation scoring, so a GUI is told.
+                // If the shipped net is refused the handcrafted evaluation scores instead, so the
+                // GUI is told.
                 if let Some(Err(e)) = &self.nnue.shipped {
                     say(format_args!(
                         "info string the net this build ships is refused: {e}"
@@ -299,14 +306,15 @@ impl Session {
             }
             "isready" => say(format_args!("readyok")),
             "setoption" => self.set_option(line),
-            // The running search answers for the board it was given before that board is replaced.
+            // The running search must answer for the position it was given before that position is
+            // replaced.
             "position" => {
                 self.stop_search();
                 self.set_position(tokens);
             }
             "go" => self.go_unless_refused(tokens),
-            // A running search is stopped either way. `ucinewgame` also empties the table: a
-            // surviving entry is a score for a position reached by a different route.
+            // Both stop a running search. `ucinewgame` also empties the table and the histories,
+            // because what they hold was learned in another game.
             "stop" => self.stop_search(),
             "ponderhit" => self.ponderhit(),
             "ucinewgame" => {
@@ -315,14 +323,14 @@ impl Session {
                 self.played = None;
             }
             "quit" => return false,
-            // Ignored, per the protocol.
+            // The protocol says to ignore an unknown command.
             _ => {}
         }
         true
     }
 
-    /// A line past [`MAX_LINE_BYTES`], of which `head` is the start: a `position` line fails as a
-    /// position does, so no `go` searches the board an earlier line left.
+    /// Takes a line longer than [`MAX_LINE_BYTES`], of which only `head` was kept. A `position`
+    /// line counts as one that failed, so that no `go` searches the board an earlier line left.
     pub fn handle_discarded(&mut self, head: &str) {
         let head = head.strip_prefix('\u{feff}').unwrap_or(head);
         if head.split_whitespace().next() == Some("position") {
@@ -331,14 +339,14 @@ impl Session {
         }
     }
 
-    /// Called on `quit` and at end of input.
+    /// Must be called on `quit` and at the end of input, so that a running search still gives its
+    /// answer.
     pub fn shutdown(&mut self) {
         self.stop_search();
     }
 
-    // --- position -----------------------------------------------------------
-
-    /// Rebuilt from scratch every time, never appended to.
+    /// The board is built again from the whole line every time, so nothing of an earlier line
+    /// remains.
     fn set_position<'a>(&mut self, mut tokens: impl Iterator<Item = &'a str>) {
         let mut board = match tokens.next() {
             Some("startpos") => start_position(),
@@ -360,21 +368,21 @@ impl Session {
                 return;
             }
         };
-        // After `startpos` the `moves` keyword is still ahead; after `fen` the take_while consumed
-        // it.
+        // After `startpos` the word `moves` is still to come, and after `fen` it has already been
+        // taken.
         let mut tokens = tokens.skip_while(|t| *t == "moves");
         for tok in tokens.by_ref() {
             let legal = generate_legal(&board);
             let Some(m) = parse_uci(&legal, tok) else {
-                // The replay is kept where it stopped, though no `go` searches it.
+                // The board is kept as it was where the moves stopped, though no `go` searches it.
                 self.board = board;
                 self.refuse(format!("`{tok}` is not a legal move here"));
                 return;
             };
             board.play(m);
         }
-        // Accepted, then named: it parses and replays, so it is searched, though no legal play
-        // reaches it.
+        // No legal game reaches this position, but it can be searched, so it is accepted and the
+        // GUI is told.
         if board.opponent_in_check() {
             say(format_args!(
                 "info string position: the side not to move is in check; \
@@ -385,7 +393,7 @@ impl Session {
         self.refused = None;
     }
 
-    /// Named now, and again by every `go` until a valid `position` clears it.
+    /// The reason is said now, and again by every `go` until a valid `position` clears it.
     fn refuse(&mut self, why: String) {
         say(format_args!(
             "info string position: {why}; go answers 0000 until a valid position"
@@ -394,15 +402,15 @@ impl Session {
     }
 }
 
-/// `START_FEN` is pinned by the corpus, so this cannot fail.
+/// Cannot fail, because `START_FEN` is a constant that the tests read too.
 fn start_position() -> Board {
     #[allow(clippy::expect_used, reason = "a constant FEN")]
     Board::from_fen(START_FEN).expect("the start position parses")
 }
 
 pub fn run() -> ExitCode {
-    // With stdin at end of file, `cadence` prints the identity and exits: the cheapest smoke test
-    // there is.
+    // Printed before anything is read, so that running `cadence` with no input shows its version
+    // and exits, which is the quickest check that a build works.
     say(format_args!(
         "{ENGINE_NAME} {ENGINE_VERSION} by {ENGINE_AUTHOR}"
     ));
@@ -411,8 +419,8 @@ pub fn run() -> ExitCode {
     let mut stdin = std::io::stdin().lock();
     let mut raw = Vec::new();
     loop {
-        // Bytes, not `lines()`: a line that is not UTF-8 would end the session silently, exit 0,
-        // leaving a GUI a crash with nothing to attribute it to.
+        // Lines are read as bytes, because `lines()` fails on one that is not UTF-8, and the
+        // session would then end with a status of success and nothing to tell the GUI why.
         match read_line(&mut stdin, &mut raw, MAX_LINE_BYTES) {
             Ok(Line::Read) => {}
             Ok(Line::TooLong) => {

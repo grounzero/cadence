@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nothing elsewhere in the search calls back into this file.
+//! The search from the root: one deeper iteration after another, each around the score of the last.
+//! The rest of the search never calls back into this.
 
 use std::io::Write;
 
@@ -15,24 +16,24 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::time;
 use crate::tune::{MILLI, Tunable};
 
-/// What a root search did, recorded for the tests so that they need not read the PV row.
+/// Recorded for the tests, so that they need not rely on the line in the table, which is what they
+/// check.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum RootStep {
-    /// A window's search began.
     Window {
         depth: u32,
         alpha: Score,
         beta: Score,
     },
-    /// A root move's search finished, scoring `score` against the alpha it faced.
+    /// `faced` is alpha when the move's search began.
     Searched {
         mv: Move,
         faced: Score,
         score: Score,
     },
-    /// The stop cut a root move's search short at alpha `faced`, after it beat its null window
-    /// where `won_null`.
+    /// The search was stopped during this move. `won_null` if it had already beaten alpha in a null
+    /// window.
     Cut {
         mv: Move,
         faced: Score,
@@ -40,23 +41,24 @@ pub(super) enum RootStep {
     },
 }
 
-/// The plies a mate in `n` moves takes, held to the deepest the search can score so no count
-/// overflows.
+/// Capped at the deepest the search can go, so that a huge number from the GUI cannot overflow.
 fn mate_plies(n: u32) -> i32 {
     let plies = n.saturating_mul(2).saturating_sub(1).min(MAX_DEPTH);
     i32::try_from(plies).unwrap_or(i32::MAX)
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `Move::NULL` when there is none. Under `infinite` or an unhit ponder it returns only on
-    /// `stop`.
+    /// Returns `Move::NULL` if there is no legal move. After `go infinite` or `go ponder` it waits
+    /// for the GUI before returning.
     pub fn run(&mut self, board: &mut Position, out: &mut dyn Write) -> Move {
-        // Once per group, which is why not in `begin`.
+        // Once for each `go`, however many threads there are, so it cannot be in `begin`, which
+        // every thread runs.
         self.tt.new_search();
         self.run_in_current_generation(board, out)
     }
 
-    /// For a worker whose caller has advanced the generation for the group.
+    /// For threads that search together: whoever starts them must have called `new_search` once for
+    /// all of them.
     pub(crate) fn run_in_current_generation(
         &mut self,
         board: &mut Position,
@@ -67,8 +69,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let legal = generate_legal(board);
         if legal.is_empty() {
             self.run.score = if board.in_check() { mated_in(0) } else { DRAW };
-            // Said here, as `mate 0` where the formatter would write `mate -0`, so a GUI that reads
-            // the score from the last `info` line has one.
+            // A GUI takes the score from the last `info` line, so there must be one. Written by
+            // hand, because the usual formatter would print `mate -0`.
             let said = if board.in_check() { "mate 0" } else { "cp 0" };
             let _ = writeln!(out, "info depth 0 score {said}");
             let _ = out.flush();
@@ -80,7 +82,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if root_moves.iter().any(|m| self.root_filter.contains(m)) {
             root_moves.retain(|m| self.root_filter.contains(m));
         }
-        // The list is not empty, so the remainder is safe.
+        // The list is not empty here, so this cannot divide by zero.
         let root_count = root_moves.len();
         root_moves.rotate_left(self.worker_index % root_count);
         self.run.root_count = root_count;
@@ -89,9 +91,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let mut previous: Option<Score> = None;
         for depth in 1..=max_depth {
             self.root_depth = depth;
-            // Per iteration, so it belongs to the depth printed beside it.
+            // Reset here, because it is printed beside this iteration's depth.
             self.run.seldepth = 0;
-            // Each line skips the moves the lines before it took.
+            // With several lines to report, each leaves out the moves that the earlier ones took.
             let wanted = self.multipv.min(root_moves.len());
             self.run.lines.clear();
             let mut partial = (root_moves[0], -INFINITE);
@@ -105,11 +107,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.keep_line(best, score);
             }
             if self.run.aborted {
-                // With no completed iteration, the best fully searched root move stands, or the
-                // first, so there is always a move.
+                // If not even the first iteration finished, play the best move searched so far, or
+                // simply the first, so that there is always a move.
                 if self.run.completed_depth == 0 {
                     self.run.pv.clear();
-                    // A finished line outranks the one the abort cut short, and keeps its reply.
+                    // Prefer a line that was finished: it was searched in full and knows the
+                    // expected reply.
                     if let Some(line) = self.run.lines.first() {
                         self.run.best = line.mv;
                         self.run.score = line.score;
@@ -126,7 +129,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 break;
             }
             self.run.completed_depth = depth;
-            // Stable, so equal lines keep the root's order.
+            // The sort must be stable, so that lines with equal scores keep the order of the root
+            // moves.
             self.run
                 .lines
                 .sort_by_key(|line| std::cmp::Reverse(line.score));
@@ -135,39 +139,40 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.run.best = best;
             self.run.score = score;
             self.publish_standing(best);
-            // Only accepted iterations reach here, so a run of equal moves is a run of completed
-            // ones.
+            // Only completed iterations are recorded, because how long the same move has stayed
+            // best decides how much time to use.
             self.run.roots.push((best, score));
             self.run.pv.clear();
             self.run.pv.extend_from_slice(&self.run.lines[0].pv);
             for number in 1..=self.run.lines.len().min(self.shown) {
                 self.report(board, number, out);
             }
-            // Best move first next time, which is what makes an aborted iteration's fallback good.
+            // Search the best move first next time. A good first move raises alpha early, and the
+            // other moves are then refused with less work.
             if let Some(i) = root_moves.iter().position(|&m| m == best) {
                 root_moves[..=i].rotate_right(1);
             }
-            // A swap, not a copy: `lines` is cleared at the next iteration's head.
+            // Swapped to save a copy; `lines` is cleared when the next iteration starts.
             std::mem::swap(&mut self.run.lines, &mut self.run.accepted);
-            // `go mate`: a proved mate in that many moves or fewer answers the question asked.
+            // `go mate` asks for a mate in at most `n` moves, and this is one.
             if let Some(n) = self.limits.mate
                 && score >= score::lowered_by(score::MATE, mate_plies(n))
             {
                 break;
             }
-            // A clocked ponder times its iterations too, so a hit decides on the whole record.
+            // Times are kept while pondering too, because a `ponderhit` judges every iteration so
+            // far.
             if self.clock.budget.or(self.clock.budget_on_hit).is_some() {
                 let elapsed = self.elapsed_ms();
                 self.run.iterations.push(elapsed);
             }
-            // Before the budget is read, so the first clocked decision uses the hit's budget, and
-            // each iteration pondered is decided again under it.
+            // Must come before the time check below, so that the check uses the time limit the
+            // `ponderhit` brought.
             if self.absorb_ponder_hit() && !self.would_have_started() {
                 break;
             }
-            // The soft budget, scaled by how long the move has stood and how far its score has
-            // fallen, says this move has had its share; the prediction says the next iteration
-            // would not finish.
+            // Stop if this move has had its share of time, which shrinks while it stays best and
+            // grows when its score falls. Stop too if the next iteration would probably not finish.
             if let Some(b) = self.clock.budget
                 && !time::starts_another(
                     &self.limits,
@@ -186,13 +191,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.run.best
     }
 
-    /// Each candidate a stop leaves is a lower bound on a root move one ply deeper than the
-    /// completed iteration: the row's last move to beat alpha in the window cut, a move cut in its
-    /// open re-search after it beat its null window, and a move that failed high in an earlier
-    /// window and was not searched again. The highest bound is played, a tie going to the window
-    /// cut, and the score stays the completed iteration's, which scores the whole position.
+    /// Three kinds of move may already have beaten the completed iteration's: the last to beat
+    /// alpha, one stopped while being searched again, and one that beat an earlier window. Plays
+    /// the one with the highest score so far, but the reported score stays the completed
+    /// iteration's, the only one that covers every move.
     fn play_later(&mut self) {
-        // Above one line the row is whichever line the stop cut.
+        // With more than one line, the table may hold any of them.
         if self.multipv != 1 {
             return;
         }
@@ -202,7 +206,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             None => (None, None),
         };
         let alpha = cut.map_or(-INFINITE, |(alpha, _)| alpha);
-        // Ranked by bound, then by recency: the cut winner, the row, then the earlier fail high.
+        // Highest score first. On a tie, the most recent evidence wins.
         let mut candidates: Vec<(Score, u8, Move, Vec<Move>)> = Vec::new();
         if let Some((_, Some(winner))) = cut {
             candidates.push((score::raised_by(alpha, 1), 0, winner, vec![winner]));
@@ -214,7 +218,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             candidates.push((bound, 2, mv, line));
         }
         candidates.sort_by_key(|&(bound, rank, ..)| (std::cmp::Reverse(bound), rank));
-        // Datagen's filter reads the played move's noisiness beside the completed move's score.
+        // Data generation decides whether to keep a position from both the move and the score, so a
+        // capture must not stand beside a quiet move's score, or the other way round.
         let Some((_, _, mv, line)) = candidates
             .into_iter()
             .find(|&(_, _, mv, _)| mv == completed || mv.is_noisy() == completed.is_noisy())
@@ -228,8 +233,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// Called after `run`, so a level costs the search nothing. The set it drew from is reported
-    /// with the move it plays.
+    /// Call after `run`: choosing a weaker move costs the search nothing. The moves it chose from
+    /// are printed too.
     pub fn sample(
         &mut self,
         policy: level::Policy,
@@ -245,7 +250,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     fn choose(&mut self, policy: level::Policy, board: &Position) {
         let best = self.run.accepted[0].score;
-        // Sorted, so the first line outside the margin ends the set.
+        // The lines are sorted, so everything after the first one outside the margin is outside it
+        // too.
         let admitted = self
             .run
             .accepted
@@ -257,8 +263,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             .iter()
             .map(|line| score::gap(best, line.score))
             .collect();
-        // Never the process or the depth reached, which would make the reply depend on machine
-        // speed; the move number makes a repetition a fresh draw.
+        // Made only from the position and the move number, so that the choice does not depend on
+        // how fast the machine is. The move number lets a repeated position get a different move.
         let seed = board.board().key() ^ u64::from(board.board().fullmove_number()).rotate_left(32);
         let chosen = level::choose(&deficits, policy.halving, seed);
         let line = &self.run.accepted[chosen];
@@ -268,8 +274,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.run.pv.extend_from_slice(&line.pv);
     }
 
-    /// Only where the root reports one line: at `MultiPV` above one the later lines are bounded
-    /// above by the first, so a window centred on the previous best would fail low on them.
+    /// Searches with a narrow window around the last score, which is faster when the score holds.
+    /// Not used with several lines, because the later ones score lower and would miss the window.
     fn aspirate(
         &mut self,
         board: &mut Position,
@@ -278,7 +284,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         out: &mut dyn Write,
         previous: Option<Score>,
     ) -> (Move, Score) {
-        // Each iteration's windows are this call's, at the one line the evidence is read at.
+        // What was kept belongs to the iteration before.
         if S::KEEPS_LATER
             && let Some(evidence) = self.kept.evidence()
         {
@@ -292,7 +298,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let mut delta = self.tunables.get(Tunable::AspirationDelta);
         let widening = i64::from(self.tunables.get(Tunable::AspirationWidening));
-        // The centre is never decided, so both margins take.
+        // The centre is never a mate or tablebase score, so a margin can always be added.
         let mut alpha = score::margin_below(centre, delta).map_or(-INFINITE, |a| a.max(-INFINITE));
         let mut beta = score::margin_above(centre, delta).map_or(INFINITE, |b| b.min(INFINITE));
         loop {
@@ -300,8 +306,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if self.run.aborted {
                 return (best, score);
             }
-            // A decided score or one past the evaluation's range opens that side fully.
-            // Never narrower than it was, so the loop ends whatever a range admits.
+            // Widen the side that failed, and open it fully once it passes any ordinary score. The
+            // window must grow each time, or this could loop for ever.
             let scaled = i64::from(delta) * widening / i64::from(MILLI);
             let wider = i32::try_from(scaled)
                 .unwrap_or(i32::MAX)
@@ -312,8 +318,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 {
                     evidence.failed_high = None;
                 }
-                // The far bound moves halfway toward the failed one, which narrows the re-search
-                // without assuming the fail low will hold.
+                // Bring beta halfway down as well. That makes the next search quicker without
+                // trusting that the score will stay low.
                 beta = score::midway(alpha, beta);
                 alpha = match score::margin_below(score, wider) {
                     Some(far) if far > -score::MAX_EVAL => far,
@@ -336,8 +342,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
     }
 
-    /// `root` is the root's legal list, which names a move for `currmove`, and the moves this line
-    /// searches, in order.
+    /// `root` holds every legal move, needed to name a move for `currmove`, and the moves to
+    /// search, in order.
     fn search_root(
         &mut self,
         board: &mut Position,
@@ -348,17 +354,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
     ) -> (Move, Score) {
         let (legal, moves) = root;
-        // The root is checked and recorded as its children are.
         self.expect(0, depth, Expected::Pv, alpha, beta);
         self.visit(0);
         self.table.clear(0);
-        // The root's lines are held to its depth, as every node's are to its own.
+        // `negamax` sets this for every other node, but the root is not searched through it.
         self.reach[0] = self.reach_at(0, depth);
         #[cfg(test)]
         self.run.trace.push(RootStep::Window { depth, alpha, beta });
         let mut best = Move::NULL;
         let mut best_score = -INFINITE;
-        // Not the list index once an earlier line has taken a move.
+        // Not the same as the index: moves taken by earlier lines are left out.
         let mut searched = 0;
         for (i, &m) in moves.iter().enumerate() {
             if self.run.lines.iter().any(|line| line.mv == m) {
@@ -369,7 +374,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             self.name_current(m, i + 1, legal, out);
             self.make(board, 0, m);
-            // The root extends a checking move like any node.
             let ext = self.extend(board, board.in_check(), false, 0);
             let child = child_depth(depth, ext);
             let mut score = if searched == 0 {
@@ -382,7 +386,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let inside = searched > 0 && score.is_some_and(|s| s > alpha && s < beta);
             #[cfg(test)]
             let won_null = inside;
-            // Datagen's alone, so play's copy keeps the condition below as it was compiled.
+            // Only data generation needs this, and the constant keeps it out of the search that
+            // plays.
             let null_won = S::KEEPS_LATER && inside;
             if inside {
                 let open = self.derive(Expected::Pv, Via::Open);
@@ -411,7 +416,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 break;
             };
-            // Searched to a finish, the move has a result that replaces an earlier window's bound.
+            // This move now has a finished search, which replaces what an earlier window said of
+            // it.
             if S::KEEPS_LATER
                 && let Some(evidence) = self.kept.evidence()
                 && evidence.failed_high.as_ref().is_some_and(|k| k.0 == m)

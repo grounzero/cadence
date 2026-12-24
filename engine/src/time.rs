@@ -1,38 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A pure function of the `go` limits and the side to move, so it is testable as arithmetic and the
-//! search reads a clock only when this says there is one.
+//! Decides how much of the clock a move may use. It never reads a clock: the `go` limits and the
+//! finished iterations' times and scores are passed in, so it can be tested as arithmetic.
 
 use cadence_core::Colour;
 
 use crate::score::{self, Score, is_decisive};
 
-/// A `None` field did not appear, and the search never writes one.
+/// What a `go` command asked for, which the search only reads. `None` means the command did not
+/// give that limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
-    /// After completing iteration N.
+    /// Stop after the iteration of this depth.
     pub depth: Option<u32>,
     pub nodes: Option<u64>,
-    /// Exactly N milliseconds.
+    /// Milliseconds to spend on this move, whatever the clock says.
     pub movetime: Option<u64>,
-    /// Do not return before `stop`.
+    /// Give no answer before `stop`.
     pub infinite: bool,
-    /// Bounded like `infinite`, reading no clock: a ponder that answered on a budget would answer a
-    /// question not yet asked.
+    /// Search on the opponent's time. No time limit applies, because the opponent has not moved yet
+    /// and an answer now would come before it was asked for.
     pub ponder: bool,
-    /// Milliseconds, indexed by `Colour`.
+    /// Milliseconds left, indexed by `Colour`.
     pub time: [Option<u64>; 2],
-    /// Milliseconds, indexed by `Colour`.
+    /// Milliseconds gained with each move, indexed by `Colour`.
     pub inc: [Option<u64>; 2],
     pub movestogo: Option<u32>,
     /// Stop once an iteration proves mate in this many moves or fewer.
     pub mate: Option<u32>,
-    /// Kept back from every budget; `None` is `MOVE_OVERHEAD_MS`, so a literal leaves it alone.
+    /// Milliseconds kept back from every move's time. `None` means `MOVE_OVERHEAD_MS`.
     pub move_overhead: Option<u64>,
-    /// Milliseconds a move loses beyond the engine's own thinking, as the session measured it; set
-    /// by the session and never by `go`.
+    /// Milliseconds a move costs on the clock beyond the engine's own thinking. The UCI session
+    /// measures it, and `go` never sets it.
     pub lag: Option<u64>,
-    /// The game's move number, from which the moves likely left are reckoned; set by the session.
+    /// The game's move number, which the UCI session sets. [`moves_left`] works out from it how
+    /// many moves the clock must still pay for.
     pub move_number: Option<u32>,
 }
 
@@ -58,28 +60,31 @@ impl Limits {
         self.time[us.index()].map(|t| (t, self.inc[us.index()].unwrap_or(0)))
     }
 
-    /// Either side's: with only the other's, our own time reads as zero rather than unlimited.
+    /// Whether the `go` named either side's clock. Where it named only the opponent's, the engine's
+    /// own time is taken as zero and not as unlimited.
     #[must_use]
     pub fn is_clocked(&self) -> bool {
         self.time.iter().chain(self.inc.iter()).any(Option::is_some) || self.movestogo.is_some()
     }
 }
 
-/// For the pipe, thread scheduling and the GUI's own clock; `Move Overhead` replaces it.
+/// Covers the time a move loses in reaching the GUI, in waiting for the system to run the engine's
+/// threads, and in the GUI's own clock. The `Move Overhead` option replaces it.
 pub const MOVE_OVERHEAD_MS: u64 = 5;
 
-/// The move a clock with no increment is kept for, some way past the longest of the engine's own
-/// online games without one. Every move before it keeps back the lag of the moves still to it.
+/// With no increment, enough time is kept back to pay the lag of every move up to this one. It is
+/// some way past the longest game without an increment that the engine has played online.
 pub const MOVES_LEFT_HORIZON: u64 = 150;
 
-/// The fewest moves kept for, so a game past the horizon still keeps back for its end.
+/// Time is kept back for at least this many moves to come, so that a game near or past
+/// [`MOVES_LEFT_HORIZON`] still has some for its end.
 pub const MOVES_LEFT_FLOOR: u64 = 60;
 
-/// The most one move's reading of the lag counts for, so a single stall does not empty the clock.
+/// The most that one move's lag may count for, so that a single long delay does not set the whole
+/// clock aside.
 pub const MAX_LAG_READING_MS: u64 = 500;
 
-/// Moves from `move_number` to the horizon, never under the floor; an unknown move number is the
-/// first.
+/// An unknown move number counts as move 1, which keeps the most time back.
 #[must_use]
 pub fn moves_left(move_number: Option<u32>) -> u64 {
     let number = u64::from(move_number.unwrap_or(1));
@@ -88,8 +93,8 @@ pub fn moves_left(move_number: Option<u32>) -> u64 {
         .max(MOVES_LEFT_FLOOR)
 }
 
-/// The lag with one more move's reading folded in, a quarter of the way to it; the first reading
-/// is taken as it is.
+/// Moves the running lag a quarter of the way to the new `reading`. The first reading is used as it
+/// is.
 #[must_use]
 pub fn fold_lag(lag: Option<u64>, reading: u64) -> u64 {
     let reading = reading.min(MAX_LAG_READING_MS);
@@ -99,17 +104,17 @@ pub fn fold_lag(lag: Option<u64>, reading: u64) -> u64 {
     }
 }
 
-/// Milliseconds from the start of the search.
+/// Two deadlines, in milliseconds from the start of the search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
-    /// Start no iteration after this.
+    /// No new iteration starts after this.
     pub soft: u64,
-    /// Stop, mid-iteration if need be.
+    /// The search stops here, even in the middle of an iteration.
     pub hard: u64,
 }
 
 impl Budget {
-    /// Both deadlines later by `offset`, the time pondered before a hit.
+    /// Moves both deadlines later by `offset`, the time spent pondering before a `ponderhit`.
     #[must_use]
     pub fn moved(self, offset: u64) -> Budget {
         Budget {
@@ -119,10 +124,12 @@ impl Budget {
     }
 }
 
-/// `None` with no `movetime` and no clock for either side; `movetime` wins over a clock.
+/// `None` means there is no time limit, or none yet: a pondering search gets one from `hit_budget`
+/// when the `ponderhit` comes. A `movetime` is used even when a clock is given as well.
 #[must_use]
 pub fn budget(limits: &Limits, us: Colour) -> Option<Budget> {
-    // A ponder answers on `stop` or on the budget a `ponderhit` brings, never on this one.
+    // A search on the opponent's time has no limit until a `ponderhit` brings one, which
+    // `hit_budget` works out.
     if limits.ponder {
         return None;
     }
@@ -134,11 +141,11 @@ pub fn budget(limits: &Limits, us: Colour) -> Option<Budget> {
     if !limits.is_clocked() {
         return None;
     }
-    // A clock that is not ours tells nothing of our time, and the safe reading is zero: the first
-    // iteration and no more.
+    // Only the opponent's clock may have been given, and then the engine's own time is not known.
+    // It is taken as zero, which is safe: the search returns after its first iteration.
     let (time, inc) = limits.clock(us).unwrap_or((0, 0));
-    // With no increment and no count of moves nothing comes back, and every move left loses the
-    // lag again, so that much is kept back before the share is taken.
+    // With no increment and no `movestogo` the clock gains nothing back, and every later move will
+    // lose the lag again. That much is set aside before this move takes its share.
     let reserve = if inc == 0 && limits.movestogo.is_none() {
         moves_left(limits.move_number).saturating_mul(limits.lag.unwrap_or(0))
     } else {
@@ -150,16 +157,16 @@ pub fn budget(limits: &Limits, us: Colour) -> Option<Budget> {
         Some(mtg) => avail / u64::from(mtg.max(1)),
         None => avail / 25,
     };
-    // Every move pays the overhead, so only the increment past it is new time. Saturating, so a
-    // clock or increment near the limit bounds the budget rather than overflowing.
+    // Every move pays the overhead, so only the part of the increment above it is time gained. The
+    // sums saturate, so that a huge clock or increment cannot overflow them.
     let gained = inc.saturating_sub(overhead);
     let soft = share.saturating_add(gained.saturating_mul(3) / 4).min(cap);
     let hard = soft.saturating_mul(3).min(cap);
     Some(Budget { soft, hard })
 }
 
-/// What a `ponderhit` brings: the same limits' budget without the ponder flag, and `None` for a
-/// search that is not pondering.
+/// The time limit that a `ponderhit` brings, worked out as if the search had never been pondering.
+/// `None` for a search that is not pondering.
 #[must_use]
 pub fn hit_budget(limits: &Limits, us: Colour) -> Option<Budget> {
     if !limits.ponder {
@@ -172,17 +179,18 @@ pub fn hit_budget(limits: &Limits, us: Colour) -> Option<Budget> {
     budget(&clocked, us)
 }
 
-/// Thousandths of the soft budget by the run of completed iterations on one move, in bins of 1, 2,
-/// 3 to 4, 5 to 8 and 9 or more. Each is proportional to how often one more iteration changed the
-/// move in self-play at that run, the first two bins pooled.
+/// The share of the soft budget to use, in thousandths, once the last 1, 2, 3 to 4, 5 to 8, or 9 or
+/// more iterations have agreed on the best move. Each value is proportional to how often one more
+/// iteration then changed the move in self-play, with the first two cases measured together.
 pub const STABILITY_SCALE: [u64; 5] = [1936, 1936, 1704, 1590, 738];
 
-/// How many calls of a self-play reading stopped between iterations in each bin, the weights the
-/// table averages one over.
+/// How often a self-play search stopped between iterations in each of those cases. Weighted by
+/// these, [`STABILITY_SCALE`] averages 1000, so it moves time from one move to another without
+/// changing what a game uses.
 pub const STABILITY_CALLS: [u64; 5] = [1221, 289, 398, 895, 8467];
 
-// Within half a thousandth, the table's rounding, so an edit to one value cannot move the average
-// spend unnoticed.
+// The average may be off by half a thousandth, which is the table's own rounding. Without this
+// check, a change to one value could alter the average time spent unnoticed.
 const _: () = {
     let (mut spent, mut calls, mut i) = (0, 0, 0);
     while i < STABILITY_SCALE.len() {
@@ -193,7 +201,7 @@ const _: () = {
     assert!(spent.abs_diff(1000 * calls) * 2 <= calls);
 };
 
-/// A run of zero, no completed iteration, falls in the first bin.
+/// A run of zero, where no iteration has finished yet, counts as the first case.
 fn stability_bin(run: usize) -> usize {
     match run {
         0..=1 => 0,
@@ -204,8 +212,8 @@ fn stability_bin(run: usize) -> usize {
     }
 }
 
-/// The soft budget for a run of `run` completed iterations on one move, never past `hard`. A
-/// `movetime` means exactly that time, so its budget is not scaled.
+/// The soft budget once the last `run` iterations have agreed on the best move, never past the hard
+/// one. A `movetime` means exactly that time, so it is not scaled.
 #[must_use]
 pub fn soft_for_run(limits: &Limits, budget: Budget, run: usize) -> u64 {
     if limits.movetime.is_some() {
@@ -215,18 +223,18 @@ pub fn soft_for_run(limits: &Limits, budget: Budget, run: usize) -> u64 {
     (budget.soft.saturating_mul(scale) / 1000).min(budget.hard)
 }
 
-/// How many completed iterations before the last one its score is compared with.
+/// The last iteration's score is compared with the average of up to this many before it.
 pub const DROP_WINDOW: usize = 4;
 
 /// Thousandths of the soft budget added for each centipawn the score has fallen.
 pub const DROP_STEP: u64 = 5;
 
-/// The most a falling score can stretch the soft budget, in thousandths; the hard budget still
-/// bounds it.
+/// The most that a falling score can stretch the soft budget, in thousandths. The hard budget still
+/// limits it.
 pub const DROP_SCALE_MAX: u64 = 1600;
 
-/// Thousandths of the soft budget for a search whose iteration scores are `scores`, oldest first.
-/// Only the last `DROP_WINDOW + 1` are read, so a caller may pass just those.
+/// How far a falling score stretches the soft budget, in thousandths. `scores` holds each
+/// iteration's score, oldest first, and only the last `DROP_WINDOW + 1` are read.
 #[must_use]
 pub fn drop_scale(scores: &[Score]) -> u64 {
     let Some((&last, before)) = scores.split_last() else {
@@ -243,8 +251,8 @@ pub fn drop_scale(scores: &[Score]) -> u64 {
     stretch.saturating_add(1000).min(DROP_SCALE_MAX)
 }
 
-/// The soft budget stretched by `scale` thousandths, never past `hard`. A `movetime` means exactly
-/// that time, so it is not stretched.
+/// The soft budget stretched by `scale` thousandths, never past the hard one. A `movetime` means
+/// exactly that time, so it is not stretched.
 #[must_use]
 pub fn soft_for_drop(limits: &Limits, budget: Budget, soft: u64, scale: u64) -> u64 {
     if limits.movetime.is_some() {
@@ -254,8 +262,9 @@ pub fn soft_for_drop(limits: &Limits, budget: Budget, soft: u64, scale: u64) -> 
     stretched.clamp(soft.min(budget.hard), budget.hard)
 }
 
-/// EBF is read over two iterations and never one; the single-ratio simplification is the bug this
-/// exists to not be.
+/// Predicts when the next iteration would end from how fast the iterations have been growing. The
+/// growth must be read over two iterations and never one, because quick and slow iterations
+/// alternate and a single step misleads.
 #[must_use]
 pub fn another_iteration_fits(completed: &[u64], budget: Budget) -> bool {
     if budget.hard <= budget.soft {
@@ -270,16 +279,17 @@ pub fn another_iteration_fits(completed: &[u64], budget: Budget) -> bool {
     if two_back == 0 {
         return true;
     }
-    // Two iterations apart the times are in the ratio EBF squared; scaled by a million so the root
-    // comes back in thousandths, all integer.
+    // The effective branching factor (EBF) is how many times longer each iteration takes than the
+    // one before, so two iterations give its square. The ratio is scaled by a million so that its
+    // square root comes out in thousandths.
     let ebf_milli = (elapsed.saturating_mul(1_000_000) / two_back).isqrt();
     let predicted = elapsed.saturating_mul(ebf_milli) / 1_000;
     predicted <= budget.hard
 }
 
-/// Whether a search whose last completed iteration ends `completed` starts another, the soft budget
-/// stretched by `scale` thousandths and both deadlines moved by `offset`. A hit passes the time
-/// pondered and every other search zero, so a hit decides as a fresh search with the same times.
+/// `completed` holds the time at which each iteration ended. `offset` is the time spent pondering
+/// before a `ponderhit`, and zero otherwise, so that a pondering search decides as a fresh one with
+/// the same times would.
 #[must_use]
 pub fn starts_another(
     limits: &Limits,
@@ -323,7 +333,8 @@ mod proofs {
         }
     }
 
-    /// A ponder gets no budget, and once a hit clears it, soft <= hard <= the clock less overhead.
+    /// A pondering search gets no budget. For any other, the soft limit is never past the hard one,
+    /// and the hard one never past the clock less the overhead.
     #[kani::proof]
     #[kani::unwind(6)]
     fn a_budget_stays_inside_the_clock() {
@@ -348,7 +359,7 @@ mod proofs {
         }
     }
 
-    /// The hit budget `Clock::begin` takes is none unless pondering, and else inside the clock.
+    /// The same holds for the budget a `ponderhit` brings, which only a pondering search has.
     #[kani::proof]
     #[kani::unwind(6)]
     fn the_hit_budget_stays_inside_the_clock() {
@@ -368,7 +379,6 @@ mod proofs {
         }
     }
 
-    /// The run-scaled soft budget never passes the hard one.
     #[kani::proof]
     fn the_run_scale_stays_under_the_hard_budget() {
         let b = Budget {

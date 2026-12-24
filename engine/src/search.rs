@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
 
-use crate::conthist::{ContinuationHistory, Frame};
-use crate::corrhist::CorrectionHistory;
+use crate::continuation_history::{ContinuationHistory, Frame};
+use crate::correction_history::CorrectionHistory;
 use crate::eval::PawnCache;
 use crate::history::History;
 use crate::level;
@@ -19,8 +19,8 @@ use crate::sync::lock;
 use crate::syzygy::{Rank, Tables};
 pub use crate::time::Limits;
 
-/// What a search concluded: the move its last completed iteration chose, that move's score and the
-/// iteration's depth. A stop can leave another move to play, but never another score for this one.
+/// These three always come from the same completed iteration. A search stopped early may play
+/// another move, but the score still belongs to this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub mv: Move,
@@ -28,7 +28,7 @@ pub struct Verdict {
     pub depth: u32,
 }
 use crate::time::{self, Budget};
-use crate::tt::{Bound, Table};
+use crate::transposition_table::{Bound, Table};
 use crate::tune::{Tunable, Tunables};
 
 mod counters;
@@ -38,8 +38,8 @@ mod expected;
 mod learning;
 mod limits;
 mod node;
+mod principal_variation;
 mod pruning;
-mod pv;
 mod quiesce;
 mod report;
 mod root;
@@ -56,34 +56,40 @@ pub use depth::{
 pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
+use principal_variation::PvTable;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
     lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
     reverse_futility_margin,
 };
-use pv::PvTable;
 pub use stop::PonderHit;
 
-/// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any
-/// profile, for every thread that searches, datagen's workers included.
+/// The search calls itself once for each ply and once more for each verification, and every call
+/// holds a move list, so a deep line needs a large stack. 16 MiB leaves plenty of room at
+/// `MAX_PLY`, even in an unoptimised build.
 pub(crate) const SEARCH_STACK_BYTES: usize = 16 << 20;
 
-/// Every thread that searches is started from this, so none runs on the platform's default stack.
+/// Start every thread that searches from this: the platform's default stack may be too small for a
+/// deep line.
 pub(crate) fn search_thread() -> std::thread::Builder {
     std::thread::Builder::new().stack_size(SEARCH_STACK_BYTES)
 }
 
-/// Nodes between clock reads; a power of two.
+/// Reading the clock at every node would slow the search, so it is read once in this many. It must
+/// be a power of two, because the check is a bit mask.
 const CLOCK_INTERVAL: u64 = 1024;
 
-/// A parallel `go nodes` may overshoot by up to this many nodes per other worker.
+/// With several threads, each adds its nodes to the shared count once in this many, so `go nodes`
+/// can overshoot by up to this many for each other thread. It must be a power of two, because the
+/// check is a bit mask.
 const NODE_PUBLISH_INTERVAL: u64 = 64;
 
-/// The conventional second: faster moves never print `currmove`.
+/// By convention an engine names the move it is on only after a second, so that a fast search does
+/// not flood the GUI.
 pub const CURRMOVE_AFTER_MS: u64 = 1000;
 
-/// Not the deepest ply: extensions reach past it, so both searches stop at `MAX_PLY` and stand on
-/// the evaluation.
+/// This limits the iterations, not the plies. Extensions can take a line deeper, so both searches
+/// also stop at `MAX_PLY` themselves.
 const MAX_DEPTH: u32 = MAX_PLY as u32;
 const _: () = assert!(MAX_DEPTH as usize == MAX_PLY);
 
@@ -98,7 +104,7 @@ pub fn bound_for(best: Score, original_alpha: Score, beta: Score) -> Bound {
     }
 }
 
-/// The rest keep their order.
+/// The other moves keep their order, which settles ties when they are sorted.
 #[must_use]
 pub fn order_first(list: &mut MoveList, first: Move) -> bool {
     if first.is_null() {
@@ -120,25 +126,28 @@ pub fn remember_killer(killers: &mut [Move; 2], m: Move) {
     killers[0] = m;
 }
 
-/// What a copy of the search is compiled with, so no setting is checked in its hot path. Only
-/// [`Play`] can be made outside datagen, which keeps every other copy out of play's reach.
+/// Each set of settings gets a compiled copy of the search of its own, so nothing here is checked
+/// at every node. Only [`Play`] can be used outside data generation, so no other copy can end up
+/// playing a game.
 pub trait Settings: sealed::Sealed + Copy {
-    /// A quiescence stand-pat cut answers with the stand pat rather than beta.
+    /// When the static evaluation already beats beta in the quiescence search, return the
+    /// evaluation rather than beta.
     const SOFT_STAND_PAT: bool;
-    /// The margins read the table's score where its bound beats the static evaluation.
+    /// Let the pruning margins use the table's score instead of the static evaluation where its
+    /// bound shows the evaluation to be too low or too high.
     const TABLE_MARGINS: bool;
-    /// A legal stored move is searched before the rest are generated. Off only in a test's copy,
-    /// which takes it through the move loop instead so the two can be compared.
+    /// Search the table's move before generating the others. Only a test turns this off, to compare
+    /// the two ways.
     const STORED_FIRST: bool = true;
-    /// A stop that cuts an iteration short plays a later root move that beat the completed
-    /// iteration's there. On in datagen's copies and never in play's.
+    /// When a stop cuts an iteration short, play a root move that had already beaten the completed
+    /// iteration's move. Only data generation turns this on.
     const KEEPS_LATER: bool = false;
-    /// Where a copy keeps the iteration's evidence for `KEEPS_LATER`. Play's is `()`, which takes
-    /// no space, so play's search is laid out as it was.
+    /// Where `KEEPS_LATER` stores what it needs. Play uses `()`, which takes no space, so the
+    /// setting costs it nothing.
     type Kept: sealed::Keeps;
 }
 
-/// Play's and `bench`'s copy, the default.
+/// `bench` uses this too, so what it measures is the search that plays.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Play;
 
@@ -150,7 +159,8 @@ impl Settings for Play {
     type Kept = ();
 }
 
-/// A test's copy whose stored move is searched first by the move loop, as one ordered first.
+/// Lets a test check that searching the table's move early changes nothing: here the move loop
+/// searches it instead.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StoredInLoop;
@@ -166,7 +176,7 @@ impl Settings for StoredInLoop {
     type Kept = ();
 }
 
-/// Keeps [`Settings`] to this crate's own copies.
+/// Stops any other crate from implementing [`Settings`].
 pub(crate) mod sealed {
     use cadence_core::Move;
 
@@ -174,7 +184,6 @@ pub(crate) mod sealed {
 
     pub trait Sealed {}
 
-    /// What `KEEPS_LATER` reads besides the PV row: `None` for a copy that keeps nothing.
     pub trait Keeps: Default {
         fn evidence(&mut self) -> Option<&mut Evidence>;
     }
@@ -185,14 +194,15 @@ pub(crate) mod sealed {
         }
     }
 
-    /// Evidence a stop would otherwise discard, kept through one iteration. Cleared at each
-    /// iteration's head, and a fail low or a later search of its move clears the fail high.
+    /// What an iteration had found when it was stopped. It must be cleared when an iteration
+    /// starts, and `failed_high` also when a window fails low or a new search of that move
+    /// finishes, or it would describe the wrong search.
     #[derive(Default)]
     pub struct Evidence {
-        /// A move that failed high in an earlier window of the iteration, its bound and its line.
+        /// The move, its bound and its line.
         pub(in crate::search) failed_high: Option<(Move, Score, Vec<Move>)>,
-        /// The alpha the stop cut the window at, and the move it cut in the open re-search that
-        /// followed its null window's win.
+        /// Alpha when the search stopped, and the move being searched again with an open window
+        /// because it had just beaten alpha.
         pub(in crate::search) cut: Option<(Score, Option<Move>)>,
     }
 
@@ -203,100 +213,108 @@ pub(crate) mod sealed {
     }
 }
 
-/// Per thread; nothing is global.
+/// Each thread has its own, and threads share only what the references below point to.
 pub struct Search<'a, S: Settings = Play> {
     limits: Limits,
     stop: &'a AtomicBool,
-    /// Rather than new limits, because the search that must hear it is already running.
+    /// A `ponderhit` arrives while the search is running, so it comes through this and not as new
+    /// limits.
     ponder_hit: Option<&'a PonderHit>,
     tt: &'a Table,
-    /// Shared by every thread of a `go`; `bench` and datagen never set it.
+    /// Never set by `bench` or by the games of data generation, whose results must not depend on
+    /// the tablebases a machine has.
     tables: Option<&'a Tables>,
-    /// `None` where the root's ranking settled the result, so nothing below it probes.
+    /// `None` when the tablebases already settled the result at the root, so nothing below it needs
+    /// to ask them.
     probing: Option<&'a Tables>,
-    /// What the tables read at the root, which the report prints in place of the search's score.
+    /// The tablebases' answer at the root, reported in place of the search's own score.
     root_rank: Option<Rank>,
-    /// Given each completed iteration's best move, for the session to answer with if this thread
-    /// is held up past where it should answer.
+    /// Holds the best move so far, so the session can still answer if this thread is held up past
+    /// its time.
     standing: Option<&'a Mutex<Move>>,
-    /// Spelling in `info` lines only.
+    /// Only changes how castling is written in `info` lines.
     chess960: bool,
-    /// What this run reads: [`Tunables::HCE`] unless a net scores the position, and then `given`.
+    /// The set in use: [`Tunables::HCE`] with the handcrafted evaluation, `given` with a net.
     tunables: Tunables,
-    /// A net's set, which only the UCI session moves off [`Tunables::DEFAULT`].
+    /// Stays at [`Tunables::DEFAULT`] unless a UCI option changes it.
     given: Tunables,
-    /// Zero only where a gate compares against a search with no table, every node of which lacks a
-    /// table move.
+    /// A test sets this to zero to compare with a search that has no table, where every node would
+    /// otherwise be shortened.
     iir_plies: u32,
-    /// `None` on the single-thread path, where `bench` runs and node counts are exact.
+    /// `None` with one thread, which keeps the node count exact for `bench`.
     shared_nodes: Option<(&'a [AtomicU64], usize)>,
-    /// A helper rotates its root list by this much, the group's only explicit divergence: measured
-    /// at 8 to 12 percent of time to depth at 4 to 16 threads.
+    /// Each helper thread starts this many places further down the root moves, so that the threads
+    /// do not all search the same thing. Measured to save 8 to 12 percent of the time to a given
+    /// depth at 4 to 16 threads.
     worker_index: usize,
     clock: Clock,
     run: Run,
     table: PvTable,
     heuristics: Heuristics,
-    /// The picker's buffer, one row per ply, allocated once so that no node clears one.
+    /// The move picker's working space, one row for each ply. Allocated once, because clearing it
+    /// at every node would cost time.
     slots: Box<[[Slot; MAX_MOVES]]>,
-    /// Kept across runs, which its verification makes safe: a stale entry can only miss.
+    /// Safe to keep between searches: every entry is checked before use, so an old one can only
+    /// miss.
     pawns: PawnCache,
-    /// The check extension's ply cap is a multiple of it.
+    /// No line is extended at twice this depth from the root or beyond. With the singular question
+    /// on, no line takes more plies of extension in all than this depth.
     root_depth: u32,
-    /// Made from a value of `S`, so only code that can make one has this copy.
+    /// Building this takes a value of `S`, so only code that can make one gets that copy of the
+    /// search.
     settings: PhantomData<S>,
-    /// The extensions of every kind the line has taken above each ply, the root's none. One longer
-    /// than the plies, since a move at the last ply writes its child's.
+    /// How many plies of extension the line has taken to reach each ply. It is one longer than the
+    /// other arrays kept for each ply, because a move at the last ply writes its child's count.
     extensions: [u32; MAX_PLY + 1],
-    /// The most extensions a line may hold below each ply: the least, over the line's nodes, of a
-    /// node's depth and the count that reached it, so no node starts a line past `line_plies`.
+    /// The highest count in `extensions` that a line through each ply may reach. It limits a line
+    /// only when the singular question is on, and then keeps the extensions below a node to the
+    /// node's own depth, which [`depth::line_plies`] relies on.
     reach: [u32; MAX_PLY],
-    /// The move each node's verification leaves out, `Move::NULL` where none is.
+    /// The move left out while a node is searched again to find out whether that move is singular,
+    /// or `Move::NULL`.
     excluded: [Move; MAX_PLY],
-    /// How many verifications enclose the node being searched.
+    /// How many of those second searches the current node is inside.
     verifying: u32,
-    /// The iteration's evidence for `KEEPS_LATER`, which play's copy has no room for.
     kept: S::Kept,
-    /// The move made at each ply of the current path, which each call's entry takes.
+    /// Recorded with each call, so that a test can tell which move led to it.
     #[cfg(debug_assertions)]
     moved: [Move; MAX_PLY],
-    /// Every call into the main search since a gate asked for the record, in a debug build only.
+    /// `None` until a test asks for the record.
     #[cfg(debug_assertions)]
     calls: Option<Vec<Call>>,
-    /// How the next call's kind was derived, which that call's entry takes.
+    /// How the next call's kind of node was worked out, for that call's record.
     #[cfg(debug_assertions)]
     asked: Option<(Expected, Via)>,
     stats: Stats,
     multipv: usize,
-    /// How many of those lines an iteration prints, since a level searches more than the GUI asked
-    /// to see.
+    /// How many of those lines to print: a strength level searches more than the GUI asked for, to
+    /// choose among them.
     shown: usize,
-    /// `go searchmoves`: the root searches only these, and every move where it is empty.
+    /// The moves `go searchmoves` named; empty means every move.
     root_filter: Vec<Move>,
 }
 
-/// Owns its pv: a second search of the root overwrites the table's.
+/// Keeps its own copy of the line, because the next search of the root overwrites the table's.
 struct RootLine {
     mv: Move,
     score: Score,
     pv: Vec<Move>,
 }
 
-/// What a run learns, and the per-ply stacks it learns from, cleared together in `begin` so a
-/// reused search starts where a fresh one would. While a game's tables are lent in, `begin` clears
-/// the per-ply stacks and the killers only.
+/// `begin` clears all of this, so a search that is used again starts exactly as a new one would.
+/// The exception is a game's learned tables on loan, which have to last from move to move.
 struct Heuristics {
     killers: [[Move; 2]; MAX_PLY],
-    /// On the heap: `Search` is returned by value.
+    /// Kept on the heap, because `Search` is returned by value.
     history: History,
     conthist: ContinuationHistory,
-    /// The move made at each ply of the current path, which the continuation history reads back.
+    /// The move made at each ply of the current line, for the continuation history to look back on.
     frames: [Frame; MAX_PLY],
     corrhist: CorrectionHistory,
-    /// `None` in check: a position under attack has no quiet reading worth comparing.
+    /// `None` in check, where a static evaluation is not worth comparing with.
     evals: [Option<Score>; MAX_PLY],
-    /// True while [`Search::swap_learned`] has a caller's tables lent in, false once they are
-    /// handed back; never set where `bench` runs.
+    /// True while a caller's tables are on loan through [`Search::swap_learned`], so `clear` must
+    /// leave them alone.
     kept: bool,
 }
 
@@ -325,9 +343,9 @@ impl Heuristics {
     }
 }
 
-/// The tables a run learns that a UCI session keeps from one `go` to the next, one set per thread,
-/// and a datagen game from one move to the next.
-/// Emptied where the transposition table is, so a new game starts as a fresh engine does.
+/// What one search learns that helps the next in the same game, one set for each thread. Clear it
+/// whenever the transposition table is cleared, so that a new game starts as a freshly started
+/// engine would.
 pub struct Learned {
     history: History,
     conthist: ContinuationHistory,
@@ -350,7 +368,7 @@ impl Learned {
         self.corrhist.clear();
     }
 
-    /// For the gates: the correction table, so a test can seed a known correction.
+    /// Lets a test set a known correction.
     #[cfg(feature = "counters")]
     pub fn corrhist_mut(&mut self) -> &mut CorrectionHistory {
         &mut self.corrhist
@@ -363,34 +381,31 @@ impl Default for Learned {
     }
 }
 
-/// What one run finds and spends, from its node count to the lists it reports from, cleared in
-/// `begin`.
+/// Everything here must be cleared in `begin`, or one search would leak into the next.
 struct Run {
     nodes: u64,
-    /// The iteration's partial result is discarded unless it is the first.
+    /// The iteration that was cut short is thrown away, unless it is the first and there is nothing
+    /// else to play.
     aborted: bool,
     completed_depth: u32,
     best: Move,
     score: Score,
-    /// Of the last completed iteration.
+    /// From the last completed iteration.
     pv: Vec<Move>,
-    /// Read by nothing that decides anything.
+    /// Only reported: no decision may depend on it.
     seldepth: usize,
-    /// Empty without a budget or a ponder's clock, and timed from the run's start through a hit.
-    /// Taken from the soft-budget reading, so it adds no clock read.
+    /// When each iteration ended, in milliseconds from the start and counting time spent pondering.
+    /// Empty when there is no time limit.
     iterations: Vec<u64>,
-    /// Kept under every limit: it costs no clock read and decides no move. Its last entry is the
-    /// search's verdict.
+    /// Each completed iteration's best move and score. The last entry is the search's verdict.
     roots: Vec<(Move, Score)>,
-    /// The moves the root searches, after `searchmoves` and the root's ranking; zero before it is
-    /// read.
+    /// How many moves the root searches, once `searchmoves` and the tablebases have removed some.
     root_count: usize,
-    /// Best first once the iteration is accepted.
+    /// Best first, but only once the iteration has been accepted.
     lines: Vec<RootLine>,
-    /// What a level samples among; separate from `lines`, which an aborted iteration leaves
-    /// partial.
+    /// What a strength level chooses its move from. It is kept apart from `lines`, because an
+    /// interrupted iteration leaves those incomplete.
     accepted: Vec<RootLine>,
-    /// Every root search's windows and moves, which the tests read in place of the PV row.
     #[cfg(test)]
     trace: Vec<root::RootStep>,
 }
@@ -433,22 +448,23 @@ impl Run {
     }
 }
 
-/// The run's clock, started in `begin` from the origin a `go` left and budgeted from its limits.
 struct Clock {
     start: Instant,
-    /// Where the run began, which a `ponderhit` leaves where it is: the reported `time` counts from
-    /// here, as `nodes` does.
+    /// The `time` printed in `info` lines counts from here, pondering included, so that it covers
+    /// the same search as `nodes`.
     reported_from: Instant,
-    /// When the `go` was read, so the work before the search starts is spent from the clock too;
-    /// taken by the next run.
+    /// When the `go` command was read, so that time spent before the search starts is counted too.
     origin: Option<Instant>,
-    /// `None`: the clock is never read.
+    /// `None` means no time limit, so the clock cannot end the search. It is still read for what is
+    /// printed and, while pondering, to note when each iteration ends, which a `ponderhit` then
+    /// judges.
     budget: Option<Budget>,
-    /// What the search is doing now; `limits.ponder` records what the `go` asked.
+    /// Whether the search is pondering now; `limits.ponder` only says how it started.
     pondering: bool,
-    /// Derived up front: the hit is absorbed where no board is at hand.
+    /// Worked out at the start, because no board is at hand when the `ponderhit` is dealt with.
     budget_on_hit: Option<Budget>,
-    /// Milliseconds pondered before the hit, by which both deadlines move; zero without one.
+    /// How long the search pondered before the `ponderhit`, in milliseconds. Both deadlines move
+    /// later by this much.
     hit_at: u64,
 }
 
@@ -466,7 +482,6 @@ impl Clock {
         }
     }
 
-    /// The origin first, then both budgets, from the limits and the side to move.
     fn begin(&mut self, limits: &Limits, us: Colour) {
         self.start = self.origin.take().unwrap_or_else(Instant::now);
         self.reported_from = self.start;
@@ -482,7 +497,6 @@ impl Clock {
 }
 
 impl<'a> Search<'a> {
-    /// Play's search, and `bench`'s: the default copy.
     #[must_use]
     pub fn new(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
         Search::with_settings(stop, tt, Play)
@@ -490,7 +504,6 @@ impl<'a> Search<'a> {
 }
 
 impl<'a, S: Settings> Search<'a, S> {
-    /// The copy compiled for `settings`, which only datagen can make other than [`Play`].
     #[must_use]
     pub fn with_settings(stop: &'a AtomicBool, tt: &'a Table, _settings: S) -> Self {
         Search {
@@ -538,12 +551,12 @@ impl<'a, S: Settings> Search<'a, S> {
         self.limits = limits;
     }
 
-    /// The clock the next run spends from, where it started before the run did.
+    /// For a search whose clock was already running before it started.
     pub fn set_clock_origin(&mut self, origin: Instant) {
         self.clock.origin = Some(origin);
     }
 
-    /// Without one, a `go ponder` still waits for `stop`.
+    /// Without this, only `stop` can end a `go ponder`.
     pub fn set_ponder_hit(&mut self, hit: &'a PonderHit) {
         self.ponder_hit = Some(hit);
     }
@@ -552,13 +565,12 @@ impl<'a, S: Settings> Search<'a, S> {
         self.chess960 = on;
     }
 
-    /// From the next run on, and only where a net scores it: the handcrafted evaluation's search
-    /// reads [`Tunables::HCE`].
+    /// Takes effect from the next search, and only when a net evaluates: the handcrafted evaluation
+    /// always uses [`Tunables::HCE`].
     pub fn set_tunables(&mut self, tunables: Tunables) {
         self.given = tunables;
     }
 
-    /// The one place the set is chosen, from the evaluator scoring this search.
     fn choose_tunables(&mut self, board: &Position) {
         self.tunables = if board.scored_by_net() {
             self.given
@@ -572,63 +584,60 @@ impl<'a, S: Settings> Search<'a, S> {
         self.shown = self.multipv;
     }
 
-    /// The GUI's `MultiPV`, which is what an iteration prints, and the level, whose candidates the
-    /// root searches however few the GUI asked to see.
+    /// A strength level needs its candidate moves searched even when the GUI asked to see fewer, so
+    /// the two counts are kept apart.
     pub fn set_lines(&mut self, shown: usize, level: Option<level::Policy>) {
         self.multipv = level.map_or(shown, |policy| policy.candidates).max(1);
         self.shown = shown.clamp(1, self.multipv);
     }
 
-    /// For the gates alone: no UCI option and no `bench` path reaches it. Held below the
-    /// shallowest depth the rule reduces, so a shortened node always keeps a ply.
+    /// For tests only. Capped so that a shortened node always has at least one ply left.
     pub fn set_iir_reduction(&mut self, plies: u32) {
         self.iir_plies = plies.min(Tunables::DEFAULT.unsigned(Tunable::IirDepth) - 1);
     }
 
-    /// For the gates alone, in a debug build: every call into the main search from here on is
-    /// recorded.
+    /// For tests only.
     #[cfg(debug_assertions)]
     pub fn trace_calls(&mut self) {
         self.calls = Some(Vec::new());
     }
 
-    /// In the order the calls were made.
     #[cfg(debug_assertions)]
     #[must_use]
     pub fn calls(&self) -> &[Call] {
         self.calls.as_deref().unwrap_or_default()
     }
 
-    /// `decided` where the root's ranking settled the result.
+    /// `decided` means the tablebases already settled the result at the root, so nothing below it
+    /// asks them.
     pub fn set_tables(&mut self, tables: &'a Tables, decided: bool) {
         self.tables = Some(tables);
         self.probing = (!decided).then_some(tables);
     }
 
-    /// Changes what the report prints and nothing the search decides.
+    /// Only changes what is printed, never what is played.
     pub fn set_root_rank(&mut self, rank: Option<Rank>) {
         self.root_rank = rank;
     }
 
-    /// Written once an iteration, so the search decides nothing differently for it.
+    /// Written once for each iteration and never read here, so it cannot change the search.
     pub fn set_standing(&mut self, standing: &'a Mutex<Move>) {
         self.standing = Some(standing);
     }
 
-    /// Stands until the next iteration completes.
     fn publish_standing(&self, best: Move) {
         if let Some(standing) = self.standing {
             *lock(standing) = best;
         }
     }
 
-    /// From the next run on; a move not legal at the root is never searched.
+    /// Takes effect from the next search. A move that is not legal at the root is ignored.
     pub fn set_root_filter(&mut self, moves: &[Move]) {
         self.root_filter = moves.to_vec();
     }
 
-    /// Trades the search's learned tables for `learned`, by pointer: the first call lends them in,
-    /// where no run clears them, and the next call with the same set hands them back.
+    /// Lends `learned` to the search; called again with the same set, it takes it back. Calls must
+    /// come in pairs, because each one only swaps the two.
     pub fn swap_learned(&mut self, learned: &mut Learned) {
         std::mem::swap(&mut self.heuristics.history, &mut learned.history);
         std::mem::swap(&mut self.heuristics.conthist, &mut learned.conthist);
@@ -636,9 +645,9 @@ impl<'a, S: Settings> Search<'a, S> {
         self.heuristics.kept = !self.heuristics.kept;
     }
 
-    /// The clock origin is set here and moved only by a `ponderhit`. The settings, the pawn cache,
-    /// the scratch rows and any swapped-in learned tables outlive a run, and every other field is
-    /// reset here or written before it is read.
+    /// Anything added to `Search` must be reset here or written before it is read, or one search
+    /// would affect the next. The exceptions are the settings, the pawn cache, the picker's space,
+    /// learned tables on loan and the root's count in `extensions`, which is always 0.
     fn begin(&mut self, board: &Position) {
         self.choose_tunables(board);
         self.clock.begin(&self.limits, board.side_to_move());
@@ -650,7 +659,8 @@ impl<'a, S: Settings> Search<'a, S> {
         self.verifying = 0;
     }
 
-    /// The table, the stop flag and the node slots are all a group shares.
+    /// Call this on each thread of one search. `nodes` has one count for each thread, and a thread
+    /// writes only its own.
     pub(crate) fn set_parallel(&mut self, worker_index: usize, nodes: &'a [AtomicU64]) {
         self.worker_index = worker_index;
         self.shared_nodes = Some((nodes, worker_index));

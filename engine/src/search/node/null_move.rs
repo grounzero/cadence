@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The null move: the turn is passed and the position searched reduced, at a null window only.
+//! The null move: if passing the turn still beats beta after a shallower search, a real move almost
+//! certainly would too.
 
 #[cfg(debug_assertions)]
 use cadence_core::Move;
@@ -21,8 +22,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         refused: bool,
     ) -> Option<Score> {
-        // At the excluded node a pass would say no move is needed, where the question is whether
-        // another suffices.
+        // With a move left out, the question is whether another move is good enough, and passing
+        // cannot answer it.
         let admitted = self.excluded[ply].is_null()
             && self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
             && score::is_null_window(alpha, beta)
@@ -43,7 +44,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.null_attempts.add_one();
         let r = null_reduction(&self.tunables, depth);
         let reduced = depth.saturating_sub(r.saturating_add(1));
-        // No move, so the child reads none one ply up, and nothing is extended.
+        // There is no move here for the child's histories to look back on, and none to extend.
         self.heuristics.frames[ply] = None;
         self.extensions[ply + 1] = self.extensions[ply];
         #[cfg(debug_assertions)]
@@ -51,7 +52,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.moved[ply] = Move::NULL;
         }
         board.make_null_move();
-        // The pass hands the move over, and the null move cuts only where that child fails low.
+        // The null move only cuts if the opponent, now to move, cannot do better, so the child is
+        // expected to fail low.
         let score = self.child(board, reduced, ply, score::below(beta), beta, Expected::All);
         board.unmake_null_move();
         let Some(score) = score else {

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Which files a run may train on: each must hash to the training file a manifest names, so a
-//! changed byte, a holdout split or another dataset's records are refused before training starts.
-//! A file its conversion stamped and unchanged in size and modification time since takes the
-//! stamped hash, and `Check::Full` reads every file.
+//! Decides which files a run may train on, each of which must hash to the training file that a
+//! manifest names. A file that still has the size and time its conversion stamped takes the stamped
+//! hash, and only `Check::Full` reads every file.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -16,29 +15,31 @@ use cadence_nnue::{Inputs, Layout, Outputs};
 
 use crate::export::CONVERTED;
 
-/// The first line of a book conversion's manifest.
+/// The first line of the manifest that `cadence-train book` writes, which tells it from a
+/// converter's manifest.
 pub const BOOK_HEADER: &str = "# cadence book conversion, written by cadence-train book";
 
-/// The SHA-256, in lowercase hex, of the one training file a manifest vouches for.
+/// Returns the hash in lowercase hex.
 ///
 /// # Errors
 ///
-/// A manifest neither `cadence-tools convert` nor `cadence-train book` wrote, or one naming no
-/// training file or more than one.
+/// Fails if neither `cadence-tools convert` nor `cadence-train book` wrote the manifest, or if it
+/// does not name exactly one training file.
 pub fn training_sha256(manifest: &str) -> Result<String, String> {
     named(manifest, "train.bin", "records-sha256", "training file")
 }
 
-/// The SHA-256, in lowercase hex, of the one holdout split a manifest vouches for.
+/// Returns the hash in lowercase hex.
 ///
 /// # Errors
 ///
-/// As `training_sha256`, for the holdout split.
+/// Fails as `training_sha256` does, for the holdout split.
 pub fn holdout_sha256(manifest: &str) -> Result<String, String> {
     named(manifest, "holdout.bin", "holdout-sha256", "holdout split")
 }
 
-/// The one hash a converter's manifest gives `file` and a book conversion's gives under `key`.
+/// A converter's manifest gives the hash beside the name `file`, and a book conversion's gives it
+/// under `key`.
 fn named(manifest: &str, file: &str, key: &str, what: &str) -> Result<String, String> {
     let first = manifest.lines().next().unwrap_or_default();
     let named: Vec<&str> = if first == CONVERTED.trim_end() {
@@ -69,11 +70,9 @@ fn named(manifest: &str, file: &str, key: &str, what: &str) -> Result<String, St
     }
 }
 
-/// A file's SHA-256 in lowercase hex, read a mebibyte at a time.
-///
 /// # Errors
 ///
-/// A file that cannot be opened or read.
+/// Fails if the file cannot be opened or read.
 pub fn file_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -89,16 +88,16 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
     }
 }
 
-/// How a file's SHA-256 is found: from its conversion's stamp where the file is unchanged since, or
-/// by reading the whole file.
+/// `Stamp` takes the hash from the stamp the conversion left, if the file's size and modification
+/// time are unchanged since. `Full` always reads the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
     Stamp,
     Full,
 }
 
-/// A file's SHA-256 by `check`, and whether the file was read for it. The stamp is looked for
-/// beside each manifest, and a file no stamp vouches for is read.
+/// Also returns whether the file was read. A file that no stamp vouches for is read even under
+/// `Check::Stamp`.
 fn checked_sha256(
     path: &Path,
     manifests: &[&Path],
@@ -116,31 +115,29 @@ fn checked_sha256(
     }
 }
 
-/// Every data file hashes to a training file one of the manifests names, and no two to the same.
-///
 /// # Errors
 ///
-/// As `matched`.
+/// Fails as `matched` does.
 pub fn verify(data: &[&Path], manifests: &[&Path]) -> Result<(), String> {
     matched(data, manifests).map(|_| ())
 }
 
-/// `matched` by the stamp route.
+/// Takes hashes from the conversions' stamps, as `Check::Stamp` does.
 ///
 /// # Errors
 ///
-/// As `matched_by`.
+/// Fails as `matched_by` does.
 pub fn matched<'a>(data: &[&Path], manifests: &[&'a Path]) -> Result<Vec<&'a Path>, String> {
     matched_by(data, manifests, Check::Stamp).map(|(m, _)| m)
 }
 
-/// The manifests whose training file a data file hashes to, once each and in the order given, and
-/// how many data files were read to hash them.
+/// Returns the manifests that a data file matched, once each and in the order given, and how many
+/// data files had to be read.
 ///
 /// # Errors
 ///
-/// An unreadable file or manifest, a manifest `training_sha256` refuses, a data file whose SHA-256
-/// no manifest names as its training file, or two data files with the same records.
+/// Fails if there is no manifest, a file cannot be read, `training_sha256` refuses a manifest, a
+/// data file is not the training file of any manifest, or two data files hold the same records.
 pub fn matched_by<'a>(
     data: &[&Path],
     manifests: &[&'a Path],
@@ -192,21 +189,21 @@ pub fn matched_by<'a>(
     Ok((matched, read))
 }
 
-/// `verify_holdout_by` by the stamp route.
+/// Takes the hash from the conversion's stamp, as `Check::Stamp` does.
 ///
 /// # Errors
 ///
-/// As `verify_holdout_by`.
+/// Fails as `verify_holdout_by` does.
 pub fn verify_holdout(holdout: &Path, manifests: &[&Path]) -> Result<(), String> {
     verify_holdout_by(holdout, manifests, Check::Stamp).map(|_| ())
 }
 
-/// The holdout file hashes to the holdout split one of the manifests names, and whether it was read
-/// to hash it.
+/// Returns whether the file had to be read.
 ///
 /// # Errors
 ///
-/// As `verify`, for the holdout split.
+/// Fails if a file cannot be read, `holdout_sha256` refuses a manifest, or `holdout` is not the
+/// holdout split of any manifest.
 pub fn verify_holdout_by(
     holdout: &Path,
     manifests: &[&Path],
@@ -230,32 +227,32 @@ pub fn verify_holdout_by(
     ))
 }
 
-/// Beside a run's checkpoints, the SHA-256 of each manifest its training data matched, one a line,
-/// so that an export can name only one of them.
+/// A file beside a run's checkpoints with the SHA-256 of each manifest its training data matched.
+/// An export may name only one of these.
 pub const VERIFIED_MANIFESTS: &str = "verified-manifests";
 
-/// Written beside the checkpoints, so an export names the commit that trained them, not its own.
+/// A file beside a run's checkpoints with the commit that trained them, so that an export names
+/// that commit and not its own.
 pub const COMMIT_FILE: &str = "trainer-commit";
 
-/// Beside a run's checkpoints, the share of the target the run took from game results, which
-/// validation must read its checkpoints with.
+/// A file beside a run's checkpoints with the share of the target that came from game results,
+/// which is the last one if the share moved. Validation scores the checkpoints with it unless
+/// `--score-share` gives another.
 pub const RESULT_SHARE_FILE: &str = "result-share";
 
-/// Writes `RESULT_SHARE_FILE` in `out` for the share the run trains with.
-///
 /// # Errors
 ///
-/// A file that cannot be written.
+/// Fails if the file cannot be written.
 pub fn record_result_share(out: &Path, share: f32) -> Result<(), String> {
     let path = out.join(RESULT_SHARE_FILE);
     std::fs::write(&path, format!("{share}\n")).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The result share the run in `run` recorded, which a share given on the command line must equal.
+/// A share given on the command line must equal the one the run recorded.
 ///
 /// # Errors
 ///
-/// No share recorded in `run`, one that does not parse, or a given share that differs from it.
+/// Fails if the run recorded no share, the record does not parse or `given` differs from it.
 pub fn run_result_share(run: &Path, given: Option<f32>) -> Result<f32, String> {
     let path = run.join(RESULT_SHARE_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| {
@@ -277,18 +274,16 @@ pub fn run_result_share(run: &Path, given: Option<f32>) -> Result<f32, String> {
     }
 }
 
-/// The file a run leaves in its directory naming the input layout it trains with, which an export
-/// writes into the net's header and a validation must build its trainer by.
+/// A file in a run's directory with the input layout the run trains. An export writes the layout
+/// into the net's header, and a validation must build its trainer by it.
 pub const INPUTS_FILE: &str = "inputs";
 const PLAIN: &str = "plain";
 const MIRRORED: &str = "mirrored";
 const BUCKETED: &str = "bucketed";
 
-/// The layout a name on the command line or in a run's record stands for.
-///
 /// # Errors
 ///
-/// A name that is no layout's.
+/// Fails on a name that no layout has.
 pub fn inputs_named(name: &str) -> Result<Inputs, String> {
     match name {
         PLAIN => Ok(Inputs::Plain),
@@ -300,11 +295,9 @@ pub fn inputs_named(name: &str) -> Result<Inputs, String> {
     }
 }
 
-/// Writes `INPUTS_FILE` in `out` for the layout the run trains with.
-///
 /// # Errors
 ///
-/// A file that cannot be written.
+/// Fails if the file cannot be written.
 pub fn record_inputs(out: &Path, inputs: Inputs) -> Result<(), String> {
     let path = out.join(INPUTS_FILE);
     let name = match inputs {
@@ -315,11 +308,11 @@ pub fn record_inputs(out: &Path, inputs: Inputs) -> Result<(), String> {
     std::fs::write(&path, format!("{name}\n")).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The layout the run in `run` recorded; a run from before the record was kept is plain.
+/// A missing record means plain, the only layout that a run without one could have trained.
 ///
 /// # Errors
 ///
-/// A record that cannot be read or names no layout.
+/// Fails if the record cannot be read or names no layout.
 pub fn run_inputs(run: &Path) -> Result<Inputs, String> {
     let path = run.join(INPUTS_FILE);
     match std::fs::read_to_string(&path) {
@@ -329,16 +322,14 @@ pub fn run_inputs(run: &Path) -> Result<Inputs, String> {
     }
 }
 
-/// The file a run leaves beside `INPUTS_FILE` naming its output layers, read as `INPUTS_FILE` is.
+/// A file beside `INPUTS_FILE` with the output layers the run trains, read in the same way.
 pub const OUTPUTS_FILE: &str = "outputs";
 const ONE: &str = "one";
 const PIECES: &str = "pieces";
 
-/// The output layers a name on the command line or in a run's record stands for.
-///
 /// # Errors
 ///
-/// A name that is no count's.
+/// Fails on a name that no count has.
 pub fn outputs_named(name: &str) -> Result<Outputs, String> {
     match name {
         ONE => Ok(Outputs::One),
@@ -349,11 +340,9 @@ pub fn outputs_named(name: &str) -> Result<Outputs, String> {
     }
 }
 
-/// Writes `OUTPUTS_FILE` in `out` for the output layers the run trains.
-///
 /// # Errors
 ///
-/// A file that cannot be written.
+/// Fails if the file cannot be written.
 pub fn record_outputs(out: &Path, outputs: Outputs) -> Result<(), String> {
     let path = out.join(OUTPUTS_FILE);
     let name = match outputs {
@@ -363,11 +352,11 @@ pub fn record_outputs(out: &Path, outputs: Outputs) -> Result<(), String> {
     std::fs::write(&path, format!("{name}\n")).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The output layers the run in `run` recorded; a run from before the record was kept has one.
+/// A missing record means one layer, the only count that a run without one could have trained.
 ///
 /// # Errors
 ///
-/// A record that cannot be read or names no count.
+/// Fails if the record cannot be read or names no count.
 pub fn run_outputs(run: &Path) -> Result<Outputs, String> {
     let path = run.join(OUTPUTS_FILE);
     match std::fs::read_to_string(&path) {
@@ -377,11 +366,9 @@ pub fn run_outputs(run: &Path) -> Result<Outputs, String> {
     }
 }
 
-/// The input layout and the output layers the run in `run` recorded, read as each alone is.
-///
 /// # Errors
 ///
-/// As `run_inputs` or `run_outputs`.
+/// Fails as `run_inputs` or `run_outputs` does.
 pub fn run_layout(run: &Path) -> Result<Layout, String> {
     Ok(Layout {
         inputs: run_inputs(run)?,
@@ -389,12 +376,12 @@ pub fn run_layout(run: &Path) -> Result<Layout, String> {
     })
 }
 
-/// A run's directory holds no other run's record, since a second run would overwrite the first's.
+/// Each run needs a directory of its own, because a second run would overwrite the first one's
+/// records.
 ///
 /// # Errors
 ///
-/// A directory holding `COMMIT_FILE`, `VERIFIED_MANIFESTS`, `RESULT_SHARE_FILE`, `INPUTS_FILE` or
-/// `OUTPUTS_FILE`.
+/// Fails if the directory already holds one of the records a run writes.
 pub fn fresh_run(out: &Path) -> Result<(), String> {
     for name in [
         COMMIT_FILE,
@@ -413,11 +400,9 @@ pub fn fresh_run(out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `VERIFIED_MANIFESTS` in `out` for the manifests the run verified.
-///
 /// # Errors
 ///
-/// An unreadable manifest, or a file that cannot be written.
+/// Fails if a manifest cannot be read or the file cannot be written.
 pub fn record_manifests(out: &Path, manifests: &[&Path]) -> Result<(), String> {
     let mut text = String::new();
     for manifest in manifests {
@@ -427,11 +412,9 @@ pub fn record_manifests(out: &Path, manifests: &[&Path]) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The manifest an export names is one the run in `run` verified.
-///
 /// # Errors
 ///
-/// No `VERIFIED_MANIFESTS` in `run`, or a manifest it does not list.
+/// Fails if the run in `run` recorded no manifests, or `manifest` is not one of them.
 pub fn verify_export(run: &Path, manifest: &[u8]) -> Result<(), String> {
     let path = run.join(VERIFIED_MANIFESTS);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

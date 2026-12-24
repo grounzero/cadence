@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The extension count and the singular question, read from the call record.
+//! The limit on a line's extensions and the singular question, read from the record of calls.
 
 use std::sync::atomic::AtomicBool;
 
@@ -8,25 +8,24 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 
 use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
 use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
-use crate::tt::{Bound, Table};
+use crate::transposition_table::{Bound, Table};
 use crate::tune::{PARAMS, Tunable, Tunables};
 
-/// The frozen set asking from a net's shallowest depth.
 fn asking() -> Tunables {
     asked_from(Tunables::DEFAULT.get(Tunable::SingularDepth))
 }
 
-/// A queen's checks on a king with a rook beside it, so the bound on checks from far ahead extends
-/// them all.
+/// The rook keeps the side in check from being nearly bare, so all the queen's checks are extended.
 const CHECKS: &str = "6k1/8/8/8/3q4/8/5PPP/6KR w - - 0 1";
 
-/// The checking children of a node at ply one under a planted count, at a root depth of four.
-/// Under a high window every move is searched, and a check is neither reduced nor skipped.
+/// `taken` is the number of extensions the line has when it reaches the node. The window is so high
+/// that no move ends the node, and a move that gives check is neither reduced nor skipped, so every
+/// check is searched.
 fn checking_children(taken: u32) -> Vec<Call> {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
@@ -50,8 +49,8 @@ fn checking_children(taken: u32) -> Vec<Call> {
     children
 }
 
-/// One ply short of the cap a check is extended and its count reaches the root depth; at the
-/// cap it is searched one ply down and the count stays.
+/// The root depth is four, so a count of three leaves room for one more ply and a count of four
+/// leaves none.
 #[test]
 fn a_line_at_its_cap_takes_no_check_extension() {
     for c in checking_children(3) {
@@ -62,7 +61,8 @@ fn a_line_at_its_cap_takes_no_check_extension() {
     }
 }
 
-/// Over a stale count at its ply, the null move's child takes its parent's.
+/// The 7 stands for a count left by another line, which the null move must replace with its own
+/// node's.
 #[test]
 fn the_null_moves_child_takes_its_parents_count() {
     let stop = AtomicBool::new(false);
@@ -83,7 +83,7 @@ fn the_null_moves_child_takes_its_parents_count() {
     assert_eq!(read, [3]);
 }
 
-/// Over a stale count at its ply, the capture probe's child takes its parent's.
+/// The 7 stands for a count left by another line, which `ProbCut` must replace with its own node's.
 #[test]
 fn probcuts_child_takes_its_parents_count() {
     let stop = AtomicBool::new(false);
@@ -103,8 +103,9 @@ fn probcuts_child_takes_its_parents_count() {
     assert_eq!(read, [2]);
 }
 
-/// A count left at every ply by an earlier run: the gates' entry starts the line at none, so no
-/// call holds more than its ply, which is all the handcrafted search's uncapped count allows.
+/// The 7s stand for counts left by an earlier search, which this one must not start from. With the
+/// handcrafted evaluation's constants the count has no limit of its own, but a line still cannot be
+/// extended more often than it has plies.
 #[test]
 fn the_gates_entry_starts_every_line_at_no_extension() {
     let stop = AtomicBool::new(false);
@@ -121,10 +122,9 @@ fn the_gates_entry_starts_every_line_at_no_extension() {
     }
 }
 
-/// A back-rank mate in one, a queen hanging to a pawn, the same giving check, and the queen
-/// hanging to two pawns.
 const BACK_RANK: &str = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1";
 const QUEEN_HANGS: &str = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1";
+/// Here the pawn also gives check when it takes the queen.
 const QUEEN_HANGS_CHECKING: &str = "8/8/2k5/3q4/4P3/8/8/4K3 w - - 0 1";
 const QUEEN_HANGS_TWICE: &str = "4k3/8/8/3q4/2P1P3/8/8/4K3 w - - 0 1";
 
@@ -134,8 +134,8 @@ fn position_and_move(fen: &str, uci: &str) -> (Position, Move) {
     (Position::new(root), m)
 }
 
-/// The mate left out: no call below the verification makes it and its value is undecided,
-/// where the same node searched plainly at the verification's depth finds it.
+/// The second search is the control. It searches the same node to the same depth with no move left
+/// out, and must find the mate.
 #[test]
 fn the_verification_never_searches_the_move_it_leaves_out() {
     let stop = AtomicBool::new(false);
@@ -163,8 +163,8 @@ fn the_verification_never_searches_the_move_it_leaves_out() {
     assert!(at(&search, 2).iter().any(|c| c.moved == mate));
 }
 
-/// An exact entry at the verification's depth, which would answer it at once: the verification
-/// neither reads it nor overwrites it.
+/// The entry is exact and deep enough to answer the verification at once, so reading it would show
+/// in the score.
 #[test]
 fn the_excluded_node_neither_probes_nor_stores() {
     let stop = AtomicBool::new(false);
@@ -203,8 +203,8 @@ fn probcut_attempts(s: &Search) -> u64 {
     s.stats.probcut_attempts.get()
 }
 
-/// The middlegame after h2h3, black to move at ply one, searched with its own evaluation offset
-/// to make the window: as a verification at `depth`, or plainly at the verification's depth.
+/// Both ways search the node to the depth of a verification, so that only the move left out
+/// differs. `offset` places the window above or below the node's own evaluation.
 fn verified_or_plain(depth: u32, offset: i32, verified: bool, read: Counted) -> u64 {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
@@ -232,8 +232,8 @@ fn verified_or_plain(depth: u32, offset: i32, verified: bool, read: Counted) -> 
     read(&search)
 }
 
-/// At depths where no node below the excluded one can take them, its own null move, capture
-/// probe and iterative reduction are each counted at zero, where the plain node takes each.
+/// The depths are chosen so that no node further down can add to the counts. The plain search is
+/// the control, and must use each rule.
 #[test]
 fn the_excluded_node_takes_no_null_move_probcut_or_iterative_reduction() {
     let cases: [(&str, u32, i32, Counted); 3] = [
@@ -250,8 +250,8 @@ fn the_excluded_node_takes_no_null_move_probcut_or_iterative_reduction() {
     }
 }
 
-/// An entry that would admit a node at the excluded node's depth: no verification runs inside
-/// the one called.
+/// With no move left out, the stored entry would raise the question again at the verification's own
+/// depth.
 #[test]
 fn the_excluded_node_asks_no_question_of_its_own() {
     let stop = AtomicBool::new(false);
@@ -272,8 +272,8 @@ fn the_excluded_node_asks_no_question_of_its_own() {
     assert_eq!(search.stats.singular_tests.get(), 1);
 }
 
-/// The evaluation the node wrote survives its verification, and its slot is empty after; the
-/// gates' entry clears an exclusion an earlier run left.
+/// The node still needs its own evaluation after the verification. The second search starts with a
+/// move left out at every ply, as an earlier search might leave it, and must still try that move.
 #[test]
 fn the_nodes_state_survives_its_verification() {
     let stop = AtomicBool::new(false);
@@ -296,8 +296,8 @@ fn the_nodes_state_survives_its_verification() {
     );
 }
 
-/// A check or a singular table move takes one ply and the two together take one; at the cap
-/// neither takes any, and only a singular move without a check is counted.
+/// A singular move that gives check is not counted in `singular_extensions`, because the check
+/// would have extended it anyway.
 #[test]
 fn a_singular_move_takes_one_ply_however_it_is_granted() {
     let stop = AtomicBool::new(false);
@@ -329,8 +329,8 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     assert_eq!(search.stats.singular_extensions.get(), 1);
 }
 
-/// Under the handcrafted set an admitted entry is asked nothing and a check at the cap is still
-/// extended, as `0.6.0` searched.
+/// The limit on the count of extensions comes with the singular question, so with the question off
+/// a check is extended past it. The limit on the ply applies either way.
 #[test]
 fn the_handcrafted_set_neither_asks_nor_caps() {
     let lower = (Bound::Lower, 500);
@@ -346,8 +346,8 @@ fn the_handcrafted_set_neither_asks_nor_caps() {
     assert_eq!(search.extend(&board, true, false, 3), 1);
 }
 
-/// The bound on checks from far ahead refuses the check and not the singular move: a queen's check
-/// on a bare king takes its ply only where the move is singular.
+/// A queen's check on a bare king is not extended for being a check, because there is nearly always
+/// another to give. A singular move is extended for a different reason, which still holds.
 #[test]
 fn a_singular_check_from_far_ahead_still_takes_its_ply() {
     let stop = AtomicBool::new(false);
@@ -364,7 +364,8 @@ fn a_singular_check_from_far_ahead_still_takes_its_ply() {
     assert_eq!(search.stats.singular_extensions.get(), 1);
 }
 
-/// The frozen set asking from `depth`, so a retune of a net's margins moves none of these gates.
+/// Built on the handcrafted evaluation's constants, which stay fixed, so that tuning a net's search
+/// does not break these tests.
 fn asked_from(depth: i32) -> Tunables {
     let mut tunables = Tunables::HCE;
     let param = &PARAMS[Tunable::SingularDepth as usize];
@@ -372,8 +373,8 @@ fn asked_from(depth: i32) -> Tunables {
     tunables
 }
 
-/// What a node at ply one showed with the capture e4d5 as its table's move: the calls one ply
-/// below it, the move, the verifications and cuts, its value, and whether its entry changed.
+/// `calls` holds only those one ply below the node, and `stored` says whether the node changed its
+/// table entry.
 struct Below {
     calls: Vec<Call>,
     table_move: Move,
@@ -383,7 +384,7 @@ struct Below {
     stored: bool,
 }
 
-/// `tunables` decides the depth asked from, and `window` the node's.
+/// The node is searched at ply 1, because the root never asks the singular question.
 fn below_a_table_move(
     fen: &str,
     (bound, stored_score): (Bound, i16),
@@ -425,10 +426,8 @@ fn depths_of(calls: &[Call], m: Move) -> Vec<u32> {
         .collect()
 }
 
-/// Admitted, the capture is the one move that holds, and its child keeps the node's depth
-/// while no other move is extended; an upper bound admits nothing and the capture is searched a
-/// ply down. The verification searches its first move at both depths, since no rule gives a move
-/// up before one has been searched.
+/// The upper bound is the control. It says only that the move is worth no more than the stored
+/// score, so it must not raise the question.
 #[test]
 fn a_single_holding_move_is_searched_a_ply_deeper() {
     for depth in [8, 11] {
@@ -453,10 +452,9 @@ fn a_single_holding_move_is_searched_a_ply_deeper() {
     }
 }
 
-/// Far above the node's value, so no move cuts and every one is searched.
+/// Far above what the node is worth, so that no move ends it and every move is searched.
 const HIGH_WINDOW: (Score, Score) = (HIGH, score::above(HIGH));
 
-/// The capture gives check as well as being singular, and takes one ply, not two.
 #[test]
 fn a_singular_table_move_that_checks_is_extended_once() {
     let lower = (Bound::Lower, 500);
@@ -465,8 +463,7 @@ fn a_singular_table_move_that_checks_is_extended_once() {
     assert_eq!(depths_of(&found.calls, found.table_move), [8]);
 }
 
-/// Either pawn takes the queen, so the search without the table's capture still holds its
-/// score: asked, the capture is not singular and is searched a ply down.
+/// Either pawn can take the queen, so leaving one capture out does not lower the score.
 #[test]
 fn two_moves_that_hold_extend_neither() {
     let lower = (Bound::Lower, 100);
@@ -475,9 +472,7 @@ fn two_moves_that_hold_extend_neither() {
     assert_eq!(depths_of(&found.calls, found.table_move), [3]);
 }
 
-/// The same, under a beta at the singular beta: the other capture beats it, so two moves do and
-/// the node returns the singular beta, searching nothing outside the verification and storing
-/// nothing. Shallower than the capture probe, which would cut first.
+/// Depth 4 is too shallow for `ProbCut`, which would otherwise end the node first.
 #[test]
 fn two_moves_beating_beta_return_the_singular_beta_unstored() {
     let s_beta = singular_beta(
@@ -502,8 +497,8 @@ fn two_moves_beating_beta_return_the_singular_beta_unstored() {
     assert!(!found.stored, "the node stored over the entry");
 }
 
-/// A stop at the verification's first move, deep enough that it searches one: the node returns
-/// the aborted value, stores nothing over the entry that admitted it, and leaves no exclusion.
+/// The node limit stops the search at the verification's first move. Nothing may be stored from the
+/// stopped search, and no move may stay marked as left out.
 #[test]
 fn a_stop_inside_the_verification_aborts_the_node() {
     let stop = AtomicBool::new(false);
@@ -533,7 +528,7 @@ fn a_stop_inside_the_verification_aborts_the_node() {
     assert!(search.excluded.iter().all(|m| m.is_null()));
     assert_eq!(tt.probe(key), Some(planted));
 
-    // Asked alone across the same stop, the verdict is the stop and never singular.
+    // Asked directly, the answer must be the stop and not that the move is singular.
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
     search.tunables = asking();
@@ -553,8 +548,8 @@ fn a_stop_inside_the_verification_aborts_the_node() {
     );
 }
 
-/// The left-out move is the only legal one, or the only one that escapes mate in one, and the node
-/// clears the reverse futility margin by far: the verification still searches, and nothing holds.
+/// The evaluation is set so high that reverse futility would end a plain node here. The move left
+/// out is the only legal one, or the only one that escapes mate in one, so no other move can hold.
 #[test]
 fn a_verification_is_not_answered_by_the_static_margin() {
     for (fen, only, eval, s_beta) in [
@@ -578,8 +573,8 @@ fn a_verification_is_not_answered_by_the_static_margin() {
     }
 }
 
-/// The two captures of `two_moves_beating_beta_return_the_singular_beta_unstored`, under a beta at
-/// a mate: the verification holds, and no cut is taken on a decided beta.
+/// The other capture does reach the singular beta here, so only the rule against mate scores can
+/// refuse the cut.
 #[test]
 fn multicut_refuses_a_decided_beta() {
     let beta = score::mated_in(20);
@@ -589,8 +584,9 @@ fn multicut_refuses_a_decided_beta() {
     assert_eq!((found.tests, found.multicuts), (1, 0));
 }
 
-/// Queen checks answered by forced king moves, each answer stored as a table move and so singular:
-/// no line below the node runs past `line_plies` of its depth. The handcrafted set is the control.
+/// The first three queen checks have one legal answer each, stored as the table move and so
+/// singular, and with the checks' own extensions they use up all the room a line has. The
+/// handcrafted evaluation's constants, which extend only the checks, are the control.
 #[test]
 fn no_line_below_a_fully_stored_node_passes_its_line_plies() {
     const FEN: &str = "7q/8/8/8/1Q6/3K4/8/2k5 w - - 82 120";
@@ -628,8 +624,8 @@ fn no_line_below_a_fully_stored_node_passes_its_line_plies() {
     }
 }
 
-/// At a shallowest depth of one or two the verification still searches a ply, so the entry that
-/// raised the question cannot answer it: the capture alone holds, and nothing cuts.
+/// A verification with no depth would be answered by the very entry that raised the question, and
+/// the node would be cut as if a second move held.
 #[test]
 fn a_shallow_question_is_not_answered_by_its_own_entry() {
     for (depth, shallowest) in [(1, 1), (2, 2)] {
@@ -642,8 +638,8 @@ fn a_shallow_question_is_not_answered_by_its_own_entry() {
     }
 }
 
-/// A guard, passing before the fixes too: with the singular beta above beta, the node returns the
-/// singular beta itself, a lower bound past beta, and stores nothing.
+/// The verification has shown that the node is worth at least the singular beta, so the node may
+/// return that higher score and not only `beta`.
 #[test]
 fn a_singular_beta_above_beta_is_returned_whole() {
     let margin = Tunables::HCE.get(Tunable::SingularMargin);
@@ -657,8 +653,8 @@ fn a_singular_beta_above_beta_is_returned_whole() {
     assert!(!found.stored, "the node stored over the entry");
 }
 
-/// A guard, passing before the fixes too: a stop inside a verification whose singular beta lies
-/// under the aborted value is the verdict, never a cut.
+/// `ABORTED` is higher than every real score, so it would look like a cut if the stop were not
+/// checked first. `beta` is set below the singular beta, so that no other rule refuses the cut.
 #[test]
 fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
     let stop = AtomicBool::new(false);
@@ -680,8 +676,8 @@ fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
     assert_eq!(verdict, Err(ABORTED));
 }
 
-/// A guard, passing before the fixes too: the correction rule learns a usable result at a plain
-/// node and refuses the same at the excluded node, and real verifications one ply deep learn none.
+/// The same result is tried at a plain node and then with a move left out. The verifications at the
+/// end show that a real search keeps to the rule.
 #[test]
 fn the_excluded_node_learns_no_correction() {
     let stop = AtomicBool::new(false);
@@ -697,7 +693,8 @@ fn the_excluded_node_learns_no_correction() {
     let legal = generate_legal(&board);
     let quiet = legal.iter().find(|m| !m.is_noisy()).expect("a quiet move");
     let best = score::raised_by(eval, 50);
-    // The control: an exact result off the evaluation, with a quiet best move, is learned.
+    // The control: the correction learns from a quiet best move whose score differs from the
+    // evaluation.
     search.remember_correction(&keys, us, 1, best, quiet, Bound::Exact, 3);
     assert_eq!(
         search.stats.corrhist_updates.get(),
@@ -725,8 +722,8 @@ fn the_excluded_node_learns_no_correction() {
     assert!(search.heuristics.corrhist.is_clear());
 }
 
-/// A guard, passing before the fixes too: with the mate left out at ply one, the same position
-/// searched at ply three plays it and finds the mate.
+/// A move is left out at one ply only, so the same position further down the line must still try
+/// it.
 #[test]
 fn an_exclusion_holds_at_its_own_ply_alone() {
     let stop = AtomicBool::new(false);
@@ -743,8 +740,8 @@ fn an_exclusion_holds_at_its_own_ply_alone() {
     );
 }
 
-/// A node the internal iterative reduction shortens holds the extensions below it to the depth it
-/// stores at, not the depth it was entered at.
+/// The fifty-move checks work out the longest line from the depth a node is stored at, so a
+/// shortened node must not allow longer ones.
 #[test]
 fn a_shortened_node_holds_its_lines_to_the_shortened_depth() {
     let stop = AtomicBool::new(false);
@@ -763,8 +760,7 @@ fn a_shortened_node_holds_its_lines_to_the_shortened_depth() {
     assert_eq!(search.reach[1], 9 - search.iir_plies);
 }
 
-/// The verdict on the two captures of `two_moves_beating_beta_return_the_singular_beta_unstored`,
-/// asked directly so that no margin rule answers first, with its multicuts and singular beta.
+/// Asks for the verdict directly, because in a whole search another rule could end the node first.
 fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>, u64, Score) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
@@ -781,8 +777,8 @@ fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>,
     (verdict, search.stats.multicut_cutoffs.get(), s_beta)
 }
 
-/// A table's loss as beta, and beta at the decided scale's edge, are refused as a mate is; a point
-/// above the edge is an ordinary beta, which multicut cuts.
+/// `-TB_WIN_IN_MAX_PLY` is the highest score that counts as a decided loss. One point above it is
+/// an ordinary score, so multicut may cut there.
 #[test]
 fn multicut_refuses_a_table_beta_and_the_decided_edge() {
     for beta in [score::tb_loss_in(4), -score::TB_WIN_IN_MAX_PLY] {
@@ -794,8 +790,8 @@ fn multicut_refuses_a_table_beta_and_the_decided_edge() {
     assert_eq!((verdict, multicuts), (Err(s_beta), 1), "beta {beta}");
 }
 
-/// The ceiling rule without the tables: a ceiling a point under the singular beta refuses the cut,
-/// and one at the singular beta allows it.
+/// The ceiling is the most that the tablebases allow the node. It is given directly here, so that
+/// no table files are needed.
 #[test]
 fn multicut_holds_to_the_ceiling_it_is_given() {
     let (_, _, s_beta) = verdict_on_two_captures(INFINITE, INFINITE);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The engine's 32-byte record against the trainer's own, built by the pinned `bulletformat` from
-//! the same position, score and result by both its constructors, compared byte for byte.
+//! Compares the engine's 32-byte record, byte for byte, with the one the pinned `bulletformat`
+//! builds from the same position, score and result. Both of its constructors are tried.
 
 use bulletformat::{BulletFormat, ChessBoard};
 use cadence_core::Colour;
@@ -17,19 +17,19 @@ const FENS: [&str; 6] = [
     "8/2k5/8/1p6/8/5P2/6K1/8 w - - 0 50",
 ];
 
-/// The trainer's record as it lies in a file, which its loader reads by layout.
+/// The trainer's loader reads a record from these bytes as they lie.
 fn bytes(board: ChessBoard) -> Vec<u8> {
     ChessBoard::as_bytes_slice(&[board]).to_vec()
 }
 
-/// Built from the text form, which takes the score and result as White's.
+/// The text form takes the score and the result as White's.
 fn from_text(fen: &str, white_score: i16, white_result: u8) -> Vec<u8> {
     let wdl = ["0.0", "0.5", "1.0"][usize::from(white_result)];
     let text = format!("{fen} | {white_score} | {wdl}");
     bytes(text.parse().unwrap_or_else(|e| panic!("{text}: {e}")))
 }
 
-/// Built from bitboards in the order White, Black, then pawn to king.
+/// The bitboards are in the order White, Black, then pawn to king.
 fn from_bitboards(board: &Board, white_score: i16, white_result: u8) -> Vec<u8> {
     let mut bitboards = [0_u64; 8];
     for sq in board.occupied() {
@@ -46,8 +46,6 @@ fn from_bitboards(board: &Board, white_score: i16, white_result: u8) -> Vec<u8> 
     bytes(built.unwrap_or_else(|e| panic!("from bitboards: {e}")))
 }
 
-/// Every byte the engine writes is the trainer's, the king squares included, for either side to
-/// move and every result.
 #[test]
 fn each_record_is_the_trainers_byte_for_byte() {
     let mut compared = 0;

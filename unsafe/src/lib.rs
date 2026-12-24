@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The one crate of Cadence's own that may hold `unsafe` code, only for primitives offered through
-//! safe functions, each with a stated contract, a safe twin its tests compare it with, Miri and
-//! `AddressSanitizer` runs in CI, and a Kani proof of its contract with the instruction stubbed. CI
-//! refuses `unsafe` anywhere else in the tree, and a prefetch, which takes no data, has no fuzzing.
+//! The only crate in Cadence that may hold `unsafe` code, which CI refuses anywhere else. Each
+//! piece is offered through a safe function with a stated contract, and needs four checks: a safe
+//! twin that its tests compare it with, Miri and `AddressSanitizer` runs in CI, a Kani proof of the
+//! contract with the twin in place of the instruction, and fuzzing if it takes data, which a
+//! prefetch does not.
 
 #![deny(
     clippy::undocumented_unsafe_blocks,
@@ -14,11 +15,12 @@ mod output;
 
 pub use output::{LANES as OUTPUT_LANES, output_dot, output_dot_twin};
 
-/// Asks the processor to bring the cache line holding `value` towards the core; on other targets
-/// than x86-64 and 64-bit ARM, and under Kani, it is [`prefetch_twin`].
+/// Asks the processor to bring the cache line where `value` starts closer before it is needed. It
+/// does nothing under Kani, under Miri on 64-bit ARM, or on targets other than x86-64 and 64-bit
+/// ARM.
 ///
-/// The contract: it reads nothing a program can observe and writes nothing, so every value is as
-/// it was and every result is the twin's.
+/// The contract: it reads nothing that a program can observe and writes nothing, so every value
+/// stays as it was and every result is the same as the twin's.
 #[inline(always)]
 pub fn prefetch<T>(value: &T) {
     let p: *const T = value;
@@ -47,7 +49,8 @@ pub fn prefetch<T>(value: &T) {
     let _ = p;
 }
 
-/// The safe twin of [`prefetch`]: it does nothing, all a prefetch may be seen to do.
+/// The safe twin of [`prefetch`]. It does nothing, because a program must not be able to see that a
+/// prefetch did anything.
 #[inline(always)]
 pub fn prefetch_twin<T>(value: &T) {
     let _ = value;
@@ -57,7 +60,6 @@ pub fn prefetch_twin<T>(value: &T) {
 mod tests {
     use super::{prefetch, prefetch_twin};
 
-    /// Both, on the same reference, leave the value as it was.
     fn both_leave<T: PartialEq + std::fmt::Debug + Clone>(value: &T) {
         let before = value.clone();
         prefetch(value);
@@ -73,8 +75,8 @@ mod tests {
         both_leave(&());
     }
 
-    /// The first and last elements of a heap block, and a byte at every offset of a cache line, so
-    /// the addresses are unaligned for anything wider and straddle a line's end.
+    /// Tries both ends of a heap block, then a byte at every offset within a cache line, so that
+    /// half of the addresses are odd and not aligned for anything wider.
     #[test]
     fn a_prefetch_inside_a_heap_block_leaves_it_alone() {
         let block: Vec<u64> = (0..4096_u64)
@@ -89,14 +91,16 @@ mod tests {
         assert_eq!(bytes, (0..=255).collect::<Vec<u8>>());
     }
 
-    /// A value of a type wider than a cache line, whose reference names only its start.
+    /// The value is wider than a cache line, and the prefetch is given only the address of its
+    /// start.
     #[test]
     fn a_prefetch_of_a_wide_value_leaves_it_alone() {
         let wide: Box<[u64; 64]> = Box::new(std::array::from_fn(|i| i as u64));
         both_leave(&*wide);
     }
 
-    /// A block freed after its prefetch frees cleanly, which Miri and `AddressSanitizer` check.
+    /// The block is freed after its prefetch, and it is Miri and `AddressSanitizer` that check
+    /// nothing still uses it.
     #[test]
     fn a_prefetch_holds_nothing_past_its_return() {
         let boxed = Box::new(5_u32);
@@ -111,8 +115,8 @@ mod tests {
 mod proofs {
     use super::prefetch;
 
-    /// The contract: a value of any content, at any alignment its type allows, is unchanged by a
-    /// prefetch, and the address it is given is that value's own.
+    /// Proves the contract: a value of any content, at any alignment its type allows, is unchanged
+    /// by a prefetch, and the address the prefetch is given is that value's own.
     #[kani::proof]
     fn a_prefetch_changes_no_value() {
         let words: [u64; 4] = kani::any();

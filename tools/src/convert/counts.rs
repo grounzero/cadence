@@ -1,44 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the report counts: positions by dataset and start kind, and the two tables that hold
-//! position keys and the copies of each network input.
+//! The counts behind a conversion's report, and two hash tables made to be small: `KeySet` holds
+//! the positions seen, and `CopyCounts` the copies of each network input.
 
 use std::path::Path;
 
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::chunk::GameRecord;
 
 use super::shuffle::{Buckets, HOLDOUT_BUCKETS, TRAIN_BUCKETS};
 use super::values::TOP;
 
-/// Pieces a network's output bucket spans, the first from 2.
+/// The network has eight output layers and picks one by the number of pieces: the first for 2 to 5,
+/// the second for 6 to 9, and so on.
 pub(super) const BUCKET_PIECES: usize = 4;
 pub(super) const OUTPUT_BUCKETS: usize = 8;
-/// One past the most pieces a board holds, so a piece count indexes a row.
+/// One more than the most pieces a board holds, so that a piece count can index a row.
 pub(super) const PIECE_ROWS: usize = 33;
 pub(super) use cadence_dataset::filter::{PLY_BAND, PLY_BANDS};
 
-/// 100 centipawns a bucket over +-2,000, and a tail at each end.
+/// Scores are counted 100 centipawns to a bucket from -2,000 to 2,000, with one more bucket at each
+/// end for the rest.
 pub(super) const BUCKET: i32 = 100;
 pub(super) const SPAN: i32 = 2_000;
 const BUCKETS: usize = (2 * SPAN / BUCKET) as usize + 2;
 
-/// A game and where it came from.
 pub(super) struct Game {
     pub(super) dataset: usize,
     pub(super) chunk: String,
-    /// Its place in its run, which the holdout is taken by.
+    /// Its place in its run, which decides whether the holdout takes it.
     pub(super) number: u64,
     pub(super) record: GameRecord,
-    /// One value a move, where the conversion was given values.
+    /// One evaluation for each move, if the conversion was given them.
     pub(super) values: Option<Vec<i16>>,
-    /// The tables' proven result a move, where the conversion was given them.
+    /// The result the endgame tables prove at each move, if the conversion was given them.
     pub(super) proven: Option<Vec<i16>>,
-    /// The re-searched score a move, where the conversion was given them.
+    /// The re-searched score at each move, if the conversion was given them.
     pub(super) researched: Option<Vec<i16>>,
 }
 
-/// Counts for one dataset and one start kind.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Counts {
     pub(super) games: u64,
@@ -60,14 +60,15 @@ pub(super) struct Counts {
     pub(super) zeros: Vec<u64>,
     pub(super) unscored: Vec<u64>,
     pub(super) scores: Vec<u64>,
-    /// Kept positions by piece count, then by the mover's result as the record holds it.
+    /// Kept positions by piece count, then by the mover's result: a loss, a draw or a win.
     pub(super) results: Vec<[u64; 3]>,
-    /// The kept scores' magnitudes summed, by piece count.
+    /// The sum of the kept scores' sizes, by piece count.
     pub(super) magnitudes: Vec<u64>,
-    /// Positions dropped in check, as noisy and as mates, by piece count.
+    /// By piece count, the positions dropped for being in check, for a noisy move and for a decided
+    /// score.
     pub(super) dropped: Vec<[u64; 3]>,
-    /// Games whose scores hold the adjudication rule as a win and as a draw, and those among them
-    /// whose own result is another.
+    /// `rule_held` counts the games whose scores met the adjudication rule, as a win and as a draw.
+    /// `rule_wrong` counts those among them that ended otherwise.
     pub(super) rule_held: [u64; 2],
     pub(super) rule_wrong: u64,
     pub(super) cut_games: u64,
@@ -75,18 +76,20 @@ pub(super) struct Counts {
     pub(super) thinned: u64,
     pub(super) contradicted: u64,
     pub(super) mates_kept: u64,
-    /// Positions the selection by disagreement dropped, and the second copies it wrote.
+    /// `agreed` counts the positions dropped because their score and value agree. `second_copies`
+    /// counts those written twice because they do not.
     pub(super) agreed: u64,
     pub(super) second_copies: u64,
-    /// The kept records by their disagreement in thousandths, where they came with values.
+    /// Kept records by the gap between score and value, in thousandths of a win chance.
     pub(super) gaps: Vec<u64>,
-    /// The kept records labelled by the tables' proven result, by result as `results` counts them,
-    /// with those whose game ended otherwise and those whose own score was a mate.
+    /// Kept records that took a result the endgame tables prove, by that result. `proven_changed`
+    /// counts those whose game ended otherwise, and `proven_mates` those whose own score was a
+    /// mate.
     pub(super) proven: [u64; 3],
     pub(super) proven_changed: u64,
     pub(super) proven_mates: u64,
-    /// The kept records labelled by a re-searched score, and those among them kept as a proven
-    /// result from one.
+    /// Kept records that took a re-searched score, then those among them whose score decided the
+    /// result.
     pub(super) researched: [u64; 2],
 }
 
@@ -105,8 +108,7 @@ impl Counts {
         }
     }
 
-    /// `other`'s counts added in, so counts read apart on several threads sum to one reading. Every
-    /// field is named, so a field added later cannot be left out of the sum.
+    /// Every field is named here, so that a field added later cannot be left out of the sum.
     pub(super) fn add(&mut self, other: &Counts) {
         let Counts {
             games,
@@ -217,14 +219,14 @@ pub(super) fn bucket(score: i16) -> usize {
     }
 }
 
-/// The positions kept, split by game: their records dealt to buckets on disk, their keys and
-/// network inputs held in memory for the report.
+/// The records go to disk, but their keys and network inputs stay in memory for the report.
+/// `--report-sample` keeps only a part of those.
 pub(super) struct Kept {
     pub(super) train: Buckets,
     pub(super) holdout: Buckets,
     pub(super) train_keys: Vec<u64>,
     pub(super) holdout_keys: Vec<u64>,
-    /// By start kind and network input, a reading only: each sorted once every position is kept.
+    /// By start kind. Only the report reads these, and each is sorted once every position is kept.
     pub(super) train_inputs: [Vec<u64>; 2],
     pub(super) holdout_inputs: [Vec<u64>; 2],
     pub(super) copies: Cap,
@@ -244,10 +246,10 @@ impl Kept {
     }
 }
 
-/// Set apart from the copy table's own hash, so a shard's inputs spread over its whole table.
+/// Makes the shard choice independent of the copy table's own hash, so that a shard's keys spread
+/// over its whole table.
 const SHARD_SALT: u64 = 0x7368_6172_645f_6361;
 
-/// The shard of `shards` a cap key's decisions are read in.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "below the shard count, a usize"
@@ -256,8 +258,8 @@ pub(super) fn shard_of(key: u64, shards: usize) -> usize {
     (splitmix64(key ^ SHARD_SALT).0 % shards as u64) as usize
 }
 
-/// The cap's answers for one shard of network inputs, one bit a copy offered, in the order the
-/// copies were offered.
+/// One bit for each copy offered, in the order they were offered, so they must be read back in the
+/// same order.
 #[derive(Default)]
 pub(super) struct Decisions {
     bits: Vec<u64>,
@@ -282,26 +284,24 @@ impl Decisions {
         (at < self.len).then(|| self.bits[at / 64] >> (at % 64) & 1 == 1)
     }
 
-    /// Whether every answer was read back, as many as were written.
+    /// An answer left unread means the two passes did not meet the same copies.
     pub(super) fn spent(&self) -> bool {
         self.next == self.len
     }
 }
 
-/// The cap on training copies: one table holding every input, or answers read shard by shard in
-/// passes of their own before the records are written.
+/// `Counted` holds every input in one table. `Decided` holds answers worked out beforehand, one
+/// shard of the inputs at a time, which needs less memory.
 pub(super) enum Cap {
     Counted(CopyCounts),
     Decided(Vec<Decisions>),
 }
 
 impl Cap {
-    /// Whether one more copy of the input `key` stays under `cap`.
-    ///
     /// # Errors
     ///
-    /// A shard whose answers ran out before the records did, which means its pass met the copies
-    /// in another order.
+    /// Fails if a shard's answers run out, which means the pass that made them met the copies in
+    /// another order.
     pub(super) fn take(&mut self, key: u64, cap: u8) -> Result<bool, String> {
         match self {
             Cap::Counted(table) => Ok(table.take(key, cap)),
@@ -315,8 +315,8 @@ impl Cap {
     }
 }
 
-/// Position keys by open addressing, at most about 19 bytes a key where a tree set holds several
-/// times that; zero, an empty slot's mark, is held apart.
+/// A hash set with open addressing, which takes about 19 bytes a key at most, where a tree set
+/// takes several times that. Zero marks an empty slot, so the key zero is kept apart.
 pub(super) struct KeySet {
     pub(super) slots: Vec<u64>,
     pub(super) len: usize,
@@ -352,12 +352,11 @@ impl KeySet {
         self.slots[KeySet::slot(&self.slots, key)] == key
     }
 
-    /// Whether the key was new.
     pub(super) fn insert(&mut self, key: u64) -> bool {
         if key == 0 {
             return !std::mem::replace(&mut self.zero, true);
         }
-        // Doubled past 85% full, where linear probing starts to slow sharply.
+        // The table doubles at 85% full, because linear probing slows sharply beyond that.
         if (self.len + 1) * 20 > self.slots.len() * 17 {
             let mut grown = vec![0; self.slots.len() * 2];
             for &k in self.slots.iter().filter(|&&k| k != 0) {
@@ -376,8 +375,8 @@ impl KeySet {
     }
 }
 
-/// Training copies of each network input, nine bytes a slot kept under 85% full; a count stops at
-/// the cap, so 255 fits a byte.
+/// A slot takes nine bytes, and the table stays under 85% full. A count stops at the cap, so a cap
+/// of 255 fits in a byte.
 pub(super) struct CopyCounts {
     pub(super) slots: Vec<u64>,
     pub(super) counts: Vec<u8>,
@@ -390,8 +389,8 @@ impl CopyCounts {
         CopyCounts::with_capacity(0)
     }
 
-    /// Room for `inputs` keys under the load bar from the start, so a bound on the inputs a run can
-    /// meet means the table never doubles, the doubling holding both tables at once.
+    /// Makes room for `inputs` different keys at once, so that the table doubles only if more
+    /// arrive. Doubling holds both tables in memory at the same time.
     pub(super) fn with_capacity(inputs: u64) -> CopyCounts {
         let wanted = usize::try_from(inputs.saturating_mul(20) / 17 + 1).unwrap_or(usize::MAX);
         let n = wanted.max(1 << 16);
@@ -403,8 +402,8 @@ impl CopyCounts {
         }
     }
 
-    /// A key's slot by multiply-high over any table length, so the table need not round up to a
-    /// power of two.
+    /// Takes the high half of a product to scale the hash to the table, so the table's length need
+    /// not be a power of two.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the high half of a product with the slot count is below it, a usize"
@@ -421,8 +420,7 @@ impl CopyCounts {
         i
     }
 
-    /// Whether this copy is within `cap`, counted if it is: the count is read before it rises, so
-    /// it never needs a 256th value.
+    /// The count is compared with the cap before it rises, so it never needs a 256th value.
     pub(super) fn take(&mut self, key: u64, cap: u8) -> bool {
         if key == 0 {
             if self.zero >= cap {
@@ -447,7 +445,7 @@ impl CopyCounts {
         true
     }
 
-    /// Twice the slots, every key moved; only a new key past the load bar calls it, never a repeat.
+    /// Called only when a new key would pass the load limit, never for a repeat.
     pub(super) fn double(&mut self) {
         let mut slots = vec![0; self.slots.len() * 2];
         let mut counts = vec![0; self.slots.len() * 2];
@@ -466,25 +464,24 @@ impl CopyCounts {
     }
 }
 
-/// One start kind's positions read by network input, its holdout against both kinds' training.
+/// The overlap compares this start kind's holdout with the training positions of both kinds.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ByInput {
     pub(super) train: usize,
     pub(super) holdout: usize,
     pub(super) overlap: usize,
-    /// Positions in a split beyond the first with their input.
+    /// Positions whose network input had already appeared in the same split and start kind.
     pub(super) train_repeats: usize,
     pub(super) holdout_repeats: usize,
-    /// Training positions by their input's copies: 1, 2 to 8, 9 to 64, 65 to 512, and more.
+    /// Training positions by how many share their input: 1, 2 to 8, 9 to 64, 65 to 512, and more.
     pub(super) copies: [u64; 5],
 }
 
-/// Entries of a sorted list beyond the first of each value.
 pub(super) fn repeats(sorted: &[u64]) -> usize {
     sorted.windows(2).filter(|w| w[0] == w[1]).count()
 }
 
-/// A sorted list's entries by how many times their value appears, in `ByInput::copies`' bands.
+/// In the bands of `ByInput::copies`.
 pub(super) fn copies(sorted: &[u64]) -> [u64; 5] {
     let mut held = [0; 5];
     for run in sorted.chunk_by(|a, b| a == b) {
@@ -503,7 +500,7 @@ pub(super) fn copies(sorted: &[u64]) -> [u64; 5] {
 
 #[cfg(test)]
 mod tests {
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
 
     use super::{BUCKETS, CopyCounts, KeySet, bucket, copies};
 
@@ -517,7 +514,6 @@ mod tests {
         assert_eq!(bucket(2_000), BUCKETS - 1);
     }
 
-    /// Each key is new once and held after, through the table's growth, zero included.
     #[test]
     fn the_key_set_holds_every_key_once_through_growth() {
         let mut set = KeySet::new();
@@ -545,8 +541,6 @@ mod tests {
         assert_eq!(copies(&sorted), [1, 5, 9, 0, 600]);
     }
 
-    /// Each input takes copies up to the cap through the table's growth, zero's too, and none past
-    /// it.
     #[test]
     fn copy_counts_take_each_input_up_to_the_cap_through_growth() {
         let mut counts = CopyCounts::new();
@@ -564,8 +558,8 @@ mod tests {
         assert!(!counts.take(1, 1));
     }
 
-    /// At a cap of 255 the 256th copy is refused, where a count saturating at 255 would never pass
-    /// the cap.
+    /// A count that stopped at 255 and was then compared with a cap of 255 would never pass it, so
+    /// every later copy would be taken.
     #[test]
     fn the_256th_copy_is_refused_at_a_cap_of_255() {
         let mut counts = CopyCounts::new();
@@ -575,8 +569,6 @@ mod tests {
         }
     }
 
-    /// A table sized for `n` inputs holds `n` distinct inputs without growing, each counted, and
-    /// takes about 20 slots for every 17 of them rather than a power of two's rounding.
     #[test]
     fn copy_counts_sized_for_their_inputs_never_grow() {
         let n = 300_000u64;

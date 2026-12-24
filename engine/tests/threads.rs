@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The search with helper threads and with pondering, driven through the binary: one answer and a
-//! legal one, node counts that only rise, a node limit the group keeps, and a prompt answer on
-//! `ponderhit` and `stop`.
+//! Searches with helper threads and with pondering, run through the binary because the UCI session
+//! is what starts, tells and stops the threads.
 
 mod support;
 
@@ -19,7 +18,6 @@ const POSITIONS: [&str; 4] = [
     "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
 ];
 
-/// The `nodes` of every `info` line, in order.
 fn node_counts(lines: &[String]) -> Vec<u64> {
     lines
         .iter()
@@ -57,7 +55,7 @@ fn a_parallel_search_answers_once_with_a_legal_move_and_counts_upward() {
                 e.sync();
                 e.send("go depth 6");
                 let mut lines = e.read_until("bestmove ");
-                // A second answer would arrive before this one's `readyok`.
+                // A second `bestmove` would be printed before this `readyok`.
                 lines.extend(e.sync());
                 e.quit();
                 lines
@@ -71,8 +69,8 @@ fn a_parallel_search_answers_once_with_a_legal_move_and_counts_upward() {
     }
 }
 
-/// A guard, passing before the fixes too: four threads past the depth where the question is asked,
-/// with the set as it ships, give one legal answer, reach the depth and count only upwards.
+/// Depth 9 is past the depth where the singular question is first asked, so the threads also share
+/// the table entries that raise it.
 #[test]
 fn four_threads_with_the_singular_question_answer_once_with_a_legal_move() {
     for fen in [POSITIONS[0], POSITIONS[3]] {
@@ -98,8 +96,8 @@ fn four_threads_with_the_singular_question_answer_once_with_a_legal_move() {
     }
 }
 
-/// Every worker reads the group's count, which a sibling publishes every 64 nodes, so the group
-/// stops within a few slices of the limit.
+/// Each thread publishes its node count every 64 nodes and reads the others', so the group stops
+/// only a little past the limit.
 #[test]
 fn a_node_limit_holds_across_threads() {
     const LIMIT: u64 = 20_000;
@@ -125,8 +123,8 @@ fn a_node_limit_holds_across_threads() {
     }
 }
 
-/// Helpers can spend the group's count before the primary has a line, so a limit of one node shows
-/// whether the answer still rests on a searched one.
+/// Helpers can spend the group's whole count before the first thread has a line. A limit of one
+/// node shows whether the answer still comes from a searched line.
 #[test]
 fn a_node_limit_with_helpers_answers_from_a_searched_line() {
     for fen in POSITIONS {
@@ -157,8 +155,8 @@ fn a_node_limit_with_helpers_answers_from_a_searched_line() {
     }
 }
 
-/// After the hit the search spends the clock `go ponder` carried, at most half of what is left, so
-/// the answer comes inside it; the margin is for a loaded runner.
+/// After the hit the search may spend its hard budget, about 240 ms on this clock. The rest of the
+/// limit is for a loaded test machine.
 #[test]
 fn a_ponderhit_is_answered_inside_the_budget() {
     for threads in [1, 2, 4] {
@@ -183,7 +181,6 @@ fn a_ponderhit_is_answered_inside_the_budget() {
     }
 }
 
-/// A search with no budget of its own answers `stop` at once, whatever the threads.
 #[test]
 fn an_open_ended_search_answers_stop_at_once() {
     for go in ["go ponder wtime 60000 btime 60000", "go infinite"] {

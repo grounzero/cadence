@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pawn-structure terms and the cache that keeps them, since they change only when a pawn moves.
+//! The pawn-structure terms, and a cache of them. They depend on the pawns alone, so they stay the
+//! same until a pawn moves or is taken.
 
 use cadence_core::position::Board;
 use cadence_core::{Bitboard, Colour, PieceType, attacks};
 
 use super::{CONNECTED, DOUBLED, ISOLATED, PASSED, Sink, Sum};
 
-/// Ahead on its own file and both neighbours: a pawn is passed if no enemy pawn stands there.
+/// For each square, the squares ahead of it on its own file and on the files beside it. A pawn is
+/// passed when no enemy pawn stands on any of them.
 pub(super) static PASSED_MASKS: [[Bitboard; 64]; 2] = passed_masks();
 
 const fn passed_masks() -> [[Bitboard; 64]; 2] {
@@ -49,14 +51,14 @@ const ADJACENT_FILES: [Bitboard; 8] = {
     out
 };
 
-/// Reads the two pawn sets and nothing else, which is what lets [`PawnCache`] hold it.
+/// Must read the pawns of both sides and nothing else, because [`PawnCache`] gives the result to
+/// any position with the same pawns.
 #[inline(always)]
 pub(super) fn pawn_terms<S: Sink>(board: &Board, sink: &mut S) {
     pawn_structure(board, Colour::White, 1, sink);
     pawn_structure(board, Colour::Black, -1, sink);
 }
 
-/// `sign` is one for White, minus one for Black.
 #[inline(always)]
 fn pawn_structure<S: Sink>(board: &Board, colour: Colour, sign: i32, sink: &mut S) {
     let own = board.pieces(colour, PieceType::Pawn);
@@ -86,10 +88,11 @@ fn pawn_structure<S: Sink>(board: &Board, colour: Colour, sign: i32, sink: &mut 
     }
 }
 
-/// A power of two, so the pawn key's low bits are the index; 96 KiB.
+/// A power of two, so that finding a key's entry takes only its low bits. The cache is 96 KiB.
 pub const PAWN_CACHE_ENTRIES: usize = 4096;
 
-/// An empty entry holds no pawns and sums of zero, which is the true value of a pawnless position.
+/// An empty entry needs no mark of its own: it reads as no pawns and sums of zero, which is right
+/// for a position with no pawns.
 #[derive(Clone, Copy)]
 struct PawnEntry {
     white: u64,
@@ -98,8 +101,8 @@ struct PawnEntry {
     eg: i32,
 }
 
-/// Indexed by the pawn key and verified by both pawn sets, so a key collision costs a miss and
-/// never a value. One per `Search`, so one per thread, and empty with each.
+/// The pawn key picks the entry, but the entry is used only if both sides' pawns match it, so two
+/// positions that share a key never share a score. Each `Search` has its own, which starts empty.
 pub struct PawnCache {
     entries: Box<[PawnEntry; PAWN_CACHE_ENTRIES]>,
     #[cfg(feature = "counters")]
@@ -128,7 +131,7 @@ impl PawnCache {
         }
     }
 
-    /// The midgame and endgame sums of both sides' pawn structure, from White's point of view.
+    /// The middlegame and endgame sums for both sides, from White's point of view.
     #[inline(always)]
     pub(super) fn sums(&mut self, board: &Board) -> (i32, i32) {
         let white = board.pieces(Colour::White, PieceType::Pawn).0;
@@ -156,7 +159,6 @@ impl PawnCache {
         (sum.mg, sum.eg)
     }
 
-    /// Lookups since the cache was built, kept only by the `counters` feature.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn probes(&self) -> u64 {
@@ -184,8 +186,9 @@ mod tests {
     use super::{PAWN_CACHE_ENTRIES, PawnCache, PawnEntry};
     use crate::eval::{evaluate, evaluate_cached};
 
-    /// Each plant matches one side's pawns at the position's own index, with sums no structure
-    /// has, so a lookup that checked one set or the key alone would take them.
+    /// Each planted entry is at the position's own index and matches only one side's pawns, with
+    /// sums no real structure has. A lookup that checked the key alone, or one side alone, would
+    /// return them.
     #[test]
     fn a_planted_entry_at_the_positions_index_is_missed_and_replaced() {
         let board = Board::from_fen("4k3/pp3ppp/8/8/8/8/PPP2PPP/4K3 w - - 0 1").unwrap();

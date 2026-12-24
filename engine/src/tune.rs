@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The tune build's UCI options, the values a search reads and the `cadence spsa` block all come
-//! from [`PARAMS`]. A net's search reads [`Tunables::DEFAULT`] or what the UCI session moved it to;
-//! the handcrafted evaluation's reads [`Tunables::HCE`], frozen, which `bench` reads by
-//! construction.
+//! The search's constants that a tune, a long run of test games that adjusts them, may change. The
+//! UCI options of a tuning build, the values the search reads and the lines `cadence spsa` prints
+//! for the tuner all come from [`PARAMS`].
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use crate::search::SINGULAR_OFF;
 
-/// The search reads integers only, so a float is converted once, here.
+/// A value with a fraction is stored as a whole number of thousandths, because nothing the search
+/// decides may depend on floating point.
 pub const MILLI: i32 = 1000;
 
-/// The discriminant indexes [`PARAMS`] and [`Tunables`].
+/// Each variant's number is its index in [`PARAMS`] and in [`Tunables`], so the order here and
+/// there must be the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunable {
     ReverseFutilityMargin,
@@ -43,33 +44,36 @@ pub enum Tunable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A UCI `spin` and an SPSA `int`, stored as given.
+    /// A whole number, which is a `spin` option in UCI and an `int` to the tuner.
     Int,
-    /// A UCI `string` and an SPSA `float`, stored in thousandths of the declared unit.
+    /// A number with a fraction, stored in thousandths. It is a `string` option in UCI, which has
+    /// no type for it, and a `float` to the tuner.
     Float,
 }
 
-/// `default` is the compiled-in value a net's search starts from, and the range is where a tune
-/// may move it.
+/// `default` is the value a search with a net starts from. `min` and `max` are as far as a tune or
+/// a user may move it.
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub tunable: Tunable,
     pub name: &'static str,
     pub kind: Kind,
     pub default: i32,
-    /// What the handcrafted evaluation's search reads, `0.6.0`'s value and never tuned.
+    /// The value a search with the handcrafted evaluation uses, which is never tuned.
     pub hce: i32,
     pub min: i32,
     pub max: i32,
-    /// In declared units, printed for the tuner and read by nothing else.
+    /// `c_end` and `r_end` are the tuner's own step sizes, printed for it and read by nothing else.
+    /// `c_end` is in the option's units and not in thousandths.
     pub c_end: f64,
     pub r_end: f64,
 }
 
-/// A row is a parameter's whole declaration, so the UCI option and the tune input cannot disagree.
+/// Each row is the only place its parameter is declared, so the UCI option and the tuner's input
+/// cannot disagree.
 pub const PARAMS: &[Param] = &[
-    // Centipawns per ply. The rule has no depth limit, so this is its only bound and is chosen to
-    // bound as well as to size.
+    // Centipawns for each ply of depth. Reverse futility has no depth limit, so only this margin
+    // holds it back at deep nodes, and it must be chosen with those in mind.
     Param {
         tunable: Tunable::ReverseFutilityMargin,
         name: "reverse_futility_margin",
@@ -81,8 +85,9 @@ pub const PARAMS: &[Param] = &[
         c_end: 17.5,
         r_end: 0.002,
     },
-    // Thousandths of a move per ply squared. The weak end is the large one: at zero every quiet
-    // move behind the third is given up, at two the rule reaches almost nothing.
+    // Thousandths of a move for each ply of depth squared, added to the three quiet moves that late
+    // move pruning always keeps. The smallest value prunes most: at 0 every quiet move after the
+    // third is skipped, and at 2,000 it keeps 5 at depth 1 and 35 at depth 4.
     Param {
         tunable: Tunable::LmpMultiplier,
         name: "lmp_multiplier",
@@ -94,8 +99,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.1,
         r_end: 0.002,
     },
-    // Centipawns per ply. Linear because the material a search can win grows with its moves, not
-    // their square.
+    // Centipawns for each ply of depth. The margin grows with the depth and not with its square,
+    // because what a search can still win grows with the number of moves it has.
     Param {
         tunable: Tunable::FutilityMargin,
         name: "futility_margin",
@@ -107,8 +112,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 17.5,
         r_end: 0.002,
     },
-    // Read against the tree the other margins leave, so a change to reverse futility, futility or
-    // late move pruning reopens it.
+    // Measured with the other margins as they are, so a change to reverse futility, futility or
+    // late move pruning means this one should be measured again.
     Param {
         tunable: Tunable::ProbcutMargin,
         name: "probcut_margin",
@@ -120,7 +125,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 11.25,
         r_end: 0.002,
     },
-    // Centipawns either side of the last completed iteration's score, widened on each failure.
+    // How far, in centipawns, the first window reaches on either side of the last finished
+    // iteration's score. A window that misses the score is widened and searched again.
     Param {
         tunable: Tunable::AspirationDelta,
         name: "aspiration_delta",
@@ -132,7 +138,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 2.8,
         r_end: 0.002,
     },
-    // Thousandths of a ply: the null move's reduction at depth zero.
+    // The part of the null move's reduction that does not depend on the depth, in thousandths of a
+    // ply.
     Param {
         tunable: Tunable::NullBase,
         name: "null_base",
@@ -144,7 +151,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.25,
         r_end: 0.002,
     },
-    // Thousandths of a ply per ply of depth.
+    // How much each ply of depth adds to the null move's reduction, in thousandths of a ply.
     Param {
         tunable: Tunable::NullDepthFactor,
         name: "null_depth_factor",
@@ -156,7 +163,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.045,
         r_end: 0.002,
     },
-    // Thousandths of a ply: the reduction where either logarithm is zero.
+    // The part of a late move's reduction that depends on neither the depth nor the move's place in
+    // the order, in thousandths of a ply.
     Param {
         tunable: Tunable::LmrBase,
         name: "lmr_base",
@@ -168,7 +176,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.15,
         r_end: 0.002,
     },
-    // Thousandths of a ply per unit of the two logarithms' product.
+    // How much a late move's reduction grows with the depth and with its place in the order, in
+    // thousandths of a ply for each unit of their two logarithms multiplied together.
     Param {
         tunable: Tunable::LmrFactor,
         name: "lmr_factor",
@@ -180,7 +189,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.0475,
         r_end: 0.002,
     },
-    // The history a ply of reduction is worth.
+    // How large a history score changes a late move's reduction by one ply.
     Param {
         tunable: Tunable::LmrHistoryDivisor,
         name: "lmr_history_divisor",
@@ -192,8 +201,9 @@ pub const PARAMS: &[Param] = &[
         c_end: 256.0,
         r_end: 0.002,
     },
-    // What makes the history's ageing term carry most of a bonus away near the cap. It leaves the
-    // sort's order unchanged, multiplying every entry alike.
+    // A larger value forgets old results sooner, because a larger bonus also takes away more of the
+    // old score. Where a score settles hardly depends on this, since the gain and the loss grow
+    // together.
     Param {
         tunable: Tunable::HistoryBonusScale,
         name: "history_bonus_scale",
@@ -205,7 +215,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 3.0,
         r_end: 0.002,
     },
-    // The ceiling on one observation's weight in the correction's mean, in 256ths.
+    // The most weight that one result may have in the correction history's mean, in 256ths.
     Param {
         tunable: Tunable::CorrectionMaxWeight,
         name: "correction_max_weight",
@@ -217,8 +227,9 @@ pub const PARAMS: &[Param] = &[
         c_end: 2.0,
         r_end: 0.002,
     },
-    // A larger disagreement is a tactic, not an evaluation error, and would dominate the mean. A
-    // tune moves it no further than the correction table's `DELTA_CEILING`.
+    // A larger gap between the search and the evaluation is cut down to this, because it comes from
+    // a tactic and not from an error in the evaluation, and would swamp the mean. A value above the
+    // correction history's `DELTA_CEILING` would have no further effect.
     Param {
         tunable: Tunable::CorrectionMaxDelta,
         name: "correction_max_delta",
@@ -230,7 +241,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 96.0,
         r_end: 0.002,
     },
-    // Thousandths: what each failure multiplies the window's half-width by.
+    // What half the window's width is multiplied by each time it misses the score, in thousandths.
     Param {
         tunable: Tunable::AspirationWidening,
         name: "aspiration_widening",
@@ -242,7 +253,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.1375,
         r_end: 0.002,
     },
-    // Below it the iterations are too cheap and their scores too unsettled for a window to pay.
+    // Below this depth an iteration costs too little and its score is too unsettled for a window to
+    // be worth it.
     Param {
         tunable: Tunable::AspirationDepth,
         name: "aspiration_depth",
@@ -254,7 +266,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // The least an exchange may win for the quiescence search to try its capture.
+    // The quiescence search skips a capture whose exchange wins less than this.
     Param {
         tunable: Tunable::QuiescenceSeeMargin,
         name: "quiescence_see_margin",
@@ -266,7 +278,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 15.0,
         r_end: 0.002,
     },
-    // The shallowest node searched shallower for the move its table did not name.
+    // The shallowest node that is searched less deeply because the table has no move for it.
     Param {
         tunable: Tunable::IirDepth,
         name: "iir_depth",
@@ -278,9 +290,9 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // Above eight the reduction has almost nothing left to delete: 24,000 such moves against 13.3
-    // million inside, over the bench. From depth four up the reduction already searches 94% of the
-    // moves this rule gives up.
+    // The deepest node where late move pruning acts, because above eight plies it has almost
+    // nothing to skip: 24,000 moves against 13.3 million below, over the bench. From depth four up,
+    // 94% of the moves it skips would only have been searched at a reduced depth.
     Param {
         tunable: Tunable::LmpDepth,
         name: "lmp_depth",
@@ -292,7 +304,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // Past it the rule is off rather than weaker, so only the skip's exemptions have to be right.
+    // The deepest node where futility pruning acts. Above it the rule is off and not only weaker,
+    // so the exemptions in `futility_skips` have to be right only for nodes this shallow.
     Param {
         tunable: Tunable::FutilityDepth,
         name: "futility_depth",
@@ -304,9 +317,9 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // Chosen by a shadow measurement, not tuned, with the reduction and margin: the candidate whose
-    // cuts save most while disagreeing with the node's own search no more often than the null
-    // move's.
+    // The shallowest node where ProbCut acts. The `hce` values of this, the reduction and the
+    // margin were chosen together by measurement: of the choices tried, they saved the most nodes
+    // while being wrong no more often than the null move's cuts are.
     Param {
         tunable: Tunable::ProbcutDepth,
         name: "probcut_depth",
@@ -318,7 +331,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // The capture's own ply included. Chosen with the depth and margin as one reading.
+    // How many plies less deeply ProbCut searches, counting the capture itself. It was chosen
+    // together with the depth and the margin.
     Param {
         tunable: Tunable::ProbcutReduction,
         name: "probcut_reduction",
@@ -330,8 +344,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.5,
         r_end: 0.002,
     },
-    // The shallowest node that asks whether its table's move is singular, where a net's search
-    // starts. `SINGULAR_OFF` asks nowhere, as the handcrafted evaluation's search does.
+    // The shallowest node that asks whether its table's move is singular. `SINGULAR_OFF` is less
+    // than any depth but means never, and the handcrafted evaluation's search keeps it.
     Param {
         tunable: Tunable::SingularDepth,
         name: "singular_depth",
@@ -343,7 +357,8 @@ pub const PARAMS: &[Param] = &[
         c_end: 1.0,
         r_end: 0.002,
     },
-    // Centipawns a ply below the stored score at which another move counts as holding it.
+    // In centipawns for each ply of the node's depth. The table's move is singular if every other
+    // move scores further than this below the stored score.
     Param {
         tunable: Tunable::SingularMargin,
         name: "singular_margin",
@@ -378,13 +393,14 @@ const _: () = {
     }
 };
 
-/// Only [`Param::set`] writes one, and it clamps, so every value is in range.
+/// Every value is inside its parameter's range, because only [`Param::set`] changes one, and it
+/// clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tunables([i32; PARAMS.len()]);
 
 #[cfg(kani)]
 impl Tunables {
-    /// Every tunable at any value a tune could set, as the proofs of the search's rules take them.
+    /// For the proofs of the search's rules: every tunable at any value a tune could give it.
     pub(crate) fn any() -> Tunables {
         let mut tunables = Tunables::DEFAULT;
         for param in PARAMS {
@@ -395,7 +411,7 @@ impl Tunables {
 }
 
 impl Tunables {
-    /// What a net's search reads where a GUI sets nothing.
+    /// What a search with a net reads, unless the UCI session has changed a value.
     pub const DEFAULT: Tunables = {
         let mut values = [0; PARAMS.len()];
         let mut i = 0;
@@ -406,7 +422,7 @@ impl Tunables {
         Tunables(values)
     };
 
-    /// What every search the handcrafted evaluation scores reads, whatever it is given.
+    /// What every search with the handcrafted evaluation reads, whatever the UCI session has set.
     pub const HCE: Tunables = {
         let mut values = [0; PARAMS.len()];
         let mut i = 0;
@@ -423,7 +439,8 @@ impl Tunables {
         self.0[which as usize]
     }
 
-    /// For a depth, a count or a factor; zero where a range ever admits a negative value.
+    /// For a depth, a count or a factor. If a range ever reached below zero, a negative value would
+    /// read as zero.
     #[inline]
     #[must_use]
     pub fn unsigned(&self, which: Tunable) -> u32 {
@@ -438,7 +455,8 @@ impl Default for Tunables {
 }
 
 impl Param {
-    /// Clamped; `None` where `text` is not a number of this kind, and nothing here panics.
+    /// A number outside the parameter's range is clamped to it. `None` when `text` is not a number
+    /// of this kind.
     #[must_use]
     pub fn parse(&self, text: &str) -> Option<i32> {
         let text = text.trim();
@@ -447,8 +465,8 @@ impl Param {
                 .parse::<i64>()
                 .ok()?
                 .clamp(i64::from(self.min), i64::from(self.max)),
-            // Every spelling a tuner's float formatting produces parses, exponents included;
-            // infinities and NaN are refused.
+            // The tuner may write a number with an exponent, such as `1e-05`, which this parser
+            // accepts. It accepts infinities and NaN as well, so those are refused here.
             Kind::Float => {
                 let declared = text.parse::<f64>().ok().filter(|v| v.is_finite())?;
                 (declared * f64::from(MILLI))
@@ -490,7 +508,8 @@ impl Param {
         }
     }
 
-    /// Name, type, current, minimum, maximum, `C_end`, `R_end`.
+    /// The fields must be in the order the tuner reads them: name, type, value, minimum, maximum,
+    /// `C_end` and `R_end`.
     #[must_use]
     pub fn spsa_line(&self) -> String {
         let kind = match self.kind {
@@ -509,20 +528,21 @@ impl Param {
     }
 }
 
-/// The parameters `uci` lists and `setoption` sets: all of them in a build with the `tune` feature,
-/// which a tune's own commit turns on, and none in a release.
+/// The parameters this build lists and sets as UCI options: all of them with the `tune` feature,
+/// and none in a release.
 #[must_use]
 pub const fn offered() -> &'static [Param] {
     if cfg!(feature = "tune") { PARAMS } else { &[] }
 }
 
-/// Case-insensitive, as UCI asks, among the parameters this build offers.
+/// Upper and lower case count as the same, as UCI asks.
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Param> {
     offered().iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
-/// No final newline: the tuner's form reads the empty piece after one as a malformed parameter.
+/// Prints no newline at the end, because the tuner's form would read the empty line after it as a
+/// malformed parameter.
 pub fn run(args: &[String]) -> ExitCode {
     if !args.is_empty() {
         eprintln!("cadence spsa takes no arguments: the parameters are declared in the source");

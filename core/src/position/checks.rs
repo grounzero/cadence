@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What attacks a square, whether a castle is legal, whether a move gives check, and the check and pin sets.
+//! What attacks a square, and what follows from that: castling, checks and pins.
 
 use super::Board;
 use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastleSide, ci};
-use crate::mv::Move;
+use crate::moves::Move;
 use crate::types::{Colour, PieceType, PromoPiece, Square};
 
 impl Board {
-    /// Both colours, under the caller's occupancy, which castling, evasion and SEE each lift pieces
-    /// from.
+    /// Gives the attackers of both colours. The caller passes the occupied squares, because
+    /// castling, king moves and exchanges each have to ask with some pieces lifted off the board.
     #[must_use]
     pub fn attackers_to(&self, sq: Square, occ: Bitboard) -> Bitboard {
-        // A White pawn attacks `sq` from the squares a Black pawn on `sq` would attack, and
-        // vice versa.
+        // Pawns capture forward only, so this looks back from `sq` as a pawn of the other colour
+        // would.
         let pawns = (attacks::pawn_attacks(Colour::Black, sq)
             & self.pieces(Colour::White, PieceType::Pawn))
             | (attacks::pawn_attacks(Colour::White, sq)
@@ -28,15 +28,17 @@ impl Board {
             | (attacks::bishop_attacks(sq, occ) & (self.by_type(PieceType::Bishop) | queens))
     }
 
-    /// With king and rook both lifted: in `4k3/8/8/8/8/8/8/rRK5 w B` the castling rook is what
-    /// shields the king from a1.
+    /// The king and the rook are both lifted off before looking for attacks. In
+    /// `4k3/8/8/8/8/8/8/rRK5 w B` only the castling rook shields the king from the rook on a1, and
+    /// castling would move it away.
     #[must_use]
     pub fn can_castle(&self, c: Colour, s: CastleSide) -> bool {
         let i = ci(c, s);
         if !self.state().rights.has(c, s) {
             return false;
         }
-        // Held rights always have their squares: the parser guarantees it.
+        // Never fails for a right that is held, because the FEN parser sets the right and its
+        // squares together.
         let (Some(kf), Some(rf)) = (
             self.layout.king_from[c.index()].get(),
             self.layout.rook_from[i].get(),
@@ -56,8 +58,6 @@ impl Board {
         true
     }
 
-    /// Without making the move.
-    ///
     /// # Panics
     ///
     /// If `m.from_sq()` is empty.
@@ -70,9 +70,10 @@ impl Board {
         let to = m.to_sq();
         let mut occ = self.occupied();
         if !(m.is_castle() || m.is_en_passant() || m.is_promotion()) {
-            // Such a move checks from a square its piece attacks the king from, or by leaving a
-            // line it alone held shut. The occupancy before the move serves: the mover cannot stand
-            // between its target and a king it does not already attack.
+            // Such a move gives check by landing where its piece attacks the king, or by leaving a
+            // line that it alone was blocking. The occupied squares from before the move will do:
+            // if the piece stood between its target and the king, it would be attacking the king
+            // already.
             let mover = self.mailbox[from.index()].expect("a piece moves");
             let direct = match mover.piece_type() {
                 PieceType::Pawn => attacks::pawn_attacks(them, ksq),
@@ -139,8 +140,9 @@ impl Board {
         let us = self.stm;
         let occ = self.occupied();
         let ksq = self.king_square(us);
-        // The enemy king is not excluded: adjacent kings are unreachable, and the cross-check generator
-        // decides legality the same way.
+        // The enemy king counts as a checking piece when the kings touch, which only a FEN can set
+        // up. The move generator that the tests compare with counts it too, so leaving it out here
+        // would make the two disagree.
         let checkers = self.attackers_to(ksq, occ) & self.by_colour(us.flip());
         let white = self.slider_blockers(Colour::White);
         let black = self.slider_blockers(Colour::Black);
@@ -150,7 +152,8 @@ impl Board {
         st.pinners = [white.1, black.1];
     }
 
-    /// Full occupancy, so a slider behind a checking slider counts the checker as its blocker.
+    /// Counts what stands between with every piece on the board, so a piece that gives check is
+    /// itself the blocker of another one behind it on the same line.
     fn slider_blockers(&self, c: Colour) -> (Bitboard, Bitboard) {
         let ksq = self.king_square(c);
         let them = c.flip();

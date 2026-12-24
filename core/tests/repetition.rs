@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Kings alone, because a king can triangulate: an odd number of real moves reaching the same
-//! placement is the shape a null move needs for a false repetition. Before the root is built with
-//! `play`, as `position` builds it; inside the tree with `make_move` and `make_null_move`.
+//! Most tests here use only kings, because a king can come back to its square in three moves
+//! instead of two, and with a null move (a pass) in between that brings back the same position
+//! without a real repetition. Moves before the root are made with `play`, as the `position` command
+//! makes them, and moves in the search with `make_move` and `make_null_move`.
 
 mod support;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal};
 
-/// Kings on e1 and e8, White to move, no rights. `P0` throughout.
 const P0: &str = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
 
 fn mv(board: &Board, uci: &str) -> Move {
@@ -18,7 +18,7 @@ fn mv(board: &Board, uci: &str) -> Move {
         .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
 }
 
-/// `P0` with `moves` played as game moves.
+/// Plays `moves` from `P0` as moves of the game, before any search.
 fn after(moves: &str) -> Board {
     let mut board = Board::from_fen(P0).expect("P0 parses");
     for m in moves.split_whitespace() {
@@ -28,7 +28,7 @@ fn after(moves: &str) -> Board {
     board
 }
 
-/// Make `moves` inside the tree; `-` is a null move.
+/// Makes `moves` as the search would, where `-` is a null move.
 fn line(board: &mut Board, moves: &str) -> Vec<Option<Move>> {
     let mut made = Vec::new();
     for tok in moves.split_whitespace() {
@@ -53,10 +53,6 @@ fn unwind(board: &mut Board, made: &[Option<Move>]) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The counter
-// ---------------------------------------------------------------------------
-
 #[test]
 fn plies_from_null_counts_real_moves_since_the_last_null_and_is_restored_by_unmake() {
     let mut board = Board::from_fen(P0).expect("P0 parses");
@@ -75,8 +71,7 @@ fn plies_from_null_counts_real_moves_since_the_last_null_and_is_restored_by_unma
     unwind(&mut board, &made);
     assert_eq!(board.plies_from_null(), 0);
 
-    // Game moves count too: the root after n game moves has seen n plies
-    // since setup with no null among them.
+    // Moves of the game count too, and not only those made in the search.
     let board = after("e1e2 e8e7 e2e1 e7e8");
     assert_eq!(board.plies_from_null(), 4);
     assert_eq!(board.duplicate().plies_from_null(), 4);
@@ -84,13 +79,10 @@ fn plies_from_null_counts_real_moves_since_the_last_null_and_is_restored_by_unma
 
 #[test]
 fn the_counter_fits_in_the_padding() {
-    // The field sits in what was padding; the struct is still one cache line.
+    // `plies_from_null` uses bytes that would otherwise be padding, so `StateInfo` still fits one
+    // 64-byte cache line.
     assert_eq!(std::mem::size_of::<cadence_core::StateInfo>(), 64);
 }
-
-// ---------------------------------------------------------------------------
-// Twofold in the tree
-// ---------------------------------------------------------------------------
 
 #[test]
 fn returning_to_the_root_inside_the_tree_is_a_repetition() {
@@ -112,7 +104,7 @@ fn returning_to_the_root_inside_the_tree_is_a_repetition() {
 #[test]
 fn returning_to_an_interior_node_inside_the_tree_is_a_repetition() {
     let mut board = Board::from_fen(P0).expect("P0 parses");
-    // Ply 2 (Ke2, Ke7, White to move) recurs at ply 6.
+    // The position after two plies comes back after six.
     line(&mut board, "e1e2 e8e7 e2d2 e7d7 d2e2 d7e7");
     assert!(board.is_repetition());
     assert_eq!(
@@ -124,24 +116,22 @@ fn returning_to_an_interior_node_inside_the_tree_is_a_repetition() {
 
 #[test]
 fn a_different_side_to_move_is_a_different_position() {
-    // The kings triangulate back to P0's placement in an odd number of plies:
-    // same squares, other side to move. Not a repetition.
+    // White's king is back on e1 after three moves, but Black's is on d7, so this is not the root
+    // again.
     let mut board = Board::from_fen(P0).expect("P0 parses");
     line(&mut board, "e1d1 e8d8 d1d2 d8d7 d2e1");
     assert!(!board.is_repetition());
-    // One more black move and it is P0 itself.
+    // Black's next move does bring back the root.
     line(&mut board, "d7e8");
     assert!(board.is_repetition());
 }
 
-// ---------------------------------------------------------------------------
-// Threefold against the history
-// ---------------------------------------------------------------------------
-
-/// The scan must cross from the state stack into the history; a scan bounded at the root misses it.
+/// The two earlier occurrences are in the game's history, so a scan that stopped at the root would
+/// miss them.
 #[test]
 fn two_occurrences_before_the_root_and_one_in_the_tree_is_threefold() {
-    // history = [P0, A, B, C, P0]; the root is A (Ke2, Black to move).
+    // The game so far is the positions P0, A, B, C and P0, and the root is A again, where White's
+    // king is on e2 and Black is to move.
     let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
     assert_eq!(board.game_history().len(), 5);
     assert!(
@@ -157,10 +147,11 @@ fn two_occurrences_before_the_root_and_one_in_the_tree_is_threefold() {
     );
 }
 
-/// The second occurrence inside the tree then makes it one, by the in-tree rule.
+/// Once in the game and once in the search is not a draw yet. A second time in the search is,
+/// because one repeat inside the search is enough.
 #[test]
 fn one_occurrence_before_the_root_is_not_yet_a_repetition() {
-    // history = [P0]; the root is A.
+    // The game so far is P0 alone, and the root is A.
     let mut board = after("e1e2");
     line(&mut board, "e8e7 e2e1 e7e8");
     assert!(
@@ -173,7 +164,7 @@ fn one_occurrence_before_the_root_is_not_yet_a_repetition() {
 
 #[test]
 fn the_root_itself_can_be_the_third_occurrence() {
-    // history = [P0, A, B, C, P0, A, B, C]; the root is P0 for the third time.
+    // The game so far is P0, A, B, C twice over, and the root is P0 for the third time.
     let board = after("e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8");
     assert_eq!(board.game_history().len(), 8);
     assert_eq!(board.ply(), 0);
@@ -181,16 +172,12 @@ fn the_root_itself_can_be_the_third_occurrence() {
         board.is_repetition(),
         "threefold entirely within the history"
     );
-    // And the second occurrence was not.
     assert!(!after("e1e2 e8e7 e2e1 e7e8").is_repetition());
 }
 
-// ---------------------------------------------------------------------------
-// The null-move bound
-// ---------------------------------------------------------------------------
-
-/// A null move lets one side move twice, so Kd8, Ke1, Kd7, null, Ke8 lands on P0's placement with
-/// White to move: the keys agree and nothing about the game does.
+/// A null move lets one side move twice running, so Kd8, Ke1, Kd7, null, Ke8 brings back P0 with
+/// White to move. The keys are the same, but it is no repetition, because nobody can pass in a real
+/// game.
 #[test]
 fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
     let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
@@ -204,8 +191,8 @@ fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
     );
 }
 
-/// Without the bound the scan sees the root at distance six; with it, the scan stops at the null
-/// move.
+/// The root is six plies back with the same key, so only stopping at the null move keeps the scan
+/// from counting it.
 #[test]
 fn a_return_to_the_root_across_a_null_move_is_not_a_repetition() {
     let mut board = Board::from_fen(P0).expect("P0 parses");
@@ -215,15 +202,14 @@ fn a_return_to_the_root_across_a_null_move_is_not_a_repetition() {
     assert_eq!(board.plies_from_null(), 4);
     assert!(!board.is_repetition());
 
-    // The control: the same return with real moves on both sides is one.
+    // The same return made with real moves on both sides is a repetition.
     let mut board = Board::from_fen(P0).expect("P0 parses");
     line(&mut board, "e1d1 e8d8 d1d2 d8d7 d2e1 d7e8");
     assert_eq!(board.key(), p0.key());
     assert!(board.is_repetition());
 }
 
-/// After the null move is unmade, the positions on its near side are
-/// scanned again as normal.
+/// Once the null move is taken back, the scan must reach the positions before it again.
 #[test]
 fn unmaking_the_null_move_restores_the_scan() {
     let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
@@ -237,13 +223,9 @@ fn unmaking_the_null_move_restores_the_scan() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Through the walk: no false positives
-// ---------------------------------------------------------------------------
-
-/// A literal count over the full key sequence, restricted to the reversible tail; no null moves, so
-/// the counter never binds. Each side reverses its last move three times in four, because a uniform
-/// walk drifts and almost never repeats.
+/// Compares the scan with a plain count over every key since the last capture or pawn move. Each
+/// side takes back its own last move three times in four, because purely random games almost never
+/// repeat.
 #[test]
 fn the_scan_agrees_with_a_literal_count_along_random_games() {
     let mut rng = support::generative::Rng::new(0x5EED);
@@ -274,7 +256,7 @@ fn the_scan_agrees_with_a_literal_count_along_random_games() {
             last[us] = Some(m);
             Some(m)
         };
-        // Some game moves first, so the history is populated.
+        // Moves of the game come first, so that there is a history for the scan to reach into.
         for _ in 0..30 {
             let Some(m) = pick(&board, &mut rng) else {
                 break;
@@ -286,7 +268,6 @@ fn the_scan_agrees_with_a_literal_count_along_random_games() {
             keys.push(board.key());
         }
         let root = keys.len() - 1;
-        // Then the tree.
         let mut made = 0;
         for _ in 0..40 {
             let Some(m) = pick(&board, &mut rng) else {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A position one reversible move from a draw by repetition is found before the move is made, and
-//! agrees with `is_repetition` asked after it.
+//! `has_upcoming_repetition` must see that one move would bring a draw by repetition, before that
+//! move is made. Its answers are checked against `is_repetition` after the move.
 
 use cadence_core::position::Board;
 use cadence_core::{Move, PieceType, START_FEN, cycles, generate_legal};
@@ -28,7 +28,6 @@ fn made(board: &mut Board, moves: &str) {
     }
 }
 
-/// Whether making `uci` from here reaches a position the rule calls a draw.
 fn repeats_after(board: &mut Board, uci: &str) -> bool {
     let m = mv(board, uci);
     board.make_move(m);
@@ -97,8 +96,9 @@ fn a_position_the_game_reached_once_is_not_a_draw_to_return_to_and_one_it_reache
 
 #[test]
 fn a_move_whose_path_is_blocked_is_not_a_way_back() {
-    // The rook goes round by b1 and b8 while the king walks round a square, so only a8 to a1
-    // returns to the root, through the bishop where there is one.
+    // The rook goes from a1 to a8 by way of b1 and b8 while Black's king walks in a square, so only
+    // the move a8 to a1 brings back the root. In the second position a bishop on a4 stands in its
+    // path.
     let line = "h6h7 a1b1 h7g7 b1b8 g7g6 b8a8 g6h6";
     let mut open = Board::from_fen("8/8/7k/8/8/8/8/R2BK3 b - - 0 1").expect("the position parses");
     made(&mut open, line);

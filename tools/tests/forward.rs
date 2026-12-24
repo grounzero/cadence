@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence-tools forward` on seeded nets: the net file decides, against an f32 pass over the file
-//! itself, and the trainer's raw weights are a reading that decides nothing either way.
+//! Runs `cadence-tools forward` on nets made from a seed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,7 +15,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Whether it passed, and what it printed.
+/// Returns whether it passed and what it printed.
 fn forward(args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_cadence-tools"))
         .arg("forward")
@@ -31,8 +30,8 @@ fn forward(args: &[&str]) -> (bool, String) {
     (out.status.success(), text)
 }
 
-/// The file's weights as the trainer would have saved them unquantised, `hidden` a perspective,
-/// with `edit` applied.
+/// Returns the file's weights as the trainer saves them unquantised, after `edit` has changed them.
+/// `hidden` is the hidden size of one perspective.
 fn raw(file: &[u8], hidden: usize, edit: impl Fn(usize, f32) -> f32) -> Vec<u8> {
     let words: Vec<i16> = file[HEADER_LEN..]
         .as_chunks::<2>()
@@ -63,8 +62,6 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A wide net's file is read at the width its header names and agrees with its own reference and
-/// its unquantised weights, as a narrow one does.
 #[test]
 fn a_wide_net_agrees_with_its_file_and_its_unquantised_weights() {
     let dir = scratch("wide");
@@ -79,8 +76,8 @@ fn a_wide_net_agrees_with_its_file_and_its_unquantised_weights() {
     assert!(text.contains("within the bounds"), "{text}");
 }
 
-/// A bucketed net's unquantised weights are read at its own length, four blocks of rows, and agree
-/// with its file; weights at a plain net's length are refused by their length.
+/// A bucketed net has four blocks of input rows, so weights of a plain net's length must be
+/// refused.
 #[test]
 fn a_bucketed_net_reads_its_unquantised_weights_at_its_own_length() {
     let dir = scratch("bucketed");
@@ -103,8 +100,7 @@ fn a_bucketed_net_reads_its_unquantised_weights_at_its_own_length() {
     assert!(short.contains("where a raw file is"), "{short}");
 }
 
-/// A net of output layers by pieces agrees with its own file, each board read at the layer its
-/// pieces pick, and with its unquantised weights laid out as a folded file holds them.
+/// Each board must be read at the output layer that its number of pieces picks.
 #[test]
 fn a_net_of_output_layers_agrees_with_its_file_and_its_folded_weights() {
     let dir = scratch("pieces");
@@ -155,8 +151,8 @@ fn a_net_agrees_with_its_file_and_its_unquantised_weights() {
     assert!(text.contains("within the bounds"), "{text}");
 }
 
-/// Output weights a tenth larger in the raw file move every position they reach, which the reading
-/// reports and the exit ignores.
+/// Output weights a tenth larger move every position they reach. The tool must report that and
+/// still pass.
 #[test]
 fn raw_weights_that_differ_are_reported_and_decide_nothing() {
     let dir = scratch("differ");
@@ -203,10 +199,10 @@ fn too_few_positions_or_a_short_raw_file_is_refused() {
     );
 }
 
-/// The engine's own scores at random positions, as the trainer's evaluation would print them, each
-/// shifted by `shift` centipawns.
+/// Writes the engine's own scores in the form the trainer's evaluation prints, each shifted by
+/// `shift` centipawns.
 fn trainer_file(net: &Network, shift: f64) -> String {
-    let mut rng = cadence_core::rng::Rng::new(77);
+    let mut rng = cadence_core::random::Rng::new(77);
     let mut out = String::new();
     for _ in 0..200 {
         let mut board =
@@ -225,8 +221,7 @@ fn trainer_file(net: &Network, shift: f64) -> String {
     out
 }
 
-/// The trainer's own outputs are compared with the reference over the raw weights at the same
-/// positions, so a reference that has drifted from the trainer shows as distance, not as a pass.
+/// A reference that has drifted from the trainer must show as a distance and not as a pass.
 #[test]
 fn the_reference_is_measured_against_the_trainers_own_outputs() {
     let dir = scratch("against");
@@ -270,8 +265,8 @@ fn the_reference_is_measured_against_the_trainers_own_outputs() {
     );
 }
 
-/// The file with its output weights and bias replaced by `raw`'s times `factor`, quantised once,
-/// which is what an export with a scale factor writes.
+/// Returns the file with its output weights and bias replaced by `raw`'s times `factor` and
+/// quantised once, which is what an export with a scale factor writes.
 fn folded(file: &[u8], raw: &[u8], hidden: usize, factor: f64) -> Vec<u8> {
     let words = (file.len() - HEADER_LEN) / 2;
     let mut out = file.to_vec();
@@ -286,14 +281,15 @@ fn folded(file: &[u8], raw: &[u8], hidden: usize, factor: f64) -> Vec<u8> {
     out
 }
 
-/// A net scaled at export is held to its unquantised weights times the factor, within the error
-/// the unscaled export already had and the bounds more; the wrong factor fails it.
+/// The scaled net may keep the error the unscaled one already had, and the bounds on top, but a
+/// wrong factor must fail.
 #[test]
 fn a_scaled_net_is_held_to_its_raw_weights_times_the_factor() {
     let dir = scratch("scaled");
     let file = Network::seeded(11, Provenance::SelfPlay).to_bytes();
     let outputs = (file.len() - HEADER_LEN) / 2 - 2 * HIDDEN - 1;
-    // Each output weight a third of a step off its quantised value, as a trained one would be.
+    // Puts each output weight about a third of a step off its quantised value, as a trained weight
+    // could be.
     let unquantised = raw(
         &file,
         HIDDEN,
@@ -338,7 +334,7 @@ fn a_scaled_net_is_held_to_its_raw_weights_times_the_factor() {
     );
 }
 
-/// The net file with its output bias, the last word, moved by `units`.
+/// The output bias is the file's last word.
 fn biased(file: &[u8], units: i16) -> Vec<u8> {
     let mut out = file.to_vec();
     let at = out.len() - 2;
@@ -347,7 +343,6 @@ fn biased(file: &[u8], units: i16) -> Vec<u8> {
     out
 }
 
-/// The number after `label` in the tool's output, a signed figure in centipawns.
 fn figure(text: &str, label: &str) -> f64 {
     let rest = text
         .split(label)
@@ -363,9 +358,8 @@ fn figure(text: &str, label: &str) -> f64 {
         .unwrap_or_else(|_| panic!("`{number}` after `{label}`"))
 }
 
-/// A net whose every evaluation sits 120 bias units, 2.94 cp, above its raw weights passes the
-/// scaled check, which reads the average about that common offset and prints it; the plain mean
-/// alone, 2.9 cp against the 1.2 allowed, would have failed it.
+/// A shift of 120 bias units is 2.94 centipawns, which would fail a check of the plain mean. The
+/// net must pass, because the mean is read about the common offset.
 #[test]
 fn a_scaled_nets_average_is_read_about_its_common_offset() {
     let dir = scratch("offset");
@@ -384,9 +378,8 @@ fn a_scaled_nets_average_is_read_about_its_common_offset() {
     assert!(figure(&text, "and about it mean") < 1.0, "{text}");
 }
 
-/// `--correct-bias` writes the net with its output bias moved against the measured offset: the
-/// written file differs from the net in its last word alone, by the 120 units put in, and its own
-/// offset reads as nothing.
+/// The written file may differ from the net only in its last word, which moves back by the 120
+/// units put in.
 #[test]
 fn a_nets_output_bias_is_corrected_for_its_common_offset() {
     let dir = scratch("correct");
@@ -414,14 +407,12 @@ fn a_nets_output_bias_is_corrected_for_its_common_offset() {
     assert!(!bare && why.contains("--correct-bias reads --raw"), "{why}");
 }
 
-/// `--fens` reads the positions from a file, whole FENs or an opening book's four fields, names
-/// the file in its reading, and refuses a file of too few.
 #[test]
 fn positions_are_read_from_a_file_when_one_is_named() {
     let dir = scratch("fens");
     let file = Network::seeded(11, Provenance::SelfPlay).to_bytes();
     let net = write(&dir, "net.cdnn", &file);
-    let mut rng = cadence_core::rng::Rng::new(7);
+    let mut rng = cadence_core::random::Rng::new(7);
     let mut lines = Vec::new();
     while lines.len() < 1_000 {
         let fen = cadence_core::chess960::dfrc_fen(rng.below(960) as u32, rng.below(960) as u32);

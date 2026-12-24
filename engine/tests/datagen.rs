@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A game ends by the rules alone, a game is a function of its seed, and its moves replay to the
-//! ending it names. A game's searches share one set of histories, empty at its start.
+//! Datagen has the engine play itself to make training data. A game must depend on its seed alone,
+//! so that `verify` can play it again and compare.
 
 mod support;
 
@@ -15,7 +15,7 @@ use cadence_dataset::sha256::sha256;
 use cadence_engine::datagen;
 use cadence_engine::position::shipped_net_in;
 use cadence_engine::score;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{LoadError, Network, Provenance};
 
@@ -23,8 +23,8 @@ fn table() -> Table {
     Table::new(datagen::HASH_MB).expect("a datagen table")
 }
 
-/// A net naming the ruled outside dataset loads as the net a build ships, for play and the bench,
-/// and datagen refuses it by its own check.
+/// A build may ship a net trained partly on outside data, but such a net must never generate
+/// training data, so datagen has a check of its own.
 #[test]
 fn datagen_refuses_the_outside_net_a_build_may_ship() {
     let bytes = Network::seeded(3, Provenance::External(LEELA_MIX.to_string())).to_bytes();
@@ -40,8 +40,6 @@ fn datagen_refuses_the_outside_net_a_build_may_ship() {
     assert_eq!(datagen::net_in(&[]).map(|net| net.is_some()), Ok(false));
 }
 
-/// A named net file is taken by datagen's own check with the SHA-256 of its bytes, and a file that
-/// does not read or holds a net not trained on self-play is refused naming the file.
 #[test]
 fn a_named_net_file_is_held_to_datagen_s_check() {
     let dir = support::Scratch::new("named-net");
@@ -64,7 +62,8 @@ fn a_named_net_file_is_held_to_datagen_s_check() {
     assert!(unread.starts_with(&named), "{unread}");
 }
 
-/// The converter reads mates by the dataset crate's bound, so it must be the search's.
+/// The dataset crate keeps its own copy of this bound to recognise mate scores, so the two must be
+/// equal.
 #[test]
 fn the_dataset_mate_bound_is_the_searchs() {
     assert_eq!(

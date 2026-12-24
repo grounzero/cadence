@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The count of extensions each line takes, capped at the root depth where a net's search reads it.
-//! The record of each call these read exists only in a debug build, so these gates do too.
+//! In a search with a net, no line may be extended by more plies in all than the root depth. These
+//! tests read the record of calls, which only debug builds keep.
 
 #![cfg(debug_assertions)]
 
@@ -12,8 +12,8 @@ use std::sync::atomic::AtomicBool;
 use cadence_engine::search::Limits;
 use support::table;
 
-/// Checks for one side, for both, and a rook beside a queen; the last two run lines of checks past
-/// twice the root depth when only the ply limits the extension.
+/// In the last two, lines of checks would run past twice the root depth if only the ply limited
+/// them.
 const CHECKING: [&str; 5] = [
     "7k/8/8/8/8/8/8/Q6K w - - 0 1",
     "1q5k/8/8/8/8/8/8/1Q5K w - - 0 1",
@@ -22,16 +22,14 @@ const CHECKING: [&str; 5] = [
     "4k3/8/8/8/8/8/q7/4K2Q w - - 0 1",
 ];
 
-/// What a search showed: the rises in the count, the calls at the cap, and the deepest interior
-/// ply against its iteration's root depth.
 struct Counted {
     rises: usize,
     capped: usize,
+    /// The ply of each call found too deep, with the root depth of its iteration.
     past: Vec<(usize, u32)>,
 }
 
-/// Every call against its parent, the last call one ply up: the root has no extension, the count
-/// rises by one at most, and it never passes the root depth.
+/// A call's parent is the last call recorded one ply up.
 fn counted(fen: &str, depth: u32) -> Counted {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -76,8 +74,8 @@ fn counted(fen: &str, depth: u32) -> Counted {
     out
 }
 
-/// Through every rule that searches a child, the count rises only by the extension taken, and the
-/// checking positions reach the cap.
+/// The rule itself is checked in `counted`. The totals here only show that lines were extended and
+/// that some of them reached the limit.
 #[test]
 fn the_count_rises_by_the_extension_taken_and_stops_at_the_root_depth() {
     let mut rises = 0;
@@ -96,8 +94,8 @@ fn the_count_rises_by_the_extension_taken_and_stops_at_the_root_depth() {
     assert!(capped > 100, "only {capped} calls at the cap");
 }
 
-/// With the count capped at the root depth, an interior node needs a ply of depth, so none lies
-/// past twice the root depth less one.
+/// A node above the quiescence search has at least one ply of depth left. With extensions limited
+/// to the root depth, it must therefore lie less than twice that depth from the root.
 #[test]
 fn no_interior_node_lies_past_twice_the_root_depth() {
     for fen in CHECKING {
@@ -112,9 +110,9 @@ fn no_interior_node_lies_past_twice_the_root_depth() {
     }
 }
 
-/// Every call deeper below a node of its line than `2d + 1` plies of that node's depth, and the
-/// singular extensions the search granted. A verification enters its node's ply again, one level
-/// deeper, so a node's later children are read against the node and not its verification.
+/// Returns the calls that lie too far below some node of their line, and the number of singular
+/// extensions. A verification starts again at its node's own ply, so its level is kept too, or the
+/// node's later children would be compared with the verification and not with the node.
 fn past_a_node(fen: &str, depth: u32) -> (Vec<(usize, u32, usize)>, u64) {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -122,7 +120,7 @@ fn past_a_node(fen: &str, depth: u32) -> (Vec<(usize, u32, usize)>, u64) {
     let mut s = support::search(Limits::depth(depth), &stop, &tt);
     s.trace_calls();
     s.run(&mut b, &mut Vec::new());
-    // The calls above the current one: ply, depth and verification level.
+    // Each call above the current one, as its ply, its depth and its level of verification.
     let mut line: Vec<(usize, u32, u32)> = Vec::new();
     let mut past = Vec::new();
     for call in s.calls() {
@@ -142,8 +140,8 @@ fn past_a_node(fen: &str, depth: u32) -> (Vec<(usize, u32, usize)>, u64) {
     (past, s.singular_extensions())
 }
 
-/// At depths where the question is asked, singular and check extensions nest in one line, and no
-/// call lies further below any node of its line than `2d + 1` plies of that node's depth.
+/// Deep enough that the singular question is asked, so that one line can hold both singular and
+/// check extensions. The search's fifty-move checks rely on this limit.
 #[test]
 fn nested_extensions_keep_every_node_s_lines_to_twice_its_depth() {
     let mut singular = 0;

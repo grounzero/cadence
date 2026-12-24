@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `install-hooks`, and the tests that run the tree's own hooks on real messages.
+//! `install-hooks`, and tests that run the repository's own hooks on real messages.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -9,7 +9,8 @@ use crate::repo_root;
 
 const HOOKS: &[&str] = &["commit-msg", "pre-commit"];
 
-/// `core.hooksPath`, not copies, so an edited hook takes effect at once. Hooks are not cloned.
+/// Points git at the directory instead of copying the hooks, so that an edited hook takes effect at
+/// once. Cloning does not carry this setting, so each clone must run it.
 pub(crate) fn install_hooks() -> ExitCode {
     let root = repo_root();
     let hooks = root.join(".githooks");
@@ -29,7 +30,8 @@ pub(crate) fn install_hooks() -> ExitCode {
             let mut all = true;
             for hook in HOOKS {
                 let p = hooks.join(hook);
-                // git skips a hook it cannot execute, with a hint a GUI client hides.
+                // Git skips a hook that it cannot execute and prints only a hint, so this names
+                // each one that it would skip.
                 let state = if !p.is_file() {
                     "MISSING"
                 } else if !executable(&p) {
@@ -58,7 +60,7 @@ pub(crate) fn install_hooks() -> ExitCode {
     }
 }
 
-/// Where the platform has an execute bit; elsewhere a file is all git asks.
+/// Only Unix has an execute bit. Elsewhere git asks only that the file is there.
 fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -72,7 +74,7 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Every test here runs a hook as a shell script, so the module is built only where one can run.
+/// Every test here runs a hook as a shell script, so this is built only where a shell can run one.
 #[cfg(all(test, unix))]
 mod tests {
     use std::path::Path;
@@ -82,13 +84,13 @@ mod tests {
     use crate::rules::{NOT_ALLOWED, PLANNING_WORDS, first_person, planning_label};
     use crate::tree::git;
 
-    /// Runs a hook on a message from the repository's root, as git does, and says if it passed.
+    /// Runs the hook from the repository's root, as git does.
     fn hook_passes(hook: &str, message: &str) -> bool {
         hook_passes_at(hook, message, &repo_root(), None)
     }
 
-    /// The same from `dir`, naming the commit as CI does for a stored message. Each call writes its
-    /// own file, since the tests that call it run at once in one process.
+    /// `commit` names the commit, as continuous integration does for a stored message. Each call
+    /// writes a file of its own, because these tests run at the same time in one process.
     fn hook_passes_at(hook: &str, message: &str, dir: &Path, commit: Option<&str>) -> bool {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -105,7 +107,6 @@ mod tests {
         out.status.success()
     }
 
-    /// A tab between the word and its number is a label to both readers of the rule.
     #[test]
     fn the_hook_reads_a_label_across_a_tab_as_the_file_check_does() {
         let label = [
@@ -122,8 +123,8 @@ mod tests {
         ));
     }
 
-    /// `git commit -v` hands the hook the staged diff below a scissors line, which git drops only
-    /// once the hook has run, so nothing below it is the message.
+    /// `git commit -v` puts the staged diff below a scissors line, and git removes it only after
+    /// the hook has run. So nothing below that line is part of the message.
     #[test]
     fn the_hooks_read_nothing_below_the_scissors_line() {
         let message = "Change the search\n\nA line or two.\n\
@@ -135,8 +136,8 @@ mod tests {
         }
     }
 
-    /// The handcrafted count moves only with a declaration, as the bench does: a staged change to
-    /// its file needs one `Handcrafted:` trailer that agrees with it.
+    /// A commit that changes `handcrafted-bench.txt` must declare the new count in one
+    /// `Handcrafted:` line, as `Bench:` does for the bench.
     #[test]
     fn a_change_to_the_handcrafted_count_is_declared() {
         let root = std::env::temp_dir().join(format!("xtask-handcrafted-{}", std::process::id()));
@@ -157,8 +158,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A commit that falls back to building the checker says so, so cargo never runs unseen; a
-    /// stand-in `cargo` on the path answers for it here.
+    /// The hook may build the checker with cargo, but it must say so. A stand-in `cargo` on the
+    /// path keeps this test from building anything.
     #[test]
     fn the_pre_commit_hook_says_when_it_builds_the_checker() {
         use std::os::unix::fs::PermissionsExt;
@@ -182,8 +183,7 @@ mod tests {
         assert!(said.contains("cargo xtask"), "a silent fallback: {said:?}");
     }
 
-    /// A built checker older than any of `xtask`'s sources is rebuilt, not only one older than
-    /// `main.rs`; one newer than all of them is used as it is.
+    /// The checker must be rebuilt when any of its sources is newer than it, not only `main.rs`.
     #[test]
     fn the_pre_commit_hook_rebuilds_a_checker_older_than_any_xtask_source() {
         use std::os::unix::fs::PermissionsExt;
@@ -241,8 +241,9 @@ mod tests {
         file.set_modified(when).unwrap();
     }
 
-    /// A fixup is exempt only where it is written, before the rebase that folds it, so a merge
-    /// without autosquash cannot land one that CI did not read.
+    /// A fixup is exempt only when it is written, before the rebase that folds it in. Once its
+    /// commit is named it is read in full, or a merge without that rebase could land a message no
+    /// check had read.
     #[test]
     fn a_fixup_is_read_in_full_once_a_commit_is_named() {
         let root = std::env::temp_dir().join(format!("xtask-fixup-{}", std::process::id()));
@@ -278,7 +279,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A public message is held to the words a public document is, and the record's is not.
+    /// A public commit message is held to the same words as a public document. One checked with
+    /// `--record` is not.
     #[test]
     fn the_message_gate_reads_the_authors_voice_as_the_file_check_does() {
         for line in [
@@ -315,7 +317,8 @@ mod tests {
         assert!(record.status.success(), "the record's message was refused");
     }
 
-    /// GitHub's merge puts the title on line 3, where it reads as a subject and not a trailer.
+    /// GitHub's merge commit puts the pull request's title on line 3, where a title such as
+    /// `Search: ...` must not be taken for a trailer.
     #[test]
     fn a_pull_request_title_shaped_word_colon_is_not_a_trailer() {
         let merge = "Merge pull request #12 from someone/branch\n\nSearch: null-move pruning\n";

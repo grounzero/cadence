@@ -1,34 +1,39 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Installs the release binary for this system once its checksum and bench match the release's, or
-# builds Cadence from source at the release's tag with --source or where the release has no binary for
-# this system, on Windows with PowerShell alone; install.sh does the same in Git Bash, WSL, Linux and
-# macOS. It asks before building, installing a compiler or Rust, replacing an install, changing the
-# PATH or downloading tablebases, unless --yes is given.
+# Installs Cadence on Windows with PowerShell alone, while install.sh does the same in Git Bash,
+# WSL, Linux and macOS. It takes the release's binary once its checksum and bench match the
+# release's, or builds from source at the release's tag with --source or where the release has no
+# binary for this system.
+#
+# It asks before building, installing a compiler or Rust, replacing an install, changing the PATH or
+# downloading tablebases, unless --yes is given. --tables downloads them without asking, and
+# --build, --generic or --source replaces another build of the same version without asking.
 
 Set-StrictMode -Version 2.0
 # Native programs report through their exit codes, which are read one by one, so their error output
-# never stops the script by itself.
+# must not stop the script by itself.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'grounzero/cadence'
 $RepoUrl = "https://github.com/$Repo.git"
 $IssuesUrl = "https://github.com/$Repo/issues"
-# The servers below are replaced only as Test-Urls allows, so a test can serve its own.
+# A test can put servers of its own in place of those below, but only as Test-Urls allows.
 $ApiUrl = "https://api.github.com/repos/$Repo/releases"
-# GitHub redirects this to the latest stable release's page, whose address ends in its tag.
+# GitHub redirects this to the page of the latest stable release, whose address ends in its tag.
 $LatestUrl = "https://github.com/$Repo/releases/latest"
 $ReleasesUrl = "https://github.com/$Repo/releases/download"
 $AssetsUrl = $ReleasesUrl
 $TablesUrl = 'https://tablebase.lichess.ovh/tables/standard'
-# How long a binary's bench, and its answer to uci, may take before it is stopped, in seconds.
+# The longest that a binary's bench, and its answer to uci, may take in seconds before it is
+# stopped.
 $BenchSeconds = 600
 $UciSeconds = 30
-# The 290 tables of five pieces or fewer, in bytes, so their progress has a total before any arrives.
+# The size in bytes of the 290 tables of five pieces or fewer, so that the progress shown has a
+# total from the start.
 $TablesBytes = 983957920
-# The workspace version these scripts ship with, which CI holds to Cargo.toml, so a version cut
-# changes it here too.
+# The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
+# version must be changed here too.
 $InstallerVersion = '0.7.2'
 
 $script:Yes = $false
@@ -95,7 +100,7 @@ compiler or Rust, replacing an install, changing your PATH or downloading tableb
 '@
 }
 
-# First on every run and first in the log, so any output says which installer wrote it.
+# Printed before anything else on every run, so that any output says which installer wrote it.
 Write-Host "Cadence installer $InstallerVersion"
 
 $i = 0
@@ -126,10 +131,12 @@ while ($i -lt $args.Count) {
     $i++
 }
 if ($script:Build -notin @('', 'avx512', 'avx2', 'generic')) { Write-Host '--build takes avx512, avx2 or generic'; exit 2 }
-# The build named on the command line, which an install of another build at the same version yields to.
+# The build named on the command line, which replaces an install of another build at the same
+# version.
 $script:Asked = $script:Build
 $script:AskedVersion = $script:Version
-# --dir as one absolute spelling without trailing separators, so the state records one name for a folder.
+# Makes --dir one absolute path without trailing separators, so that the record names a folder in
+# only one way.
 if ($script:Prefix) {
     $full = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($script:Prefix))
     while ($full.Length -gt 3 -and ($full.EndsWith('\') -or $full.EndsWith('/'))) { $full = $full.Substring(0, $full.Length - 1) }
@@ -153,7 +160,8 @@ $State = Join-Path $DataDir 'install-state'
 $Work = Join-Path $DataDir "build.$PID"
 $CargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 
-# The outermost folder New-Item would make for a path, or the empty string where none is missing.
+# Returns the outermost folder that New-Item would have to make for a path, or an empty string if
+# none is missing.
 function Get-FirstMissing([string]$Path) {
     $top = ''
     $dir = [System.IO.Path]::GetFullPath($Path)
@@ -164,7 +172,8 @@ function Get-FirstMissing([string]$Path) {
     return $top
 }
 
-# Removes an empty folder and the empty ones above it, up to the outermost one this installer made.
+# Removes an empty folder and the empty ones above it, up to the outermost one that this installer
+# made.
 function Remove-Made([string]$Dir, [string]$Top) {
     if (-not $Dir -or -not $Top) { return }
     $Top = [System.IO.Path]::GetFullPath($Top).TrimEnd('\')
@@ -193,7 +202,7 @@ try {
 $Log = Join-Path $AppDir ("install-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 Set-Content -Path $Log -Value $null -Encoding UTF8
 
-# The home folder is written as ~ in both slash directions, so the log names no user.
+# The home folder is written as ~ with either kind of slash, so that the log names no user.
 function Hide-Home([string]$Text) {
     $homeDir = $env:USERPROFILE
     if (-not $homeDir) { return $Text }
@@ -219,7 +228,8 @@ function Stop-Install([string]$Text) {
     throw 'cadence-install-stopped'
 }
 
-# Shown as it runs and written to the log with its exit status, which is returned.
+# Shows a program's output as it runs, writes it to the log with the exit status, and returns that
+# status.
 function Invoke-Logged([string]$File, [string[]]$Arguments) {
     Write-Log ('$ ' + $File + ' ' + ($Arguments -join ' '))
     & $File @Arguments 2>&1 | ForEach-Object {
@@ -232,7 +242,7 @@ function Invoke-Logged([string]$File, [string[]]$Arguments) {
     return $code
 }
 
-# Yes or no, the default in capitals; --yes takes the default.
+# Asks a yes or no question, with the default in capitals. --yes takes the default.
 function Ask([string]$Question, [bool]$Default) {
     $hint = if ($Default) { '[Y/n]' } else { '[y/N]' }
     if ($script:Yes) {
@@ -249,7 +259,7 @@ function Ask([string]$Question, [bool]$Default) {
     }
 }
 
-# A numbered choice; --yes takes the first.
+# Asks for one of several numbered choices. --yes takes the first.
 function Select-Choice([string]$Question, [string[]]$Options) {
     Say $Question
     for ($n = 0; $n -lt $Options.Count; $n++) { Say ("  {0}. {1}" -f ($n + 1), $Options[$n]) }
@@ -266,8 +276,8 @@ function Select-Choice([string]$Question, [string[]]$Options) {
     }
 }
 
-# The state's lines, read as UTF-8 past any byte order mark this script wrote before the two scripts
-# shared one format.
+# Returns the install record's lines. They are read as UTF-8 past any byte order mark, which earlier
+# versions of this script wrote.
 function Get-StateLines {
     if (-not (Test-Path -LiteralPath $State)) { return @() }
     return @([System.IO.File]::ReadAllLines($State, [System.Text.Encoding]::UTF8))
@@ -280,15 +290,17 @@ function Get-StateValue([string]$Key) {
     return ''
 }
 
-# A path from the state as Windows names it; install.sh before this one wrote it as /c/....
+# Returns a recorded path as Windows names it, because earlier versions of install.sh wrote it in
+# the /c/ form.
 function Get-StatePath([string]$Key) {
     $value = Get-StateValue $Key
     if ($value -match '^/([A-Za-z])/(.*)$') { return $Matches[1].ToUpper() + ':\' + $Matches[2].Replace('/', '\') }
     return $value
 }
 
-# A value already held is not written again, so a second run leaves the file as it was.
-# The file is UTF-8 without a byte order mark and with one line feed a line, as install.sh writes it.
+# Writes nothing if the value is already there, so that a second run leaves the file as it was.
+# install.sh reads the same file, so it is UTF-8 without a byte order mark and ends each line with a
+# line feed alone.
 function Set-StateValue([string]$Key, [string]$Value) {
     if ((Test-Path -LiteralPath $State) -and (Get-StateValue $Key) -ceq $Value) { return }
     $lines = @(Get-StateLines | Where-Object { -not $_.StartsWith("$Key=") })
@@ -302,9 +314,9 @@ function Remove-StateValue([string]$Key) {
     [System.IO.File]::WriteAllText($State, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
 }
 
-# Runs a program in the work folder for at most Seconds, with Feed as its input, and returns its exit
-# code and output, or in Failed why Windows would not start it. On expiry taskkill ends it and every
-# process it started, and Limited is set.
+# Runs a program in the work folder for at most Seconds, with Feed as its input, and returns its
+# exit code and output, or in Failed the reason that Windows would not start it. If the time runs
+# out, taskkill ends it and every process it started, and Limited is set.
 function Invoke-Limited([string]$Binary, [string]$Arguments, [string]$Feed, [int]$Seconds) {
     $script:Limited = $false
     $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -324,14 +336,14 @@ function Invoke-Limited([string]$Binary, [string]$Arguments, [string]$Feed, [int
         Write-Log "starting $Binary failed: $($cause.Message)"
         $name = Split-Path -Leaf $Binary
         $number = if ($cause -is [System.ComponentModel.Win32Exception]) { $cause.NativeErrorCode } else { 0 }
-        # Access denied, a virus, or a block by group policy or by application control, which stops the
-        # run with the log kept; any other failure is the binary's.
+        # These mean access denied, a virus, or a block by group policy or by application control,
+        # so the run stops with its log kept. Any other failure counts only against this binary.
         if ($number -in @(5, 225, 1260, 4551)) {
             $script:KeepLog = $true
             Say "Windows blocked $name from running. This is most likely application control or antivirus software, which managed machines often have."
             Stop-Install "Installing Cadence here needs this machine's administrator, or a machine without that policy."
         }
-        # Not a valid program, or one for another processor.
+        # These mean a file that is not a program, or a program for another processor.
         if ($number -in @(193, 216)) { return @{ Code = -1; Out = ''; Failed = 'which does not take it for a program' } }
         return @{ Code = -1; Out = ''; Failed = "which answered: $($cause.Message)" }
     }
@@ -353,10 +365,10 @@ function Invoke-Limited([string]$Binary, [string]$Arguments, [string]$Feed, [int
     return @{ Code = $code; Out = $text; Failed = '' }
 }
 
-# The name a binary gives in answer to uci, or nothing, with how its run ended in UciRun.
+# Returns the name that a binary gives in answer to uci, or nothing. UciRun holds how its run ended.
 function Get-IdName([string]$Binary) {
     # The engine answered only its banner when Windows PowerShell piped this in, as if the first
-    # command carried a byte order mark, so an empty line goes first to take one.
+    # command carried a byte order mark. An empty line goes first to take one.
     try { Write-Log ('console input encoding: ' + [Console]::InputEncoding.WebName) } catch { }
     $run = Invoke-Limited $Binary '' "`nuci`nquit`n" $UciSeconds
     $script:UciRun = $run
@@ -377,8 +389,9 @@ function Write-SystemReport {
     Write-Log ('powershell: ' + $PSVersionTable.PSVersion)
 }
 
-# CADENCE_RELEASES_URL may name only this repository's releases, and the other servers stay as they
-# are, unless --test-urls lets a test name its own; whichever is in use is said.
+# CADENCE_RELEASES_URL may name only this repository's releases, and no other server may be
+# replaced, unless --test-urls lets a test name its own. The script prints where release files and
+# tables come from, and any other server only when a test has replaced it.
 function Test-Urls {
     if ($env:CADENCE_RELEASES_URL) {
         if ($env:CADENCE_RELEASES_URL -cnotin @($ReleasesUrl, "$ReleasesUrl/") -and -not $script:TestUrls) {
@@ -402,7 +415,8 @@ function Test-Urls {
     }
 }
 
-# A release's x.y.z or x.y.z-rc.n, or with --source a test base's x.y.z+n, which has no release.
+# A release is x.y.z or x.y.z-rc.n. With --source a test base, x.y.z+n, is allowed too, which has no
+# release.
 function Test-Version {
     if (-not $script:Version) { return }
     if ($script:Version -match '^\d+\.\d+\.\d+\+\d+$') {
@@ -429,8 +443,8 @@ public static extern bool IsProcessorFeaturePresent(uint feature);
     }
 }
 
-# Whether .NET says the processor has an x86 instruction set, or null where this .NET cannot say, as
-# Windows PowerShell's cannot: System.Runtime.Intrinsics came with .NET Core 3.
+# Whether .NET says that the processor has an x86 instruction set, or null where it cannot say.
+# Windows PowerShell's .NET cannot, because System.Runtime.Intrinsics came with .NET Core 3.
 function Test-NetFeature([string]$Name) {
     $type = "System.Runtime.Intrinsics.X86.$Name" -as [type]
     if (-not $type) { return $null }
@@ -448,18 +462,20 @@ function Confirm-System {
         Say "Windows on arm64: Cadence's releases have no binary for it, so it is built from source here."
         return
     }
-    # PF_AVX2_INSTRUCTIONS_AVAILABLE. Windows names no flag for POPCNT, which every processor with AVX2
-    # also has, and the bench run catches a processor without it.
+    # Feature 40 is PF_AVX2_INSTRUCTIONS_AVAILABLE. Windows has no flag for POPCNT, but every
+    # processor with AVX2 has it, and the bench catches a processor without it.
     $avx2 = Test-ProcessorFeature 40
-    # Windows names no flag for BMI1 or LZCNT either, so they are read from .NET where it can say.
+    # Windows has no flag for BMI1 or LZCNT either, so they are read from .NET where it can say.
     $bmi1 = Test-NetFeature 'Bmi1'
     $lzcnt = Test-NetFeature 'Lzcnt'
-    # PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows names no flag for AVX-512BW, so it is read from .NET
-    # where it can say; elsewhere a processor with AVX-512F is taken to have it, and the bench decides.
+    # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows has no flag for AVX-512BW, so it is
+    # read from .NET, and where .NET cannot say a processor with AVX-512F is taken to have it and
+    # the bench decides.
     $avx512f = Test-ProcessorFeature 41
     $avx512bw = Test-NetFeature 'Avx512BW'
     Write-Log "AVX2: $avx2; BMI1: $bmi1; LZCNT: $lzcnt; AVX-512F: $avx512f; AVX-512BW: $avx512bw"
-    # What the AVX2 build needs and this processor is known to lack; the AVX-512 build needs it all too.
+    # What the AVX2 build needs and this processor is known to lack. The AVX-512 build needs all of
+    # it too.
     $lacks = @()
     if (-not $avx2) { $lacks += 'AVX2' }
     if ($bmi1 -eq $false) { $lacks += 'BMI1' }
@@ -507,8 +523,8 @@ function Confirm-System {
 
 # --- The release binary ------------------------------------------------------------------------
 
-# A version as five numbers that sort in release order: a candidate before its release, and a test
-# base after the release it follows.
+# Returns a version as five numbers that sort in release order. A candidate sorts before its
+# release, and a test base after the release that it follows.
 function Get-VersionKey([string]$Version) {
     if ($Version -match '^(\d+)\.(\d+)\.(\d+)-rc\.(\d+)') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], 0, [int]$Matches[4]) }
     if ($Version -match '^(\d+)\.(\d+)\.(\d+)\+(\d+)') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], 2, [int]$Matches[4]) }
@@ -516,7 +532,7 @@ function Get-VersionKey([string]$Version) {
     return @(0, 0, 0, 0, 0)
 }
 
-# -1, 0 or 1 as the first version is older than, the same as or newer than the second.
+# Returns -1, 0 or 1 when the first version is older than, the same as or newer than the second.
 function Compare-Version([string]$First, [string]$Second) {
     $a = Get-VersionKey $First
     $b = Get-VersionKey $Second
@@ -527,8 +543,9 @@ function Compare-Version([string]$First, [string]$Second) {
     return 0
 }
 
-# The version GitHub's latest release redirects to, in Tag, read from the Location of its answer
-# without following it; one that is not x.y.z leaves Tag empty, and Rc 2 is no answer, twice.
+# Returns in Tag the version that GitHub's latest release redirects to, read from the answer without
+# following it. Tag is empty if that is not x.y.z, and Rc is 2 if all four tries got no answer or a
+# 5xx one.
 function Get-LatestRelease {
     return Invoke-RetryOnce '' {
         Write-Log "redirect of $LatestUrl"
@@ -541,7 +558,8 @@ function Get-LatestRelease {
             $code = [int]$response.StatusCode
             $location = "$($response.Headers['Location'])"
         } catch {
-            # PowerShell 7 throws at a redirect it was told not to follow, with the answer inside.
+            # The answer can also come as an exception, because the redirect is not followed, and it
+            # is then inside the exception.
             $failed = $_.Exception
             if ($failed.InnerException -is [System.Net.WebException]) { $failed = $failed.InnerException }
             $code = 0
@@ -566,7 +584,7 @@ function Get-LatestRelease {
     }
 }
 
-# GitHub's latest release is the newest stable one, never a pre-release, and one is always published.
+# GitHub's latest release is the newest stable one and never a pre-release. One is always published.
 function Find-Release {
     Step 'Finding the release'
     if ($script:Version) {
@@ -579,7 +597,7 @@ function Find-Release {
     if ($tag -notmatch '^\d+\.\d+\.\d+$') { Fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one" }
     $script:Version = $tag
     Say "The latest stable release is $tag."
-    # The installer's own version is offered only where a release of it publishes its SHA256SUMS.
+    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
     if ($script:Version -ne $InstallerVersion) {
         $own = Invoke-Fetch "$AssetsUrl/$InstallerVersion/SHA256SUMS" (Join-Path $Work 'installer-sums')
         if ($own.Rc -eq 0) {
@@ -590,7 +608,8 @@ function Find-Release {
     }
 }
 
-# Why a download failed, in plain words and parentheses; the exception's own text goes to the log.
+# Returns why a download failed, in plain words and in parentheses. The exception's own text goes to
+# the log.
 function Get-DownloadTrouble($Failure) {
     $exception = $Failure.Exception
     Write-Log "$($exception.Message)"
@@ -608,8 +627,9 @@ function Get-DownloadTrouble($Failure) {
     return ' (the log has the details)'
 }
 
-# A download tried again, up to four times, where it failed for the network rather than for the server's
-# answer, Rc 1 being the server's refusal and 2 the network's failure every time, with the reason in Trouble.
+# Downloads a file, trying up to four times unless the server refuses with a 4xx status. Trouble
+# holds the reason, and Rc is 1 for a refusal and 2 for the network or any other server error.
+#
 # Without OutFile the answer is read as Invoke-RestMethod reads it, into Answer.
 function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{}) {
     return Invoke-RetryOnce '' {
@@ -624,8 +644,8 @@ function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{})
         } catch {
             $failure = $_
             $trouble = Get-DownloadTrouble $failure
-            # The status and the headers that name the server that answered, so an odd status can be
-            # traced to GitHub, a proxy or this script's reading of it.
+            # Logs the response's status and the headers that name the server that answered. An odd
+            # status can then be traced to GitHub, to a proxy or to how this script read it.
             try {
                 $response = $failure.Exception.Response
                 if ($response) {
@@ -642,8 +662,9 @@ function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{})
     }
 }
 
-# Runs an attempt up to four times, 3, 10 and 30 seconds apart, while its Rc is anything but 1, a refusal
-# another try would not change; Rc 2 is a failure all four times. What, where given, tells the user.
+# Runs an attempt up to four times, 3, 10 and 30 seconds apart, until it succeeds or its Rc is 1, a
+# refusal that another try would not change. Rc is 2 if all four failed, and What, if given, tells
+# the user before each new try.
 function Invoke-RetryOnce([string]$What, [scriptblock]$Attempt) {
     foreach ($wait in @(3, 10, 30, 0)) {
         $result = & $Attempt
@@ -655,15 +676,16 @@ function Invoke-RetryOnce([string]$What, [scriptblock]$Attempt) {
     }
 }
 
-# A download the install needs, failed four times for the network, stops the run.
+# Stops the run when a download has failed four times, for the network or for an error at the
+# server. The tablebases' downloads use it too, after Cadence is installed.
 function Stop-Offline([string]$What, [string]$Trouble) {
     Fail "could not download $What$Trouble, after trying four times. $NetworkHint"
 }
 
 $NetworkHint = 'Check the network connection, or a proxy or firewall in the way, then run this again'
 
-# A release file that does not match what the release published stops the run, and nothing is built
-# in its place, since a download that was changed on its way may be changed again.
+# Stops the run when a file does not match what the release published. Nothing is built in its
+# place, because a download that was changed on its way may be changed again.
 function Stop-Tampered([string]$Detail) {
     Say "$Detail."
     Say 'The file may be corrupt, or tampered with on its way here, so it is not installed, and Cadence is not built from source in its place.'
@@ -671,14 +693,14 @@ function Stop-Tampered([string]$Detail) {
     Fail 'the download does not match the release, so nothing was installed'
 }
 
-# A release file fetched into the work folder, as Invoke-Fetch answers.
+# Fetches a release file into the work folder, and returns what Invoke-Fetch does.
 function Save-Asset([string]$Name) {
     return (Invoke-Fetch "$AssetsUrl/$($script:Version)/$Name" (Join-Path $Work $Name))
 }
 
-# The release's SHA256SUMS in the work folder, downloaded once; a release without one has no binary
-# that can be checked, which stops the run. Telling an earlier install needs no stop, so Tolerant
-# returns false instead.
+# Downloads the release's SHA256SUMS into the work folder, once. A release without one has no binary
+# that can be checked, so the run stops, unless Tolerant is given because the caller only wants to
+# recognise an earlier install.
 function Get-ReleaseSums([switch]$Tolerant) {
     $sums = Join-Path $Work 'SHA256SUMS'
     if ((Test-Path -LiteralPath $sums) -and (Get-Item -LiteralPath $sums).Length -gt 0) { return $true }
@@ -693,7 +715,7 @@ function Get-ReleaseSums([switch]$Tolerant) {
     Fail "release $($script:Version) publishes no checksum file$($fetched.Trouble), so none of its binaries can be checked; if the release exists, --source builds it from source at its tag"
 }
 
-# The file the release's SHA256SUMS gives a SHA-256 to, or the empty string.
+# Returns the file that has this SHA-256 in SHA256SUMS, or an empty string.
 function Get-ListedAs([string]$Sum) {
     foreach ($line in Get-Content -Path (Join-Path $Work 'SHA256SUMS')) {
         $parts = @("$line".Trim() -split '\s+')
@@ -702,14 +724,15 @@ function Get-ListedAs([string]$Sum) {
     return ''
 }
 
-# Every release has a build for each tier of Windows on x86-64, so a SHA256SUMS that gives one no
-# SHA-256 is damaged, which stops the run as a mismatch does and never builds from source.
+# Every release has each x86-64 build for Windows, except for AVX-512 before 0.7.0, which
+# Test-Binary deals with before it calls this. Any other SHA256SUMS with no SHA-256 for a build is
+# damaged, so the run stops as it does for a mismatch.
 function Assert-SumsEntry([string]$File, [string]$Want) {
     if ($Want -cmatch '^[0-9a-f]{64}$') { return }
     Stop-Tampered "Release $($script:Version)'s SHA256SUMS gives no SHA-256 for $File, which every release of $($script:Version) has, so the file is damaged"
 }
 
-# The SHA-256 the release's SHA256SUMS gives a file, or the empty string.
+# Returns the SHA-256 that SHA256SUMS gives a file, or an empty string.
 function Get-Listed([string]$Name) {
     foreach ($line in Get-Content -Path (Join-Path $Work 'SHA256SUMS')) {
         $parts = @("$line".Trim() -split '\s+')
@@ -718,8 +741,9 @@ function Get-Listed([string]$Name) {
     return ''
 }
 
-# A file's or folder's identity as Windows keeps it, its volume's serial number and its file index,
-# or the empty string where it cannot be opened; links, junctions, subst drives and UNC names share it.
+# Returns what Windows knows a file or folder by, its volume's serial number and its file index, or
+# an empty string if it cannot be opened. Links, junctions and subst drives to one file all give the
+# same answer.
 function Get-FileIdentity([string]$Path) {
     try {
         if (-not ('CadenceInstall.FileId' -as [type])) {
@@ -749,8 +773,8 @@ public static string Of(string path) {
     }
 }
 
-# Whether two paths are one file or folder, by the identity Windows keeps where both can be opened,
-# and otherwise by their full spelling.
+# Whether two paths are one file or folder. They are compared by what Windows knows them by where
+# both can be opened, and by their full spelling where not.
 function Test-SameFile([string]$First, [string]$Second) {
     if (-not $First -or -not $Second) { return $false }
     $one = Get-FileIdentity $First
@@ -761,10 +785,11 @@ function Test-SameFile([string]$First, [string]$Second) {
 
 function Get-Sha256([string]$Path) { return (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLower() }
 
-# The release workflow attests every binary it builds, run at the version's tag, and gh checks that
-# attestation where it is installed and signed in. Only gh's refusal leaves Why: any other answer is a
-# warning, and the checksum and the bench still hold the file.
-# gh's own words for each refusal, as it prints them in English.
+# The release workflow attests every binary, which is a signed statement of where it was built, and
+# gh can check that if it is installed and signed in. Only a refusal by gh fails and leaves Why, and
+# any other answer is a warning, because the checksum and the bench still check the file.
+#
+# $GhRefusal holds gh's own words for each refusal, as it prints them in English.
 $GhRefusal = 'verifying with issuer|HTTP 404: Not Found \(https://api\.github\.com/repos/[^ ]+/attestations/sha256:'
 function Test-Attestation([string]$File) {
     $script:Attested = 'no'
@@ -785,13 +810,14 @@ function Test-Attestation([string]$File) {
         Say "Its build attestation verifies: GitHub's release workflow built it at the tag $($script:Version)."
         return $true
     }
-    # A refusal: the signature, or the workflow and tag it names, does not verify, or GitHub holds no
-    # attestation for this file's digest.
+    # This is a refusal: the signature, or the workflow and tag it names, does not verify, or GitHub
+    # holds no attestation for this file.
     if (($said -join "`n") -cmatch $GhRefusal) {
         $script:Why = "$File's build attestation does not verify ($last)"
         return $false
     }
-    # gh exits 4 when it is not signed in, and an older gh does not know the command or its options.
+    # gh exits with 4 when it is not signed in, and an older gh does not know the command or its
+    # options.
     if ($code -eq 4) {
         Say 'Warning: Its build attestation was not verified: gh is installed but not signed in (gh auth login).'
     } elseif (($said -join "`n") -match 'unknown (command|flag|shorthand flag)') {
@@ -802,8 +828,9 @@ function Test-Attestation([string]$File) {
     return $true
 }
 
-# Leaves the checked binary in Built, or the reason there is none for this system in Why. A binary
-# that does not match the release stops the run, as does one that cannot run here.
+# Leaves the checked binary in Built, or in Why the reason that there is none for this system. A
+# binary that does not match the release stops the run, and so does one that cannot run here, unless
+# a lower build may be tried in its place.
 function Test-Binary {
     if ($Arch -ne 'x86_64') {
         $script:Why = "Cadence's releases have no binary for Windows on arm64."
@@ -812,7 +839,7 @@ function Test-Binary {
     $file = "cadence-$($script:Version)-windows-x86-64-$($script:Build).exe"
     [void](Get-ReleaseSums)
     $want = Get-Listed $file
-    # A release from before the AVX-512 builds has none, and the AVX2 build it has also runs here.
+    # A release older than the AVX-512 builds has none, and its AVX2 build runs here too.
     if (-not $want -and $script:Build -eq 'avx512' -and (Compare-Version $script:Version '0.7.0') -lt 0) {
         if ($script:Asked) {
             $script:Why = "Release $script:Version has no AVX-512 binary, as no release before 0.7.0 has."
@@ -825,8 +852,9 @@ function Test-Binary {
     }
     Assert-SumsEntry $file $want
     Say "Release $script:Version has a binary for this system: $file."
-    # One that cannot run here gives way to the tier below it, AVX-512 to AVX2 to generic, unless a
-    # build was asked for by name; a timeout is no sign a lower tier would run, so it stops.
+    # A binary that cannot run here is replaced by the build below it, AVX-512 by AVX2 and AVX2 by
+    # generic, unless a build was asked for by name. A timeout stops the run, because it is no sign
+    # that a lower build would run.
     while ($true) {
         $cannot = Test-ReleaseFile $file $want
         if (-not $cannot) { return }
@@ -843,13 +871,13 @@ function Test-Binary {
         Say "The release's $($script:Build) build, $file, is tried in its place."
     }
     if ($script:Build -ne 'generic' -and -not $script:Asked) { Say '--generic takes the generic build instead, for any x86-64 with POPCNT.' }
-    # The case a user would report, so the log stays, as for a binary Windows refused.
+    # A user would report this case, so the log is kept, as it is for a binary that Windows refused.
     $script:KeepLog = $true
     Stop-Install "Nothing was installed. --source builds Cadence $($script:Version) from source here instead."
 }
 
-# Holds a release binary to the release's SHA256SUMS, its attestation and its bench, leaving it in Built,
-# or returns why it cannot run here; a file that does not match the release stops the run.
+# Checks a release binary against SHA256SUMS, its attestation and its bench, and leaves it in Built
+# or returns why it cannot run here. A file that does not match the release stops the run.
 function Test-ReleaseFile([string]$File, [string]$Want) {
     Step "Checking $File"
     $fetched = Save-Asset $File
@@ -863,7 +891,7 @@ function Test-ReleaseFile([string]$File, [string]$Want) {
     if (-not (Test-Attestation $File)) { Stop-Tampered $script:Why }
     $benchSum = Get-Listed 'bench.txt'
     if (-not $benchSum) { Stop-Tampered "Release $($script:Version)'s SHA256SUMS lists no bench.txt to check $File against" }
-    # A second binary tried is held to the bench.txt the first one fetched.
+    # A build tried after the first is checked against the bench.txt already fetched.
     $bench = Join-Path $Work 'bench.txt'
     if (-not (Test-Path -LiteralPath $bench) -or (Get-Sha256 $bench) -ne $benchSum) {
         $fetched = Save-Asset 'bench.txt'
@@ -985,8 +1013,9 @@ function Test-Rust {
     }
 }
 
-# The tag the source is fetched at, the version asked for or found, checked against the repository's,
-# and in Tagged the commit its annotated tag names, which every release has; a test base's may be plain.
+# Checks that the repository has a tag for the version, and leaves in Tagged the commit that an
+# annotated tag names. A release's tag must be annotated, but a test base's may be plain, which
+# leaves Tagged empty.
 function Resolve-Tag {
     $listed = Invoke-RetryOnce "Listing the releases at $RepoUrl" {
         Write-Log "`$ git ls-remote --tags $RepoUrl"
@@ -1001,7 +1030,7 @@ function Resolve-Tag {
         if ($script:Version.Contains('+')) { Fail "there is no test base $script:Version at $RepoUrl" }
         Fail "there is no release $script:Version at $RepoUrl"
     }
-    # An annotated tag is listed twice, the second time peeled to the commit it names.
+    # An annotated tag is listed twice, the second time with the commit that it names.
     $script:Tagged = ''
     foreach ($line in $listed.Lines) {
         $parts = @("$line".Trim() -split '\s+')
@@ -1021,7 +1050,7 @@ function Get-Source {
     if ($code -ne 0) { Fail "could not create $($script:Src)" }
     $code = Invoke-Logged 'git' @('-C', $script:Src, 'remote', 'add', 'origin', $RepoUrl)
     if ($code -ne 0) { Fail "could not name the repository in $($script:Src)" }
-    # A release names itself from its annotated tag, so the tag is fetched as itself.
+    # The build names itself from the release's annotated tag, so the tag is fetched as itself.
     $fetched = Invoke-RetryOnce "Fetching Cadence $script:Version" {
         $code = Invoke-Logged 'git' @('-C', $script:Src, 'fetch', '--quiet', '--depth', '1', 'origin',
             "+refs/tags/$($script:Version):refs/tags/$($script:Version)")
@@ -1033,8 +1062,8 @@ function Get-Source {
     if ($code -ne 0) { Fail "could not check out Cadence $script:Version" }
 }
 
-# The fetched source must be the commit the release's annotated tag names, and match what the release
-# publishes, before anything is built from it; a test base has no release to match.
+# The source must be the commit that the release's tag names, and must match what the release
+# publishes, before anything is built from it. A test base has no release to match.
 function Test-Commit {
     $got = "$(git -C $script:Src rev-parse HEAD 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or -not $got) { Fail "could not read the commit Cadence $($script:Version) was fetched at" }
@@ -1050,7 +1079,7 @@ function Test-Commit {
     Test-Released $got
 }
 
-# A file the release's SHA256SUMS lists, fetched into the work folder and held to its SHA-256 there.
+# Fetches a file that the release's SHA256SUMS lists into the work folder, and checks its SHA-256.
 function Save-ReleaseFile([string]$Name) {
     $fetched = Save-Asset $Name
     if ($fetched.Rc -eq 2) { Stop-Offline "release $($script:Version)'s $Name" $fetched.Trouble }
@@ -1058,8 +1087,8 @@ function Save-ReleaseFile([string]$Name) {
     if ((Get-Sha256 (Join-Path $Work $Name)) -ne (Get-Listed $Name)) { Stop-Tampered "The release's $Name does not match its SHA256SUMS" }
 }
 
-# The source is held to the release's bench.txt, and to the commit its SOURCE names where SHA256SUMS
-# lists one, each file held to SHA256SUMS. A version with no SHA256SUMS has no release to hold it to.
+# Checks the source against the release's bench.txt and against the commit that its SOURCE names, if
+# the release has one. A version with no SHA256SUMS has no release to check against.
 function Test-Released([string]$Got) {
     $sums = Join-Path $Work 'SHA256SUMS'
     if (-not ((Test-Path -LiteralPath $sums) -and (Get-Item -LiteralPath $sums).Length -gt 0)) {
@@ -1096,12 +1125,11 @@ function Test-Released([string]$Got) {
     Say "Release $($script:Version)'s SOURCE names commit $Got, the one fetched."
 }
 
-# Whether rustup holds a toolchain for a channel.
 function Test-Toolchain([string]$Channel) {
     return [bool](@(rustup toolchain list 2>$null) -match ('^' + [regex]::Escape($Channel) + '-'))
 }
 
-# The toolchain this run added, recorded for the uninstall to name.
+# Records the toolchain that this run added, so that the uninstall can name it.
 function Add-ToolchainRecord {
     if (-not $script:Adding) { return }
     Set-StateValue 'installed_toolchain' "Rust $($script:Adding), which 'rustup toolchain uninstall $($script:Adding)' removes"
@@ -1110,7 +1138,7 @@ function Add-ToolchainRecord {
 
 function Initialize-Toolchain {
     Step 'The Rust toolchain'
-    # A toolchain this run adds is recorded once it is there, so the uninstall can name it.
+    # A toolchain that this run adds is recorded only once it is there.
     $pinned = ''
     $pin = Join-Path $script:Src 'rust-toolchain.toml'
     if (Test-Path -LiteralPath $pin) {
@@ -1137,8 +1165,8 @@ function Initialize-Toolchain {
     Write-Log "target: $script:Triple"
 }
 
-# The rustflags a config file of the repository gives the target, from an array of strings or a string
-# of words, with Unreadable set where a rustflags key has any other form.
+# Returns the rustflags that a config file of the repository sets for the target. It reads an array
+# of strings or one string of words, and sets Unreadable for any other form.
 function Get-RepoFlags([string]$Path) {
     $result = @{ Flags = @(); Unreadable = $false }
     if (-not (Test-Path -LiteralPath $Path)) { return $result }
@@ -1173,8 +1201,8 @@ function Get-RepoFlags([string]$Path) {
     return $result
 }
 
-# Sets a variable for this process and the programs it starts, an empty value included: .NET deletes a
-# variable set empty, so kernel32 sets that one.
+# Sets a variable for this process and the programs it starts. The .NET of Windows PowerShell
+# deletes a variable that is set to an empty value, so kernel32 sets that one.
 function Set-ProcessVariable([string]$Name, $Value) {
     if ($null -eq $Value -or "$Value") {
         [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
@@ -1209,7 +1237,7 @@ function Invoke-Build {
             $script:Made = 'baseline'
         }
     } elseif ($script:Build -eq 'avx512') {
-        # A version from before the AVX-512 builds has no settings for them, and its AVX2 ones run
+        # A version older than the AVX-512 builds has no settings for them, but its AVX2 ones run
         # here.
         $avx512 = Join-Path $script:Src '.cargo\x86-64-avx512.toml'
         if ((Test-Path $avx512) -and (Select-String -Path $avx512 -Pattern $section -Quiet)) {
@@ -1225,12 +1253,14 @@ function Invoke-Build {
             $script:Made = 'baseline'
         }
     }
-    # The repository's own flags, in the order Cargo would join them, given as CARGO_ENCODED_RUSTFLAGS,
-    # which takes the place of every other source: RUSTFLAGS, a target's variable and any config file.
+    # The repository's own flags, in the order Cargo would join them, are passed in
+    # CARGO_ENCODED_RUSTFLAGS. That variable takes the place of every other source: RUSTFLAGS, a
+    # target's own variable and any config file.
     $flags = @()
     foreach ($file in $files) {
         $read = Get-RepoFlags (Join-Path $script:Src $file)
-        # A rustflags key this script cannot read would build by flags it never saw, so nothing is built.
+        # If this script cannot read a rustflags key, the build would run without those flags, so
+        # nothing is built.
         if ($read.Unreadable) { Fail "$file sets rustflags for $($script:Triple) in a form this script cannot read, so nothing is built" }
         $flags += $read.Flags
     }
@@ -1251,15 +1281,15 @@ function Invoke-Build {
         foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
     if ($code -ne 0) { Fail 'the build failed' }
-    # Where rustup installed the toolchain as the build started, it is there now.
+    # rustup may have installed the toolchain only as the build started, so this looks again.
     if ($script:Adding -and (Test-Toolchain $script:Adding)) { Add-ToolchainRecord }
     $script:Built = Join-Path $script:Src 'target\release\cadence.exe'
     if (-not (Test-Path $script:Built)) { Fail "the build left no binary at $script:Built" }
     $script:From = 'source'
 }
 
-# Runs a binary's bench and asks its name, leaving the reason in Why if either is not the one wanted.
-# Fault is mismatch where it ran and answered otherwise, and run where it could not run here.
+# Runs a binary's bench and asks for its name, and leaves the reason in Why if either is not the one
+# wanted. Fault is mismatch if it ran and answered otherwise, and run if it could not run here.
 function Test-BenchAndName([string]$Binary, [string]$Want, [string]$Name) {
     $script:Fault = 'run'
     Say 'Running its bench.'
@@ -1279,7 +1309,7 @@ function Test-BenchAndName([string]$Binary, [string]$Want, [string]$Name) {
     if ($lines.Count -gt 0) { $got = ("$($lines[-1])".Trim() -split '\s+')[0] }
     Write-Log "bench: exit $code, $got; bench.txt: $Want"
     if ($code -ne 0) {
-        # STATUS_ILLEGAL_INSTRUCTION.
+        # This is STATUS_ILLEGAL_INSTRUCTION.
         $what = if ($code -eq -1073741795) { ' (an illegal instruction, one this processor lacks)' } else { '' }
         $script:Why = "it stopped in its bench with exit $code$what"
         return $false
@@ -1295,8 +1325,8 @@ function Test-BenchAndName([string]$Binary, [string]$Want, [string]$Name) {
         $script:Why = "it did not answer uci within $UciSeconds seconds, so it was stopped"
         return $false
     }
-    # One that stops while answering cannot run here, as one stopping in its bench cannot; only one
-    # that runs and names itself otherwise is a mismatch.
+    # A binary that stops while it answers cannot run here, as one that stops in its bench cannot.
+    # Only one that runs and gives another name is a mismatch.
     if ($script:UciRun.Failed) {
         $script:Why = "it cannot start on this system, $($script:UciRun.Failed)"
         return $false
@@ -1315,7 +1345,8 @@ function Test-BenchAndName([string]$Binary, [string]$Want, [string]$Name) {
     return $true
 }
 
-# A release calls itself by its version; a test base's build is the version's -dev- at its commit.
+# A release calls itself by its version. A test base's build calls itself by the version's -dev-
+# name and its commit.
 function Test-Build {
     Step 'Checking the build'
     $name = "Cadence $script:Version"
@@ -1329,8 +1360,8 @@ function Test-Build {
 
 # --- The install -------------------------------------------------------------------------------
 
-# Where the binary goes, in Dest and Target: --dir's folder, the folder the state records the binary
-# in while it is still there, or the default.
+# Sets Dest and Target, where the binary goes: --dir's folder, or the recorded folder while the
+# binary is still there, or the default.
 function Get-TargetPath {
     $previous = Get-StatePath 'binary'
     $script:Where = 'default'
@@ -1345,9 +1376,9 @@ function Get-TargetPath {
     $script:Target = Join-Path $script:Dest 'cadence.exe'
 }
 
-# The version this script recorded installing at Target, in Installed, and its build and whether it
-# came from a release binary or source in HeldBuild and HeldFrom, trusted only while the file there
-# has the SHA-256 recorded with it. The file itself is never run.
+# Leaves in Installed the version recorded for Target, and in HeldBuild and HeldFrom its build and
+# whether it came from a release or from source. The record is trusted only while the file has the
+# SHA-256 recorded with it, and the file itself is never run.
 function Get-InstalledVersion {
     $script:Installed = ''
     $script:HeldBuild = ''
@@ -1366,8 +1397,9 @@ function Get-InstalledVersion {
     $script:HeldFrom = Get-StateValue 'from'
 }
 
-# The published release binary with this SHA-256 in Released, by the digests GitHub's API lists for
-# every release's files; where that list cannot be read it returns false, with the reason in Unlisted.
+# Leaves in Released the published binary with this SHA-256, from the digests that GitHub's API
+# lists for the newest 100 releases. It returns false, with the reason in Unlisted, if that list
+# cannot be read.
 function Find-ReleasedAs([string]$Sum) {
     $script:Released = ''
     $script:Unlisted = ''
@@ -1390,8 +1422,8 @@ function Find-ReleasedAs([string]$Sum) {
     return $true
 }
 
-# The installers before this one recorded the path alone, so their install is known by its SHA-256
-# among the release's binaries, and recorded as this script records it; otherwise it may be replaced.
+# Earlier installers recorded only the binary's path, so their install is recognised by its SHA-256
+# among the release's binaries and then recorded in full. Any other file there may be replaced.
 function Find-EarlierInstall {
     Step 'The installed Cadence'
     $sum = Get-Sha256 $script:Target
@@ -1417,8 +1449,8 @@ function Find-EarlierInstall {
     } else {
         Say "An earlier installer put Cadence at $($script:Target) without recording its version."
     }
-    # Its version unknown, it is replaced by default only with the newest release, and only where it
-    # is some other release's binary rather than a file put there by hand.
+    # The version is unknown, so the file is replaced by default only with the newest release, and
+    # only if it is another release's binary and not one put there by hand.
     $default = $false
     if (-not $script:AskedVersion) {
         if (-not (Find-ReleasedAs $sum)) {
@@ -1439,9 +1471,9 @@ function Find-EarlierInstall {
     $script:Replace = $true
 }
 
-# The same version installed stops the run as up to date, unless another build or a build from source
-# is asked for; an older one is upgraded unless declined, and a newer one is kept unless a downgrade
-# is asked for.
+# If the same version is installed the run stops as up to date, unless another build or a build from
+# source is asked for. An older one is upgraded unless declined, and a newer one is kept unless a
+# downgrade is asked for.
 function Compare-Installed {
     Get-TargetPath
     Get-InstalledVersion
@@ -1450,8 +1482,8 @@ function Compare-Installed {
     if (-not $script:Earlier) { Step 'The installed Cadence' }
     $order = Compare-Version $script:Installed $script:Version
     if ($order -eq 0) {
-        # A baseline build was made where the target has no AVX2 or generic settings, so every build
-        # asked for there is that one.
+        # A baseline build was made for a target with no AVX2 or generic settings, so any build
+        # asked for there is that same one.
         if ($Arch -eq 'x86_64' -and $script:Asked -and $script:HeldBuild -ne $script:Build -and $script:HeldBuild -ne 'baseline') {
             $held = if ($script:HeldBuild) { " in the $($script:HeldBuild) build" } else { '' }
             Say "Cadence $($script:Version) is installed at $($script:Target)$held, and the $($script:Build) build is asked for, so it is replaced."
@@ -1488,7 +1520,8 @@ function Install-Binary {
     }
     $script:MadeBin = Get-FirstMissing $script:Dest
     New-Item -ItemType Directory -Force -Path $script:Dest | Out-Null
-    # A file this script has no record of is never run to ask its name, since it may not be Cadence.
+    # A file that this script has no record of is never run to ask its name, because it may not be
+    # Cadence.
     if ((Test-Path -LiteralPath $script:Target) -and -not $script:Replace) {
         Say "There is already a file at $($script:Target), whose version this script has no record of."
         if (-not (Ask 'Replace it?' ($script:Mode -eq 'update'))) { Stop-Install 'Kept the one there; nothing was installed.' }
@@ -1500,7 +1533,7 @@ function Install-Binary {
     }
     $previous = Get-StatePath 'binary'
     if ($previous -and (Test-Path -LiteralPath $previous) -and -not (Test-SameFile $previous $script:Target)) { Remove-Previous $previous }
-    # Whatever the steps above did, the install ends with the checked binary at the target.
+    # Whatever the steps above did, the install must end with the checked binary at the target.
     $want = Get-Sha256 $script:Built
     if (-not (Test-Path -LiteralPath $script:Target -PathType Leaf) -or (Get-Sha256 $script:Target) -ne $want) {
         Say "The binary at $($script:Target) was missing or changed after the install, so it is copied again."
@@ -1517,14 +1550,15 @@ function Install-Binary {
     Set-StateValue 'sha256' (Get-Sha256 $script:Target)
     Set-StateValue 'build' $(if ($script:Made) { $script:Made } else { $script:Build })
     Set-StateValue 'from' $script:From
-    # The folders this run made, so an uninstall removes them once they are empty.
+    # The folders that this run made are recorded, so that an uninstall can remove them once they
+    # are empty.
     foreach ($made in @(@('made_bin', $script:MadeBin), @('made_data', $script:MadeData))) {
         if ($made[1] -and -not (Get-StateValue $made[0])) { Set-StateValue $made[0] $made[1] }
     }
     Say "Installed $script:Target."
 }
 
-# The user PATH's entries as the registry holds them, with any %VARIABLE% unexpanded.
+# Returns the user PATH's entries as the registry holds them, with any %VARIABLE% left unexpanded.
 function Get-UserPath {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     if (-not $key) { return @() }
@@ -1535,8 +1569,9 @@ function Get-UserPath {
     }
 }
 
-# Writes the user PATH back as the kind of value it was, so a %VARIABLE% in it stays one, or removes it
-# once empty. Clearing a variable never set then tells running programs the environment changed.
+# Writes the user PATH back as the kind of value it was, so that a %VARIABLE% in it stays one, or
+# deletes it once empty. Clearing a variable that was never set then tells running programs that the
+# environment changed.
 function Set-UserPath([string[]]$Entries) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     try {
@@ -1550,8 +1585,8 @@ function Set-UserPath([string[]]$Entries) {
     [Environment]::SetEnvironmentVariable('CADENCE_INSTALLER_UNSET', $null, 'User')
 }
 
-# Removes a folder this script added to the user PATH, asking first unless Now is given, and returns
-# whether it is off the PATH: false where the user keeps it.
+# Removes a folder that this script added to the user PATH, and asks first unless Now is given. It
+# returns whether the folder is off the PATH, which is false if the user keeps it.
 function Remove-FromPath([string]$Added, [switch]$Now) {
     $entries = @(Get-UserPath)
     if ($entries -notcontains $Added) {
@@ -1565,15 +1600,15 @@ function Remove-FromPath([string]$Added, [switch]$Now) {
     return $true
 }
 
-# A copy an earlier run installed in another folder, offered for removal with the PATH entry this
-# script added for it, so the state names one install and the uninstall leaves nothing behind.
+# Offers to remove a copy that an earlier run installed in another folder, with the PATH entry this
+# script added for it. The record then names one install, and the uninstall leaves nothing behind.
 function Remove-Previous([string]$Previous) {
     if (Test-SameFile $Previous $script:Target) { return }
     $folder = Split-Path -Parent $Previous
     $sum = Get-StateValue 'sha256'
     $default = $true
     Say "An earlier run installed Cadence at $Previous."
-    # A copy that is no longer the file recorded there may be the user's own, so it is kept by default.
+    # A copy that is not the file recorded there may be the user's own, so it is kept by default.
     if (-not $sum) {
         Say 'No SHA-256 was recorded for it, so it may not be the file installed there.'
         $default = $false
@@ -1599,18 +1634,19 @@ function Remove-Previous([string]$Previous) {
     }
 }
 
-# The kept copies the state records, one slot name each.
+# Returns the slot name of each kept copy in the record.
 function Get-KeptSlots {
     return @(Get-StateLines | Where-Object { $_ -match '^(kept[0-9]+)_binary=' } | ForEach-Object { ($_ -split '_binary=')[0] })
 }
 
-# A copy the user keeps stays in the state under a slot of its own, with the PATH entry this script
-# added for its folder, so the uninstall can still offer to remove them.
+# Records a copy that the user keeps under a slot of its own, with the PATH entry this script added
+# for its folder. The uninstall can then still offer to remove them.
 function Save-Kept([string]$Previous, [string]$Folder, [string]$Sum) {
     $last = @(Get-KeptSlots | ForEach-Object { [int]$_.Substring(4) } | Sort-Object | Select-Object -Last 1)
     $slot = 'kept' + $(if ($last.Count -gt 0) { $last[0] + 1 } else { 1 })
     Set-StateValue "$($slot)_binary" $Previous
-    # Only a sum the copy still matches marks it as the file installed there.
+    # The SHA-256 is recorded only while the copy matches it, because it marks the copy as the file
+    # that was installed.
     if ($Sum -and (Get-Sha256 $Previous) -eq $Sum) { Set-StateValue "$($slot)_sha256" $Sum }
     $added = Get-StateValue 'path_windows'
     if ($added -and (Test-SameFile $added $Folder)) {
@@ -1619,8 +1655,8 @@ function Save-Kept([string]$Previous, [string]$Folder, [string]$Sum) {
     }
 }
 
-# A kept copy installed over becomes the install the state records, and its PATH entry goes back to
-# the key an install's own uses where that is free.
+# A kept copy that is installed over becomes the recorded install. Its PATH entry goes back to the
+# key that an install uses, where that is free.
 function Clear-KeptAt([string]$Target) {
     foreach ($slot in Get-KeptSlots) {
         if (-not (Test-SameFile (Get-StatePath "$($slot)_binary") $Target)) { continue }
@@ -1630,8 +1666,8 @@ function Clear-KeptAt([string]$Target) {
     }
 }
 
-# A kept copy, offered at the uninstall with the PATH entry this script added for it; yes by default
-# only while it is still the file installed there. Returns what stays.
+# Offers to remove a kept copy at the uninstall, with its PATH entry, and returns what stays. The
+# default is yes only while it is still the file that was installed.
 function Uninstall-Kept([string]$Slot) {
     $left = @()
     $bin = Get-StatePath "$($Slot)_binary"
@@ -1652,7 +1688,8 @@ function Uninstall-Kept([string]$Slot) {
     } else {
         Say "There is no Cadence at $bin any more."
     }
-    # A line install.sh kept in a profile under Git Bash is that script's to remove, so it is named.
+    # install.sh writes a PATH line to a profile only outside Windows, so this key is not expected
+    # here. If the record has one, only install.sh can remove the line, so it is only named.
     $rc = Get-StateValue "$($Slot)_path_rc"
     if ($rc) { $left += "the PATH line in $rc" }
     $added = Get-StateValue "$($Slot)_path_windows"
@@ -1666,14 +1703,14 @@ function Uninstall-Kept([string]$Slot) {
     return $left
 }
 
-# A folder other than the default is the caller's to manage, so the offer defaults to no there.
+# A folder other than the default is the user's own to manage, so the offer defaults to no there.
 function Add-ToPath {
     $dest = Split-Path -Parent $script:Target
     if (@($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -eq $dest.TrimEnd('\') }).Count -gt 0) {
         Say "$dest is already on your PATH."
         return
     }
-    # The user PATH a new terminal reads, which this one does not see until it is opened again.
+    # The user PATH that a new terminal reads, which this terminal does not see.
     $entries = @(Get-UserPath)
     if (@($entries | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -eq $dest.TrimEnd('\') }).Count -gt 0) {
         Say "$dest is already on your user PATH, for each new terminal."
@@ -1682,8 +1719,8 @@ function Add-ToPath {
     if (-not (Ask "Add $dest to your PATH, so a terminal finds cadence?" (Test-SameFile $dest $DefaultPrefix))) { return }
     Set-UserPath ($entries + $dest)
     Set-StateValue 'path_windows' $dest
-    # Each command on a line of its own, so it can be copied whole; a path with a space or a quote runs
-    # through &.
+    # Each command is printed on a line of its own, so that it can be copied whole. A path with a
+    # space or a quote in it runs only through &.
     Say 'Added. This window will not find cadence until you open a new one. To run it here now:'
     Say $(if ($script:Target -match "[ ']") { "& '" + $script:Target.Replace("'", "''") + "'" } else { $script:Target })
     Say "or put it on this window's PATH with:"
@@ -1691,15 +1728,15 @@ function Add-ToPath {
     Say 'If a new Windows Terminal tab still does not find cadence, close all of its windows and start it again.'
 }
 
-# How many tables a download left in the folder the state records; all 290 is a finished one.
+# Returns how many tables a download left in the recorded folder. A finished download has all 290.
 function Get-TablesHeld {
     $dir = Get-StatePath 'tables'
     if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return 0 }
     return @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -cmatch '^K[QRBNP]*vK[QRBNP]*\.rtb[wz]$' }).Count
 }
 
-# A download the state records that stopped part way: some tables, or a table half fetched, in its
-# folder. A folder emptied or removed since is not offered again.
+# Whether a recorded download stopped part way, which leaves some tables, or half of one, in its
+# folder. A folder that was emptied or removed since is not offered again.
 function Test-TablesUnfinished {
     if (-not (Get-StateValue 'tables')) { return $false }
     $held = Get-TablesHeld
@@ -1725,14 +1762,14 @@ function Get-Tables {
         return
     }
     $dir = Join-Path $DataDir 'syzygy\3-4-5'
-    # Recorded before anything is fetched, so a download that stops is offered again.
+    # Recorded before anything is fetched, so that a download which stops is offered again.
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Set-StateValue 'tables' $dir
     $sums = Join-Path $Work 'sha256'
     $listing = Invoke-Fetch "$TablesUrl/sha256" $sums
     if ($listing.Rc -eq 2) { Stop-Offline "the tables' published checksums" $listing.Trouble }
     if ($listing.Rc -ne 0) { Fail "could not download the tables' published checksums$($listing.Trouble)" }
-    # Every name becomes a path below, so each must be a table's name and each sum a SHA-256.
+    # Every name becomes a path below, so each must be a table's file name and each sum a SHA-256.
     $wanted = @(Get-Content -Path $sums | ForEach-Object {
         $parts = @("$_".Trim() -split '\s+')
         if ($parts.Count -ge 2) {
@@ -1752,7 +1789,7 @@ function Get-Tables {
     foreach ($table in $wanted) {
         $group = if ($table.File.EndsWith('.rtbw')) { '3-4-5-wdl' } else { '3-4-5-dtz' }
         $path = Join-Path $dir $table.File
-        # A table already here and matching its checksum is kept as it is.
+        # A table that is already here and matches its checksum is kept.
         $have = (Test-Path -LiteralPath $path) -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() -eq $table.Sum)
         if (-not $have) {
             $fetched++
@@ -1797,8 +1834,8 @@ function Show-Done {
     Say "Report bugs as GitHub issues: $IssuesUrl"
 }
 
-# The install record keeps the keys of whatever the user keeps, and goes once everything has, with
-# the folders the install made once they are empty.
+# The install record keeps the keys of whatever the user keeps. Once nothing is left it is deleted,
+# with the folders that the install made, once they are empty.
 function Uninstall-Cadence {
     Step 'Uninstalling Cadence'
     $kept = @()
@@ -1808,7 +1845,8 @@ function Uninstall-Cadence {
         $folder = if ($script:Prefix) { $script:Prefix } else { $DefaultPrefix }
         $bin = Join-Path $folder 'cadence.exe'
     }
-    # A kept copy where an install would be is offered as the kept copy it is, below.
+    # A kept copy that stands where an install would be is offered further down, as the kept copy it
+    # is.
     $keptThere = (-not $recorded) -and @(Get-KeptSlots | Where-Object { Test-SameFile (Get-StatePath "$($_)_binary") $bin }).Count -gt 0
     if ($keptThere) {
     } elseif (Test-Path $bin) {
@@ -1816,7 +1854,7 @@ function Uninstall-Cadence {
         if ($recorded) {
             $remove = Ask "Remove $($bin)?" $true
         } else {
-            # A file this script has no record of may not be its own, as the install side holds too.
+            # A file that this script has no record of may not be its own.
             Say "There is no install record, so $bin may not be one this installer put there: it is removed only if you answer yes here, and --yes alone keeps it."
             if (-not $script:Yes) { $remove = Ask "Remove $($bin)?" $false }
         }
@@ -1856,7 +1894,8 @@ function Uninstall-Cadence {
     } else {
         Remove-StateValue 'tables'
     }
-    # What this script installed to build Cadence is the user's to keep or remove, so it is named.
+    # What this script installed to build Cadence is for the user to keep or remove, so it is only
+    # named.
     foreach ($key in @('installed_compiler', 'installed_rust', 'installed_toolchain')) {
         $what = Get-StateValue $key
         if ($what) { Say "To build Cadence, this installer also installed $what." }
@@ -1864,7 +1903,8 @@ function Uninstall-Cadence {
     if ($kept.Count -gt 0) {
         if (Test-Path -LiteralPath $State) { Say "The install record at $State is kept for what stays: $($kept -join ', ')." }
     } else {
-        # The folders the first install made go once empty, after the record that names them.
+        # The folders that the first install made are removed once they are empty, after the record
+        # that names them.
         $script:MadeData = Get-StatePath 'made_data'
         $script:MadeLog = Get-StatePath 'made_log'
         if (Test-Path -LiteralPath $State) { Remove-Item -Force -LiteralPath $State }
@@ -1898,8 +1938,8 @@ try {
         if (-not $script:Source -or -not $script:Version) { Find-Release }
         Compare-Installed
         if ($script:UpToDate) {
-            # Up to date, the run stops, and only tablebases asked for by name or a download that stopped
-            # are still fetched.
+            # When Cadence is up to date the run stops here, and still fetches only tables asked for
+            # by name or a download that stopped.
             if ($script:Tables -or (Test-TablesUnfinished)) { Get-Tables }
         } else {
             if (-not $script:Source) { Test-Binary }
@@ -1937,7 +1977,7 @@ try {
         Write-Host "The log is at $Log."
     } else {
         Remove-Item -Force -Path $Log -ErrorAction SilentlyContinue
-        # The uninstall's own log was the last thing in them, so they go once it does.
+        # These can be removed only now, because the uninstall's own log was the last thing in them.
         if ($script:CleanDirs) {
             foreach ($dir in @((Join-Path $AppDir 'syzygy'), $AppDir)) {
                 if ((Test-Path -LiteralPath $dir -PathType Container) -and @(Get-ChildItem -Force -LiteralPath $dir).Count -eq 0) {

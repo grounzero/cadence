@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A net of whichever width its header names, so a caller need not know the width to load one.
+//! A net whose width is known only from its header, so that a caller can load one of any width.
 
 use std::sync::Arc;
 
@@ -9,8 +9,8 @@ use super::{
     HEADER_LEN, HIDDEN, Inputs, LoadError, Network, Outputs, Provenance, WIDE, WIDER, payload_len,
 };
 
-/// One expression over the net of whichever width `$any` holds, so a width is one arm here and
-/// not one in every method.
+/// Runs one expression on the net at whichever width it has. The loaders and `hidden` name the
+/// widths themselves, so a new width must be added there as well as here.
 macro_rules! each_width {
     ($any:expr, |$net:ident| $body:expr) => {
         match $any {
@@ -21,8 +21,7 @@ macro_rules! each_width {
     };
 }
 
-/// A net of any width this build reads, as its header names it, shared by every search that
-/// scores with it.
+/// Behind an `Arc`, so that every search thread scores with one copy of the weights.
 #[derive(Clone)]
 pub enum AnyNetwork {
     Narrow(Arc<Network<HIDDEN>>),
@@ -31,8 +30,6 @@ pub enum AnyNetwork {
 }
 
 impl AnyNetwork {
-    /// The width the header names picks the loader, once its magic and format are this build's.
-    ///
     /// # Errors
     ///
     /// As `file_len`, then as `Network::load`.
@@ -44,7 +41,7 @@ impl AnyNetwork {
         })
     }
 
-    /// `from_bytes`, and a self-play provenance.
+    /// As `Network::for_datagen`, at the width the header names.
     ///
     /// # Errors
     ///
@@ -57,20 +54,18 @@ impl AnyNetwork {
         })
     }
 
-    /// The length of the file whose first bytes are `head`, from its header alone, so a foreign
-    /// file is named as one before its length is weighed.
+    /// The length the whole file must have, worked out from the header in `head`. The header is
+    /// checked first, so a file that is not a net is refused as one and not for its length.
     ///
     /// # Errors
     ///
     /// `Magic`, `Format`, `Width`, `Inputs` or `Outputs` for a header this build does not read, and
-    /// `Length` for one too short to name a width.
+    /// `Length` where `head` begins as a net does but ends before its header does.
     pub fn file_len(head: &[u8]) -> Result<usize, LoadError> {
         let (inputs, outputs, hidden) = AnyNetwork::shape(head)?;
         Ok(HEADER_LEN + inputs.payload_len_with(outputs, hidden))
     }
 
-    /// The input layout, the output layers and the width the header in `head` names, once its
-    /// magic and format are this build's.
     fn shape(head: &[u8]) -> Result<(Inputs, Outputs, usize), LoadError> {
         if !head.starts_with(&MAGIC) {
             return Err(LoadError::Magic);
@@ -91,14 +86,12 @@ impl AnyNetwork {
         Ok((inputs, outputs, hidden))
     }
 
-    /// The loader for the net a build ships: `None` for no bytes, else a self-play net or one
-    /// naming `LEELA_MIX`, which play and the bench take and datagen does not.
+    /// As `Network::shipped`, at the width the header names.
     #[must_use]
     pub fn shipped(bytes: &[u8]) -> Option<Result<AnyNetwork, LoadError>> {
         (!bytes.is_empty()).then(|| AnyNetwork::load_shipped(bytes))
     }
 
-    /// `shipped`'s answer at the width the header names.
     fn load_shipped(bytes: &[u8]) -> Result<AnyNetwork, LoadError> {
         Ok(match AnyNetwork::shape(bytes)?.2 {
             WIDER => Network::<WIDER>::load_shipped(bytes)?.into(),
@@ -122,13 +115,12 @@ impl AnyNetwork {
         each_width!(self, |net| net.manifest())
     }
 
-    /// The output layers the header names, which every evaluation's bucket picks among.
     #[must_use]
     pub fn outputs(&self) -> Outputs {
         each_width!(self, |net| net.outputs())
     }
 
-    /// The units a perspective, which the header names.
+    /// The net's width: how many sums it keeps for each perspective.
     #[must_use]
     pub fn hidden(&self) -> usize {
         match self {

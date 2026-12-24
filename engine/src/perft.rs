@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cadence perft [--divide] [--threads N] <fen | startpos> <depth>`. Root moves are dealt to
-//! worker threads, each with its own `Board` and nothing shared.
+//! Perft counts every line of legal moves to a given depth, which checks the move generator against
+//! known totals. The root moves are dealt out to threads that each have a board of their own, so
+//! the total is the same for any number of threads.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,7 +18,8 @@ pub const USAGE: &str = "usage: cadence perft [--divide] [--threads N] <fen | st
 
 const STARTPOS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-/// The FEN is whatever lies between the flags and the final depth token, so it needs no quoting.
+/// The FEN is every word between the flags and the depth, so it needs no quotes on the command
+/// line.
 struct Args {
     divide: bool,
     threads: usize,
@@ -85,8 +87,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    // Counted, not refused: a king is never a target, so the recursion terminates as for any
-    // position, and refusing a FEN typed on purpose helps nobody.
+    // The position is counted anyway, because someone typed it on purpose. That is safe, because no
+    // move can take a king, and generating moves needs one on each side.
     if root.opponent_in_check() {
         eprintln!(
             "cadence perft: the side not to move is in check; no legal play reaches this position"
@@ -108,7 +110,6 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Each root move's count under `--divide`, then the total, the time and the rate.
 fn write_counts(rows: &[(String, u64)], divide: bool, elapsed: Duration) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     if divide {
@@ -118,7 +119,7 @@ fn write_counts(rows: &[(String, u64)], divide: bool, elapsed: Duration) -> std:
     }
     let nodes: u64 = rows.iter().map(|(_, n)| n).sum();
     let millis = elapsed.as_millis();
-    #[allow(clippy::cast_precision_loss, reason = "display only")]
+    #[allow(clippy::cast_precision_loss, reason = "the rate is only printed")]
     let nps = if millis == 0 {
         0
     } else {
@@ -130,7 +131,6 @@ fn write_counts(rows: &[(String, u64)], divide: bool, elapsed: Duration) -> std:
     out.flush()
 }
 
-/// Depth 1 is the root move list, counted in bulk.
 fn root_split(root: &Board, fen: &str, depth: u32, threads: usize) -> Vec<(String, u64)> {
     if depth == 0 {
         return vec![("-".to_string(), 1)];
@@ -140,7 +140,8 @@ fn root_split(root: &Board, fen: &str, depth: u32, threads: usize) -> Vec<(Strin
     let moves: Vec<_> = legal.iter().collect();
     let threads = threads.min(moves.len()).max(1);
 
-    // Dynamic balancing: root subtrees vary widely in size.
+    // Each thread takes the next move as soon as it is free, because some root moves have far more
+    // lines below them than others.
     let next = Mutex::new(0usize);
     let results: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::with_capacity(moves.len()));
     std::thread::scope(|scope| {
@@ -169,8 +170,8 @@ fn root_split(root: &Board, fen: &str, depth: u32, threads: usize) -> Vec<(Strin
     results.into_inner().expect("results lock")
 }
 
-/// Where a castling king or rook stands off its standard square, so a standard position's castling
-/// is spelled as a GUI spells it and a Chess960 one's king takes rook.
+/// Decides how castling is printed. In a standard position the king moves two squares, as a GUI
+/// writes it, and where a king or rook starts elsewhere the king takes its own rook.
 fn castles_as_chess960(board: &Board) -> bool {
     let layout = board.layout();
     for c in Colour::ALL {

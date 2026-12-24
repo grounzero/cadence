@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A failure here is a fact about the fixture or its reader, not the move generator. They also
-//! catch the fixture contradicting itself, as where the summary table and the TSV block restate one
-//! number.
+//! A failure here means that the perft fixture, or the code that reads it, is wrong, and not the
+//! move generator. The fixture states some numbers twice, and these tests also check that the
+//! copies agree.
 
 mod support;
 
@@ -19,9 +19,9 @@ fn corpus_section_1_is_six_positions_with_contiguous_depths() {
     }
 }
 
-/// An empty cell must keep the space between its pipes: the reader trims repeated pipes, so `033
-/// ||` reads one column short. Today only a trailing column would vanish, so nothing else would
-/// notice until an absent value is not last in its row.
+/// An empty cell must keep a space between its pipes, because the reader strips repeated pipes from
+/// the ends of a row and would lose the column. Every empty cell is at the end of its row, where a
+/// lost column changes nothing else, so no other test would notice.
 #[test]
 fn corpus_section_1_summary_rows_all_have_eight_columns() {
     let names: Vec<String> = support::standard_positions()
@@ -79,7 +79,7 @@ fn corpus_section_1_summary_table_agrees_with_the_tsv_block() {
     }
 }
 
-/// `tests/standard_perft.rs` names the gate and the command.
+/// The command at the top of `standard_perft.rs` runs these two positions to these depths.
 #[test]
 fn corpus_holds_the_completion_gate_values() {
     let startpos = support::standard("startpos");
@@ -126,7 +126,8 @@ fn corpus_section_2_is_twenty_distinct_arrays_to_depth_5() {
     }
 }
 
-/// That row is what shows the Chess960 and standard paths agree.
+/// Array 518 is the ordinary start position, so this row is where the fixture's Chess960 counts can
+/// be compared with its standard ones.
 #[test]
 fn corpus_dfrc_control_array_matches_the_standard_start_position() {
     let control = support::dfrc(518, 518);
@@ -180,8 +181,6 @@ fn corpus_castling_block_is_thirty_consistent_cases() {
     }
 }
 
-/// As many moves as the position's own castling-block row says at depth 1, including both moves the
-/// proof turns on.
 #[test]
 fn corpus_ambiguity_proofs_agree_with_their_own_perft_rows() {
     let proofs = support::ambiguity_proofs();
@@ -214,7 +213,6 @@ fn corpus_ambiguity_proofs_agree_with_their_own_perft_rows() {
     }
 }
 
-/// Agrees with the `d1` column and with its own stated count.
 #[test]
 fn corpus_move_lists_agree_with_their_node_counts() {
     let mut cases = support::edge_cases();
@@ -278,7 +276,7 @@ fn corpus_check_annotations_name_moves_from_their_own_lists() {
     }
 }
 
-/// Block names are the addressing scheme.
+/// Tests find their data by block name, so no two blocks may share one.
 #[test]
 fn corpus_block_names_are_unique() {
     let names = support::block_names();
@@ -294,7 +292,8 @@ fn corpus_block_names_are_unique() {
     );
 }
 
-/// Mirroring is an exact symmetry, so a difference is a transcription error, not a chess fact.
+/// A position and its mirror image have the same counts, so a difference is a copying mistake in
+/// the fixture.
 #[test]
 fn corpus_castling_mirrors_agree_with_their_originals() {
     let cases = support::castling_cases();
@@ -324,7 +323,6 @@ fn corpus_castling_mirrors_agree_with_their_originals() {
     }
 }
 
-/// The White rows must be those arrays' own start FENs.
 #[test]
 fn corpus_immediate_castles_reference_real_arrays() {
     let rows = support::immediate_castles();
@@ -352,7 +350,6 @@ fn corpus_immediate_castles_reference_real_arrays() {
     }
 }
 
-/// Otherwise the row compares two different positions.
 #[test]
 fn corpus_fen_notation_rows_differ_only_in_the_castling_field() {
     let rows = support::fen_notations();
@@ -395,7 +392,6 @@ fn corpus_rights_captures_only_remove_rights() {
     }
 }
 
-/// The row must also be one of the edge cases.
 #[test]
 fn corpus_ep_evasion_destination_is_outside_the_mask() {
     let rows = support::ep_evasions();
@@ -432,7 +428,8 @@ fn corpus_capacity_position_is_at_the_move_bound() {
     assert_eq!(unique.len(), 218, "a move is listed twice");
 }
 
-/// And list exactly its root moves: a divide that does not sum to the total is worse than none.
+/// A divide gives the count under each first move, to show which move a wrong total comes from. If
+/// the parts did not add up to the total, it would point at the wrong move.
 #[test]
 fn corpus_divides_sum_to_their_perft_totals() {
     let rows = support::divides();

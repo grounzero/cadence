@@ -4,37 +4,34 @@ exclude  = ["xtask", "train"]
 resolver = "3"
 
 [workspace.package]
-# One version for the whole workspace. The six crates are built from one
-# tree at one commit, so they must not be able to disagree about which
-# version they are; only `cadence-engine`'s reaches the UCI id, and a
-# per-crate version would leave the other five frozen while it advanced.
-# The minor marks a milestone and is cut when that milestone opens; the patch
-# counts the changes that passed a test, and the fixes to how the engine
-# plays, inside it. The archived binary is
-# still what identifies a promotion, because a version says which release a
-# build is and not what it played like.
+# One version for the whole workspace, because all six crates are built from one tree at one commit.
+# Only the version of `cadence-engine` reaches the UCI id, so with one each the others would fall
+# behind unseen.
+#
+# The minor version marks a milestone and goes up when work on it starts. The patch version counts
+# the changes that passed a test, and the fixes to how the engine plays.
 version      = "0.7.2"
 edition      = "2024"
 rust-version = "1.100"
 license      = "GPL-3.0-or-later"
 repository   = "https://github.com/grounzero/cadence"
 
-# `unsafe_code = "forbid"` is deliberately NOT here: a Cargo-level `forbid`
-# arrives as `--forbid unsafe_code` on the rustc command line, where nothing
-# downstream can relax it for a crate that is ever granted an exception. Each
-# crate sets it in its own root instead, visible to a reader of that file.
+# Every crate but `cadence-unsafe` forbids unsafe code in its own root file, and not here. Cargo
+# would pass a `forbid` to rustc on the command line, where nothing could relax it for that one
+# crate.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-# The proofs build under `cargo kani` alone, which sets `cfg(kani)`.
+# Only `cargo kani`, which builds the proofs, sets `cfg(kani)`.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
-# A dependency no target uses fails the build. Cargo checks only the normal and build tables.
+# A dependency that no target uses fails the build. Cargo checks only the normal and the build
+# dependencies, not the dev ones.
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# Allowed back: these fire constantly in engine code and drown real findings.
+# Allowed again, because these fire so often in engine code that they hide real findings.
 cast_possible_truncation = "allow"   # u8 square arithmetic is the domain
 cast_sign_loss           = "allow"
 similar_names            = "allow"   # from_sq/to_sq, rook_from/rook_to
@@ -45,18 +42,14 @@ unreadable_literal       = "allow"   # magics, zobrist seeds
 lto           = "fat"
 codegen-units = 1
 panic         = "abort"
-# Required by the bench determinism contract. Note that Cargo silently ignores
-# `panic = "abort"` for the test profile; verified on 1.97.1 to compile, run
-# and pass with no warning.
+# The bench's node count must be a function of the source alone, so this stays off. Cargo silently
+# ignores `panic = "abort"` in the test profile.
 incremental   = false
 
-# The test profile is the dev profile with light optimisation. Debug
-# assertions and overflow checks stay on; what changes is that `cargo test`
-# runs the engine at a usable speed -- the full bench at its real depth takes
-# about a second in this profile and fifteen unoptimised, and the bench gate
-# runs it several times. Measured on Apple silicon: the whole fast tier takes
-# 23 s with the bench gate in it at opt-level 1, against 17 s before the gate
-# existed at opt-level 0. The test binaries and the `cadence` binary the
-# integration tests spawn are both built with this profile.
+# The dev profile with light optimisation, where debug assertions and overflow checks stay on. The
+# full bench takes about a second in it and fifteen unoptimised, and the tests run the bench several
+# times.
+#
+# The `cadence` binary that the integration tests start is built with this profile too.
 [profile.test]
 opt-level = 1

@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The quantised checkpoint's loss, from the engine's own evaluation, against the trainer's: a net
-//! read as trained passes, and one whose output perspectives are read the other way round fails.
+//! The loss of a quantised checkpoint, from the engine's own evaluation, must match the trainer's.
+//! A net read with its two output perspectives swapped must fail.
 
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN};
 use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, Network, Provenance, WIDE, WIDER};
 use cadence_train::validate::{Example, quantised_check};
 
 const SCALE: f32 = 400.0;
 
-/// Positions with White to move from random games, each labelled with the net's own score, so a
-/// net read as trained scores them at a loss of zero with the result left out.
+/// Each position is labelled with the net's own score, so that a net read as it was trained has a
+/// loss of zero once the result is left out.
 fn labelled<const H: usize>(net: &Network<H>) -> Vec<Example> {
     let mut rng = Rng::new(17);
     let mut out = Vec::new();
@@ -44,8 +44,7 @@ fn labelled<const H: usize>(net: &Network<H>) -> Vec<Example> {
     out
 }
 
-/// The net's payload with its two perspectives' output weights exchanged, as an export read in the
-/// other order would give it.
+/// What an export would give if it took the two perspectives in the other order.
 fn swapped(payload: &[u8]) -> Vec<u8> {
     let mut out = payload.to_vec();
     let first = 2 * (PAYLOAD_LEN / 2 - 2 * HIDDEN - 1);
@@ -74,7 +73,6 @@ fn an_export_read_with_its_perspectives_swapped_fails_the_bar() {
     assert!(error.contains("outside"), "{error}");
 }
 
-/// A wide net's checkpoint is read at the width its length names, and passes the bar as trained.
 #[test]
 fn a_wide_net_read_as_trained_passes_the_bar() {
     let net = Network::<WIDE>::generate(5, Provenance::SelfPlay);
@@ -85,8 +83,6 @@ fn a_wide_net_read_as_trained_passes_the_bar() {
     assert!(loss < 1e-6, "{loss}");
 }
 
-/// A checkpoint of the third width is read at the width its length names, and passes the bar as
-/// trained.
 #[test]
 fn a_third_width_net_read_as_trained_passes_the_bar() {
     let net = Network::<WIDER>::generate(5, Provenance::SelfPlay);
@@ -97,7 +93,7 @@ fn a_third_width_net_read_as_trained_passes_the_bar() {
     assert!(loss < 1e-6, "{loss}");
 }
 
-/// The seeded net's weights behind a header naming mirrored inputs.
+/// The header names mirrored inputs, although the weights are a plain net's.
 fn mirrored() -> (Vec<u8>, Network) {
     let payload = Network::seeded(5, Provenance::SelfPlay).to_bytes()[HEADER_LEN..].to_vec();
     let net = Network::<HIDDEN>::load_payload_as(
@@ -111,8 +107,8 @@ fn mirrored() -> (Vec<u8>, Network) {
     (payload, net)
 }
 
-/// A checkpoint is scored under the layout its run recorded: weights trained as mirrored pass the
-/// bar read as mirrored and fail it read as plain, and plain weights fail it read as mirrored.
+/// Weights read under the wrong layout must fail, whichever of the two layouts they were trained
+/// with.
 #[test]
 fn a_net_is_scored_under_the_layout_it_was_trained_with() {
     let (payload, net) = mirrored();
@@ -140,8 +136,8 @@ fn a_net_is_scored_under_the_layout_it_was_trained_with() {
     );
 }
 
-/// Castling positions, Chess960's among them, each with the file White's king and then Black's
-/// lands on, as the index test has them.
+/// Each position comes with the files that White's king and then Black's land on. The index test
+/// has these nine and one more.
 const CASTLES: [(&str, [u8; 2]); 9] = [
     (
         "r3k2r/pppppppp/2n5/8/8/5N2/PPPPPPPP/R3K2R w KQkq - 0 1",
@@ -160,8 +156,8 @@ const CASTLES: [(&str, [u8; 2]); 9] = [
     ("2rk4/pppppppp/8/8/8/8/PPPPPPPP/2RK4 w Cc - 0 1", *b"cc"),
 ];
 
-/// Each castling position before any castle and after both sides have castled, White to move in
-/// both, labelled with the net's own score.
+/// White is to move in both boards of a position, before any castle and after both sides have
+/// castled.
 fn castled<const H: usize>(net: &Network<H>) -> Vec<Example> {
     let mut out = Vec::new();
     for (fen, files) in CASTLES {
@@ -203,8 +199,8 @@ fn castled<const H: usize>(net: &Network<H>) -> Vec<Example> {
     out
 }
 
-/// The same on castling positions, Chess960's among them, where a king has crossed the middle,
-/// stayed on its half, stayed on its square or traded squares with its rook.
+/// Castling is where a king may cross the middle, stay on its half, stay on its square or trade
+/// squares with its rook.
 #[test]
 fn a_mirrored_net_is_scored_as_trained_on_castling_positions() {
     let (payload, net) = mirrored();

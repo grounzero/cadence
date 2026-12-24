@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a node is expected to return, read from how its parent searched it. The late move
-//! reduction reads it, taking one ply more from a late move at an expected cut node.
+//! What a node is expected to return, judged from how its parent searched it. Late move reductions
+//! use it to reduce more where a cut is expected.
 
-/// A PV node has the window open; a cut node is expected to fail high, and an all node to fail low.
+/// `Pv` has an open window, `Cut` is expected to score at least beta, and `All` at most alpha.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Expected {
     Pv,
@@ -11,21 +11,21 @@ pub enum Expected {
     All,
 }
 
-/// How a parent searched the child.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Via {
     /// The first move, with the parent's own window.
     First,
-    /// The open window again, after a null window was beaten.
+    /// Again with an open window, because the move beat alpha in a null window.
     Open,
-    /// A late move's reduced null-window search.
+    /// A late move at reduced depth, in a null window.
     Reduced,
-    /// Any other null window at the full depth, the capture probe's included.
+    /// Any other null window at full depth, `ProbCut`'s included.
     Null,
 }
 
 impl Expected {
-    /// A full-depth null window expects the opposite of a cut parent, and a cut under any other.
+    /// In a null window at full depth, the children of a cut node are expected not to cut, and
+    /// those of any other node are.
     #[must_use]
     pub const fn child(self, via: Via) -> Expected {
         match (via, self) {
@@ -39,23 +39,22 @@ impl Expected {
 #[cfg(debug_assertions)]
 use cadence_core::Move;
 
-/// One call into the main search, as a debug build records it for the gates.
+/// One call into the main search, recorded by debug builds for the tests.
 #[cfg(debug_assertions)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Call {
     pub ply: usize,
     pub depth: u32,
-    /// The parent's kind and how it searched the child; `None` where the caller named the kind
-    /// outright, as the root, the null move and the gates' seam do.
+    /// `None` where the caller chose the kind itself, as the root, the null move, a verification
+    /// and the tests do.
     pub asked: Option<(Expected, Via)>,
     pub kind: Expected,
-    /// Whether the window it was given is open.
     pub open: bool,
-    /// The move into it: `Move::NULL` at the first ply recorded and below the null move.
+    /// `Move::NULL` at the first ply recorded and after a null move.
     pub moved: Move,
-    /// The extensions its line has taken above it.
+    /// How many plies of extension the line took to reach this call.
     pub extensions: u32,
-    /// How many verifications enclose it; the first call of each is its node searched again, at
-    /// the node's own ply.
+    /// How many verifications this call is inside. The first call of each has the same ply as the
+    /// node it searches again.
     pub verifying: u32,
 }

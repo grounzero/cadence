@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The source every build script includes, held to what a checkout and an export each hold.
-
 #![allow(dead_code)]
 
 include!("../../build_facts.rs");
@@ -16,8 +14,6 @@ fn scratch(name: &str, held: Option<&str>) -> PathBuf {
     dir
 }
 
-/// Only a whole commit is one: the placeholder, a short hash, upper case and a second line are
-/// each a tree that names nothing.
 #[test]
 fn an_export_names_its_commit_and_anything_else_names_none() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
@@ -38,7 +34,6 @@ fn an_export_names_its_commit_and_anything_else_names_none() {
     }
 }
 
-/// A scratch tree is no repository of its own, wherever the temporary directory sits.
 #[test]
 fn a_tree_with_no_repository_of_its_own_has_no_root() {
     let dir = scratch("rootless", None);
@@ -47,8 +42,8 @@ fn a_tree_with_no_repository_of_its_own_has_no_root() {
     assert_eq!(root, None);
 }
 
-/// The checkout holds the placeholder and marks the file for `git archive`, or an export would
-/// carry the placeholder and name nothing.
+/// Without the `export-subst` mark in `.gitattributes`, `git archive` would export the placeholder
+/// and the build could name no commit.
 #[test]
 fn this_tree_holds_the_placeholder_and_marks_it_for_export() {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR"))

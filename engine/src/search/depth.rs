@@ -1,43 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A re-search can undo every move's reduction here; the rules that cannot be undone are in
-//! `pruning`, and [`iir_reduction`], which shortens the node itself, is the one exception.
+//! How much deeper or shallower a move is searched, and when to ask if the table's move is
+//! singular. A second search can undo each late move's reduction, but not [`iir_reduction`], the
+//! null move's or a verification's; rules that skip without any search are in `pruning`.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
 use crate::score::{self, Score};
-use crate::tt::{Bound, Hit};
+use crate::transposition_table::{Bound, Hit};
 use crate::tune::{MILLI, Tunable, Tunables};
 
-/// The backstop beside the count's cap at the root depth, which refuses a grant here first. At
-/// bench depths an extended line ends on depth, not ply.
+/// Without a limit, a long run of checks could extend a line all the way to `MAX_PLY`. When the
+/// singular question is on, the limit in [`headroom`] stops a line before this one does.
 const EXTEND_WITHIN: usize = 2;
 
-/// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended
-/// against a side holding [`EXTEND_FEW`] or less in pieces.
+/// How far ahead a side must be, in pawns (pieces count 3, 3, 5 and 9), before its checks stop
+/// being extended. A queen against a lone king nearly always has another check to give, and
+/// extending them all makes the search explode.
 pub const EXTEND_LEAD: u32 = 5;
 
-/// The most a side in check may hold in pieces, counted as for the lead, for the checks against it
-/// to go unextended: one minor. A rook, a queen or a second minor keeps them extended at any lead.
+/// Checks stop being extended only against a side with at most this much in pieces, which is one
+/// knight or bishop.
 pub const EXTEND_FEW: u32 = 3;
 
-/// `check` is the child's `in_check`, read on `board` after the move is made. The material is
-/// counted only for a check the cap would extend.
+/// `board` and `check` are the position after the move. The material is counted last, because few
+/// moves give check.
 #[must_use]
 pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32 {
     u32::from(check && within_reach(ply, root_depth) && !checks_from_ahead(board))
 }
 
-/// Whether a line may still be extended at `ply`, for any reason.
+/// One limit for every kind of extension, which always applies. It has nothing to do with the
+/// search's `reach`, and a line inside it may still be refused by [`headroom`].
 #[must_use]
 pub(super) fn within_reach(ply: usize, root_depth: u32) -> bool {
     ply < EXTEND_WITHIN * root_depth as usize
 }
 
-/// Whether the side that has just moved leads the side to move, which holds [`EXTEND_FEW`] or less
-/// in pieces, by [`EXTEND_LEAD`] pawns or more.
+/// Asked after the move is made, so the side in check is the side to move.
 #[must_use]
 pub fn checks_from_ahead(board: &Board) -> bool {
     let checked = board.side_to_move();
@@ -61,54 +63,57 @@ fn pieces(board: &Board, c: Colour) -> u32 {
     .sum()
 }
 
-/// The most plies a line from a node searched to `depth` runs before quiescence: twice the depth,
-/// since where the set asks a node's extensions below it are held to its depth, and one more for
-/// quiescence's evasion. Without the question only checks extend, as they always did.
+/// How much a line from here can add to the fifty-move count: its extensions at most double its
+/// length, and a quiet reply to check in the quiescence search adds one more. If both sides keep
+/// giving check it can add more, in the quiescence search or, with the singular question off,
+/// before it.
 #[must_use]
 pub const fn line_plies(depth: u32) -> u32 {
     depth.saturating_mul(2).saturating_add(1)
 }
 
-/// What a line may still be extended by: its extensions of every kind stop at the root depth, so no
-/// interior node lies past twice the root depth from the root.
+/// A line may take no more plies of extension in all than the root depth, so no node of the main
+/// search lies deeper than twice the root depth.
 #[must_use]
 pub fn headroom(taken: u32, root_depth: u32) -> u32 {
     root_depth.saturating_sub(taken)
 }
 
-/// A positive extension held to the line's headroom. A negative one is a reduction of one move and
-/// reads none.
+/// A negative extension only shortens one move, so no limit applies to it.
 #[must_use]
 pub fn granted(ext: i32, taken: u32, root_depth: u32) -> i32 {
     ext.min(i32::try_from(headroom(taken, root_depth)).unwrap_or(i32::MAX))
 }
 
-/// The child's count, which never falls: a negative extension gives no headroom back.
+/// A negative extension does not give a later one more room.
 #[must_use]
 pub fn counted(taken: u32, ext: i32) -> u32 {
     taken.saturating_add(ext.max(0).unsigned_abs())
 }
 
-/// One ply below the parent, moved by the extension, and never below the quiescence search.
+/// Never below 0, which is the quiescence search.
 #[must_use]
 pub fn child_depth(depth: u32, ext: i32) -> u32 {
     depth.saturating_add_signed(ext).saturating_sub(1)
 }
 
-/// A shallowest depth that asks nowhere, which the handcrafted evaluation's search reads so that it
-/// searches as `0.6.0` did. The count's cap at the root depth is off with it.
+/// The value of `SingularDepth` that turns the singular question off. The handcrafted evaluation's
+/// search uses it.
 pub const SINGULAR_OFF: i32 = 0;
 
-/// Whether a search reading `tunables` asks the singular question and caps each line's extensions.
+/// The limits on how many plies of extension a line takes, in [`headroom`] and in the search's
+/// `reach`, also apply only when this is true. The limit on the ply, `EXTEND_WITHIN`, always does.
 #[must_use]
 pub fn asks_singular(tunables: &Tunables) -> bool {
     tunables.get(Tunable::SingularDepth) != SINGULAR_OFF
 }
 
-/// How far below the node's depth a stored entry may lie and still be evidence.
+/// A stored score searched more than this many plies less deeply than the node is too weak to judge
+/// its move by.
 const SINGULAR_WITHIN: u32 = 3;
 
-/// Saturating, so the function is total at any depth and margin.
+/// The score another move must reach to show that the table's move is not singular. Cannot
+/// overflow, whatever the depth and margin.
 #[must_use]
 pub fn singular_beta(tt_score: Score, depth: u32, margin: i32) -> Score {
     score::lowered_by(
@@ -117,17 +122,15 @@ pub fn singular_beta(tt_score: Score, depth: u32, margin: i32) -> Score {
     )
 }
 
-/// Half the depth below the node, rounded down, and never under one ply: at none the quiescence
-/// search, which knows no excluded move, would read the node's own entry.
+/// Never less than one ply, because the quiescence search does not know that a move is left out and
+/// could answer from the table entry that raised the question.
 #[must_use]
 pub fn verification_depth(depth: u32) -> u32 {
     (depth.saturating_sub(1) / 2).max(1)
 }
 
-/// The singular beta where a node asks whether its table's move is singular, and `None` where it
-/// does not. The caller passes only an entry whose move is legal here; a set that asks, asks below
-/// the root at its depth or deeper, of an entry naming a move, not an upper bound, within three
-/// plies, with neither score on the decided scale.
+/// Returns the singular beta if the node should ask whether its table's move is singular. The
+/// caller must make sure that the entry's move is legal here.
 #[must_use]
 pub fn singular_admission(
     hit: Option<Hit>,
@@ -147,7 +150,8 @@ pub fn singular_admission(
     }
     let tt_score = score::from_tt(hit.score, ply);
     let s_beta = singular_beta(tt_score, depth, tunables.get(Tunable::SingularMargin));
-    // Read as written too, since a deep reader's ply can carry a decided score off the scale.
+    // Checked as it was written too, because adjusting a mate or tablebase score for a deep ply can
+    // make it look like an ordinary one.
     let written = score::from_tt(hit.score, 0);
     if score::is_decisive(written) || score::is_decisive(tt_score) || score::is_decisive(s_beta) {
         return None;
@@ -155,11 +159,12 @@ pub fn singular_admission(
     Some(s_beta)
 }
 
-/// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
+/// How many plies a node without a table move is shortened by. Each search keeps its own copy,
+/// which a test can change.
 pub(crate) const IIR_REDUCTION: u32 = 2;
 
-/// `plies` where the node qualifies; a PV node and a node in check keep their depth. The node
-/// stores its result at the shortened depth, so no re-search of its own undoes the reduction.
+/// A PV node and a node in check keep their depth. The result is stored at the shortened depth, and
+/// no second search puts the lost depth back.
 #[must_use]
 pub fn iir_reduction(
     tunables: &Tunables,
@@ -172,11 +177,11 @@ pub fn iir_reduction(
     if pv || in_check || has_tt_move || depth < tunables.unsigned(Tunable::IirDepth) {
         return 0;
     }
-    // A shortened node keeps a ply wherever a tune puts the depth.
+    // Always leave one ply, whatever depth a tune picks for the rule.
     plies.min(depth.saturating_sub(1))
 }
 
-/// The reduced search runs at `depth - 1 - null_reduction(depth)`, floored at zero, where the
+/// The null move is searched at `depth - 1 - null_reduction(depth)`. If that is below zero the
 /// quiescence search takes over.
 #[must_use]
 pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
@@ -185,11 +190,11 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
 }
 
-/// Also the floor for giving a move up: the rule that cannot re-search claims no more than the one
-/// that can.
+/// Late move pruning also starts no earlier than this: it cannot be undone, so it must not reach
+/// further than the reduction, which can.
 pub const REDUCTION_INDEX: usize = 3;
 
-/// The caller holds the exemptions.
+/// Which moves are exempt is decided in [`reduction`].
 #[must_use]
 pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
     if depth < 3 || index < REDUCTION_INDEX {
@@ -201,11 +206,11 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
 }
 
-/// `losing` is [`losing_capture`]'s answer, read before the move was made.
+/// `losing` must be worked out before the move is made.
 #[must_use]
 #[allow(
     clippy::too_many_arguments,
-    reason = "each exemption is its own argument so a gate can name it, and the set is the eighth"
+    reason = "each exemption is an argument of its own, so that a test can name it"
 )]
 pub fn reduction(
     tunables: &Tunables,
@@ -221,26 +226,27 @@ pub fn reduction(
         return 0;
     }
     if m.is_noisy() {
-        // One ply where a quiet move here would be reduced at all, and only for a losing capture.
+        // This reduces a losing capture by one ply at most, and only where a quiet move would be
+        // reduced too. `cut_node_reduction` can add to it.
         return u32::from(losing).min(lmr_reduction(tunables, depth, index));
     }
     lmr_reduction(tunables, depth, index)
 }
 
-/// A capture whose exchange the picker read as losing, at an index the reduction reaches. The
-/// verdict is the picker's, so no exchange is read again here.
+/// The picker has already worked out how the exchange ends, so it is not worked out again here.
 #[must_use]
 pub fn losing_capture(m: Move, index: usize, lost: bool) -> bool {
     index >= REDUCTION_INDEX && m.is_capture() && lost
 }
 
-/// None for a capture, which the quiet history does not score.
+/// The quiet history says nothing about captures.
 #[must_use]
 pub fn move_history(m: Move, history: i32) -> i32 {
     if m.is_noisy() { 0 } else { history }
 }
 
-/// Adjusts a reduction and never creates one, so every exemption in [`reduction`] holds.
+/// Must never turn no reduction into one, or a move that [`reduction`] exempts could be reduced
+/// after all.
 #[must_use]
 pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
     if base == 0 {
@@ -249,22 +255,22 @@ pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
     base.saturating_add_signed(-history::shift(tunables, history))
 }
 
-/// The final reduction at a PV node, taken after the history term. It never creates a reduction,
-/// so every exemption in [`reduction`] holds.
+/// Must never turn no reduction into one, or a move that [`reduction`] exempts could be reduced
+/// after all.
 #[must_use]
 pub fn pv_reduction(r: u32, pv: bool) -> u32 {
     r.saturating_sub(u32::from(pv))
 }
 
-/// One ply more at an expected cut node, after every other term. It never creates a reduction, so
-/// every exemption in [`reduction`] holds.
+/// One ply more at a node that is expected to be cut, where a late move matters even less. Like the
+/// others, it must never create a reduction.
 #[must_use]
 pub fn cut_node_reduction(r: u32, cut: bool) -> u32 {
     r + u32::from(cut && r > 0)
 }
 
-/// At least one ply. A reduction is made only from depth 3, where the child has two, so the floor
-/// never lifts a reduced search above the move's unreduced depth.
+/// At least one ply is left. Reductions start at depth 3, where the child has two, so this never
+/// searches a move deeper than it would have been unreduced.
 #[must_use]
 pub fn reduced_depth(child: u32, r: u32) -> u32 {
     child.saturating_sub(r).max(1)
@@ -274,7 +280,6 @@ pub fn reduced_depth(child: u32, r: u32) -> u32 {
 mod proofs {
     use super::*;
 
-    /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
     #[kani::proof]
     #[kani::unwind(24)]
     fn the_exemptions_hold_through_every_term() {
@@ -305,7 +310,6 @@ mod proofs {
         assert!(base > 0 || r == 0);
     }
 
-    /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
     #[kani::proof]
     #[kani::unwind(24)]
     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {

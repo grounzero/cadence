@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `walk` subcommand: datagen's search along a line, move by move.
+//! The `walk` subcommand: runs datagen's search at every position of the lines it is given.
 
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::PathBuf;
@@ -14,10 +14,8 @@ use super::{HASH_MB, NODES, game, played_by};
 use crate::position::Position;
 use crate::score;
 use crate::search::search_thread;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
-/// `walk`'s settings: datagen's node count, its switches off and the shipped net by default, or
-/// the file `--net` names.
 struct WalkArgs {
     nodes: u64,
     switches: Switches,
@@ -58,11 +56,11 @@ fn walk_args(args: &[String]) -> Result<WalkArgs, String> {
 }
 
 /// Each line read is a FEN, optionally followed by `moves` and the line's moves. Each search prints
-/// `<line> <ply> <move> <score>`, the move king-takes-rook for castling and the score `none` where
-/// the search finished no depth.
+/// `<line> <ply> <move> <score>`, where castling is written as the king taking its rook and the
+/// score is `none` if the search finished no depth.
 pub(super) fn walk_from_args(args: &[String]) -> Result<(), Failure> {
     let args = walk_args(args).map_err(Failure::Usage)?;
-    // On a thread of datagen's own stack, as each game's searches run.
+    // On a thread with the stack that a game's searches are given.
     search_thread()
         .name("walk".to_string())
         .spawn(move || walk_lines(&args))

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The ignored tests read the tables `tests/fixtures/syzygy.sha256` names from the directory
-//! `CADENCE_SYZYGY_PATH` gives, which CI fetches by checksum. The rest need no table.
+//! Syzygy tablebases hold solved endings: a WDL file the outcome (win, draw or loss), and a DTZ
+//! file the distance in plies to the next capture or pawn move. The ignored tests read the files
+//! `tests/fixtures/syzygy.sha256` names from the directory in `CADENCE_SYZYGY_PATH`.
 
 mod support;
 
@@ -33,7 +34,7 @@ fn loaded(dir: &str) -> Tables {
     tables
 }
 
-/// A fresh directory holding the named fixtures, so a gate can leave a table out or spoil one.
+/// A directory of its own, so that a test can leave a table out or damage one.
 fn scratch(name: &str, files: &[&str]) -> support::Scratch {
     let dir = support::Scratch::new(&format!("syzygy-{name}"));
     for file in files {
@@ -42,7 +43,7 @@ fn scratch(name: &str, files: &[&str]) -> support::Scratch {
     dir
 }
 
-/// The fixture set's six WDL files and none of its distances.
+/// Outcomes only: no DTZ file is there to give a distance.
 fn wdl_only(name: &str) -> support::Scratch {
     scratch(
         name,
@@ -57,28 +58,26 @@ fn wdl_only(name: &str) -> support::Scratch {
     )
 }
 
-/// The three- and four-piece tables `tests/fixtures/syzygy.sha256` names.
+/// Only the tables of three and four pieces.
 fn fixture_files() -> Vec<&'static str> {
     include_str!("../../tests/fixtures/syzygy.sha256")
         .lines()
         .filter_map(|l| l.split_whitespace().nth(1))
-        // A name's letters before the dot are its pieces and a `v`.
+        // A name such as `KRvKB` is one letter for each piece and a `v`, so five characters are at
+        // most four pieces.
         .filter(|f| f.find('.').is_some_and(|dot| dot <= 5))
         .collect()
 }
 
-/// Only those tables, for a gate that counts what loads and so must not see a fuller set installed
-/// beside them.
+/// A test that counts what loads must not see a larger set installed in the same directory.
 fn fixture_set(name: &str) -> support::Scratch {
     scratch(name, &fixture_files())
 }
 
-/// Every score the iterations print from `fen` at `depth`, with the tables in `dir`, and the move.
 fn scores(dir: &Path, fen: &str, depth: u32) -> (Vec<String>, String) {
     scores_after(dir, &[], fen, &format!("go depth {depth}"))
 }
 
-/// The same after the options given, for the `go` line given.
 fn scores_after(dir: &Path, options: &[&str], fen: &str, go: &str) -> (Vec<String>, String) {
     let mut e = Engine::spawn();
     e.send(&format!(
@@ -114,7 +113,6 @@ fn line(moves: &[Move]) -> String {
         .join(" ")
 }
 
-/// The moves as `bestmove` spells them, sorted.
 fn spelled(moves: &[Move]) -> Vec<String> {
     let mut out: Vec<String> = moves.iter().map(|m| m.to_uci_chess960()).collect();
     out.sort();

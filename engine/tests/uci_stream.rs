@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Seeded random command streams against the binary, started until a wall-clock budget is spent.
-//! Every `go` answers exactly once, in time, with a move legal where it searched, every `pv` and
-//! ponder move it names is legal, and every `isready` is answered.
+//! Sends random UCI commands to the binary until a set time is spent. Whatever their order, every
+//! `go` must be answered once, in time and with legal moves, and every `isready` must be answered.
 
 mod support;
 
@@ -17,22 +16,21 @@ use support::{Engine, Rng, SUBPROCESS_TIMEOUT};
 /// No stream starts after this, and one already started runs to its end.
 const BUDGET: Duration = Duration::from_secs(5);
 
-/// A failing stream is reproduced from this and its index, which the failure names.
+/// With a stream's index, which a failure names, this repeats the stream.
 const SEED: u64 = 0x5EED_2026_1106;
 
-/// The stress runs' own, so they do not replay the short run's streams.
+/// Another seed, so that the stress runs do not repeat the short run's streams.
 const STRESS_SEED: u64 = 0x5EED_2026_1116;
 
 const STEPS: usize = 40;
 
-/// Past the clock a search was left, for start-up and scheduling on a loaded runner. A search that
-/// ignores its clock, or a `stop`, runs far past it.
+/// Allowed past the clock a search was given, for start-up and scheduling on a loaded machine. A
+/// search that ignores its clock, or a `stop`, runs far longer than this.
 const SLACK: Duration = Duration::from_secs(2);
 
 /// Lines the engine must ignore, an empty one among them.
 const NOISE: [&str; 4] = ["", "debug on", "register later", "xyzzy 1 2 3"];
 
-/// A position as `position` sends it: a FEN from the corpus and the moves played from it.
 #[derive(Clone)]
 struct Line {
     fen: String,
@@ -64,13 +62,14 @@ impl Line {
     }
 }
 
-/// A search the engine owes one `bestmove`.
+/// A search that still owes a `bestmove`.
 #[derive(Clone)]
 struct Searched {
     line: Line,
-    /// `Ponder` was on at its `go`, so its answer may name a reply, and otherwise must not.
+    /// Whether `Ponder` was on at its `go`, since only then may the answer name a reply.
     offers: bool,
-    /// The clock a `ponderhit` leaves a ponder, in milliseconds; `None` for `infinite`.
+    /// The milliseconds a `ponderhit` leaves a ponder, and `None` for `infinite`, which no hit
+    /// ends.
     hit_clock: Option<u64>,
 }
 
@@ -81,9 +80,8 @@ struct Stream {
     /// What the next `go` searches.
     current: Line,
     running: Option<Searched>,
-    /// `Threads` for the whole stream where set; otherwise the stream changes it.
+    /// Held for the whole stream where set; otherwise the stream changes `Threads` as it goes.
     threads: Option<usize>,
-    /// The `Ponder` option as last sent.
     ponder: bool,
     /// Shared with the runner, which prints it when the stream fails, hangs or panics.
     log: Arc<Mutex<Vec<String>>>,
@@ -91,12 +89,11 @@ struct Stream {
     readies: usize,
 }
 
-/// When an answer is late for a command sent now that leaves the search `ms` milliseconds.
+/// The latest an answer may come to a command sent now that leaves the search `ms` milliseconds.
 fn deadline(ms: u64) -> Instant {
     Instant::now() + Duration::from_millis(ms) + SLACK
 }
 
-/// The clock of the side to move, which a search may spend and no more.
 fn ours(us: Colour, white: u64, black: u64) -> u64 {
     match us {
         Colour::White => white,
@@ -104,7 +101,6 @@ fn ours(us: Colour, white: u64, black: u64) -> u64 {
     }
 }
 
-/// Every move an `info` line's `pv` names, played in turn from where the search began.
 fn pv_legal(line: &Line, said: &str) -> Result<(), String> {
     let mut words = said.split_whitespace();
     if words.next() != Some("info") || said.starts_with("info string") {
@@ -141,8 +137,8 @@ impl Stream {
         }
     }
 
-    /// Reads to the next `bestmove`, which must come by `deadline` and be legal where `searched`
-    /// began, or `0000` where nothing is. Any reply it offers, and every `pv` before it, is legal.
+    /// `0000` is right only where no move is legal. A reply the answer offers, and every `pv`
+    /// before it, must be legal too.
     fn answer(&mut self, searched: &Searched, deadline: Option<Instant>) -> Result<(), String> {
         let lines = self.engine.read_until("bestmove ");
         let now = Instant::now();
@@ -195,7 +191,7 @@ impl Stream {
         }
     }
 
-    /// An `isready` must be answered, and no `bestmove` may come before it that no `go` was owed.
+    /// No answer is due when this is called, so a `bestmove` before the `readyok` is one too many.
     fn ready(&mut self) -> Result<(), String> {
         self.send("isready");
         let lines = self.engine.read_until("readyok");
@@ -206,7 +202,7 @@ impl Stream {
         }
     }
 
-    /// The running search's answer by `deadline`, then an `isready` with nothing owed before it.
+    /// The `isready` after the answer catches a second one.
     fn finish(&mut self, searched: &Searched, deadline: Option<Instant>) -> Result<(), String> {
         self.running = None;
         self.answer(searched, deadline)?;
@@ -229,7 +225,7 @@ impl Stream {
         Line { fen, moves }
     }
 
-    /// Both clocks: tiny ones, down to none left as a game's last seconds send them, or short ones.
+    /// Very small clocks, down to 0 as in the last seconds of a game, or short ones.
     fn clocks(&mut self) -> (u64, u64) {
         if self.rng.below(2) == 0 {
             (self.rng.next_u64() % 41, self.rng.next_u64() % 41)
@@ -241,7 +237,7 @@ impl Stream {
         }
     }
 
-    /// A `go` that ends by itself, soon, and what a clock lets it spend, where one bounds it.
+    /// Also returns the clock that bounds the search, where one does.
     fn bounded_go(&mut self) -> (String, Option<u64>) {
         let us = self.current.board().side_to_move();
         match self.rng.below(9) {
@@ -290,7 +286,8 @@ impl Stream {
         }
     }
 
-    /// A `go` that runs until told: `infinite`, or a ponder whose hit leaves it the clock returned.
+    /// Runs until it is told to stop: `infinite`, or a ponder, with the clock that a hit would
+    /// leave it.
     fn open_go(&mut self) -> (String, Option<u64>) {
         if self.rng.below(2) == 0 {
             return ("go infinite".to_string(), None);
@@ -303,7 +300,7 @@ impl Stream {
         )
     }
 
-    /// A `setoption` line, and whether it stops a running search, as a new or cleared table does.
+    /// Also returns whether the option stops a running search, as a new or an emptied table does.
     fn option(&mut self) -> (String, bool) {
         let (choice, stops) = match self.rng.below(6) {
             0 => {
@@ -372,7 +369,7 @@ impl Stream {
                 self.send("stop");
                 self.finish(&searched, Some(deadline(0)))?;
             }
-            // A second `go` stops the first, which answers before the second starts.
+            // A second `go` stops the first, which must answer before the second starts.
             2 => {
                 let (go, clock) = self.bounded_go();
                 let next = self.searched(None);
@@ -388,7 +385,7 @@ impl Stream {
                 self.finish(&searched, Some(deadline(0)))?;
             }
             4 => self.ready()?,
-            // A `position` stops the search, which answers before the board changes.
+            // A `position` stops the search, which must answer before the board changes.
             5 => {
                 self.current = self.random_line();
                 let command = self.current.command();
@@ -402,7 +399,7 @@ impl Stream {
                     self.finish(&searched, Some(deadline(0)))?;
                 }
             }
-            // Only a ponder takes the hit; an infinite search goes on until it is stopped.
+            // Only a ponder is ended by a hit; an infinite search goes on until it is stopped.
             _ => {
                 self.send("ponderhit");
                 if let Some(ms) = searched.hit_clock {
@@ -414,7 +411,6 @@ impl Stream {
     }
 }
 
-/// One stream from a fresh process, returning its counts of `go` and `isready`.
 fn stream(
     seed: u64,
     threads: Option<usize>,
@@ -442,7 +438,8 @@ fn stream(
     }
     (0..STEPS).try_for_each(|_| s.step())?;
     if let Some(searched) = s.running.clone() {
-        // `quit` mid-search must end the process cleanly too, which `Engine::quit` asserts.
+        // `quit` in the middle of a search must end the process cleanly too, which `Engine::quit`
+        // asserts.
         if s.rng.below(2) == 0 {
             s.log
                 .lock()
@@ -461,8 +458,8 @@ fn stream(
     Ok(counts)
 }
 
-/// A stream on a thread of its own, so a hang fails at the deadline and a panic as a failure. Any
-/// failure names every command the stream sent.
+/// Runs on another thread, so that a hang ends at the timeout and a panic is reported as a failure.
+/// A failure lists every command the stream sent.
 fn run_stream(seed: u64, threads: Option<usize>) -> Result<(usize, usize), String> {
     let log = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = channel();
@@ -485,7 +482,6 @@ fn run_stream(seed: u64, threads: Option<usize>) -> Result<(usize, usize), Strin
     Err(format!("{failure}, after:\n{sent}"))
 }
 
-/// Streams until `budget` is spent, with `Threads` held where `threads` names it.
 fn run(seed: u64, threads: Option<usize>, budget: Duration) {
     let start = Instant::now();
     let (mut streams, mut gos, mut readies) = (0u64, 0, 0);
@@ -507,7 +503,7 @@ fn run(seed: u64, threads: Option<usize>, budget: Duration) {
     assert!(gos > 0 && readies > 0, "the streams asked nothing");
 }
 
-/// `CADENCE_STRESS_SECS`, which CI sets, else `BUDGET`.
+/// CI sets `CADENCE_STRESS_SECS` to choose how long the stress runs last.
 fn stress_budget() -> Duration {
     let Ok(secs) = std::env::var("CADENCE_STRESS_SECS") else {
         return BUDGET;

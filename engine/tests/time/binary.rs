@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The same rules read through the built binary.
+//! The time rules again, through the built binary.
 
 use std::time::{Duration, Instant};
 
@@ -9,7 +9,7 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 
 use crate::support::Engine;
 
-/// Within the allowance a slow CI runner needs.
+/// The upper limit is loose, for a slow CI machine.
 #[test]
 fn movetime_is_used_and_not_overrun() {
     let mut e = Engine::spawn();
@@ -27,7 +27,6 @@ fn movetime_is_used_and_not_overrun() {
     assert!(elapsed <= Duration::from_millis(1500), "took {elapsed:?}");
 }
 
-/// A clock below the overhead still yields a legal move, at once.
 #[test]
 fn a_clock_below_the_overhead_yields_a_move_at_once() {
     let mut e = Engine::spawn();
@@ -49,13 +48,10 @@ fn a_clock_below_the_overhead_yields_a_move_at_once() {
     assert!(elapsed <= Duration::from_secs(1), "took {elapsed:?}");
 }
 
-/// The same, end to end: a `go` carrying only the opponent's clock comes
-/// back, and quickly.
 #[test]
 fn a_go_with_only_the_other_side_s_clock_comes_back() {
-    // 1.e4, so it is Black to move and `wtime`/`winc` are White's. Measured
-    // against the unfixed engine, this searched past four seconds and
-    // returned only on `quit`.
+    // After 1.e4 it is Black to move, and the clock given is White's. If that were taken as no
+    // clock at all, the search would run until `quit`.
     let (elapsed, lines) = Engine::go_within(
         &["position startpos moves e2e4"],
         "go wtime 1000 winc 10",

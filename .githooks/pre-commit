@@ -1,33 +1,20 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Runs `cargo xtask check-boundary --staged` over the content this commit is
-# about to record.
+# Runs `cargo xtask check-boundary --staged` on what this commit is about to record.
 #
-# `--staged`, not the working tree, and the difference is not pedantic. A check
-# that reads the files on disk passes a commit whose staged content is wrong
-# whenever the fix is written and not added, and rejects a commit that is fine
-# whenever an unstaged edit is not. Both were reproduced before this hook was
-# written: a character outside the exempt list, staged with the fix unstaged,
-# passed a working-tree read, and another left only in the tree failed one.
+# It reads the index and not the working tree. Otherwise it would pass a commit whose fix was
+# written but never staged, and refuse a good commit for an edit that is not part of it.
 #
-# This is fast feedback, not the gate. CI runs the same check over the whole
-# tree on both architectures, and that is what cannot be skipped. Hooks are not
-# cloned: this one runs only in a checkout that has run
-# `cargo xtask install-hooks`, so anything relying on it holding everywhere is
-# relying on a courtesy.
+# This only gives a fast answer. CI runs the same check over the whole tree and cannot be skipped,
+# while this runs only in a clone that has run `cargo xtask install-hooks`.
 #
-# Speed matters more than completeness here, because a slow pre-commit hook is
-# a hook that gets `--no-verify`d and then protects nothing. Measured on the dev
-# machine: 0.02 s through the built binary against a typical index, 0.15 s for
-# the whole-tree read that CI does, and about 0.19 s if it goes through cargo's
-# freshness check instead. So the built binary is preferred when it is newer
-# than everything it is built from, and cargo is the fallback that also builds it.
+# It must be fast, because people skip a slow hook with `--no-verify`. The built checker is faster
+# than cargo, so it is used when it is newer than everything it is built from.
 #
-# If neither is usable the hook exits 0 with a note rather than blocking the
-# commit, on the same reasoning `commit-msg` gives for being inert without
-# `bench.txt`: a hook that refuses every commit for a reason the author cannot
-# act on gets turned off, and then the checks it also carried are gone too.
+# With no cargo, and no built checker that is up to date, it says so and lets the commit through. A
+# hook that refuses every commit for a reason the author cannot fix is soon turned off, and the
+# check on commit messages goes with it.
 
 set -eu
 
@@ -35,14 +22,15 @@ ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
 BIN=xtask/target/debug/xtask
-# The files the checker is built from, not their directories, whose times move with any entry.
+# Files are compared and not directories, because a directory's time changes when anything is added
+# to it.
 SOURCES="xtask/src xtask/Cargo.toml xtask/Cargo.lock"
 STALE=$(find $SOURCES -type f -newer "$BIN" 2>/dev/null | head -n 1)
 
 if [ -x "$BIN" ] && [ -z "$STALE" ]; then
     RUN="$BIN"
 elif command -v cargo >/dev/null 2>&1; then
-    # Said aloud, because cargo's alias is quiet and a build here is otherwise unseen.
+    # Said aloud, because the cargo alias is quiet and a build here would otherwise go unseen.
     if [ -n "$STALE" ]; then WHY="$STALE changed since the checker was built"; else WHY="no checker is built"; fi
     echo "pre-commit: $WHY, so this commit builds one with cargo xtask" >&2
     RUN="cargo xtask"

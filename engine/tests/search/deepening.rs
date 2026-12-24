@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Deepening and determinism, what the GUI sees, and acceptance.
+//! Deepening, and with it the tests that a search repeats exactly, that its `info` lines are right,
+//! and that it plays whole legal games.
 
 use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci, to_uci};
 use cadence_engine::position::Position;
@@ -10,10 +11,6 @@ use super::sample;
 use crate::support::{
     self, Outcome, Rng, Searched, board, play_game, random_mover, searched as search,
 };
-
-// ---------------------------------------------------------------------------
-// Deepening and determinism
-// ---------------------------------------------------------------------------
 
 #[test]
 fn deepening_searches_more_and_reports_the_depth_reached() {
@@ -42,8 +39,8 @@ fn deepening_searches_more_and_reports_the_depth_reached() {
     }
 }
 
-/// In a different order of positions the second time, so nothing carried between searches could
-/// hide.
+/// The second pass takes the positions in reverse, so anything carried from one search into the
+/// next would show.
 #[test]
 fn the_same_position_and_depth_give_the_same_move_score_and_node_count() {
     let fens = sample();
@@ -58,7 +55,6 @@ fn the_same_position_and_depth_give_the_same_move_score_and_node_count() {
     for (i, f) in fens.iter().enumerate() {
         assert_eq!(Some(&first[i]), again[i].as_ref(), "{f}");
     }
-    // And the same board searched twice in a row.
     let mut b = support::position(&support::standard_fen("kiwipete"));
     let a = search(&mut b, Limits::depth(4));
     let c = search(&mut b, Limits::depth(4));
@@ -94,10 +90,6 @@ fn the_binary_gives_the_same_answer_in_two_processes() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// What the GUI sees
-// ---------------------------------------------------------------------------
-
 #[test]
 fn info_lines_report_each_iteration_and_agree_with_bestmove() {
     let fen = support::standard_fen("kiwipete");
@@ -132,7 +124,6 @@ fn info_lines_report_each_iteration_and_agree_with_bestmove() {
         let pv_at = toks.iter().position(|t| *t == "pv").expect("pv");
         last_pv = toks[pv_at + 1..].iter().map(|s| (*s).to_string()).collect();
         assert!(!last_pv.is_empty(), "{line}");
-        // Every pv move is legal in sequence.
         let mut b = board(&fen);
         for u in &last_pv {
             let m = parse_uci(&generate_legal(&b), u)
@@ -156,7 +147,8 @@ fn a_mate_is_reported_as_mate_and_spelled_per_the_option() {
         "{out}"
     );
     assert_eq!(support::bestmove(&out), "b1b8");
-    // A DFRC position whose best move is a castle, spelled both ways.
+    // The option changes only how a castle is spelled, and here only queenside castling has two
+    // spellings, `e1c1` and `e1a1`.
     let fen = "1k6/8/8/8/8/8/8/R3K1R1 w GA - 0 1";
     let b = board(fen);
     let legal = generate_legal(&b);
@@ -178,10 +170,6 @@ fn a_mate_is_reported_as_mate_and_spelled_per_the_option() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Acceptance
-// ---------------------------------------------------------------------------
 
 fn engine_player(depth: u32, nodes: &mut u64) -> impl FnMut(&mut Position) -> Move + '_ {
     move |b: &mut Position| {
@@ -221,8 +209,8 @@ fn a_legal_game_to_completion_against_itself_standard_and_dfrc() {
     }
 }
 
-/// `beats_a_random_mover_at_depth_five` is the same nearer playing depth, ignored and run by hand
-/// in release.
+/// The test below plays the same games nearer the depth of real play. It is ignored because it is
+/// slow outside a release build.
 #[test]
 fn beats_a_random_mover_a_hundred_times() {
     let (won, played, plies) = versus_random(100, 3);
@@ -238,7 +226,6 @@ fn beats_a_random_mover_at_depth_five() {
     assert_eq!(won, played);
 }
 
-/// Returns wins, games and total plies.
 fn versus_random(games: usize, depth: u32) -> (usize, usize, usize) {
     let mut won = 0;
     let mut plies = 0;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Each subcommand's `--help` text, kept here so the README can stay a summary.
+//! Each subcommand's `--help` text, kept here so that the README can stay a summary.
 
-/// The help for `args`, the words after `cadence`, or `None` when they name no subcommand.
+/// `args` are the words after `cadence`. `None` when they name no subcommand.
 #[must_use]
 pub fn text(args: &[String]) -> Option<&'static str> {
     match (
@@ -22,8 +22,8 @@ pub fn text(args: &[String]) -> Option<&'static str> {
     }
 }
 
-/// What a `datagen` command line that does not parse is answered with: each subcommand's usage,
-/// which is the first paragraph of its help, so the two cannot differ.
+/// Printed when a `datagen` command line cannot be read. Each usage is the first paragraph of that
+/// command's help, so the two cannot differ.
 #[must_use]
 pub fn datagen_usage() -> String {
     let commands = [

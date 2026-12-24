@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A move that is no castle, en passant capture or promotion is answered from the squares its
-//! piece checks from and from its place on a line to the king. Each test names one way that answer
-//! can go wrong, and every reading is held against the move once made.
+//! `gives_check` answers without making the move, and takes a shorter way for any move that is not
+//! a castle, an en passant capture or a promotion. Each test is one way for the shorter way to go
+//! wrong, and every answer is also checked against the board once the move is made.
 
 use cadence_core::generate_legal;
 use cadence_core::position::Board;

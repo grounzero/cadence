@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The margin decides: beta moved a centipawn across the threshold makes the search one node on one
-//! side and a tree on the other. The full-window refusal is gated through its own counter, and
-//! `the_margin_is_the_depth_limit` pins the absent depth limit as a property.
+//! Reverse futility pruning returns a node without searching it when the static evaluation beats
+//! beta by a margin that grows with depth. The first test moves beta by one centipawn across that
+//! margin, so nothing else can explain the change.
 
 mod support;
 
@@ -15,17 +15,17 @@ use cadence_engine::search::{Limits, reverse_futile, reverse_futility_margin};
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, board, table};
 
-/// The handcrafted set, every gate here pins: the search below scores with that evaluation.
+/// Every search here scores with the handcrafted evaluation, so the margins read are the ones kept
+/// for it.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// The start position first fires at depth eight; nine is one past it, so a tree change cannot
-/// empty the gate in silence.
+/// From the start position the rule first acts at depth 8. One deeper leaves room for the tree to
+/// change without breaking the test.
 const GATE_DEPTH: u32 = 9;
 
-// Nothing is en prise, so the static evaluation is a reading the rule can be asked about.
+// Nothing is en prise here, so the static evaluation is a fair reading of the position.
 use support::MIDDLEGAME;
 
-/// Returns the score, the nodes taken and the two counters.
 fn one_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u64, u64) {
     let stop = AtomicBool::new(false);
     let tt = table();
@@ -40,9 +40,9 @@ fn one_node(fen: &str, depth: u32, alpha: Score, beta: Score) -> (Score, u64, u6
     )
 }
 
-/// At depth one every child is quiescence, so the node count speaks for this node alone, and it
-/// carries the gate: one node on the admitted side. Beta sits at `eval -
-/// reverse_futility_margin(HCE, 1)` and then a centipawn higher.
+/// At depth 1 every child is a quiescence search or is in check, and neither uses this rule, so the
+/// counters speak for this node alone. Beta sits exactly on the margin, then one centipawn above
+/// it.
 #[test]
 fn the_margin_is_what_returns_the_node() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
@@ -71,8 +71,8 @@ fn the_margin_is_what_returns_the_node() {
     );
 }
 
-/// The rule returns a bound, which the principal variation cannot use. Same beta as above with
-/// alpha a hundred below, so only the window's width differs.
+/// The rule returns a bound and not an exact score, so it must not cut a node on the principal
+/// variation. Beta is the same as above and only the window is wider.
 #[test]
 fn a_full_window_node_that_clears_the_margin_is_searched() {
     let eval = eval::evaluate(&board(MIDDLEGAME));
@@ -86,8 +86,7 @@ fn a_full_window_node_that_clears_the_margin_is_searched() {
     assert!(nodes > 1, "the full-window node was not searched");
 }
 
-/// No static evaluation in check, so the exemption is that absence rather than a condition to
-/// remember.
+/// A node in check has no static evaluation, so `None` is what the rule is given there.
 #[test]
 fn a_node_in_check_is_never_returned() {
     for depth in 0..8 {
@@ -100,8 +99,8 @@ fn a_node_in_check_is_never_returned() {
     }
 }
 
-/// A mate score is not commensurable with a centipawn margin, and a claim resting on no search
-/// proves nothing about a forced mate.
+/// A mate score is not on the centipawn scale, so no margin can be measured against it, and no
+/// search has looked for the mate.
 #[test]
 fn a_mate_beta_refuses_the_margin() {
     for depth in 1..8 {
@@ -118,7 +117,6 @@ fn a_mate_beta_refuses_the_margin() {
     }
 }
 
-/// A pawn and a half per ply, growing with the search under the node.
 #[test]
 fn the_margin_is_the_documented_margin() {
     assert_eq!(reverse_futility_margin(HCE, 1), 150);
@@ -133,8 +131,8 @@ fn the_margin_is_the_documented_margin() {
     }
 }
 
-/// Returning either evaluation, or a strict comparison, fails the sweep, which lands on the
-/// threshold exactly.
+/// In some cases here the evaluation less the margin equals beta exactly, which would catch a
+/// strict comparison. Returning the evaluation instead of beta would fail too.
 #[test]
 fn a_cut_returns_beta_where_the_margin_clears_it() {
     let mut fired = 0;
@@ -158,13 +156,11 @@ fn a_cut_returns_beta_where_the_margin_clears_it() {
     );
 }
 
-/// The rule has no depth test: the margin grows with depth while the evidence does not. A fixed gap
-/// admits a band of shallow depths, and ten times the gap buys ten times the band, which a depth
-/// constant could not.
+/// The rule has no depth limit of its own: the margin grows with depth until it is larger than the
+/// lead. So ten times the lead must reach ten times as deep, which a fixed limit would not allow.
 #[test]
 fn the_margin_is_the_depth_limit() {
-    // 600 centipawns above beta: four plies of margin exactly, and the
-    // fifth is one the evidence does not cover.
+    // A lead of 600 centipawns pays for exactly four plies of margin.
     for depth in 1..=4 {
         assert!(
             reverse_futile(HCE, Some(points(600)), depth, points(0)).is_some(),
@@ -178,15 +174,14 @@ fn the_margin_is_the_depth_limit() {
             "depth {depth}: the margin did not outrun a gap of 600"
         );
     }
-    // The band is a function of the evidence and not of a constant.
     assert!(reverse_futile(HCE, Some(points(150)), 1, points(0)).is_some());
     assert!(reverse_futile(HCE, Some(points(150)), 2, points(0)).is_none());
     assert!(reverse_futile(HCE, Some(points(6_000)), 40, points(0)).is_some());
     assert!(reverse_futile(HCE, Some(points(6_000)), 41, points(0)).is_none());
 }
 
-/// A rule wired in but never admitted fails it; the sharper claims are the gates at the head of
-/// this file.
+/// The tests above ask one node or call the rule directly, so this one checks that a real search
+/// uses it.
 #[test]
 fn a_middlegame_search_returns_nodes_on_the_margin() {
     for fen in [
@@ -213,9 +208,9 @@ fn a_middlegame_search_returns_nodes_on_the_margin() {
     }
 }
 
-/// This rule compares a reading against a bound and does not pass, so it takes no material guard.
-/// `tests/pruning.rs` asserts the null move is never tried on these positions; here the margin
-/// returns nodes, so a guard added for symmetry breaks this.
+/// Unlike the null move, this rule does not pass the turn, so it does not ask whether the side has
+/// more than pawns. `tests/pruning.rs` asserts that the null move is never tried in these
+/// positions, and this test fails if that check is copied here.
 #[test]
 fn a_pawn_endgame_takes_the_margin_where_the_null_move_refuses_it() {
     for fen in PAWN_ENDGAMES {

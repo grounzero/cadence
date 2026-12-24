@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Games played on worker threads and written in number order, for the packed writer's chunks.
-//! Each game is a function of its number, so the order the workers finish in never reaches a file.
+//! Plays games on several threads and writes them in number order. Each game depends only on its
+//! number, so the order in which the threads finish never reaches a file.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -14,19 +14,19 @@ use std::time::{Duration, Instant};
 use super::HASH_MB;
 use crate::search::search_thread;
 use crate::sync::{lock, unpoisoned};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
-/// How a run's games are handed out.
 pub(crate) struct Plan {
     pub workers: usize,
-    /// Games handed out past the next to be written; at least one, or the next would wait on itself.
+    /// How many games may be handed out and not yet written, counting the next one to be written.
+    /// It is at least one, or that game could never be handed out.
     pub ahead: u64,
     pub games: u64,
-    /// How long the writer waits for a game before it polls; `Duration::MAX` never polls.
+    /// How long the writer waits before it polls. `Duration::MAX` never polls.
     pub poll: Duration,
 }
 
-/// Where the games go, in number order.
+/// Is given the games in number order, whatever order they finish in.
 pub(crate) trait Writer<T, E> {
     /// # Errors
     ///
@@ -41,16 +41,16 @@ pub(crate) trait Writer<T, E> {
     fn poll(&mut self) -> Result<bool, E>;
 }
 
-/// What a worker sends the writer.
 enum Message<T> {
     Played(u64, T),
     NoTable,
-    /// The game a worker was playing when it panicked, whose output will never arrive.
+    /// The game being played, sent so that the writer does not wait for ever for a game that will
+    /// not come.
     Panicked(u64),
 }
 
-/// The games written, or the first failure, with a worker's panic text added where one panicked.
-/// `fail` turns this pool's own failures into the writer's error type.
+/// Returns how many games were written. `fail` turns the pool's own failures into the writer's
+/// error type.
 pub(crate) fn run<T: Send, E: Display>(
     plan: &Plan,
     play: &(dyn Fn(u64, &Table) -> T + Sync),
@@ -77,8 +77,8 @@ pub(crate) fn run<T: Send, E: Display>(
         if result.is_ok() {
             result = write_in_order(plan, &dispenser, &rx, writer, fail);
         }
-        // Every worker is released and joined here, so a panic is this run's error and not a
-        // second panic at the scope's end.
+        // Every worker is released and joined here, so that a panic becomes this run's error and
+        // not a second panic when the scope ends.
         dispenser.stop();
         drop(rx);
         let mut panic = None;
@@ -95,7 +95,6 @@ pub(crate) fn run<T: Send, E: Display>(
     })
 }
 
-/// Games from the dispenser until it hands out no more, each played with this worker's table.
 fn work<T>(
     dispenser: &Dispenser,
     tx: &mpsc::Sender<Message<T>>,
@@ -115,7 +114,8 @@ fn work<T>(
     }
 }
 
-/// Held while a game is played, so a panic in it tells the writer which game will never come.
+/// Held while a game is played, so that if the game panics, dropping this tells the writer which
+/// game will never come.
 struct Playing<'a, T> {
     number: u64,
     tx: &'a mpsc::Sender<Message<T>>,
@@ -129,8 +129,8 @@ impl<T> Drop for Playing<'_, T> {
     }
 }
 
-/// Games arrive in whatever order the workers finish, and leave in number order. Once a poll stops
-/// the handing out, the run ends at the last game handed out, which still arrives.
+/// Games arrive in the order the workers finish them and are held until their turn. A stop lowers
+/// `due` to the number already handed out, all of which still arrive.
 fn write_in_order<T, E>(
     plan: &Plan,
     dispenser: &Dispenser,
@@ -177,8 +177,8 @@ fn write_in_order<T, E>(
     Ok(written)
 }
 
-/// Hands out game numbers in order, none past the planned count, none `ahead` or more past the
-/// next to be written, and none once stopped.
+/// Hands out game numbers in order, and makes a worker wait when its game would be `ahead` or more
+/// past the next one to be written.
 struct Dispenser {
     ahead: u64,
     state: Mutex<Dispensed>,
@@ -206,7 +206,8 @@ impl Dispenser {
         }
     }
 
-    /// The next game to be written is always inside the window, so its worker never waits on it.
+    /// The next game to be written can always be handed out, so the workers can never all be
+    /// waiting for it.
     fn take(&self) -> Option<u64> {
         let mut state = self.lock();
         loop {
@@ -226,7 +227,7 @@ impl Dispenser {
         self.moved.notify_all();
     }
 
-    /// How many were handed out, every one of which will arrive.
+    /// Returns how many games were handed out, every one of which will arrive.
     fn stop(&self) -> u64 {
         let mut state = self.lock();
         state.stopped = true;
@@ -239,7 +240,6 @@ impl Dispenser {
     }
 }
 
-/// A panic's message, where it carried one.
 pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&str>() {
         (*text).to_string()
@@ -250,7 +250,7 @@ pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Every thread that searches, on the stack a `go` gives its search.
+/// Starts a thread with the stack a search needs, which is more than a thread is given by default.
 ///
 /// # Errors
 ///
@@ -275,9 +275,9 @@ mod tests {
     use crate::datagen::game::play;
     use crate::datagen::{HASH_MB, NODES};
     use crate::position::Position;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
 
-    /// The games in the order they were written, and no write taken once `room` are held.
+    /// `room` is how many games it takes before a write fails.
     struct Kept {
         games: Vec<String>,
         room: usize,
@@ -297,7 +297,6 @@ mod tests {
         }
     }
 
-    /// A plan whose writer is never polled.
     fn plan(workers: usize, ahead: u64, games: u64) -> Plan {
         Plan {
             workers,
@@ -307,7 +306,7 @@ mod tests {
         }
     }
 
-    /// How a run of the games `game` makes ended, and what a writer with `room` had taken by then.
+    /// Returns how the run ended and what the writer had taken by then.
     fn run_with(
         plan: &Plan,
         room: usize,
@@ -321,8 +320,8 @@ mod tests {
         (ended, kept.games)
     }
 
-    /// A game that panics ends the run with an error naming it, at one worker and at three, rather
-    /// than leaving the writer waiting for it.
+    /// The run is given thirty seconds to end, because the fault would be a writer that waits for
+    /// ever for the game that panicked.
     #[test]
     fn a_panicking_game_ends_the_run_naming_it() {
         for workers in [1, 3] {
@@ -352,7 +351,6 @@ mod tests {
         assert_eq!(control, Ok(8), "the control");
     }
 
-    /// The helper gives a search the stack a `go` gives it, and the game is the same game.
     #[test]
     fn a_game_on_a_search_thread_is_the_game_played_here() {
         let game = || {
@@ -368,8 +366,8 @@ mod tests {
         assert_eq!(there, here);
     }
 
-    /// Game 0 is held until the others have started every game the window allows, and a while
-    /// longer, so a worker that ran past the window shows in what had started.
+    /// Game 0 is held until the others have started every game the window allows, and a little
+    /// longer, so that a worker that ran past the window would show.
     #[test]
     fn holding_game_zero_back_keeps_every_worker_inside_the_window() {
         const AHEAD_HERE: u64 = 8;
@@ -405,7 +403,8 @@ mod tests {
         assert_eq!(written, names, "written in number order");
     }
 
-    /// A writer that fails releases every worker the window holds, so the run ends.
+    /// The workers are waiting for the next write when it fails, so the failure must release them
+    /// or the run would never end.
     #[test]
     fn a_failed_write_ends_a_run_whose_workers_are_held() {
         let game = |number: u64, _: &Table| format!("game {number}");

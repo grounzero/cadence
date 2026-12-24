@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pruning happens, and a pawn-and-king side, where zugzwang lives, refuses it through a
-//! counter that sees the material guard decide. The counters are on no decision path, so a
-//! depth-limited search reads no clock and the assertions are exact.
+//! The null move lets the side to move pass, and cuts the node if its score is still at least beta.
+//! With only king and pawns a pass can be better than any move, so it must not be tried there; the
+//! counters that show this never affect the search, so they can be compared exactly.
 
 mod support;
 
@@ -12,16 +12,14 @@ use cadence_core::{START_FEN, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::score::points;
 use cadence_engine::search::{Limits, pass_refused};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use support::{PAWN_ENDGAMES, board, table};
 
-/// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn
-/// promotes inside the main search.
+/// Deep enough for many nodes where the rule applies, and shallow enough that no pawn of the
+/// endgames promotes inside the main search.
 const GATE_DEPTH: u32 = 6;
 
-/// Attempts prove the conditions admit the null move somewhere real; cutoffs prove the reduced
-/// search answers at or above beta. A rule never admitted passes neither, one never cutting only
-/// the first.
+/// Both counts are needed, because a rule that is tried but never cuts does nothing.
 #[test]
 fn a_middlegame_search_prunes_through_the_null_move() {
     for fen in [START_FEN.to_string(), support::standard_fen("kiwipete")] {
@@ -49,14 +47,13 @@ fn a_middlegame_search_prunes_through_the_null_move() {
     }
 }
 
-/// Not one null move tried, and the refusal counter shows every other condition admitted it, so the
-/// guard decided. Without that counter any quiet enough position passes.
+/// The refusal count shows that some nodes met every other condition, so it was the check on
+/// material that kept the null move out. Without that count, any position where the rule never
+/// comes up would pass.
 #[test]
 fn a_pawn_endgame_refuses_the_null_move() {
     for fen in PAWN_ENDGAMES {
         let b0 = board(fen);
-        // The premise, asserted rather than trusted to the FEN string:
-        // pawns and kings only, and the side to move has legal moves.
         for c in [cadence_core::Colour::White, cadence_core::Colour::Black] {
             let heavy = b0.by_colour(c)
                 & !(b0.by_type(cadence_core::PieceType::Pawn)
@@ -88,8 +85,8 @@ fn a_pawn_endgame_refuses_the_null_move() {
     }
 }
 
-/// An entry whose score bounds the node from above below beta refuses the pass, and a middlegame
-/// search meets such a node.
+/// When the table says that a node scored below beta, a pass is unlikely to cut it, so the null
+/// move is not tried.
 #[test]
 fn an_upper_bound_below_beta_refuses_the_null_move() {
     assert!(
@@ -120,8 +117,8 @@ fn an_upper_bound_below_beta_refuses_the_null_move() {
     );
 }
 
-/// Each pawn is held only by its king, and no king move keeps its guard, so whichever side is to
-/// move gives its pawn up. A score that favours the side to move has misread the zugzwang.
+/// Whoever is to move here must leave its own pawn and lose it, so a pass would be better than any
+/// move. A score in favour of the side to move would mean that the search had counted on passing.
 #[test]
 fn a_mutual_zugzwang_scores_against_the_side_to_move() {
     for side in ["w", "b"] {

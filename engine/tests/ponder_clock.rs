@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A hit ponder timed against the hard budget it takes, alone in a test binary of its own: cargo
-//! runs test binaries one at a time, so no other test's search competes for the cores it is timed
-//! on.
+//! Pondering is thinking in the opponent's time about an expected move, and a `ponderhit` says that
+//! the move was played and the clock now runs. This test has a binary of its own because cargo runs
+//! test binaries one at a time, so no other test's search competes for the cores while it is timed.
 
 mod support;
 
@@ -13,18 +13,18 @@ use cadence_core::{Colour, START_FEN};
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, PonderHit};
 use cadence_engine::time::budget;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 fn limits(s: &str) -> Limits {
     Limits::parse(s.split_whitespace())
 }
 
-/// The hit is raised before the run, so the whole search is what a `ponderhit` leaves: it records a
-/// ladder and returns without `stop`.
+/// The `ponderhit` is given before the search starts, so the whole search runs on the clock and
+/// must end by itself, without `stop`.
 #[test]
 fn a_ponder_that_is_hit_becomes_a_clocked_search() {
-    // The clock is read every 1024 nodes, so a runner that stalls between two reads can finish an
-    // iteration past the limit by the stall: 9 ms on one Windows runner.
+    // The clock is read only every 1024 nodes, so a test machine that stalls between two reads
+    // finishes late by the length of the stall. A stall of 9 ms was measured on one.
     const STALL_MS: u64 = 100;
 
     let stop = AtomicBool::new(false);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A capture whose reduced search beats a raised beta cuts the node before its moves are generated.
+//! `ProbCut`: if a capture beats a target well above beta in a shallower search, the node ends
+//! without generating its other moves.
 
 use cadence_core::generate_noisy;
 
@@ -9,11 +10,11 @@ use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
 use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
-use crate::see;
+use crate::static_exchange;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
-    /// never on the decided scale.
+    /// Each capture is tried in the quiescence search first, because that is much cheaper than the
+    /// reduced search. The value returned is never a mate or tablebase score.
     pub(super) fn probcut(
         &mut self,
         board: &mut Position,
@@ -23,14 +24,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Option<Score> {
-        // The excluded node's capture could be the move it leaves out.
+        // The capture tried here could be the very move that is left out.
         if !self.excluded[ply].is_null() {
             return None;
         }
         let eval = self.heuristics.evals[ply];
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
-            // Asked as though the window were null, so the counter sees only nodes the window
-            // alone refused.
+            // Asked again as if the window were null, so that this counts only the nodes refused
+            // because of the window alone.
             if !score::is_null_window(alpha, beta)
                 && probcut_bound(&self.tunables, eval, depth, score::below(beta), beta).is_some()
             {
@@ -48,11 +49,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let child = probcut_depth(&self.tunables, depth);
         for m in noisy.iter() {
             self.stats.probcut_exchanges.add_one();
-            if !see::see_ge(board, m, score::gap(raised, eval)) {
+            if !static_exchange::see_ge(board, m, score::gap(raised, eval)) {
                 continue;
             }
             self.make(board, ply, m);
-            // A capture searched shallower is extended by nothing.
+            // Nothing extends this capture, so the child starts from this node's count.
             self.extensions[ply + 1] = self.extensions[ply];
             let window = (score::below(raised), raised);
             let mut score = self.quiescence_child(board, ply, window.0, window.1);

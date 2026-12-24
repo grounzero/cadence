@@ -2,7 +2,6 @@
 
 //! Each subcommand's `--help` text, kept here so the README can stay a summary.
 
-/// The help for the subcommand `name`, or `None` for one this binary does not have.
 #[must_use]
 pub fn text(name: &str) -> Option<&'static str> {
     match name {

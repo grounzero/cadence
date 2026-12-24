@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One value a stored move, for chunks already written: each game replayed from its record and the
-//! value taken where a move was played. A chunk is read and never changed.
+//! Works out one value for each stored move of chunks already written, by playing every game
+//! through from its record. The values go into files of their own, and a chunk is never changed.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -31,19 +31,19 @@ use crate::score::{self, Score};
 use crate::search::search_thread;
 use crate::sync::unpoisoned;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables, Wdl};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
-/// A chunk's outcome: the note of a publish whose directory sync failed, or why it was refused.
+/// The note of a file whose directory could not be synced, or why the chunk was refused.
 type Written = Result<Option<String>, String>;
 
-/// The fewest and most pieces of a position the re-search takes.
+/// How many pieces a position must have to be searched again.
 const FEWEST: u32 = 6;
 const MOST: u32 = 9;
 
 const WHAT: &str = "--what takes handcrafted, proven or researched";
 
-/// The kind of value a file holds, the tables a proven result or a re-search reads, and the net a
-/// re-search searches with.
+/// Which value a file holds, with the tables a proven result or a re-search reads and the net a
+/// re-search plays with.
 #[derive(Clone, Copy)]
 pub enum What<'a> {
     Handcrafted,
@@ -61,7 +61,8 @@ impl What<'_> {
     }
 }
 
-/// One value for every position a move of `record` was played from, each what `value` gives it.
+/// The value is taken before the move is played, so it belongs to the position the move was played
+/// from.
 fn each_position(
     record: &GameRecord,
     mut value: impl FnMut(&Board) -> Result<i16, String>,
@@ -77,8 +78,7 @@ fn each_position(
     Ok(values)
 }
 
-/// The handcrafted evaluation of every position a move of `record` was played from, from the
-/// mover's side.
+/// Each evaluation is from the side to move's point of view.
 ///
 /// # Errors
 ///
@@ -90,8 +90,8 @@ pub fn handcrafted(record: &GameRecord) -> Result<Vec<i16>, String> {
     })
 }
 
-/// The tables' proven result for the mover at every position a move of `record` was played from,
-/// `UNPROVEN` where they do not settle it.
+/// 1 for a win, 0 for a draw and -1 for a loss, each for the side to move, and `UNPROVEN` where the
+/// tables do not settle the position.
 ///
 /// # Errors
 ///
@@ -100,7 +100,7 @@ pub fn proven(record: &GameRecord, tables: &Tables) -> Result<Vec<i16>, String> 
     proven_by(record, |board| tables.proven(board))
 }
 
-/// The same with each outcome read by `outcome`, so the values are held to it apart from a table.
+/// `outcome` is passed in so that a test can check the values without any table files.
 fn proven_by(
     record: &GameRecord,
     outcome: impl Fn(&Board) -> Option<Wdl>,
@@ -115,14 +115,12 @@ fn proven_by(
     })
 }
 
-/// Whether a position is one to search again: 6 to 9 pieces, and kept by the base filter.
 fn to_search(ply: usize, pieces: u32, in_check: bool, noisy: bool, score: i16) -> bool {
     let stored = (score != NO_SCORE).then_some(i32::from(score));
     (FEWEST..=MOST).contains(&pieces) && dropped(ply, in_check, noisy, stored).is_none()
 }
 
-/// The moves of `record`, and for each whether the position it was played from is one to search
-/// again.
+/// For each move, also says whether the position it was played from is to be searched again.
 fn chosen(record: &GameRecord) -> Result<(Vec<Move>, Vec<bool>), String> {
     let mut board = record.start()?;
     let (mut moves, mut wanted) = (Vec::new(), Vec::new());
@@ -138,7 +136,6 @@ fn chosen(record: &GameRecord) -> Result<(Vec<Move>, Vec<bool>), String> {
     Ok((moves, wanted))
 }
 
-/// A re-search's score as its values file holds it.
 fn stored(score: Option<Score>) -> i16 {
     match score {
         None => UNSEARCHED,
@@ -148,8 +145,9 @@ fn stored(score: Option<Score>) -> i16 {
     }
 }
 
-/// Datagen's search again, `tables` probed in it, at every position a move of `record` was played
-/// from that has 6 to 9 pieces and passes the base filter, at `nodes` with the chunk's switches.
+/// Runs datagen's search again, now with `tables`, at the positions of 6 to 9 pieces that the
+/// filter keeps. `nodes` and `switches` must be the chunk's own, or it would not be the same search
+/// again.
 ///
 /// # Errors
 ///
@@ -167,8 +165,8 @@ pub fn researched(
     Ok(found.into_iter().map(stored).collect())
 }
 
-/// A chunk this build made, by `datagen verify`'s reading of its header, played by the net whose
-/// file's SHA-256 is `net`, since a search with any other would not be the chunk's search again.
+/// The chunk's own settings and net must be this run's, because a search with any others would not
+/// be the chunk's search again.
 fn researchable(header: &Header, net: [u8; 32]) -> Result<(), String> {
     built_here(header, net)?;
     if header.net_sha256 == net {
@@ -180,11 +178,12 @@ fn researchable(header: &Header, net: [u8; 32]) -> Result<(), String> {
     ))
 }
 
-/// The values file's bytes for a chunk file's bytes; `tt` is the table a re-search searches with.
+/// `tt` is needed only for a re-search.
 ///
 /// # Errors
 ///
-/// A chunk that does not read, or a game that does not replay.
+/// A chunk that does not read, a game that does not replay, or for a re-search a chunk made with
+/// other settings or another net.
 pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, String> {
     let read = Chunk::read(chunk)?;
     if let What::Researched(_, played) = what {
@@ -219,8 +218,7 @@ pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, 
     values.bytes()
 }
 
-/// `chunk`'s values written into `dir` under the chunk's name, staged beside it and renamed into
-/// place, with the note of a directory sync that failed.
+/// Written under a temporary name and renamed into place, so that a values file is only ever whole.
 ///
 /// # Errors
 ///
@@ -244,7 +242,6 @@ pub fn write(chunk: &Path, dir: &Path, what: What, tt: Option<&Table>) -> Writte
     Ok(published.note(&path))
 }
 
-/// Chunks taken one at a time off `next` until none is left, each one's outcome put in its place.
 fn fill(
     next: &AtomicU64,
     done: &Mutex<Vec<Option<Written>>>,
@@ -252,7 +249,7 @@ fn fill(
     out: &Path,
     what: What,
 ) {
-    // A re-search needs a table of its own on each thread; the other kinds search nothing.
+    // Only a re-search needs a table, and each thread must have one of its own.
     let searches = matches!(what, What::Researched(..));
     let table = searches.then(|| Table::new(HASH_MB)).flatten();
     loop {
@@ -265,7 +262,6 @@ fn fill(
     }
 }
 
-/// Every chunk the paths name written into `out`, in parallel, with the notes of the publishes.
 fn write_all(
     paths: &[String],
     out: &Path,
@@ -302,7 +298,8 @@ fn write_all(
     Ok(notes)
 }
 
-/// The tables in `paths`, refused where a file or a directory does not read or none is a table.
+/// Refused if any file or directory named does not read, or if no table is found at all. The values
+/// would otherwise be written with positions left unproven, or searched without the tables.
 fn loaded(paths: &str) -> Result<Tables, String> {
     let (tables, problems) = Tables::load(paths, MAX_PROBE_LIMIT);
     if let Some(problem) = problems.first() {
@@ -314,7 +311,6 @@ fn loaded(paths: &str) -> Result<Tables, String> {
     Ok(tables)
 }
 
-/// The paths given, their values written into `--out`, and what was not examined.
 pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
     let (flags, paths) = split(args).map_err(Failure::Usage)?;
     let (mut out, mut what, mut threads, mut syzygy) = (None, None, 1, None);
@@ -414,8 +410,7 @@ mod tests {
     use crate::score::{self, mate_in, mated_in, points, tb_loss_in, tb_win_in};
     use crate::syzygy::Wdl;
 
-    /// A standard start and four moves, with the key and the evaluation of the position each move
-    /// was played from.
+    /// Also returns the key and the evaluation of the position each move was played from.
     fn opening() -> (GameRecord, Vec<u64>, Vec<i16>) {
         let fen = dfrc_fen(u32::from(STANDARD_ARRAY), u32::from(STANDARD_ARRAY));
         let mut board = Board::from_fen(&fen).expect("the standard start");
@@ -451,8 +446,6 @@ mod tests {
         assert!(handcrafted(&record).is_err());
     }
 
-    /// Each outcome is written as the mover's result and a position left unsettled as `UNPROVEN`,
-    /// each read from the position its move was played from.
     #[test]
     fn each_move_gets_the_proven_result_of_the_position_it_was_played_from() {
         let (mut record, keys, _) = opening();
@@ -469,7 +462,6 @@ mod tests {
         assert!(proven_by(&record, by_position).is_err());
     }
 
-    /// A position of 6 to 9 pieces that the base filter keeps is searched again, and no other.
     #[test]
     fn only_kept_positions_of_six_to_nine_pieces_are_searched_again() {
         assert!(to_search(20, 6, false, false, 35));
@@ -490,8 +482,6 @@ mod tests {
         }
     }
 
-    /// A score is kept as it is, a mate or a table's result as the side it decides for, and a
-    /// search that finished no depth as unsearched.
     #[test]
     fn a_re_searched_score_is_stored_by_what_it_decides() {
         assert_eq!(stored(None), UNSEARCHED);

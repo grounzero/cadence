@@ -1,19 +1,21 @@
 # The generic x86-64 tier: the triple's own baseline (fxsr, sse, sse2) plus POPCNT and nothing else,
 # selected with `cargo --config .cargo/x86-64-generic.toml` on top of config.toml.
 #
-# Cargo appends this array after config.toml's and rustc lets the later sign of a feature win, so
-# every feature that section enables but POPCNT is turned off here, with the ones `+avx2` implies.
-# CI asserts that the features cargo passed resolve to the baseline plus POPCNT, so a feature added
-# to config.toml and not removed here fails that leg rather than leaking into the generic binary.
+# Cargo adds this list after the one in config.toml, and for rustc the last sign of a feature wins.
+# So every feature config.toml turns on except POPCNT is turned off here, with the ones `+avx2`
+# implies.
+#
+# CI checks that the result is the baseline plus POPCNT. A feature added to config.toml and not
+# removed here fails there, and does not leak into the generic binary.
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "target-feature=-avx2,-avx,-sse4.2,-sse4.1,-ssse3,-sse3,-bmi1,-lzcnt"]
 
-# The same tier for Windows, whose own baseline already holds SSE3, with config.toml's static C
-# runtime kept.
+# The same tier for Windows, whose own baseline already has SSE3. config.toml's static C runtime is
+# kept.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=-avx2,-avx,-sse4.2,-sse4.1,-ssse3,-bmi1,-lzcnt"]
 
-# The same tier for Intel macOS, whose own baseline already holds SSE4.1, so only what AVX2 adds
-# beyond it is turned off.
+# The same tier for Intel macOS, whose own baseline already has SSE4.1, so only what AVX2 adds
+# beyond that is turned off.
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "target-feature=-avx2,-avx,-sse4.2,-bmi1,-lzcnt"]

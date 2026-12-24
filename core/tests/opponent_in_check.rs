@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `core` must be total on any position `from_fen` accepts, which a king never being a target
-//! guarantees. Every other gate fences an unreachable input out; this is the fence around the
-//! engine.
+//! `from_fen` accepts positions that no game can reach, such as one where the side not to move is
+//! in check. Move generation and `make_move` must still work there, and they do because no
+//! generated move ever takes a king: the board cannot do without one.
 
 mod support;
 
@@ -12,12 +12,12 @@ use cadence_core::{Move, generate_legal, generate_noisy, perft, perft_divide};
 use support::generative::Rng;
 use support::{board, naive};
 
-/// The unbiased generator puts the opponent in check about a quarter of the time, so ~500 of the
-/// first family.
+/// The side not to move is in check in about a quarter of the random positions, so this many gives
+/// about 500 of them.
 const PLACEMENTS: usize = 2000;
 
-/// The two original crash reproductions and the touching-kings cases that
-/// reach the same abort through the checkers.
+/// Positions where a generator that let a king be taken would crash. In the first two the rook
+/// could take it, and in the other two the kings touch.
 const REPORTED: [&str; 4] = [
     "k7/8/8/8/8/8/8/R6K w - - 0 1",
     "4k3/8/8/8/8/8/8/4R2K w - - 0 1",
@@ -47,8 +47,8 @@ fn corpus() -> Vec<String> {
     out
 }
 
-/// Over the mailbox, not `is_capture`: the destination's occupant decides whether `make_move`
-/// removes a king.
+/// Looks at what stands on the target square and not at `is_capture`, so a move onto a king is
+/// found however it is marked.
 fn assert_no_king_is_a_target(label: &str, b: &Board) {
     let kings = b.by_type(PieceType::King);
     let offending: Vec<Move> = generate_legal(b)
@@ -69,7 +69,7 @@ fn assert_no_king_is_a_target(label: &str, b: &Board) {
 
 #[test]
 fn the_placements_reach_both_families() {
-    // The tests below are vacuous if the generators stop producing the case.
+    // The tests below would prove nothing if the random positions stopped including these cases.
     let in_check = placements_with_the_opponent_in_check(0x1E9A_2000_0000_0011);
     assert!(
         in_check.len() >= 300,
@@ -92,7 +92,8 @@ fn the_placements_reach_both_families() {
         "adjacent kings check each other; the side to move is in check too"
     );
 
-    // Three or more checkers, impossible by legal play, which generation once asserted outright.
+    // Three or more checking pieces are impossible in a game, but `from_fen` accepts them, so the
+    // generator must cope.
     let many: usize = corpus()
         .iter()
         .filter(|fen| board(fen).checkers().count() >= 3)
@@ -103,8 +104,8 @@ fn the_placements_reach_both_families() {
     );
 }
 
-/// The other half of the predicate: every placement above reads true, and nothing else checked
-/// that it ever reads false.
+/// Every random position above is one where `opponent_in_check` is true, so this checks that it can
+/// also be false.
 #[test]
 fn the_side_not_to_move_is_never_in_check_after_a_legal_move() {
     for fen in [
@@ -134,8 +135,7 @@ fn no_generated_move_takes_a_king() {
 
 #[test]
 fn make_and_unmake_survive_the_whole_move_list() {
-    // The direct reproduction: `make_move` recomputes the check info, which
-    // asks for the king of the side that has just moved into the position.
+    // `make_move` ends by looking up both kings, so it would panic after a move that had taken one.
     for fen in corpus() {
         let mut b = board(&fen);
         let before = b.to_fen(cadence_core::FenStyle::Shredder);
@@ -162,8 +162,8 @@ fn make_and_unmake_survive_the_whole_move_list() {
 
 #[test]
 fn perft_runs_where_the_opponent_is_in_check() {
-    // No external oracle exists, so perft must return and its divide sum to the total; `cadence
-    // perft` once died with SIGABRT on the first of these.
+    // No outside program gives counts for these positions, so the test asks only that perft
+    // finishes and that its divide adds up to the total.
     let mut with_moves = 0;
     for fen in REPORTED {
         let mut b = board(fen);
@@ -182,12 +182,11 @@ fn perft_runs_where_the_opponent_is_in_check() {
             with_moves += 1;
         }
     }
-    // Kings adjacent on a8 and b8 with Black to move leave Black no legal move, correctly. All of
-    // them having none would be a mask applied too widely.
+    // With the kings on a8 and b8 and Black to move, Black has no legal move. If more of these had
+    // none, the rule that keeps a king from being taken would be blocking other moves too.
     assert_eq!(with_moves, REPORTED.len() - 1, "wrong count with a move");
 
-    // Deeper, over the random families, so the recursion runs on positions
-    // it reaches rather than only on the ones it starts from.
+    // Many more positions, where the only question is whether perft finishes.
     for fen in corpus().iter().take(200) {
         let mut b = board(fen);
         perft(&mut b, 3);

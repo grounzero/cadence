@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a run writes and how, read from its command line, and the builds that may write one.
+//! A run's settings, read from its command line, and which builds may write a dataset at all.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -9,7 +9,6 @@ use crate::datagen::game::Switches;
 use crate::datagen::{AHEAD, number, split};
 use crate::version;
 
-/// What a run writes and how.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub dir: PathBuf,
@@ -17,19 +16,20 @@ pub struct Settings {
     pub threads: usize,
     pub chunk_games: u32,
     pub standard_share: u8,
-    /// `--stand-pat fail-soft` and `--margins table`, each recorded in every chunk's header.
+    /// Recorded in every chunk's header, because they change the games.
     pub switches: Switches,
-    /// The net file `--net` names, played in place of the one the build ships.
+    /// Played in place of the net the build ships.
     pub net: Option<PathBuf>,
     pub host: String,
-    /// Games handed out past the next to be written, at least the thread count.
+    /// As [`AHEAD`], and never below the thread count, so that every thread can hold a game.
     pub ahead: u32,
-    /// How often the control files are read and how often `STATUS` is rewritten.
+    /// How often the control files are read.
     pub poll: Duration,
     pub status_every: Duration,
 }
 
-/// What the binary was built from, passed in so a test's modified tree is not refused.
+/// Passed in and not read from the binary, so that a test built from a modified tree is not
+/// refused.
 #[derive(Clone, Debug)]
 pub struct Build {
     pub commit_full: String,
@@ -38,12 +38,11 @@ pub struct Build {
     pub target: String,
     pub features: String,
     pub cfg_features: String,
-    /// The played net's SHA-256, zero for the handcrafted evaluation.
+    /// All zeros for the handcrafted evaluation.
     pub net_sha256: [u8; 32],
 }
 
 impl Build {
-    /// This binary's build, playing the net whose file's SHA-256 is `net_sha256`.
     #[must_use]
     pub fn this(net_sha256: [u8; 32]) -> Build {
         Build {
@@ -58,11 +57,11 @@ impl Build {
     }
 }
 
-/// A run's settings from its command line, the host from `hostname` unless `--host` names it.
+/// The host's name comes from the `hostname` command unless `--host` gives one.
 ///
 /// # Errors
 ///
-/// A flag missing, unknown or malformed.
+/// A flag missing, unknown or malformed, or a host with no name.
 pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     let (flags, rest) = split(args)?;
     if let Some(extra) = rest.first() {
@@ -113,17 +112,17 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     })
 }
 
-/// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process.
+/// A seed in hexadecimal, or `fresh` to draw a new one.
 ///
 /// # Errors
 ///
-/// Neither.
+/// Anything else.
 pub fn parse_seed(value: &str) -> Result<u64, String> {
     cadence_dataset::seed::parse_seed(value)
         .ok_or_else(|| format!("bad --run-seed `{value}`: hex, or fresh"))
 }
 
-/// The standard library has no call for it, so the command is asked.
+/// The standard library cannot name the host, so the `hostname` command is asked.
 fn hostname() -> Result<String, String> {
     let out = std::process::Command::new("hostname")
         .output()
@@ -135,7 +134,8 @@ fn hostname() -> Result<String, String> {
     Ok(name)
 }
 
-/// Why this build may not write a dataset, or `None`.
+/// A chunk's header names the commit that made its games, so only a clean build of a known commit
+/// may write one.
 #[must_use]
 pub fn build_refusal(commit_full: &str, modified: bool) -> Option<&'static str> {
     if commit_full.len() != 40 || !commit_full.bytes().all(|b| b.is_ascii_hexdigit()) {

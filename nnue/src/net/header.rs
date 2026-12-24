@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format's first 128 bytes: where each field sits, what the header names beside the architecture, and the reading and writing of it.
+//! The first 128 bytes of a net file. The offsets are the file format, so none may move, and the
+//! bytes no field uses must be zero so that a later format can give them a meaning.
 
 use core::fmt;
 
@@ -10,11 +11,11 @@ pub(super) const MAGIC: [u8; 4] = *b"CDNN";
 
 pub(super) const FORMAT: u16 = 1;
 
-/// The activation byte naming the one this build computes: clamped to [0, QA], then squared.
+/// The one activation this build computes: the value clamped to between 0 and `QA`, then squared.
 const SCRELU: u8 = 0;
 
-/// Each compiled constant the header repeats, at its offset, with the rows its layout has and the
-/// width a load asks for, so a file for another build, layout or width is refused.
+/// The constants a header repeats, each with its offset and the value this load expects, so that a
+/// net made for another build, layout or width is refused and not misread.
 const fn architecture(rows: usize, hidden: usize) -> [(&'static str, usize, u16); 5] {
     [
         ("inputs", 6, rows as u16),
@@ -31,23 +32,24 @@ const ACTIVATION_AT: usize = 10;
 
 const PROVENANCE_LEN_AT: usize = 11;
 
-/// The byte naming how pieces index the first layer; a build from before it was read refuses
-/// anything but zero here, so a mirrored net never loads as a plain one.
+/// How pieces index the first layer. A build that does not know this byte refuses anything but zero
+/// here, so it can never read a mirrored net as a plain one.
 pub(super) const INPUTS_AT: usize = 18;
 
-/// The byte naming the output layers, reserved and zero before it was read, so every earlier file
-/// names one.
+/// How many output layers the file holds. Zero must keep meaning one, because a file written by a
+/// trainer that does not know this byte holds zero here.
 pub(super) const OUTPUTS_AT: usize = 19;
 
 const RESERVED: core::ops::Range<usize> = 20..24;
 
-/// The trainer crate's commit, 40 lowercase hexadecimal digits.
+/// The commit of the trainer that made the net, as 40 lowercase hexadecimal digits.
 const TRAINER: core::ops::Range<usize> = 24..64;
 
-/// The SHA-256 of the manifest the training data was built from.
+/// The SHA-256 of the training data's manifest.
 const MANIFEST: core::ops::Range<usize> = 64..96;
 
-/// ASCII without spaces, zero-padded: `self-play`, or the external dataset's name.
+/// ASCII without spaces, padded with zeros: `self-play`, `canary` or the name of an outside
+/// dataset.
 const PROVENANCE: core::ops::Range<usize> = 96..HEADER_LEN;
 
 const SELF_PLAY: &str = "self-play";
@@ -57,14 +59,15 @@ const CANARY: &str = "canary";
 /// The one outside dataset a shipped net may name; datagen refuses it as any other.
 pub const LEELA_MIX: &str = "leela-bt4-mix";
 
-/// Where the net's training data came from: only a self-play net may generate more data.
+/// Where the net's training data came from. Only a self-play net may generate more data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Provenance {
     SelfPlay,
-    /// A short run on self-play data that rehearses the pipeline, named apart so it is never taken
-    /// for the net it rehearses; it never generates data.
+    /// A net from a short run on self-play data that rehearses the training pipeline. It has a name
+    /// of its own so that it is never mistaken for the net it rehearses, and it may not generate
+    /// data.
     Canary,
-    /// Trained on the named dataset, as the one-time validation net is; it never generates data.
+    /// The name of the outside dataset the net was trained on.
     External(String),
 }
 
@@ -78,7 +81,6 @@ impl fmt::Display for Provenance {
     }
 }
 
-/// What the header names beside the architecture.
 pub(super) struct Origin {
     pub(super) inputs: Inputs,
     pub(super) outputs: Outputs,
@@ -87,7 +89,8 @@ pub(super) struct Origin {
     pub(super) manifest: [u8; 32],
 }
 
-/// A name the field cannot hold is written so that `read_header` refuses it.
+/// Where the provenance does not fit its field, the length written is one that `read_header`
+/// refuses, so the fault is caught when the net loads.
 pub(super) fn write_header(origin: &Origin, hidden: usize) -> [u8; HEADER_LEN] {
     let mut out = [0; HEADER_LEN];
     out[..4].copy_from_slice(&MAGIC);
@@ -108,8 +111,8 @@ pub(super) fn write_header(origin: &Origin, hidden: usize) -> [u8; HEADER_LEN] {
     out
 }
 
-/// The start of a header, read alike whatever is asked of the rest: this build's magic and format,
-/// then the width and the layout byte as the file wrote them, neither yet held to anything.
+/// The fields a reader needs before it can check the rest. The width and the layout byte are
+/// returned as the file has them, so the caller must still check both.
 pub(super) fn opening(h: &[u8; HEADER_LEN]) -> Result<(u16, u8), LoadError> {
     let word = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
     if h[..4] != MAGIC {

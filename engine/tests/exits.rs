@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every rule that answers a node before its moves are searched, or gives a move up unsearched,
-//! asked in every state the rules of the game decide. A count the search keeps is classed here as
-//! one of those rules or as none, so a new one fails until it is classed.
+//! Some rules give a node's score without searching its moves, or leave a move unsearched. Each is
+//! asked here wherever the rules of chess already settle the score, and a count added to the search
+//! fails a test here until it is listed.
 
 mod support;
 
@@ -12,21 +12,21 @@ use cadence_core::{MAX_PLY, generate_legal, parse_uci};
 use cadence_engine::eval;
 use cadence_engine::score::{self, DRAW, INFINITE, Score, mated_in};
 use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin, singular_beta};
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::transposition_table::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 
-/// The handcrafted set, which every search here reads but multicut's.
+/// The handcrafted evaluation's parameters, which every search here reads except multicut's.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// A net's set, which multicut's searches read: only a net's search asks the singular question.
+/// Used for multicut, because the handcrafted evaluation's search never asks the singular question.
 const DEFAULT: &Tunables = &Tunables::DEFAULT;
 
-/// The score multicut's planted entry stores, so far below every line asked here that each move the
-/// verification leaves reaches its singular beta.
+/// The score stored for multicut's table move. It is so low that any other move beats the singular
+/// beta worked out from it.
 const PLANTED: i16 = -1_000;
 
-/// A rule that returns a node's value without searching its moves, or leaves a move unsearched.
+/// A rule that gives a node's score without searching its moves, or that leaves a move unsearched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exit {
     ReverseFutility,
@@ -54,7 +54,7 @@ const EXITS: [Exit; 10] = [
     Exit::LastPly,
 ];
 
-/// A state in which the rules of the game give the node's value.
+/// A situation in which the rules of chess settle the score, whatever the evaluation says.
 #[derive(Clone, Copy, Debug)]
 enum State {
     Mated,
@@ -74,7 +74,8 @@ const STATES: [State; 6] = [
     State::Insufficient,
 ];
 
-/// The game's value at a node the rules decide, or its floor where one move escapes the rule.
+/// The score the rules of chess give. `AboveDraw` is for a node where one kind of move escapes the
+/// draw, so the score is only known to be higher than a draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Mated,
@@ -82,8 +83,8 @@ enum Value {
     AboveDraw,
 }
 
-/// The counts that count a rule's answer or the moves it gave up, each with its rule, in the order
-/// of [`Asked::counts`].
+/// The counts that show a rule answered a node or gave up a move. Must be in the order of
+/// [`Asked::counts`], which is matched to this list by position.
 const ANSWERS: [(&str, Exit); 7] = [
     ("reverse_futility_cutoffs", Exit::ReverseFutility),
     ("null_cutoffs", Exit::NullMove),
@@ -94,8 +95,8 @@ const ANSWERS: [(&str, Exit); 7] = [
     ("quiescence_table_cutoffs", Exit::QuiescenceStored),
 ];
 
-/// Every other count the search keeps: tries, refusals, reductions, ordering and evaluation. A
-/// cutoff on the stored move searched first is a searched move's, so it is here too.
+/// The counts that show neither. `stored_first_cutoffs` is one of them, because the stored move was
+/// searched before it cut the node.
 const OTHERS: &[&str] = &[
     "corrhist_updates",
     "corrhist_applied",
@@ -137,47 +138,48 @@ const OTHERS: &[&str] = &[
     "table_evals",
 ];
 
-/// A FEN and the moves made from it, as a search makes them, to reach the node asked.
+/// A FEN and the moves that lead from it to the node to ask about.
 type Line = (&'static str, &'static [&'static str]);
 
-/// A queen against a bare king, the queen's side to move: at a low clock, at the ninety-ninth
-/// half-move and at the hundredth.
+/// White is a queen up with the move. The number in a name is the half-move count at the node,
+/// which is one more than the FEN's because the line's move adds one.
 const QUEEN: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 0 60", &["g8h8"]);
 const QUEEN_99: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 98 60", &["g8h8"]);
 const QUEEN_100: Line = ("6k1/8/8/8/8/3Q4/8/K7 b - - 99 60", &["g8h8"]);
 
-/// A queen each with Black's undefended and White to move.
+/// White has the move and can take an undefended queen.
 const TAKE: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 0 60", &["h8g8"]);
 const TAKE_100: Line = ("3q3k/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - 99 60", &["h8g8"]);
 
-/// A king and three pawns to move against a queen.
+/// Black has the move, with a king and three pawns against a queen.
 const PAWNS: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 0 60", &["b1a1"]);
 const PAWNS_100: Line = ("7k/ppp5/8/8/8/3Q4/8/1K6 w - - 99 60", &["b1a1"]);
 
-/// A rook to move against a queen and a pawn it can take. The capture is searched first and
-/// loses, and at the ninety-ninth half-move every quiet move after it draws.
+/// Black can take a pawn with its rook, which is searched first and loses. At the ninety-ninth
+/// half-move every quiet move after that draws, so giving those up would miss the draw.
 const CAPTURE: Line = ("4r2k/Q7/8/4P3/8/8/8/1K6 w - - 0 60", &["b1a1"]);
 const CAPTURE_99: Line = ("4r2k/Q7/8/4P3/8/8/8/1K6 w - - 98 60", &["b1a1"]);
 
-/// A queen and a pawn against a bare king. At the ninety-ninth half-move only the pawn's moves,
-/// generated last, keep more than the draw.
+/// At the ninety-ninth half-move only White's pawn moves escape the draw. They are generated last,
+/// so a rule that gives up late moves could lose them.
 const QUEEN_PAWN: Line = ("6k1/8/8/8/8/3Q4/P7/K7 b - - 0 60", &["g8h8"]);
 const QUEEN_PAWN_99: Line = ("6k1/8/8/8/8/3Q4/P7/K7 b - - 98 60", &["g8h8"]);
 
-/// White, a queen for a rook ahead, mated on the back rank. Its likes are the rook moved quietly
-/// and the rook left where the queen takes it.
+/// White has a queen for a rook but is mated on the back rank. In the other two lines there is no
+/// mate: the rook makes a quiet move, or goes where the queen can take it.
 const MATE: &str = "4r2k/8/8/8/8/8/Q4PPP/6K1 b - - 0 60";
 const MATED: Line = (MATE, &["e8e1"]);
 const MATED_QUIET: Line = (MATE, &["e8e7"]);
 const MATED_HANGS: Line = (MATE, &["e8a8"]);
 
-/// White, two bishops ahead, left without a move by the pawn's advance. Its like has one move.
+/// White is two bishops up, but the pawn's advance leaves it without a move. In the other line it
+/// still has one.
 const STALEMATE: &str = "k7/8/8/8/7p/1p3p2/1P3P1P/B5BK b - - 0 60";
 const STALEMATED: Line = (STALEMATE, &["h4h3"]);
 const STALEMATE_FREE: Line = (STALEMATE, &["a8b8"]);
 
-/// The first three positions with the kings gone out and back, so each repeats its first, and
-/// each one's like half way.
+/// The kings step out and back, so the last position repeats the first. The `_HALF` lines stop half
+/// way, before anything has repeated.
 const QUEEN_FEN: &str = "7k/8/8/8/8/3Q4/8/K7 w - - 0 60";
 const QUEEN_REPEATED: Line = (QUEEN_FEN, &["a1a2", "h8g8", "a2a1", "g8h8"]);
 const QUEEN_HALF: Line = (QUEEN_FEN, &["a1a2", "h8g8"]);
@@ -188,8 +190,8 @@ const PAWNS_FEN: &str = "7k/ppp5/8/8/8/3Q4/8/K7 b - - 0 60";
 const PAWNS_REPEATED: Line = (PAWNS_FEN, &["h8g8", "a1a2", "g8h8", "a2a1"]);
 const PAWNS_HALF: Line = (PAWNS_FEN, &["h8g8", "a1a2"]);
 
-/// Material that cannot mate: a bishop ahead to move, a bishop each on one colour with one to
-/// take, and a bare king to move. Each one's like has a pawn besides.
+/// Neither side has enough material to mate, so these are draws whatever the evaluation says. The
+/// `_PAWN` lines add a pawn, so they are not.
 const BISHOP: Line = ("6k1/8/8/8/8/3B4/8/K7 b - - 0 60", &["g8h8"]);
 const BISHOP_PAWN: Line = ("6k1/8/8/8/8/3B4/1P6/K7 b - - 0 60", &["g8h8"]);
 const BISHOPS: Line = ("6k1/8/8/8/3b4/8/8/1K4B1 b - - 0 60", &["g8h8"]);
@@ -197,18 +199,21 @@ const BISHOPS_PAWN: Line = ("6k1/8/8/8/3b4/8/2P5/1K4B1 b - - 0 60", &["g8h8"]);
 const BARE: Line = ("8/8/4k3/8/8/3B4/8/1K6 w - - 0 60", &["b1a1"]);
 const BARE_PAWN: Line = ("8/8/4k3/8/8/3B4/1P6/1K6 w - - 0 60", &["b1a1"]);
 
-/// What one rule owes one state.
+/// What the test expects of one rule in one state.
 enum Cell {
-    /// The node, a like node the state does not hold, and the game's value at the node.
+    /// The node to ask, a similar node where the rules of chess settle nothing, and the score at
+    /// the first. The rule must act at the similar node, which shows that it could have acted at
+    /// the first.
     Row(Line, Line, Value),
-    /// The state leaves the rule nothing to answer.
+    /// The rule can never act in this state.
     Never,
-    /// The node's answer is not yet the game's, with what it stands on instead.
+    /// The search is known to answer wrongly here, and the text says what its answer rests on. The
+    /// test fails once the answer is right, so that this is then made a `Row`.
     Open(Line, Value, &'static str),
 }
 
-/// Every rule against every state, with no arm left to a wildcard. A rule or a state added
-/// fails to compile here until it has its cells.
+/// No arm may use a wildcard, so that a new rule or state does not compile until its cells are
+/// written here.
 fn cell(state: State, exit: Exit) -> Cell {
     use Exit::{
         CaptureProbe, Futility, LastPly, LateMove, Multicut, NullMove, QuiescenceStored,
@@ -216,7 +221,7 @@ fn cell(state: State, exit: Exit) -> Cell {
     };
     match state {
         State::Mated => match exit {
-            // The question needs a legal table move, and a mated side has none.
+            // Multicut needs a legal table move, and a mated side has none.
             Multicut => Cell::Never,
             CaptureProbe => Cell::Row(MATED, MATED_HANGS, Value::Mated),
             ReverseFutility | NullMove | Futility | LateMove | Stored | QuiescenceStored
@@ -237,7 +242,8 @@ fn cell(state: State, exit: Exit) -> Cell {
             | LastPly => Cell::Row(QUEEN_100, QUEEN, Value::Drawn),
         },
         State::NinetyNinth => match exit {
-            // A capture or a promotion resets the count, so the rule decides no node that has one.
+            // A capture sets the half-move count back to zero, so a node with a capture to probe is
+            // never decided by this rule.
             CaptureProbe => Cell::Never,
             Futility => Cell::Row(CAPTURE_99, CAPTURE, Value::Drawn),
             LateMove => Cell::Row(QUEEN_PAWN_99, QUEEN_PAWN, Value::AboveDraw),
@@ -253,7 +259,8 @@ fn cell(state: State, exit: Exit) -> Cell {
         State::Repeated => match exit {
             CaptureProbe => Cell::Row(TAKE_REPEATED, TAKE_HALF, Value::Drawn),
             Futility | LateMove => Cell::Row(PAWNS_REPEATED, PAWNS_HALF, Value::Drawn),
-            // The like is the same position first reached, so the table holds its answer.
+            // The similar node must be the same position before it repeats, so that the table holds
+            // an answer for it.
             Stored | QuiescenceStored => Cell::Row(QUEEN_REPEATED, QUEEN, Value::Drawn),
             ReverseFutility | NullMove | Multicut | StandPat | LastPly => {
                 Cell::Row(QUEEN_REPEATED, QUEEN_HALF, Value::Drawn)
@@ -268,7 +275,6 @@ fn cell(state: State, exit: Exit) -> Cell {
     }
 }
 
-/// One question's answer, beside what set it and what the search counted.
 #[derive(Debug)]
 struct Asked {
     score: Score,
@@ -277,13 +283,13 @@ struct Asked {
     beta: Score,
     ply: usize,
     nodes: u64,
-    /// In the order of [`ANSWERS`].
+    /// Must be in the order of [`ANSWERS`].
     counts: [u64; 7],
 }
 
-/// The depth, ply and window a rule is asked at, from the node's static evaluation. At a decided
-/// node the skip rules' alpha stands a point under the game's value where they still answer
-/// there, so a move wrongly given up fails low.
+/// Chooses the depth, ply and window at which the rule would act, from the node's static
+/// evaluation. For the two rules that skip moves, alpha is just under the true score where they can
+/// still act there, so that a move wrongly skipped shows as a score too low.
 fn question(
     exit: Exit,
     eval: Score,
@@ -294,14 +300,15 @@ fn question(
     let futile = score::raised_by(eval, futility_margin(HCE, 1));
     let (depth, beta) = match exit {
         Exit::ReverseFutility => (1, Some(returned)),
-        // A point above where reverse futility returns, so the pass is the first to answer.
+        // One point past where reverse futility returns, so that the null move is the first rule to
+        // answer.
         Exit::NullMove => (1, Some(score::above(returned))),
         Exit::CaptureProbe => (
             HCE.unsigned(Tunable::ProbcutDepth),
             Some(score::raised_by(eval, 100)),
         ),
-        // Open, so no margin rule and no capture probe answers first, and closed at the planted
-        // entry's singular beta.
+        // The window is open so that no other rule can answer first. Its beta is the singular beta,
+        // the highest at which multicut can end the node.
         Exit::Multicut => {
             let depth = DEFAULT.unsigned(Tunable::SingularDepth);
             let margin = DEFAULT.get(Tunable::SingularMargin);
@@ -313,7 +320,8 @@ fn question(
         }
         Exit::Futility => (1, Some(score::above(futile))),
         Exit::LateMove if decided == Some(Value::AboveDraw) => (1, Some(score::above(DRAW))),
-        // A point below the margin's alpha, so only the count gives moves up.
+        // One point below the alpha at which the futility margin skips moves, so that only late
+        // move pruning does.
         Exit::LateMove => (1, Some(futile)),
         Exit::QuiescenceStored | Exit::StandPat => (0, Some(eval)),
         Exit::Stored => (2, None),
@@ -329,8 +337,8 @@ fn question(
     })
 }
 
-/// A rule's question put to the node at the end of `line`. Its moves are made as a search makes
-/// them, so the null move is open to the node and an earlier position of the line can repeat.
+/// The moves are made as a search makes them, because a null move is refused straight after a FEN
+/// and a repetition needs the earlier positions.
 fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> Asked {
     let mut board = if exit == Exit::Multicut {
         support::netted(fen)
@@ -343,7 +351,8 @@ fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> As
     }
     let eval = eval::evaluate(&board);
     let (depth, ply, alpha, beta) = question(exit, eval, moves.len(), decided);
-    // A lower bound one ply shallower than the question, so it is evidence and not a cutoff.
+    // Stored one ply shallower than the node, so that the entry raises the singular question but
+    // cannot end the node itself.
     if exit == Exit::Multicut
         && let Some(&first) = generate_legal(&board).as_slice().first()
     {
@@ -372,7 +381,6 @@ fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> As
     }
 }
 
-/// Whether the search counted an answer of `rule`, or a move it gave up.
 fn counted(rule: Exit, asked: &Asked) -> bool {
     ANSWERS
         .iter()
@@ -380,15 +388,15 @@ fn counted(rule: Exit, asked: &Asked) -> bool {
         .is_some_and(|i| asked.counts[i] > 0)
 }
 
-/// Whether the rule answered a question asked twice on one table: by its count where it has one,
-/// and otherwise by the single node its answer takes.
+/// A rule with a count of its own shows there that it acted. The others show it by answering the
+/// node without visiting any other.
 fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
     match exit {
         Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
             counted(exit, first)
         }
-        // The node and its verification are two; a third is a move the verification searched, so
-        // the cut stands on a move and not on a margin.
+        // The node and its verification count as two nodes. A third shows that the verification
+        // searched a move, so the cut does not rest on a margin alone.
         Exit::Multicut => counted(exit, first) && first.nodes > 2,
         Exit::LateMove => counted(exit, first) && !counted(Exit::Futility, first),
         Exit::Stored => first.nodes > 1 && second.nodes == 1 && second.score == first.score,
@@ -398,8 +406,9 @@ fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
     }
 }
 
-/// Whether an answer is the game's: on the value's side of alpha, and the value itself where the
-/// window is open or the node is mated. A floor is held only from an alpha at or above the draw.
+/// With a null window the score only has to fall on the right side of alpha, but an open window or
+/// a mate must give the exact score. `AboveDraw` can be checked only where alpha is at least the
+/// draw.
 fn agrees(asked: &Asked, value: Value) -> bool {
     let (value, exact) = match value {
         Value::Mated => (mated_in(asked.ply), true),
@@ -409,9 +418,8 @@ fn agrees(asked: &Asked, value: Value) -> bool {
     (value > asked.alpha) == (asked.score > asked.alpha) && (!exact || asked.score == value)
 }
 
-/// Each rule answers its question at a node like the state's. At the state's node the answer is the
-/// game's and neither skip rule gives a move up, with a stored result asked for on the table its
-/// like filled.
+/// Each rule is first asked at a similar node, to show that it does act there. At the node itself
+/// the score must then be the one the rules of chess give, with no move given up.
 #[test]
 fn each_rule_answers_as_the_game_does_in_each_decided_state() {
     let mut wrong = Vec::new();
@@ -459,7 +467,7 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The names of the counts the search keeps, read from its source.
+/// Read from the source text, so that a count added to the search cannot be left out here.
 fn kept_counts() -> Vec<&'static str> {
     let source = include_str!("../src/search/counters.rs");
     let (_, rest) = source
@@ -473,7 +481,8 @@ fn kept_counts() -> Vec<&'static str> {
         .collect()
 }
 
-/// A count added to the search is classed as a rule's answer, with that rule's cells, or as none.
+/// A new count belongs in [`ANSWERS`] if it shows that a rule answered a node or gave up a move,
+/// and otherwise in [`OTHERS`].
 #[test]
 fn every_count_the_search_keeps_is_classed() {
     let mut kept = kept_counts();

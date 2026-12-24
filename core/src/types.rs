@@ -5,10 +5,6 @@ use core::mem::{align_of, size_of};
 
 use crate::bitboard::Bitboard;
 
-// ---------------------------------------------------------------------------
-// Colour, PieceType, Piece
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Colour {
@@ -75,8 +71,9 @@ impl PieceType {
     }
 }
 
-/// Dense and colour-major: `Option<Piece>` must stay one byte, which keeps `StateInfo` on one cache
-/// line.
+/// White's six pieces must come first and each side's in the order of `PieceType`, because the
+/// methods below work a piece out from its number. `Option<Piece>` must stay one byte, which keeps
+/// the board's `mailbox` at 64 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Piece {
@@ -110,7 +107,8 @@ impl Piece {
         Piece::BKing,
     ];
 
-    /// From [`Piece::ALL`], because a const enum from its discriminant needs a transmute.
+    /// Looked up in [`Piece::ALL`], because turning a number straight into an enum needs `unsafe`
+    /// code.
     #[inline]
     #[must_use]
     pub const fn new(c: Colour, pt: PieceType) -> Piece {
@@ -168,7 +166,7 @@ impl Piece {
     }
 }
 
-/// Its own type, so a promotion to a king or pawn cannot be constructed.
+/// A type of its own, so that a promotion to a king or a pawn cannot even be written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum PromoPiece {
@@ -220,10 +218,6 @@ impl PromoPiece {
     }
 }
 
-// ---------------------------------------------------------------------------
-// File, Rank, Square, OptSquare
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u8)]
 pub enum File {
@@ -251,7 +245,7 @@ impl File {
 
     /// # Panics
     ///
-    /// In debug builds, if `index > 7`.
+    /// If `index > 7`.
     #[inline]
     #[must_use]
     pub const fn new(index: u8) -> File {
@@ -276,7 +270,7 @@ impl File {
         (b'a' + self as u8) as char
     }
 
-    /// Lowercase only.
+    /// Takes lower-case letters only.
     #[must_use]
     pub const fn from_char(c: char) -> Option<File> {
         if c.is_ascii_lowercase() && (c as u32) < ('a' as u32 + 8) {
@@ -314,7 +308,7 @@ impl Rank {
 
     /// # Panics
     ///
-    /// In debug builds, if `index > 7`.
+    /// If `index > 7`.
     #[inline]
     #[must_use]
     pub const fn new(index: u8) -> Rank {
@@ -334,11 +328,12 @@ impl Rank {
         Bitboard(Bitboard::RANK_1.0 << (8 * self as u8))
     }
 
-    /// The rank from `c`'s side: `Rank::Eight.relative(c)` is its promotion rank.
+    /// The rank as `c` counts it from its own side, so `Rank::Eight.relative(c)` is where its pawns
+    /// promote.
     #[inline]
     #[must_use]
     pub const fn relative(self, c: Colour) -> Rank {
-        // `^ 7` mirrors; times the colour index, White is unchanged.
+        // `^ 7` turns the ranks round. White's colour index is 0, so its ranks stay as they are.
         Rank::ALL[self.index() ^ (7 * c.index())]
     }
 
@@ -357,7 +352,8 @@ impl Rank {
     }
 }
 
-/// A1 = 0, H8 = 63, rank-major: magics, pawn shifts, `sq ^ 56` and the feature index depend on it.
+/// A1 is 0 and H8 is 63, counting along each rank in turn. The magic numbers, the pawn shifts,
+/// every `sq ^ 56` and the neural network's inputs depend on this order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct Square(u8);
@@ -382,12 +378,10 @@ squares! {
 }
 
 impl Square {
-    /// `const` because the feature-index pins call it.
-    ///
     /// # Panics
     ///
-    /// In debug builds, if `index > 63`; release trusts callers, whose indices are in range by
-    /// construction.
+    /// In debug builds, if `index > 63`. A release build does not check, so a caller must already
+    /// be sure of the number.
     #[inline]
     #[must_use]
     pub const fn new(index: u8) -> Square {
@@ -425,7 +419,7 @@ impl Square {
         Rank::ALL[(self.0 >> 3) as usize]
     }
 
-    /// The feature index's perspective flip for Black.
+    /// The square as Black sees it, by the same flip as `feature_index` makes for Black.
     #[inline]
     #[must_use]
     pub const fn flip_vertical(self) -> Square {
@@ -461,8 +455,8 @@ impl fmt::Debug for Square {
     }
 }
 
-/// Absence as its own one-byte type, with no index or arithmetic, so a missing square cannot reach
-/// square arithmetic.
+/// A square or none, in one byte. It has no index and no arithmetic, so that a missing square
+/// cannot be used by mistake as if it were a real one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct OptSquare(u8);
@@ -517,16 +511,15 @@ impl fmt::Debug for OptSquare {
     }
 }
 
-// --- layout guards --------------------------------------------------------
-// A newtype, not a 64-variant enum, so `pop_lsb` builds one from `trailing_zeros` without a
-// transmute; hence `Option<Square>` is two bytes and absence has its own type.
+// `Square` wraps a number and is not an enum of 64 names, because turning a number into an enum
+// needs `unsafe` code. That makes `Option<Square>` two bytes, which is why `OptSquare` exists.
 const _: () = assert!(size_of::<Square>() == 1);
 const _: () = assert!(align_of::<Square>() == 1);
 const _: () = assert!(size_of::<Option<Square>>() == 2);
 const _: () = assert!(size_of::<OptSquare>() == 1);
 const _: () = assert!(align_of::<OptSquare>() == 1);
 
-// The niche that keeps the mailbox at 64 bytes and `StateInfo` at 64.
+// `Option<Piece>` must be one byte for the board's `mailbox` to stay at 64 bytes.
 const _: () = assert!(size_of::<Piece>() == 1);
 const _: () = assert!(size_of::<Option<Piece>>() == 1);
 const _: () = assert!(size_of::<Colour>() == 1);

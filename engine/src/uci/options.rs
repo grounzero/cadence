@@ -14,11 +14,11 @@ use super::{MAX_MOVE_OVERHEAD_MS, MAX_THREADS, NetOptions, Session};
 use crate::level;
 use crate::position::shipped_net_in;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 use crate::tune::{self, Param};
 
 impl NetOptions {
-    /// Scoring with the net in `bytes` by default, the net the build ships; empty bytes ship none.
+    /// `bytes` holds the net the build ships, and is empty where it ships none.
     pub(super) fn shipping(bytes: &[u8]) -> NetOptions {
         let shipped = shipped_net_in(bytes)
             .transpose()
@@ -32,12 +32,11 @@ impl NetOptions {
         options
     }
 
-    /// Whether the build ships a net its loader took.
+    /// False too where the loader refused the net the build ships.
     pub(super) fn ships(&self) -> bool {
         matches!(self.shipped, Some(Ok(_)))
     }
 
-    /// The shipped net in place of any file's, or no net where the build ships none.
     fn restore_shipped(&mut self) {
         (self.net, self.key) = match &self.shipped {
             Some(Ok((net, key))) => (Some(net.clone()), Some(*key)),
@@ -47,15 +46,17 @@ impl NetOptions {
 }
 
 impl Session {
-    /// `name` and `value` delimit names and values, which may contain spaces. A path is kept as
-    /// sent between its first and last character that is not blank, its own spacing included.
+    /// Names and values may both contain spaces, so the words `name` and `value` are what mark them
+    /// off. A path is cut from the line and not put together from its words, so that its own
+    /// spacing is kept.
     pub(super) fn set_option(&mut self, line: &str) {
         let mut name = Vec::new();
         let mut value = Vec::new();
         let mut path = "";
         let mut into_value = false;
         let mut seen_name = false;
-        // Where the last word ended: words are found in order, so a word's text first occurs at it.
+        // Where the last word ended. Each word is looked for from there, so that an earlier copy of
+        // the same text is not found instead.
         let mut end = 0;
         for tok in line.split_whitespace() {
             let at = line[end..].find(tok).map_or(end, |found| end + found);
@@ -91,7 +92,8 @@ impl Session {
             "threads" => self.set_threads(&value),
             "move overhead" => self.set_move_overhead(&value),
             "clear hash" => {
-                // `ucinewgame`'s table half, under the name a GUI's button sends.
+                // A GUI has a button for this. It empties what `ucinewgame` empties, but the game
+                // goes on.
                 self.forget();
             }
             "syzygypath" => self.set_syzygy_path(path),
@@ -108,7 +110,7 @@ impl Session {
                 self.evaluator_changed(before);
             }
             "syzygyprobelimit" => self.set_probe_limit(&value),
-            // A tunable, or else ignored: a GUI sends whatever it was told to.
+            // A tunable, or else ignored, because a GUI sends whatever it was told to.
             _ => {
                 if let Some(param) = tune::find(&name) {
                     self.set_tunable(param, &value);
@@ -117,8 +119,8 @@ impl Session {
         }
     }
 
-    /// Clamped, not refused, for [`Session::set_hash`]'s reason. Kept under a level, whose search
-    /// runs on one thread whatever this says.
+    /// Clamped and not refused, for the reason [`Session::set_hash`] gives. The value is kept under
+    /// a level, though a level searches on one thread.
     fn set_threads(&mut self, value: &str) {
         let Some(asked) = spin::<usize>("Threads", value) else {
             return;
@@ -126,8 +128,8 @@ impl Session {
         self.threads = asked.clamp(1, MAX_THREADS);
     }
 
-    /// A value that is not a number of the parameter's kind is ignored and the old value kept; it
-    /// never reaches the search or ends the session.
+    /// A value that is not a number of the parameter's kind is ignored and the old one kept, so
+    /// that it can neither reach the search nor end the session.
     fn set_tunable(&mut self, param: &Param, value: &str) {
         match param.parse(value) {
             Some(stored) => param.set(&mut self.tunables, stored),
@@ -139,8 +141,8 @@ impl Session {
         }
     }
 
-    /// Clamped, not refused, for [`Session::set_hash`]'s reason. Kept under a level, which reports
-    /// its own lines whatever this says.
+    /// Clamped and not refused, for the reason [`Session::set_hash`] gives. The value is kept under
+    /// a level, though a level sets its own number of lines.
     fn set_multipv(&mut self, value: &str) {
         let Some(asked) = spin::<usize>("MultiPV", value) else {
             return;
@@ -148,15 +150,14 @@ impl Session {
         self.multipv = asked.clamp(1, MAX_MOVES);
     }
 
-    /// Engages beside any `MultiPV` and `Threads`, which a level's search overrides at `go` and
-    /// which apply again once it is off.
+    /// `MultiPV` and `Threads` keep their values while this is on, and apply again once it is off.
     fn set_limit_strength(&mut self, value: &str) {
         if let Some(on) = check(value) {
             self.limit_strength = on;
         }
     }
 
-    /// Clamped into the ladder's range, and inert while `UCI_LimitStrength` is false.
+    /// Has no effect while `UCI_LimitStrength` is off.
     fn set_elo(&mut self, value: &str) {
         let Some(asked) = spin::<u32>("UCI_Elo", value) else {
             return;
@@ -164,8 +165,8 @@ impl Session {
         self.elo = asked.clamp(level::MIN_ELO, level::MAX_ELO);
     }
 
-    /// Empty, or `<empty>`, turns probing off. A search already running keeps the set it was
-    /// given.
+    /// An empty value or `<empty>` turns probing off. A search already running keeps the tables it
+    /// was given.
     fn set_syzygy_path(&mut self, value: &str) {
         let value = value.trim();
         self.syzygy_path = if value.eq_ignore_ascii_case("<empty>") {
@@ -176,8 +177,8 @@ impl Session {
         self.load_tables();
     }
 
-    /// Empty, or `<empty>`, returns to the net the build ships, or to none where it ships none; a
-    /// file the loader refuses does the same, and says why.
+    /// An empty value or `<empty>` goes back to the net the build ships, where it ships one. A file
+    /// the loader refuses does the same, and the reason is said.
     fn set_eval_file(&mut self, value: &str) {
         let value = value.trim();
         self.nnue.file = if value.eq_ignore_ascii_case("<empty>") {
@@ -189,7 +190,8 @@ impl Session {
         if self.nnue.file.is_empty() {
             return;
         }
-        // Only a regular file is opened: a named pipe holds the open until something writes to it.
+        // Only a regular file is opened, because opening a named pipe waits until something writes
+        // to it.
         let loaded = std::fs::metadata(&self.nnue.file)
             .map_err(|e| e.to_string())
             .and_then(|meta| {
@@ -223,22 +225,22 @@ impl Session {
         }
     }
 
-    /// What scores a search: `None` for the handcrafted evaluation, else the net's file digest.
+    /// What scores a search: the digest of the net's file, or `None` for the handcrafted
+    /// evaluation.
     fn evaluator(&self) -> Option<[u8; 32]> {
         self.nnue
             .key
             .filter(|_| self.nnue.on && self.nnue.net.is_some())
     }
 
-    /// The table holds scores and static evaluations, so another evaluator starts from an empty
-    /// one, as `ucinewgame` does.
+    /// The table holds scores and evaluations that the old evaluator gave, so the new one starts
+    /// from an empty table, as a new game does.
     fn evaluator_changed(&mut self, before: Option<[u8; 32]>) {
         if self.evaluator() != before {
             self.forget();
         }
     }
 
-    /// The net a `go` scores with: only when `Use NNUE` is on and a net loaded.
     pub(super) fn active_net(&self) -> Option<AnyNetwork> {
         if self.nnue.on && self.nnue.net.is_none() {
             say(format_args!(
@@ -248,7 +250,7 @@ impl Session {
         self.nnue.net.clone().filter(|_| self.nnue.on)
     }
 
-    /// Clamped, not refused, for [`Session::set_hash`]'s reason; zero turns probing off.
+    /// Clamped and not refused, for the reason [`Session::set_hash`] gives. Zero turns probing off.
     fn set_probe_limit(&mut self, value: &str) {
         let Some(asked) = spin::<usize>("SyzygyProbeLimit", value) else {
             return;
@@ -257,7 +259,8 @@ impl Session {
         self.load_tables();
     }
 
-    /// No file is opened here: a table is read when a probe first needs it.
+    /// Checks each file's name and size but opens none. A table is opened when a probe first needs
+    /// it.
     fn load_tables(&mut self) {
         if self.syzygy_path.is_empty() {
             self.tables = None;
@@ -276,7 +279,7 @@ impl Session {
         self.tables = (tables.cardinality() > 0).then(|| Arc::new(tables));
     }
 
-    /// Clamped, not refused, for [`Session::set_hash`]'s reason.
+    /// Clamped and not refused, for the reason [`Session::set_hash`] gives.
     fn set_move_overhead(&mut self, value: &str) {
         let Some(asked) = spin::<u64>("Move Overhead", value) else {
             return;
@@ -284,19 +287,20 @@ impl Session {
         self.move_overhead = asked.min(MAX_MOVE_OVERHEAD_MS);
     }
 
-    /// The only place the two options are read together.
+    /// The only place that reads `elo`, so that it can have no effect while `limit_strength` is
+    /// off.
     pub(super) fn level(&self) -> Option<level::Policy> {
         self.limit_strength.then(|| level::policy(self.elo))
     }
 
-    /// Out-of-range values are clamped rather than refused: a GUI that sends one is not going to
-    /// send another.
+    /// A value out of range is clamped and not refused, because a GUI that sends one is not going
+    /// to send another.
     fn set_hash(&mut self, value: &str) {
         let Some(asked) = spin::<usize>("Hash", value) else {
             return;
         };
         let mb = Table::clamped_mb(asked);
-        // Before the search is stopped: a size refused here changes nothing.
+        // Checked before the search is stopped, so that a size refused here changes nothing.
         if let Some(free) = memory::free_mb().filter(|&free| memory::too_large(mb, free)) {
             say(format_args!(
                 "info string setoption Hash: {mb} MB is more than twice the {free} MB free, \
@@ -305,8 +309,9 @@ impl Session {
             ));
             return;
         }
-        // The running search holds the old table, so it is stopped before the new one is zeroed:
-        // `bestmove` comes at once, and two tables are never resident.
+        // The search must be stopped before the new table is made, so that `bestmove` does not wait
+        // while a large table is filled. The old table is kept until the new one exists, in case
+        // there is no memory for it.
         self.stop_search();
         match Table::new(mb) {
             Some(table) => {
@@ -321,8 +326,8 @@ impl Session {
     }
 }
 
-/// The net in `file`, whose size is `size` bytes, and the SHA-256 of its bytes. The header is
-/// read and checked first, so a foreign file or one of the wrong size is refused unread.
+/// The header is read and checked first, so that a file that is not a net or has the wrong size is
+/// refused without the rest being read.
 fn read_net(file: impl Read, size: u64) -> Result<(AnyNetwork, [u8; 32]), String> {
     let mut file = file.take(HEADER_LEN as u64);
     let mut bytes = Vec::new();
@@ -341,7 +346,7 @@ fn read_net(file: impl Read, size: u64) -> Result<(AnyNetwork, [u8; 32]), String
         .map_err(|e| e.to_string())
 }
 
-/// A spin option's number, or `None` once the refusal is said, the old value kept.
+/// Says so and returns `None` where the value is not a number, so that the old value is kept.
 fn spin<T: std::str::FromStr>(name: &str, value: &str) -> Option<T> {
     let parsed = value.trim().parse::<T>().ok();
     if parsed.is_none() {
@@ -352,7 +357,7 @@ fn spin<T: std::str::FromStr>(name: &str, value: &str) -> Option<T> {
     parsed
 }
 
-/// A check option's value: anything but `true` or `false` changes nothing, as a GUI expects.
+/// Anything but `true` or `false` changes nothing, as a GUI expects.
 fn check(value: &str) -> Option<bool> {
     if value.eq_ignore_ascii_case("true") {
         Some(true)
@@ -373,7 +378,7 @@ mod tests {
 
     use super::{HEADER_LEN, Session, read_net};
 
-    /// A session whose build ships a seeded net of `provenance`, and that net's digest.
+    /// Also returns the digest of the net it ships.
     fn shipping(provenance: Provenance) -> (Session, [u8; 32]) {
         let bytes = Network::seeded(7, provenance).to_bytes();
         (Session::shipping(&bytes), sha256(&bytes))
@@ -388,7 +393,6 @@ mod tests {
         path
     }
 
-    /// A shipped net scores every search from the start, with no option set.
     #[test]
     fn a_shipped_net_scores_by_default() {
         let (session, key) = shipping(Provenance::SelfPlay);
@@ -396,7 +400,6 @@ mod tests {
         assert_eq!(session.evaluator(), Some(key));
     }
 
-    /// `EvalFile` replaces the shipped net, and emptying it returns to the shipped net.
     #[test]
     fn eval_file_overrides_the_shipped_net_until_it_is_emptied() {
         let (mut session, key) = shipping(Provenance::SelfPlay);
@@ -409,7 +412,6 @@ mod tests {
         assert_eq!(session.evaluator(), Some(key));
     }
 
-    /// A file the loader refuses leaves the shipped net scoring, not none.
     #[test]
     fn a_refused_file_leaves_the_shipped_net() {
         let (mut session, key) = shipping(Provenance::SelfPlay);
@@ -419,7 +421,6 @@ mod tests {
         assert_eq!(session.evaluator(), Some(key));
     }
 
-    /// `Use NNUE` turns the shipped net off and on again as it does a loaded one.
     #[test]
     fn use_nnue_switches_the_shipped_net_off_and_on() {
         let (mut session, key) = shipping(Provenance::SelfPlay);
@@ -429,7 +430,6 @@ mod tests {
         assert_eq!(session.evaluator(), Some(key));
     }
 
-    /// A build that ships no net starts on the handcrafted evaluation with the switch off.
     #[test]
     fn a_build_that_ships_no_net_starts_handcrafted() {
         let session = Session::shipping(&[]);
@@ -438,7 +438,6 @@ mod tests {
         assert_eq!(session.evaluator(), None);
     }
 
-    /// A canary net or an external one is refused as the shipped net, and scores nothing.
     #[test]
     fn a_shipped_net_that_is_not_self_play_is_refused() {
         let validation = Provenance::External("lichess-big3-resolved".to_string());
@@ -450,7 +449,7 @@ mod tests {
         }
     }
 
-    /// Serves its bytes and fails the test if asked for more, so a refusal is shown to read no
+    /// Fails the test if it is asked for more than it holds, which shows that a refusal reads no
     /// further than the header.
     struct HeaderOnly(Cursor<Vec<u8>>);
 
@@ -462,7 +461,6 @@ mod tests {
         }
     }
 
-    /// A file that is not a net is named as one from its first bytes, however large it is.
     #[test]
     fn a_foreign_file_is_named_from_its_header() {
         let foreign = HeaderOnly(Cursor::new(vec![b'x'; HEADER_LEN]));
@@ -470,7 +468,6 @@ mod tests {
         assert_eq!(refused.as_deref(), Some("not a Cadence net file"));
     }
 
-    /// A net file of another size than its header names is refused before the rest is read.
     #[test]
     fn a_file_of_the_wrong_size_is_refused_before_it_is_read() {
         let bytes = Network::seeded(7, Provenance::SelfPlay).to_bytes();

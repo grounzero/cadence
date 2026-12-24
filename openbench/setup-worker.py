@@ -990,7 +990,10 @@ def windows_command(path: Path) -> str:
 
 
 def acquire_windows_worker_mutex(config_path: Path) -> int | None:
-    """Own one Windows worker per configuration, without a stale PID file."""
+    """Allow one Windows worker for each configuration.
+
+    Windows releases the mutex when its process ends, where a PID file could be left behind.
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -1050,10 +1053,9 @@ goto restart
         newline="\r\n",
     )
     if start:
-        # Wake a stopped installation as well as reconfigure a running one.
-        # The official client consumes this as a graceful stop request; the
-        # named mutex keeps the newly launched wrapper from starting a second
-        # client while the existing wrapper restarts with the new config.
+        # The official client takes this file as a request to stop gracefully, so a running worker
+        # restarts with the new configuration. The next line starts a stopped one, and the named
+        # mutex keeps it from running a second client beside the first.
         (Path(str(config["client"])) / "openbench.exit").touch()
         os.startfile(entry)  # type: ignore[attr-defined]
     return entry, f"Get-Content -Wait {windows_command(log_path)}"

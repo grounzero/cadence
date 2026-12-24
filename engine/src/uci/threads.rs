@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Starting and joining a `go`'s search threads: the primary alone, or with helpers that share
-//! only the table.
+//! Starts and joins the search threads of one `go`: the primary alone, or the primary and helpers,
+//! which share what they find only through the table.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,42 +16,43 @@ use crate::position::Position;
 use crate::search::search_thread;
 use crate::search::{Learned, Limits, PonderHit, Search};
 use crate::syzygy::{Rank, Tables};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 use crate::tune::Tunables;
 
-/// Only the primary reports and chooses; helpers start from rotated root orders and reach each
-/// other only through the lockless table.
+/// Only the primary reports and chooses the move. Helpers search the same position with the root's
+/// moves in another order, and what they find reaches the others only through the table.
 pub(super) struct ParallelGo<'a> {
     pub(super) board: &'a mut Position,
     pub(super) limits: Limits,
     pub(super) received: Instant,
     pub(super) stop: &'a Arc<AtomicBool>,
-    /// Given to every worker: a helper without it ponders all search long, and a primary without it
-    /// never answers a `ponderhit`.
+    /// Every thread must have it. A helper without it would ponder until its search ended, and a
+    /// primary without it would never answer a `ponderhit`.
     pub(super) ponder_hit: &'a Arc<PonderHit>,
     pub(super) tt: &'a Arc<Table>,
     pub(super) chess960: bool,
     pub(super) threads: usize,
     pub(super) multipv: usize,
-    /// Helpers never carry it: they report nothing, so a level on one buys a worse tree and no
-    /// different move.
+    /// A level always searches on one thread, so there are no helpers when this is set.
     pub(super) level: Option<level::Policy>,
     pub(super) tunables: Tunables,
     pub(super) root_filter: &'a [Move],
     pub(super) tables: Option<&'a Arc<Tables>>,
-    /// The root's ranking settled the result, so no thread probes below it.
+    /// The tables ranked the root's moves by distance, so no thread probes them below it.
     pub(super) decided: bool,
-    /// Only the primary reports, so only it is given what the tables read at the root.
+    /// What the tables read at the root, given to the primary alone because only the primary
+    /// reports.
     pub(super) rank: Option<Rank>,
-    /// One set per thread, the primary's first; each worker searches with its own, moved to it and
-    /// back without a replacement being built.
+    /// One set of histories for each thread, the primary's first. Each thread searches with its
+    /// own, which is moved to it and back so that no new set has to be built.
     pub(super) learned: &'a mut Vec<Learned>,
-    /// The primary publishes each iteration's move to it and writes through it.
+    /// The primary writes its output through this, and leaves the best move of each finished depth
+    /// in it.
     pub(super) answer: &'a Answer,
 }
 
-/// What every search a `go` starts is given alike, written once so no helper can miss a setting.
-/// The standing, the learned tables, the worker's index and the root's rank stay with each site.
+/// The settings that every search of a `go` shares, applied in one place so that no helper can miss
+/// one. What differs between threads is set where each search is started.
 #[derive(Clone, Copy)]
 struct Given {
     limits: Limits,
@@ -96,14 +97,13 @@ impl Given {
     }
 }
 
-/// One thread, which reports and samples a level's move itself.
 pub(super) fn single_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     go.tt.new_search();
     primary_search(&mut go, None)
 }
 
-/// The generation advances once here, not per worker; the shared node slots keep `nodes` and `nps`
-/// about the group.
+/// The table's generation must be advanced once here and not by each thread, because all of them
+/// are one search. The shared node counts make `nodes` and `nps` the whole group's.
 pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     go.tt.new_search();
     let given = Given::of(&go);
@@ -113,8 +113,8 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
         .collect::<Vec<_>>()
         .into();
     let mut helpers = Vec::with_capacity(threads.saturating_sub(1));
-    // Moved out by value, the vector keeping its buffer, so the sets are pushed back without a
-    // reallocation.
+    // Draining moves the sets out and leaves the vector its memory, so that pushing them back
+    // allocates nothing.
     for (worker_index, mut helper_learned) in (1..threads).zip(go.learned.drain(1..)) {
         let mut helper_board = go.board.fork();
         let helper_stop = Arc::clone(go.stop);
@@ -152,10 +152,10 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
 
     let answer = primary_search(&mut go, Some(&nodes));
 
-    // Helpers check the flag at every node, so this is the whole shutdown.
+    // Helpers read this flag at every node, so nothing more is needed to stop them.
     go.stop.store(true, Ordering::Relaxed);
-    // A helper that failed to start or panicked took its set with it: the sets after it move down a
-    // thread, and the next `go` pads the last with an empty one.
+    // A helper that failed to start or panicked took its set with it. The sets after it move down a
+    // thread, and the next `go` fills the last place with an empty one.
     for helper in helpers {
         if let Ok(returned) = helper.join() {
             go.learned.push(returned);
@@ -164,8 +164,8 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     answer
 }
 
-/// The primary's search from its set-up to its answer, alone or with a group's node slots, so the
-/// two paths cannot be given different settings. The caller has advanced the table's generation.
+/// One thread and many both come through here, so that they cannot be given different settings. The
+/// caller must have advanced the table's generation.
 fn primary_search(go: &mut ParallelGo<'_>, nodes: Option<&[AtomicU64]>) -> (Move, Vec<Move>) {
     let mut out = Gated {
         answer: go.answer,
@@ -191,8 +191,9 @@ fn primary_search(go: &mut ParallelGo<'_>, nodes: Option<&[AtomicU64]>) -> (Move
     (best, pv)
 }
 
-/// Test builds only: what a thread's search holds as it starts, so a gate can hold every helper to
-/// the primary. The learned tables go on a line of their own, which differs by thread.
+/// For test builds only: prints what a thread's search starts with, so that a test can hold every
+/// helper to the primary. The histories have a line of their own because they differ between
+/// threads.
 #[cfg(feature = "counters")]
 fn report_given(worker_index: usize, search: &Search<'_>) {
     say(format_args!(

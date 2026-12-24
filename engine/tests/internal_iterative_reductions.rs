@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A non-PV node whose table probe named no move is searched shallower, and a PV node, a node in
-//! check and a node with a table move are not. The counter is on no decision path, so the
-//! assertions are exact.
+//! Internal iterative reductions search a node less deeply when the table has no move for it,
+//! unless the node is on the principal variation or in check. The counter these tests read never
+//! affects the search, so it can be compared exactly.
 
 mod support;
 
@@ -11,32 +11,34 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::{INFINITE, Score, points};
 use cadence_engine::search::{Limits, iir_reduction};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, table};
 
-/// The frozen set, so a gate here reads the constants the rules were written with.
+/// The handcrafted evaluation's parameters, which are never tuned, so the exact figures below stay
+/// true.
 const HCE: &Tunables = &Tunables::HCE;
 
-/// Restated rather than exported, so moving either constant fails here and is declared.
+/// Written out again and not imported, so that changing either value in the engine fails here.
 const THRESHOLD: u32 = 4;
 const AMOUNT: u32 = 2;
 
-/// No legal move gives check at either of the first two plies, so at the threshold only the root
-/// can reach the rule.
+/// No move gives check in the first two plies, so no line is extended and only the root is deep
+/// enough for the rule.
 const NO_CHECKS: &str = PAWN_ENDGAMES[0];
 
-// A quiet middlegame with one checking move, whose child is searched in check at the root's depth.
+// A quiet middlegame in which one move gives check. A check costs no depth, so the node after it is
+// searched at the root's own depth.
 use support::MIDDLEGAME;
 
-/// Far above either position's value, so the null move, the margin and the capture probe all pass
-/// the root by and the rule is what the root reads next.
+/// Far above the value of either position, so that no earlier rule cuts the root before this one is
+/// reached.
 const NULL_WINDOW: (Score, Score) = (points(2_000), points(2_001));
-// The low bound is `-INFINITE`, which a constant cannot negate.
+// The low bound is `-INFINITE`, written as a number because a constant cannot negate a score.
 const FULL_WINDOW: (Score, Score) = (points(-32_001), INFINITE);
 
-/// The score, the nodes and the count of nodes the rule shortened, for one root searched alone. A
-/// seed is stored at depth zero, so it names the move and answers nothing.
+/// Returns the score, the nodes searched and how many of them the rule shortened. A `seed` is
+/// stored at depth 0, so the table offers its move but never answers the node.
 fn one_node(
     fen: &str,
     depth: u32,
@@ -61,7 +63,8 @@ fn first_move(fen: &str) -> Move {
         .expect("the position has a legal move")
 }
 
-/// The amount every search uses is read end to end below, against the shallower root.
+/// `AMOUNT` is passed in here, so this does not show what a search uses. The next test does, by
+/// comparing with a shallower root.
 #[test]
 fn the_arithmetic_is_the_exemptions_and_the_threshold() {
     for depth in 0..32 {
@@ -80,8 +83,8 @@ fn the_arithmetic_is_the_exemptions_and_the_threshold() {
     }
 }
 
-/// The same score and the same nodes as the root asked for `AMOUNT` plies less, which is below the
-/// threshold and so searched whole.
+/// A root `AMOUNT` plies shallower is below the threshold and keeps its depth, so the shortened
+/// root must match its score and its node count.
 #[test]
 fn a_non_pv_node_with_no_table_move_is_searched_as_a_shallower_node() {
     let (score, nodes, fired) = one_node(NO_CHECKS, THRESHOLD, NULL_WINDOW, None);
@@ -114,15 +117,15 @@ fn a_table_move_or_a_depth_below_the_threshold_keeps_the_depth() {
     );
 }
 
-/// The root the null window shortens, asked with the full window.
+/// A null window does shorten this root, so only the full window can be what keeps its depth.
 #[test]
 fn a_pv_node_with_no_table_move_keeps_its_depth() {
     let (_, _, fired) = one_node(NO_CHECKS, THRESHOLD, FULL_WINDOW, None);
     assert_eq!(fired, 0, "a PV node was searched shallower");
 }
 
-/// The extension hands the checking child its parent's depth, so only the in-check exemption keeps
-/// it whole behind a root the table move exempts.
+/// The seeded table move keeps the root at its full depth. The node after the check has that depth
+/// too and no table move, so only being in check can save it from the rule.
 #[test]
 fn a_checking_child_at_the_threshold_keeps_its_depth() {
     let seed = Some(first_move(MIDDLEGAME));
@@ -130,7 +133,8 @@ fn a_checking_child_at_the_threshold_keeps_its_depth() {
     assert_eq!(fired, 0, "a node in check was searched shallower");
 }
 
-/// What the table gates set, so that their arm with no table is not a shallower search.
+/// The transposition table's tests rely on this to search with no table, where no node has a table
+/// move and every one would be shortened.
 #[test]
 fn a_reduction_set_to_zero_shortens_no_node() {
     let stop = AtomicBool::new(false);
@@ -146,8 +150,8 @@ fn a_reduction_set_to_zero_shortens_no_node() {
     );
 }
 
-/// A floor well under the measured count, against a rule that has stopped meeting a node that
-/// qualifies.
+/// The limit of 100 is well under the measured count, so this fails only if the rule has almost
+/// stopped applying.
 #[test]
 fn the_rule_is_not_inert_at_a_real_depth() {
     let (_, _, fired) = one_node(MIDDLEGAME, 8, FULL_WINDOW, None);
@@ -157,8 +161,8 @@ fn the_rule_is_not_inert_at_a_real_depth() {
     );
 }
 
-/// The setter holds the amount below the threshold, so the root it shortens keeps a ply to search
-/// whatever a caller asks for.
+/// `set_iir_reduction` holds the amount below the threshold, so a shortened node always has a ply
+/// left to search.
 #[test]
 fn any_amount_leaves_a_shortened_node_a_ply() {
     for plies in [THRESHOLD - 1, THRESHOLD, THRESHOLD + 1, u32::MAX] {

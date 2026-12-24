@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Captures, standing pat, checks and promotions at the horizon.
+//! The horizon is where the main search ends and the quiescence search takes over. These positions
+//! have a capture, a check or a promotion just past it.
 
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, PieceType, START_FEN, generate_legal, generate_noisy};
-use cadence_engine::corrhist::CorrectionKeys;
+use cadence_engine::correction_history::CorrectionKeys;
 use cadence_engine::eval;
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, Score, mate_in, points};
@@ -28,7 +29,7 @@ fn captures_of(b: &Board, pt: PieceType) -> Vec<Move> {
         .collect()
 }
 
-/// The opponent's captures of it after a null move.
+/// Passes the move, to see what the opponent could take.
 fn en_prise(b: &mut Position, pt: PieceType) -> bool {
     b.make_null_move();
     let hit = !captures_of(b, pt).is_empty();
@@ -46,21 +47,19 @@ fn has_a_move_allowing_no_capture(b: &mut Position) -> bool {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Captures at the horizon
-// ---------------------------------------------------------------------------
-
-/// Each a piece defended once, taken by something bigger, with a quiet alternative available.
+/// In each a piece defended once can be taken by something worth more, and there is a quiet move to
+/// play instead.
 const LOSING_CAPTURES: &[(&str, &str)] = &[
     // Qxd5, a pawn defended by a pawn.
     ("6k1/8/4p3/3p4/8/8/8/3Q2K1 w - - 0 1", "d1d5"),
-    // Rxe5, a knight defended by a bishop; the pawn keeps the recapture from leaving a dead draw.
+    // Rxe5, a knight defended by a bishop. Without Black's pawn, the recapture would leave too
+    // little material to mate and so a draw.
     ("6k1/p1b5/8/4n3/8/8/8/4R1K1 w - - 0 1", "e1e5"),
-    // Bxe5, a pawn defended by a knight; the pawn keeps the recapture from leaving a dead draw.
+    // Bxe5, a pawn defended by a knight. Black's other pawn is there for the same reason.
     ("6k1/p7/2n5/4p3/8/8/1B6/6K1 w - - 0 1", "b2e5"),
     // Nxe5, a pawn defended by a pawn.
     ("6k1/8/3p4/4p3/8/5N2/8/6K1 w - - 0 1", "f3e5"),
-    // Qxf7+, a pawn defended by the king: the refutation is an evasion.
+    // Qxf7+, a pawn defended by the king, so the recapture is also the answer to a check.
     ("6k1/5p2/8/7Q/8/8/8/6K1 w - - 0 1", "h5f7"),
 ];
 
@@ -82,15 +81,17 @@ fn the_losing_captures_are_what_they_claim() {
     }
 }
 
-/// At depth one a static horizon takes the material; resolving captures sees the recapture.
+/// A search that only evaluated the position at depth 1 would take the piece, because it would not
+/// see the recapture.
 #[test]
 fn a_capture_refuted_by_an_immediate_recapture_is_not_played() {
     for (fen, bad) in LOSING_CAPTURES {
         for (fen, bad) in both_colours(fen, bad) {
             let mut b = support::position(&fen);
             let bad = mv(&b, &bad);
-            // Standing pat bounds the side to move at the horizon, so the root never scores above
-            // its best static reply.
+            // After a root move that gives no check the other side may decline to capture, so that
+            // move scores no more than its static evaluation. A move that gives check is searched a
+            // reply further, and here none of those scores more than `ceiling` either.
             let ceiling = best_static_reply(&mut b);
             for depth in 1..=3 {
                 let r = search(&mut b, Limits::depth(depth));
@@ -107,12 +108,12 @@ fn a_capture_refuted_by_an_immediate_recapture_is_not_played() {
     }
 }
 
-/// Plus a decoy, a knight on the rim whose centralising move is the best the piece-square tables
-/// see.
+/// Each also has a knight on the edge of the board, whose move to the centre gains the most on the
+/// piece-square tables, to tempt the search away from saving the attacked piece.
 const ATTACKED_PIECES: &[(&str, PieceType)] = &[
-    // The queen on d4 is attacked by the knight; Nb1-c3 is the decoy.
+    // The knight attacks the queen on d4, and Nc3 is the tempting move.
     ("6k1/8/2n5/8/3Q4/8/8/1N4K1 w - - 0 1", PieceType::Queen),
-    // The rook on d5 is attacked by the bishop; the same decoy.
+    // The bishop attacks the rook on d5, and Nc3 is the tempting move again.
     ("6k1/1b6/8/3R4/8/8/8/1N4K1 w - - 0 1", PieceType::Rook),
 ];
 
@@ -122,8 +123,7 @@ fn the_attacked_pieces_are_what_they_claim() {
         for (fen, _) in both_colours(fen, "a1a1") {
             let mut b = support::position(&fen);
             assert!(en_prise(&mut b, *pt), "{fen}: the {pt:?} is not attacked");
-            // A move after which it is safe exists, and so does one after
-            // which it is not: the choice is real.
+            // Some moves save the piece and some do not, so there is a real choice to make.
             let mut safe = 0;
             let mut unsafe_ = 0;
             for m in generate_legal(&b).iter() {
@@ -163,10 +163,6 @@ fn a_piece_attacked_at_the_root_is_not_left_to_be_taken() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Standing pat
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_stand_pat_position_is_what_it_claims() {
     for (fen, _) in both_colours(STAND_PAT, "a1a1") {
@@ -196,15 +192,15 @@ fn a_losing_capture_is_never_forced_on_the_side_to_move_at_the_horizon() {
         let roots = generate_legal(&b).len() as u64;
         let r = search(&mut b, Limits::depth(1));
         assert_eq!(r.score, expected, "{fen}: score {}", r.score);
-        // The losing capture is refused by the exchange evaluation before it is searched, which the
-        // section on losing captures gates.
+        // The node count is checked by
+        // `a_losing_capture_at_the_horizon_is_refused_without_being_searched`, and not here.
         let _ = roots;
     }
 }
 
-/// Every root move is a king move, so every leaf keeps the root's pawns and the other side's
-/// pieces, and a correction seeded at one leaf reaches every leaf in part. Each stand pat carries
-/// its own leaf's sum of the three tables, so the score moves by exactly that.
+/// Every root move is a king move, so the positions after them share their pawns and the other
+/// side's pieces, and a correction learned in one of them reaches them all in part. Each must add
+/// its own sum of the three correction tables.
 #[test]
 fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
     for (fen, _) in both_colours(STAND_PAT, "a1a1") {
@@ -214,8 +210,8 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
         b.make_move(first);
         let seed = CorrectionKeys::of(&b);
         b.unmake_move(first);
-        // Each update is the error left, so the seeded leaf's three tables settle near three
-        // quarters of 100 between them, well inside the clamp on the sum.
+        // Each update gives only the error that is left, so the three tables together settle near
+        // three quarters of 100, well inside the limit on their sum.
         let mut learned = Learned::new();
         for _ in 0..1_000 {
             let left = 100 - learned.corrhist_mut().correction(&seed, leaf_side);
@@ -256,9 +252,9 @@ fn the_stand_pat_carries_the_correction_for_its_pawns_pieces_and_side() {
     }
 }
 
-/// Play builds its searches with `Search::new`, typed here as the default copy so this fails to
-/// compile if it ever returns another. The side to move has no capture, so its stand-pat cut on a
-/// window far below answers with beta.
+/// The type is written out so that this does not compile if `Search::new` ever returns another copy
+/// of the search. The side to move has no capture and stands far above beta, so play's copy must
+/// answer with beta and not with the evaluation.
 #[test]
 fn play_s_search_is_the_default_copy_and_its_stand_pat_cut_answers_with_beta() {
     const _: () = assert!(!<Play as Settings>::SOFT_STAND_PAT);
@@ -280,9 +276,9 @@ fn play_s_search_is_the_default_copy_and_its_stand_pat_cut_answers_with_beta() {
     }
 }
 
-/// Where no root move allows a capture or promotion, each leaf is one node, plus one for each root
-/// move the null window searches twice. `root_re_searches` computes that term from the static
-/// evaluations, so this pins the re-search rule as well as the cost of a quiet horizon.
+/// Where no root move gives check or allows a capture or a promotion, the count is exact: the root,
+/// each root move, and one more for each move searched twice. So this also tests when a root move
+/// is searched again.
 #[test]
 fn a_quiet_horizon_costs_one_node_per_leaf_and_scores_the_static_evaluation() {
     let mut fens = vec![START_FEN.to_string()];
@@ -295,7 +291,7 @@ fn a_quiet_horizon_costs_one_node_per_leaf_and_scores_the_static_evaluation() {
     for fen in fens {
         let mut b = support::position(&fen);
         let legal = generate_legal(&b);
-        // The premise, checked: nothing noisy is available after any move.
+        // The count holds only if nothing noisy can be played after any root move.
         for m in legal.iter() {
             b.make_move(m);
             let noisy: Vec<Move> = generate_legal(&b).iter().filter(|m| m.is_noisy()).collect();
@@ -310,7 +306,8 @@ fn a_quiet_horizon_costs_one_node_per_leaf_and_scores_the_static_evaluation() {
     }
 }
 
-/// Kiwipete has eight captures at the root and plenty below.
+/// The Kiwipete position has eight captures at the root and many more after each move, so the
+/// quiescence search must add nodes.
 #[test]
 fn a_noisy_horizon_is_searched_below_depth_one() {
     let fen = support::standard_fen("kiwipete");
@@ -325,11 +322,8 @@ fn a_noisy_horizon_is_searched_below_depth_one() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Checks at the horizon
-// ---------------------------------------------------------------------------
-
-/// A side in check may not stand pat, so a mate in one is found at depth one.
+/// A side in check may not stand on its evaluation and must find a reply, which is how the mate is
+/// seen at depth 1.
 #[test]
 fn mate_in_one_is_found_at_depth_one() {
     for (fen, key) in both_colours("7k/8/6K1/8/8/8/8/1R6 w - - 0 1", "b1b8") {
@@ -343,8 +337,9 @@ fn mate_in_one_is_found_at_depth_one() {
     }
 }
 
-/// Every evasion is a quiet king move after which the rook takes the queen. A horizon that stands
-/// pat in check or answers only with captures scores Ra8+ as nothing.
+/// After Ra8+ Black has only quiet king moves, and the rook then takes the queen. The check is
+/// extended, so the main search tries the king moves and the quiescence search only has to take the
+/// queen.
 const SKEWER: &str = "4k2q/8/8/8/8/8/8/R5K1 w - - 0 1";
 
 #[test]
@@ -375,8 +370,9 @@ fn the_skewer_is_what_it_claims() {
     }
 }
 
-/// Read from the table so a fit cannot move the score past the bar. Winning the queen scores about
-/// a rook and missing it about minus the queen's margin over the rook.
+/// Worked out from the weights, so that fitting them again cannot move the score past it. Winning
+/// the queen scores about a rook, and missing it about minus the difference between a queen and a
+/// rook.
 fn half_a_rook() -> Score {
     let rook = PieceType::Rook.index();
     let table = &eval::WEIGHTS[eval::PST + 64 * rook..eval::PST + 64 * rook + 64];
@@ -403,16 +399,10 @@ fn a_check_at_the_horizon_is_answered_with_every_evasion() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Promotions at the horizon
-// ---------------------------------------------------------------------------
-
-/// A horizon blind to promotions plays Rh7 and meets a queen. The only check, Rh8+, hangs the rook,
-/// so a check cannot push the promotion out of sight.
+/// Black is about to promote on a1, and only some of White's moves let White take the new piece.
+/// The only check, Rh8+, loses the rook, so a check cannot put the promotion out of sight.
 const PROMOTION: &str = "6k1/6p1/8/8/2b5/7R/p7/6K1 w - - 0 1";
 
-/// Whether every promotion the opponent has is met by a capture of the
-/// promoted piece.
 fn every_promotion_is_captured(b: &mut Position) -> bool {
     let promotions: Vec<Move> = generate_legal(b)
         .iter()
@@ -437,8 +427,8 @@ fn the_promotion_position_is_what_it_claims() {
         for m in generate_legal(&b).iter() {
             b.make_move(m);
             if b.in_check() {
-                // Answering the check comes before promoting; the only
-                // check there is loses the rook to the king.
+                // Black must answer the check before it can promote, and the check costs White the
+                // rook.
                 checks += 1;
                 assert_eq!(
                     captures_of(&b, PieceType::Rook).len(),

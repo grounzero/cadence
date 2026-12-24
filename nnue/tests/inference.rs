@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The inference against its own oracles: the file round trip and its refusals, every update
-//! against a refresh, the fast output against the reference, a position against its mirror, and
-//! one digest every target's build must print, at each of the two widths a header may name. A net
-//! with king buckets is read, bounded and updated against the same oracles.
+//! The evaluation against its oracles, which reach the same answer in a slower and simpler way: a
+//! refresh for every update, and 64-bit arithmetic for every score. A digest of many scores is also
+//! fixed for each width, so that every target must compute the same ones.
 
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::features::{
     KING_BUCKETS, NUM_INPUTS, bucketed_feature_index, king_bucket, mirrored_feature_index, mirrors,
 };
-use cadence_core::mv::parse_uci;
+use cadence_core::moves::parse_uci;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Colour, FenStyle, Move, Piece, Square, generate_legal};
 use cadence_nnue::net::{EMBEDDED, HEADER_LEN, LEELA_MIX, PAYLOAD_LEN, payload_len};
 use cadence_nnue::{
     AccumulatorStack, AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE, WIDER,
 };
 
-/// The digest of `corpus_outputs`, the same on every target, or a build computes another number.
+/// The scores the seeded nets give one fixed set of positions, folded into a number for each width.
+/// A target that gives another number computes different scores.
 const DIGEST: u64 = 0xc222_483e_5258_62ef;
-/// The same corpus scored by the wide seeded net, read alike on every CI leg.
 const WIDE_DIGEST: u64 = 0x8fc8_6648_262e_67a0;
-/// And by the seeded net of the third width.
 const WIDER_DIGEST: u64 = 0x70a3_ff82_ad2f_d92a;
 
 fn net() -> Network {
@@ -33,7 +31,8 @@ fn wide() -> Network<WIDE> {
     Network::<WIDE>::generate(0xc0de, Provenance::SelfPlay)
 }
 
-/// Random games from random arrays, with the moves each made, so DFRC castles and promotions come.
+/// Each side's back rank is drawn at random (double Fischer random chess, DFRC), so that castles
+/// from every kind of start come up, and promotions with them.
 fn games(seed: u64, count: usize, length: usize) -> Vec<(Board, Vec<Move>)> {
     let mut rng = Rng::new(seed);
     (0..count)
@@ -73,7 +72,6 @@ fn a_net_round_trips_through_its_file() {
     assert_eq!(back.to_bytes(), bytes);
 }
 
-/// One byte changed in each field the header checks, and each refusal names its field.
 #[test]
 fn each_header_fault_is_refused() {
     let good = net().to_bytes();
@@ -111,8 +109,6 @@ fn each_header_fault_is_refused() {
     assert_eq!(edit(64, 0xff), None, "the manifest is any 32 bytes");
 }
 
-/// A trainer's weights behind a header built for them load as the file would, and a commit or a
-/// provenance the header cannot hold is refused.
 #[test]
 fn a_payload_loads_behind_the_header_it_is_given() {
     let file = net().to_bytes();
@@ -138,8 +134,8 @@ fn a_payload_loads_behind_the_header_it_is_given() {
     ));
 }
 
-/// A canary net is trained on self-play data and still names itself, so it is never taken for the
-/// net it rehearses, and it may not generate data.
+/// A canary net is trained on self-play data too, so only its name keeps it from being taken for
+/// the net it rehearses.
 #[test]
 fn a_canary_net_names_itself_and_may_not_generate_data() {
     let bytes = Network::seeded(1, Provenance::Canary).to_bytes();
@@ -149,8 +145,8 @@ fn a_canary_net_names_itself_and_may_not_generate_data() {
     assert_eq!(Network::for_datagen(&bytes).err(), Some(LoadError::Canary));
 }
 
-/// The loader every data generator uses takes a self-play net and refuses any other, even one a
-/// letter away from the self-play spelling.
+/// The last net's name is one letter away from `self-play`, to show that the whole name is
+/// compared.
 #[test]
 fn only_a_self_play_net_may_generate_data() {
     assert!(Network::for_datagen(&net().to_bytes()).is_ok());
@@ -169,7 +165,6 @@ fn only_a_self_play_net_may_generate_data() {
     );
 }
 
-/// No bytes ship no net, and a self-play net ships exactly as its file loads.
 #[test]
 fn a_build_ships_a_self_play_net_or_none() {
     assert!(Network::shipped(&[]).is_none());
@@ -180,8 +175,8 @@ fn a_build_ships_a_self_play_net_or_none() {
     assert_eq!(shipped.to_bytes(), bytes);
 }
 
-/// A canary net, or one trained on an outside dataset other than `LEELA_MIX`, is refused as the
-/// net a build ships, even one a letter away from that name.
+/// The second dataset's name is one letter away from `LEELA_MIX`, to show that the whole name is
+/// compared.
 #[test]
 fn only_a_self_play_net_or_the_ruled_dataset_ships() {
     let canary = Network::seeded(1, Provenance::Canary).to_bytes();
@@ -196,8 +191,6 @@ fn only_a_self_play_net_or_the_ruled_dataset_ships() {
     }
 }
 
-/// A net naming `LEELA_MIX` ships exactly as its file loads at either width, and the datagen
-/// loader still refuses it.
 #[test]
 fn the_ruled_dataset_ships_and_may_not_generate_data() {
     let bytes = Network::seeded(1, Provenance::External(LEELA_MIX.to_string())).to_bytes();
@@ -212,8 +205,7 @@ fn the_ruled_dataset_ships_and_may_not_generate_data() {
     assert_eq!(AnyNetwork::for_datagen(&bytes).err(), Some(refused));
 }
 
-/// The file this build reads in ships no net, or a net of this build's architecture that the
-/// shipped loader takes, so a refused one fails here before any binary ships it.
+/// A net file the loader would refuse fails here, before any binary ships it.
 #[test]
 fn the_embedded_net_is_none_or_one_this_build_ships() {
     match AnyNetwork::shipped(EMBEDDED) {
@@ -223,9 +215,9 @@ fn the_embedded_net_is_none_or_one_this_build_ships() {
     }
 }
 
-/// Each bound the load check holds is refused one past it, a lane whose 32 largest weights and
-/// bias could leave `i16` and an output weight of 128; every output weight at 127 loads and scores
-/// as the reference does, since the two perspectives add in `i64`.
+/// The faults are a lane whose 32 largest weights and bias pass `i16` and an output weight of 128.
+/// With every output weight at 127 the net must load, because the two perspectives add in `i64`,
+/// and must score as the reference does.
 #[test]
 fn a_net_that_could_overflow_is_refused() {
     let good = net().to_bytes();
@@ -267,8 +259,6 @@ fn a_net_that_could_overflow_is_refused() {
     );
 }
 
-/// After every move and every unmake of random DFRC games, the incremental stack equals a full
-/// refresh of the board, castles and promotions included.
 #[test]
 fn incremental_updates_equal_a_refresh() {
     let net = net();
@@ -307,8 +297,7 @@ fn incremental_updates_equal_a_refresh() {
 /// A position, a move in it, and the kind of move it must be.
 type Case = (&'static str, &'static str, fn(Move) -> bool);
 
-/// A Chess960 castle whose king and rook swap squares, an en passant capture and a promotion, each
-/// updated from its parent and compared with a refresh from both perspectives.
+/// In the castle the king and the rook swap squares, so one move empties and fills both.
 #[test]
 fn a_swapping_castle_en_passant_and_a_promotion_update_as_a_refresh() {
     let net = net();
@@ -343,8 +332,7 @@ fn a_swapping_castle_en_passant_and_a_promotion_update_as_a_refresh() {
     }
 }
 
-/// One move updated from its parent at one width and compared with a refresh, returning how many
-/// rows its dirty pieces take down and add.
+/// Returns how many rows the move removes and how many it adds.
 fn updates_as_a_refresh<const H: usize>(net: &Network<H>, fen: &str, uci: &str) -> (usize, usize) {
     let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
     let legal = generate_legal(&board);
@@ -358,8 +346,8 @@ fn updates_as_a_refresh<const H: usize>(net: &Network<H>, fen: &str, uci: &str) 
     (removed.count(), added.count())
 }
 
-/// A quiet move, a capture and a capturing promotion each update as a refresh at every width, and
-/// each has a shape the widest runs in one pass: one row out or two, and one in.
+/// One row in with one or two rows out is what the widest net updates in a single pass, so these
+/// moves are chosen to have those shapes.
 #[test]
 fn a_quiet_move_a_capture_and_a_capturing_promotion_update_as_a_refresh() {
     let cases = [
@@ -392,7 +380,8 @@ fn the_fast_output_equals_the_reference() {
     }
 }
 
-/// Ranks reversed, colours swapped and the side to move flipped, in a Shredder FEN.
+/// Takes a Shredder FEN, which names each castling right by the rook's file, so that swapping the
+/// letters' case is enough to give the rights to the other colour.
 fn mirror(fen: &str) -> String {
     let fields: Vec<&str> = fen.split(' ').collect();
     let swap = |c: char| {
@@ -427,8 +416,8 @@ fn mirror(fen: &str) -> String {
     )
 }
 
-/// A position and its colour-flipped mirror look the same from the side to move, so they score
-/// the same, bit for bit.
+/// The two positions look the same to the side to move, so the scores must be equal and not only
+/// close.
 #[test]
 fn a_position_and_its_mirror_score_alike() {
     let net = net();
@@ -445,7 +434,6 @@ fn a_position_and_its_mirror_score_alike() {
     }
 }
 
-/// Every position of a fixed corpus scored by the seeded net, folded into one number.
 fn corpus_digest() -> u64 {
     let net = net();
     let mut digest = 0_u64;
@@ -455,21 +443,19 @@ fn corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest
 }
 
-/// One portable source compiled for each target: every CI leg must print this digest, which is
-/// how the scalar, NEON and AVX2 builds are shown bit-identical.
+/// CI runs this on every target, which is how the scalar, NEON and AVX2 builds are shown to compute
+/// the same scores.
 #[test]
 fn every_target_scores_the_corpus_alike() {
     assert_eq!(corpus_digest(), DIGEST, "digest {:#018x}", corpus_digest());
 }
 
-/// A wide net round trips through its file, whose header names its width, and the loader of either
-/// width picks each file's by that name.
 #[test]
 fn a_wide_net_round_trips_and_is_loaded_by_its_width() {
     let bytes = wide().to_bytes();
@@ -486,8 +472,6 @@ fn a_wide_net_round_trips_and_is_loaded_by_its_width() {
     assert_eq!(any.to_bytes(), narrow);
 }
 
-/// A loader asked for one width refuses a file of the other, and a header naming a width this build
-/// does not read is refused by name.
 #[test]
 fn a_width_is_read_only_by_its_own_loader() {
     let wide = wide().to_bytes();
@@ -523,8 +507,7 @@ fn a_width_is_read_only_by_its_own_loader() {
     ));
 }
 
-/// A file that is not a net is named as one whatever its length, and a net of another format by its
-/// format, not by a length weighed against the narrow width.
+/// Refusing such a file for its length would hide that it is the wrong kind of file.
 #[test]
 fn a_foreign_file_is_named_before_its_length_is_weighed() {
     let foreign = b"PK\x03\x04, an archive and not a net".to_vec();
@@ -545,7 +528,8 @@ fn a_foreign_file_is_named_before_its_length_is_weighed() {
     );
 }
 
-/// Every lane at the activation's ceiling and every output weight `weight`, at the wide width.
+/// The largest sum an output layer of this `weight` can reach: the biases alone put every lane at
+/// the activation's ceiling, whatever the board.
 fn wide_extreme(weight: i16) -> Result<Network<WIDE>, LoadError> {
     let words: Vec<i16> = std::iter::repeat_n(0, NUM_INPUTS * WIDE)
         .chain(std::iter::repeat_n(255, WIDE))
@@ -556,9 +540,8 @@ fn wide_extreme(weight: i16) -> Result<Network<WIDE>, LoadError> {
     Network::<WIDE>::load_payload(&payload, Provenance::SelfPlay, &"0".repeat(40), [0; 32])
 }
 
-/// At the wide width a perspective's sum fits `i32` only for output weights of 64 or less: every
-/// output weight at 64 with every lane at its ceiling loads and scores as the reference does, and 65
-/// is refused.
+/// Where every weight is the same, 64 is the largest at which the sum of 512 lanes always fits
+/// `i32`.
 #[test]
 fn a_wide_net_whose_output_could_overflow_is_refused() {
     let widest = wide_extreme(64).expect("every output weight at 64 loads");
@@ -577,8 +560,6 @@ fn a_wide_net_whose_output_could_overflow_is_refused() {
     );
 }
 
-/// The wide accumulators follow every move and unmake of random DFRC games as a refresh does, and
-/// the fast output equals the reference at every position.
 #[test]
 fn a_wide_net_updates_and_scores_as_its_oracles() {
     let net = wide();
@@ -608,7 +589,6 @@ fn a_wide_net_updates_and_scores_as_its_oracles() {
     }
 }
 
-/// A position and its mirror score alike at the wide width too.
 #[test]
 fn a_position_and_its_mirror_score_alike_at_the_wide_width() {
     let net = wide();
@@ -625,7 +605,6 @@ fn a_position_and_its_mirror_score_alike_at_the_wide_width() {
     }
 }
 
-/// `corpus_digest`'s corpus scored by the wide seeded net.
 fn wide_corpus_digest() -> u64 {
     let net = wide();
     let mut digest = 0_u64;
@@ -635,30 +614,29 @@ fn wide_corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest
 }
 
-/// The wide build's digest, which every CI leg must print as it prints the narrow one.
 #[test]
 fn every_target_scores_the_corpus_alike_at_the_wide_width() {
     let digest = wide_corpus_digest();
     assert_eq!(digest, WIDE_DIGEST, "digest {digest:#018x}");
 }
 
-/// The header byte naming the input layout.
 const INPUTS_AT: usize = 18;
 
-/// The seeded net of either width behind a header that names mirrored inputs.
+/// The weights of the plain seeded net with only the header's layout byte changed, so that the two
+/// differ in nothing but how they read the board.
 fn mirrored<const H: usize>() -> Network<H> {
     let mut bytes = Network::<H>::generate(0xc0de, Provenance::SelfPlay).to_bytes();
     bytes[INPUTS_AT] = 1;
     Network::<H>::load(&bytes).expect("a header naming mirrored inputs loads")
 }
 
-/// The file's weights as words, the oracle's only view of a net.
+/// The oracle sees a net only as its file's words, so that it shares no code with the accumulator.
 fn words<const H: usize>(net: &Network<H>) -> Vec<i16> {
     net.to_bytes()[HEADER_LEN..]
         .as_chunks::<2>()
@@ -668,16 +646,15 @@ fn words<const H: usize>(net: &Network<H>) -> Vec<i16> {
         .collect()
 }
 
-/// The seeded net of either width with a block of rows for each king bucket.
 fn bucketed<const H: usize>() -> Network<H> {
     Network::<H>::generate_as(0xb0c4, Inputs::Bucketed, Provenance::SelfPlay)
 }
 
-/// A first-layer index that reads the perspective's own king.
+/// Takes the perspective, its own king's square, a piece and that piece's square.
 type Index = fn(Colour, Square, Piece, Square) -> usize;
 
-/// Both perspectives' sums written out from the file's words by `index` over `rows` rows, sharing
-/// nothing with the accumulator but that index, which the trainer's own holds.
+/// Adds up both perspectives' sums from the file's words. It shares only `index` with the
+/// accumulator, and the trainer's own tests compare that with the trainer's indexing.
 fn oracle_sums<const H: usize>(
     words: &[i16],
     board: &Board,
@@ -707,8 +684,6 @@ fn bucketed_sums<const H: usize>(words: &[i16], board: &Board) -> [[i16; H]; 2] 
     oracle_sums(words, board, rows, bucketed_feature_index)
 }
 
-/// The header's layout byte is read as plain, mirrored or bucketed, kept by a round trip, and
-/// refused at any other value.
 #[test]
 fn the_header_names_its_input_layout_and_refuses_any_other() {
     assert_eq!(net().inputs(), Inputs::Plain);
@@ -731,9 +706,8 @@ fn the_header_names_its_input_layout_and_refuses_any_other() {
     );
 }
 
-/// A bucketed net's file holds a block of rows for each king bucket, is as long as its header says,
-/// and round trips at either width. Its length is none a header without king buckets names, which
-/// is the first thing a build that never read the layout byte weighs.
+/// The length must be none a plain net has, because a build that does not know the layout byte
+/// checks the length first.
 #[test]
 fn a_bucketed_net_round_trips_at_its_own_length() {
     let bytes = bucketed::<WIDE>().to_bytes();
@@ -756,8 +730,8 @@ fn a_bucketed_net_round_trips_at_its_own_length() {
     }
 }
 
-/// The layout byte and the inputs word are read as a pair. Either changed alone is refused: the
-/// word by name, and the byte by the length it implies, which is weighed before the header.
+/// The length is checked before the header, so a wrong layout byte is refused for the length it
+/// implies and a wrong inputs word by its name.
 #[test]
 fn the_layout_byte_and_the_inputs_word_are_checked_together() {
     let bucketed = bucketed::<HIDDEN>().to_bytes();
@@ -802,8 +776,8 @@ fn the_layout_byte_and_the_inputs_word_are_checked_together() {
     );
 }
 
-/// A lane is bounded inside each king bucket's rows, as a perspective reads one bucket at a time:
-/// 32 rows at 1,100 load when two buckets share them and are refused when one bucket holds them.
+/// A perspective reads one bucket at a time, so 32 rows of 1,100 may be shared between two buckets
+/// but not held in one.
 #[test]
 fn a_bucketed_lane_is_bounded_within_each_bucket() {
     let good = bucketed::<HIDDEN>().to_bytes();
@@ -827,9 +801,9 @@ fn a_bucketed_lane_is_bounded_within_each_bucket() {
     ));
 }
 
-/// Castling positions, Chess960's among them, each with the file White's king and then Black's
-/// lands on: a king crosses the middle either way, stays on its half, stays on its square, and
-/// trades squares with its rook. The last takes a king to the next king bucket on its own half.
+/// Each with the file White's king and then Black's lands on. Between them a king crosses the
+/// middle, stays on its half, stays on its square, swaps squares with its rook, and changes king
+/// bucket without crossing the middle.
 const CASTLES: [(&str, [u8; 2]); 10] = [
     (
         "r3k2r/pppppppp/2n5/8/8/5N2/PPPPPPPP/R3K2R w KQkq - 0 1",
@@ -849,7 +823,6 @@ const CASTLES: [(&str, [u8; 2]); 10] = [
     ("rk6/pppppppp/8/8/8/8/PPPPPPPP/RK6 w Aa - 0 1", *b"cc"),
 ];
 
-/// The side to move's castle that lands its king on `file`.
 fn castle_to(board: &mut Board, file: u8) -> Move {
     let us = board.side_to_move();
     let mut found = Vec::new();
@@ -872,9 +845,8 @@ fn castle_to(board: &mut Board, file: u8) -> Move {
     found[0]
 }
 
-/// Through each side's castle in every castling position, `net`'s stack is the refresh and the
-/// refresh is `oracle`'s sums. The counts are the kings that crossed the middle, those that changed
-/// king bucket, and those that changed bucket on their own half.
+/// Returns how many kings crossed the middle, how many changed king bucket, and how many of those
+/// did not cross the middle.
 fn castles_update_as_the_oracle<const H: usize>(
     net: &Network<H>,
     oracle: fn(&[i16], &Board) -> [[i16; H]; 2],
@@ -923,8 +895,6 @@ fn a_mirrored_net_follows_each_castle_chess960s_among_them() {
     assert_eq!((narrow[0], wide[0]), (8, 8));
 }
 
-/// The same castles under king buckets, at both widths: eight kings cross the middle, six change
-/// bucket, and four of those change it without crossing.
 #[test]
 fn a_bucketed_net_follows_each_castle_chess960s_among_them() {
     let narrow = castles_update_as_the_oracle(&bucketed::<HIDDEN>(), bucketed_sums);
@@ -932,9 +902,6 @@ fn a_bucketed_net_follows_each_castle_chess960s_among_them() {
     assert_eq!((narrow, wide), ([8, 6, 4], [8, 6, 4]));
 }
 
-/// After every move and unmake of random DFRC games a bucketed net's stack equals a refresh, the
-/// refresh equals the oracle's sums, and the fast output equals the reference. Kings change bucket
-/// on their own half, cross the middle inside a bucket, and move without doing either.
 #[test]
 fn a_bucketed_net_updates_as_a_refresh_through_every_bucket_change() {
     let net = bucketed::<HIDDEN>();
@@ -991,9 +958,8 @@ fn a_bucketed_net_updates_as_a_refresh_through_every_bucket_change() {
     );
 }
 
-/// After every move and unmake of random DFRC games a mirrored net's stack equals a refresh, the
-/// refresh equals the oracle's sums, and the fast output equals the reference. Kings cross the
-/// middle by a step and move within a half; a castle's crossing is the castling test's.
+/// Castles that cross the middle are counted but not required, because the castling test covers
+/// them.
 #[test]
 fn a_mirrored_net_updates_as_a_refresh_through_every_crossing() {
     let net = mirrored::<HIDDEN>();
@@ -1047,7 +1013,8 @@ fn a_mirrored_net_updates_as_a_refresh_through_every_crossing() {
     );
 }
 
-/// A board flipped left to right, with no castling rights or en passant square on either.
+/// Castling rights and the en passant square are dropped from both boards, so that the two differ
+/// only in where the pieces stand.
 fn flipped_pair(board: &Board) -> (Board, Board) {
     let fen = board.to_fen(FenStyle::Shredder);
     let mut fields = fen.split(' ');
@@ -1066,8 +1033,8 @@ fn flipped_pair(board: &Board) -> (Board, Board) {
     (read(placement), read(&across.join("/")))
 }
 
-/// A mirrored net scores a position and its left-to-right flip alike, since each perspective's
-/// king changes half with the board; a plain net with the same weights does not.
+/// The plain net has the same weights, and must score most of the pairs differently, or the
+/// mirrored net's equal scores would show nothing.
 #[test]
 fn a_mirrored_net_scores_a_position_and_its_flip_alike() {
     let (net, plain) = (mirrored::<HIDDEN>(), net());
@@ -1101,8 +1068,6 @@ fn wider() -> Network<WIDER> {
     Network::<WIDER>::generate(0xc0de, Provenance::SelfPlay)
 }
 
-/// A net of the third width round trips through its file, is picked by the width its header names,
-/// and is refused by the loader of another width.
 #[test]
 fn a_wider_net_round_trips_and_is_loaded_by_its_width() {
     let bytes = wider().to_bytes();
@@ -1124,8 +1089,6 @@ fn a_wider_net_round_trips_and_is_loaded_by_its_width() {
     ));
 }
 
-/// The third width's accumulators follow every move and unmake of random DFRC games as a refresh
-/// does, and the fast output, summed in two blocks, equals the reference at every position.
 #[test]
 fn a_wider_net_updates_and_scores_as_its_oracles() {
     let net = wider();
@@ -1155,7 +1118,6 @@ fn a_wider_net_updates_and_scores_as_its_oracles() {
     }
 }
 
-/// Every lane at the activation's ceiling and every output weight `weight`, at the third width.
 fn wider_extreme(weight: i16) -> Result<Network<WIDER>, LoadError> {
     let words: Vec<i16> = std::iter::repeat_n(0, NUM_INPUTS * WIDER)
         .chain(std::iter::repeat_n(255, WIDER))
@@ -1166,9 +1128,8 @@ fn wider_extreme(weight: i16) -> Result<Network<WIDER>, LoadError> {
     Network::<WIDER>::load_payload(&payload, Provenance::SelfPlay, &"0".repeat(40), [0; 32])
 }
 
-/// At the third width a perspective's sum passes `i32` while each block of 512 lanes stays inside
-/// it: every output weight at 64 loads and scores as the reference, either sign, and at 65 the
-/// first block is refused.
+/// At this width a perspective's whole sum passes `i32`, so it is added up in blocks of 512 lanes,
+/// each of which fits.
 #[test]
 fn a_wider_nets_output_is_summed_in_blocks() {
     let board = Board::from_fen(&dfrc_fen(518, 518)).expect("the start");
@@ -1188,7 +1149,6 @@ fn a_wider_nets_output_is_summed_in_blocks() {
     );
 }
 
-/// A net's lanes followed by lanes of zeros to the third width, its file's words in their order.
 fn padded(net: &Network<WIDE>) -> Network<WIDER> {
     let narrow = words(net);
     let mut out = Vec::with_capacity(narrow.len() * 3 / 2);
@@ -1205,8 +1165,7 @@ fn padded(net: &Network<WIDE>) -> Network<WIDER> {
         .expect("a padded net loads")
 }
 
-/// A 512-wide net padded with zero lanes to the third width scores every position as it did, so
-/// the two play one game and their speeds can be compared on it.
+/// Because the scores are equal the two nets play one game, and their speeds can be compared on it.
 #[test]
 fn a_net_padded_to_the_third_width_scores_as_it_did() {
     let net = wide();
@@ -1227,7 +1186,6 @@ fn a_net_padded_to_the_third_width_scores_as_it_did() {
     assert!(compared > 1_000, "{compared}");
 }
 
-/// `corpus_digest`'s corpus scored by the seeded net of the third width.
 fn wider_corpus_digest() -> u64 {
     let net = wider();
     let mut digest = 0_u64;
@@ -1237,22 +1195,21 @@ fn wider_corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest
 }
 
-/// The third width's digest, which every CI leg must print as it prints the other two.
 #[test]
 fn every_target_scores_the_corpus_alike_at_the_third_width() {
     let digest = wider_corpus_digest();
     assert_eq!(digest, WIDER_DIGEST, "digest {digest:#018x}");
 }
 
-/// A walk that keeps its kings moving: seeded moves from random DFRC arrays, a king move taken
-/// half the time one is legal and a third of the steps taken back, each step's sums held to a
-/// refresh. Returns the steps, the times a king changed half or bucket, and the castles.
+/// Half the moves are king moves where one is legal, and a third of the steps take a move back, so
+/// that kings keep returning to halves and buckets they left. Returns the steps, the moves that
+/// changed a king's half or bucket, and the castles.
 fn king_walk<const H: usize>(net: &Network<H>, seed: u64) -> (usize, usize, usize) {
     let mut rng = Rng::new(seed);
     let (mut steps, mut crossings, mut castles) = (0, 0, 0);
@@ -1299,9 +1256,7 @@ fn king_walk<const H: usize>(net: &Network<H>, seed: u64) -> (usize, usize, usiz
     (steps, crossings, castles)
 }
 
-/// Kings that cross the middle and their buckets and come back, castles that empty and fill one
-/// square among their moves, at every width and under both layouts a king's square reads: the
-/// sums a stack holds are a refresh's at every step, however a refresh comes to be made.
+/// A king that returns to an earlier bucket is what makes a stack use the sums it saved there.
 #[test]
 fn a_stack_follows_kings_that_cross_and_come_back() {
     let wider = Network::<WIDER>::generate_as(0xb0c4, Inputs::Bucketed, Provenance::SelfPlay);
@@ -1321,9 +1276,6 @@ fn a_stack_follows_kings_that_cross_and_come_back() {
     }
 }
 
-/// An update written into a slot, whatever the slot held, equals the board's refresh, for a plain
-/// net, a mirrored one and a bucketed one at both widths, through random DFRC games with castles
-/// and promotions.
 #[test]
 fn an_update_written_into_a_slot_is_the_refresh() {
     fn walk<const H: usize>(nets: [&Network<H>; 3]) -> usize {
@@ -1336,7 +1288,8 @@ fn an_update_written_into_a_slot_is_the_refresh() {
                 for &m in &moves {
                     let dirty = board.make_move(m);
                     made.push(m);
-                    // The slot starts as another position's sums, as a stack's slot does.
+                    // The slot starts with wrong sums, because a search's stack holds whatever an
+                    // earlier line left.
                     let mut slot = net.refresh(&start);
                     slot.sums[0][0] = slot.sums[0][0].wrapping_add(1);
                     net.update_into(&parent, &dirty, &board, &mut slot);

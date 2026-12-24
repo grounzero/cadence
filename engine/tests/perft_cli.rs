@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compared with the fixture through a parser of its own, since the engine crate does not see
-//! `core`'s test support. Depths stay within seconds in debug: the point is the command line.
+//! Perft counts the positions reached by every line of a given length, and the counts are compared
+//! here with known ones. The depths are small because these tests are for the command line and not
+//! for the move generator.
 
 mod support;
 
@@ -37,7 +38,6 @@ fn nodes_line(lines: &[String]) -> u64 {
         .expect("nodes is a number")
 }
 
-/// A FEN as command-line words.
 fn words(fen: &str) -> Vec<&str> {
     fen.split_whitespace().collect()
 }
@@ -90,8 +90,8 @@ fn castling_legality_positions_to_depth_3() {
     }
 }
 
-/// One sorted `move: nodes` line per root move, exactly the corpus divide rows, whose castling is
-/// spelled king takes rook where these standard positions spell it as a GUI does.
+/// The corpus writes castling as the king taking its own rook, while these standard positions print
+/// it as a GUI does, so `standard` translates it.
 #[test]
 fn divide_matches_the_corpus_rows() {
     for (name, depth) in [("startpos", "1"), ("startpos", "2"), ("kiwipete", "1")] {
@@ -127,7 +127,8 @@ fn standard(mv: &str) -> String {
     .to_string()
 }
 
-/// A standard position's castling is spelled as a GUI spells it, and a Chess960 one's king takes
+/// A GUI expects e1g1 for castling in a standard position. In Chess960 a move such as f1g1 could
+/// mean castling or an ordinary king move, so there castling is written as the king taking its own
 /// rook.
 #[test]
 fn divide_spells_castling_as_the_position_does() {
@@ -149,7 +150,6 @@ fn divide_spells_castling_as_the_position_does() {
     }
 }
 
-/// The root moves a depth-1 divide lists.
 fn divide_moves(fen: &str) -> Vec<String> {
     let mut args = vec!["--divide"];
     args.extend(words(fen));
@@ -161,7 +161,7 @@ fn divide_moves(fen: &str) -> Vec<String> {
         .collect()
 }
 
-/// One thread, several, and more threads than root moves all agree.
+/// 200 threads are more than there are moves at the root, so fewer are started than were asked for.
 #[test]
 fn thread_count_does_not_change_the_total() {
     let fen = standard_fen("kiwipete");
@@ -175,7 +175,7 @@ fn thread_count_does_not_change_the_total() {
         one == four && four == many && many == default,
         "{one} {four} {many} {default}"
     );
-    // Depth 0 and 1 by definition.
+    // Depth 0 counts the position itself, and depth 1 the 20 first moves.
     assert_eq!(nodes_line(&perft(&["startpos", "0"])), 1);
     assert_eq!(nodes_line(&perft(&["startpos", "1"])), 20);
 }
@@ -188,7 +188,8 @@ fn usage_errors_exit_2() {
         vec!["startpos", "x"],
         vec!["--threads", "0", "startpos", "1"],
         vec!["not", "a", "fen", "1"],
-        // Mated, so a search that is not refused ends at once.
+        // A depth of 257 is past the limit. The position is mate, so the count would end at once if
+        // the depth were not refused.
         vec!["7k/6Q1/6K1/8/8/8/8/8", "b", "-", "-", "0", "1", "257"],
     ] {
         let out = Command::new(support::binary())
@@ -202,8 +203,8 @@ fn usage_errors_exit_2() {
     }
 }
 
-/// The first of these once died with SIGABRT. With no external oracle, it must exit cleanly, print
-/// a count, and have `--divide` sum to it.
+/// No game reaches these positions, so there is no known count to compare with. The program must
+/// still not crash, and the `--divide` counts must add up to the total.
 #[test]
 fn a_position_with_the_side_not_to_move_in_check_is_counted_not_fatal() {
     for fen in [
