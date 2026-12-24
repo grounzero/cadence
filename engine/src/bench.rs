@@ -16,6 +16,7 @@ use crate::position::Position;
 use crate::search::search_thread;
 use crate::search::{Limits, Search};
 use crate::tt::Table;
+use crate::tune::Tunables;
 
 /// What the STC preset passes.
 pub const HASH_MB: usize = 16;
@@ -56,7 +57,18 @@ pub fn positions() -> Vec<&'static str> {
 /// allocated, or the bench's search thread cannot be started.
 #[must_use]
 pub fn bench() -> Report {
-    on_search_stack(|| search_positions(shipped_net().as_ref()))
+    on_search_stack(|| search_positions(shipped_net().as_ref(), None))
+}
+
+/// The bench's positions scored by the shipped net under `tunables`, so a gate can hold one set's
+/// count apart from the shipped set's. No command prints it.
+///
+/// # Panics
+///
+/// As [`bench`].
+#[must_use]
+pub fn under(tunables: Tunables) -> Report {
+    on_search_stack(move || search_positions(shipped_net().as_ref(), Some(tunables)))
 }
 
 /// The same positions with no net, so the handcrafted evaluation scores them and its frozen set
@@ -67,11 +79,11 @@ pub fn bench() -> Report {
 /// As [`bench`].
 #[must_use]
 pub fn handcrafted() -> Report {
-    on_search_stack(|| search_positions(None))
+    on_search_stack(|| search_positions(None, None))
 }
 
 /// The search recurses a frame a ply, so it gets the search threads' stack and not the caller's.
-fn on_search_stack(work: fn() -> Report) -> Report {
+fn on_search_stack(work: impl FnOnce() -> Report + Send) -> Report {
     std::thread::scope(|scope| {
         #[expect(clippy::expect_used, reason = "no thread, no bench to report")]
         let thread = search_thread()
@@ -90,7 +102,7 @@ fn shipped_net() -> Option<AnyNetwork> {
     crate::position::shipped_net().unwrap_or_else(|e| panic!("the net this build ships: {e}"))
 }
 
-fn search_positions(net: Option<&AnyNetwork>) -> Report {
+fn search_positions(net: Option<&AnyNetwork>, tunables: Option<Tunables>) -> Report {
     let start = Instant::now();
     let stop = AtomicBool::new(false);
     #[expect(clippy::expect_used, reason = "sixteen mebibytes")]
@@ -103,6 +115,9 @@ fn search_positions(net: Option<&AnyNetwork>) -> Report {
         let board = Board::from_fen(fen).unwrap_or_else(|e| panic!("bench position {fen}: {e:?}"));
         let mut pos = Position::scored_by(board, net.cloned());
         let mut search = Search::new(&stop, &tt);
+        if let Some(tunables) = tunables {
+            search.set_tunables(tunables);
+        }
         search.set_limits(Limits::depth(DEPTH));
         let best = search.run(&mut pos, &mut std::io::sink());
         nodes += search.nodes();

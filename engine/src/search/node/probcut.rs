@@ -23,6 +23,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         beta: Score,
         kind: Expected,
     ) -> Option<Score> {
+        // The excluded node's capture could be the move it leaves out.
+        if !self.excluded[ply].is_null() {
+            return None;
+        }
         let eval = self.heuristics.evals[ply];
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
             // Asked as though the window were null, so the counter sees only nodes the window
@@ -48,6 +52,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 continue;
             }
             self.make(board, ply, m);
+            // A capture searched shallower is extended by nothing.
+            self.extensions[ply + 1] = self.extensions[ply];
             let window = (score::below(raised), raised);
             let mut score = self.quiescence_child(board, ply, window.0, window.1);
             if score.is_some_and(|s| s >= raised) {

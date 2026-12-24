@@ -7,10 +7,12 @@ use cadence_core::position::Board;
 use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
+use crate::score::{self, Score};
+use crate::tt::{Bound, Hit};
 use crate::tune::{MILLI, Tunable, Tunables};
 
-/// The cap bounds the pathological line, not the ordinary tree: at bench depths an extended line
-/// ends on depth, not ply.
+/// The backstop beside the count's cap at the root depth, which refuses a grant here first. At
+/// bench depths an extended line ends on depth, not ply.
 const EXTEND_WITHIN: usize = 2;
 
 /// Pawns of material, counting 1, 3, 3, 5 and 9, from which a side's checks are not extended
@@ -25,7 +27,13 @@ pub const EXTEND_FEW: u32 = 3;
 /// counted only for a check the cap would extend.
 #[must_use]
 pub fn extension(board: &Board, check: bool, ply: usize, root_depth: u32) -> u32 {
-    u32::from(check && ply < EXTEND_WITHIN * root_depth as usize && !checks_from_ahead(board))
+    u32::from(check && within_reach(ply, root_depth) && !checks_from_ahead(board))
+}
+
+/// Whether a line may still be extended at `ply`, for any reason.
+#[must_use]
+pub(super) fn within_reach(ply: usize, root_depth: u32) -> bool {
+    ply < EXTEND_WITHIN * root_depth as usize
 }
 
 /// Whether the side that has just moved leads the side to move, which holds [`EXTEND_FEW`] or less
@@ -53,11 +61,98 @@ fn pieces(board: &Board, c: Colour) -> u32 {
     .sum()
 }
 
-/// The most plies a line from a node searched to `depth` runs before quiescence: a check costs no
-/// depth, so a side checking every other move doubles it, and quiescence's evasion adds one.
+/// The most plies a line from a node searched to `depth` runs before quiescence: twice the depth,
+/// since where the set asks a node's extensions below it are held to its depth, and one more for
+/// quiescence's evasion. Without the question only checks extend, as they always did.
 #[must_use]
 pub const fn line_plies(depth: u32) -> u32 {
     depth.saturating_mul(2).saturating_add(1)
+}
+
+/// What a line may still be extended by: its extensions of every kind stop at the root depth, so no
+/// interior node lies past twice the root depth from the root.
+#[must_use]
+pub fn headroom(taken: u32, root_depth: u32) -> u32 {
+    root_depth.saturating_sub(taken)
+}
+
+/// A positive extension held to the line's headroom. A negative one is a reduction of one move and
+/// reads none.
+#[must_use]
+pub fn granted(ext: i32, taken: u32, root_depth: u32) -> i32 {
+    ext.min(i32::try_from(headroom(taken, root_depth)).unwrap_or(i32::MAX))
+}
+
+/// The child's count, which never falls: a negative extension gives no headroom back.
+#[must_use]
+pub fn counted(taken: u32, ext: i32) -> u32 {
+    taken.saturating_add(ext.max(0).unsigned_abs())
+}
+
+/// One ply below the parent, moved by the extension, and never below the quiescence search.
+#[must_use]
+pub fn child_depth(depth: u32, ext: i32) -> u32 {
+    depth.saturating_add_signed(ext).saturating_sub(1)
+}
+
+/// A shallowest depth that asks nowhere, which the handcrafted evaluation's search reads so that it
+/// searches as `0.6.0` did. The count's cap at the root depth is off with it.
+pub const SINGULAR_OFF: i32 = 0;
+
+/// Whether a search reading `tunables` asks the singular question and caps each line's extensions.
+#[must_use]
+pub fn asks_singular(tunables: &Tunables) -> bool {
+    tunables.get(Tunable::SingularDepth) != SINGULAR_OFF
+}
+
+/// How far below the node's depth a stored entry may lie and still be evidence.
+const SINGULAR_WITHIN: u32 = 3;
+
+/// Saturating, so the function is total at any depth and margin.
+#[must_use]
+pub fn singular_beta(tt_score: Score, depth: u32, margin: i32) -> Score {
+    score::lowered_by(
+        tt_score,
+        margin.saturating_mul(i32::try_from(depth).unwrap_or(i32::MAX)),
+    )
+}
+
+/// Half the depth below the node, rounded down, and never under one ply: at none the quiescence
+/// search, which knows no excluded move, would read the node's own entry.
+#[must_use]
+pub fn verification_depth(depth: u32) -> u32 {
+    (depth.saturating_sub(1) / 2).max(1)
+}
+
+/// The singular beta where a node asks whether its table's move is singular, and `None` where it
+/// does not. The caller passes only an entry whose move is legal here; a set that asks, asks below
+/// the root at its depth or deeper, of an entry naming a move, not an upper bound, within three
+/// plies, with neither score on the decided scale.
+#[must_use]
+pub fn singular_admission(
+    hit: Option<Hit>,
+    depth: u32,
+    ply: usize,
+    tunables: &Tunables,
+) -> Option<Score> {
+    let hit = hit.filter(|_| asks_singular(tunables))?;
+    let shallowest = tunables.get(Tunable::SingularDepth).unsigned_abs();
+    if ply == 0
+        || depth < shallowest
+        || hit.mv.is_null()
+        || hit.bound == Bound::Upper
+        || u32::from(hit.depth) + SINGULAR_WITHIN < depth
+    {
+        return None;
+    }
+    let tt_score = score::from_tt(hit.score, ply);
+    let s_beta = singular_beta(tt_score, depth, tunables.get(Tunable::SingularMargin));
+    // Read as written too, since a deep reader's ply can carry a decided score off the scale.
+    let written = score::from_tt(hit.score, 0);
+    if score::is_decisive(written) || score::is_decisive(tt_score) || score::is_decisive(s_beta) {
+        return None;
+    }
+    Some(s_beta)
 }
 
 /// What every search shortens a node without its table's move by, unless a gate sets it otherwise.
@@ -181,7 +276,7 @@ mod proofs {
 
     /// No exempt move is reduced, a noisy one by at most a ply, and no later term creates one.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn the_exemptions_hold_through_every_term() {
         let tunables = Tunables::any();
         let (in_check, gives_check, losing) = (kani::any(), kani::any(), kani::any());
@@ -212,7 +307,7 @@ mod proofs {
 
     /// The chain never overflows, and a reduced search keeps between one ply and the move's depth.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn a_reduced_depth_stays_between_one_ply_and_the_moves() {
         let tunables = Tunables::any();
         let (depth, index): (u32, usize) = (kani::any(), kani::any());

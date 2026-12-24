@@ -11,13 +11,20 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{MAX_PLY, generate_legal, parse_uci};
 use cadence_engine::eval;
 use cadence_engine::score::{self, DRAW, INFINITE, Score, mated_in};
-use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin};
-use cadence_engine::tt::Table;
+use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin, singular_beta};
+use cadence_engine::tt::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 
-/// The handcrafted set, which every search here reads.
+/// The handcrafted set, which every search here reads but multicut's.
 const HCE: &Tunables = &Tunables::HCE;
+
+/// A net's set, which multicut's searches read: only a net's search asks the singular question.
+const DEFAULT: &Tunables = &Tunables::DEFAULT;
+
+/// The score multicut's planted entry stores, so far below every line asked here that each move the
+/// verification leaves reaches its singular beta.
+const PLANTED: i16 = -1_000;
 
 /// A rule that returns a node's value without searching its moves, or leaves a move unsearched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +32,7 @@ enum Exit {
     ReverseFutility,
     NullMove,
     CaptureProbe,
+    Multicut,
     Futility,
     LateMove,
     Stored,
@@ -33,10 +41,11 @@ enum Exit {
     LastPly,
 }
 
-const EXITS: [Exit; 9] = [
+const EXITS: [Exit; 10] = [
     Exit::ReverseFutility,
     Exit::NullMove,
     Exit::CaptureProbe,
+    Exit::Multicut,
     Exit::Futility,
     Exit::LateMove,
     Exit::Stored,
@@ -75,10 +84,11 @@ enum Value {
 
 /// The counts that count a rule's answer or the moves it gave up, each with its rule, in the order
 /// of [`Asked::counts`].
-const ANSWERS: [(&str, Exit); 6] = [
+const ANSWERS: [(&str, Exit); 7] = [
     ("reverse_futility_cutoffs", Exit::ReverseFutility),
     ("null_cutoffs", Exit::NullMove),
     ("probcut_cutoffs", Exit::CaptureProbe),
+    ("multicut_cutoffs", Exit::Multicut),
     ("futility_skipped", Exit::Futility),
     ("lmp_skipped", Exit::LateMove),
     ("quiescence_table_cutoffs", Exit::QuiescenceStored),
@@ -114,6 +124,10 @@ const OTHERS: &[&str] = &[
     "iir_nodes",
     "stored_first",
     "stored_first_cutoffs",
+    "singular_tests",
+    "singular_nested",
+    "singular_extensions",
+    "singular_nodes",
     "evasion_lists",
     "evasion_lists_reordered",
     "probcut_exchanges",
@@ -197,18 +211,21 @@ enum Cell {
 /// fails to compile here until it has its cells.
 fn cell(state: State, exit: Exit) -> Cell {
     use Exit::{
-        CaptureProbe, Futility, LastPly, LateMove, NullMove, QuiescenceStored, ReverseFutility,
-        StandPat, Stored,
+        CaptureProbe, Futility, LastPly, LateMove, Multicut, NullMove, QuiescenceStored,
+        ReverseFutility, StandPat, Stored,
     };
     match state {
         State::Mated => match exit {
+            // The question needs a legal table move, and a mated side has none.
+            Multicut => Cell::Never,
             CaptureProbe => Cell::Row(MATED, MATED_HANGS, Value::Mated),
             ReverseFutility | NullMove | Futility | LateMove | Stored | QuiescenceStored
             | StandPat | LastPly => Cell::Row(MATED, MATED_QUIET, Value::Mated),
         },
         State::Stalemated => match exit {
-            // A side without a move has no capture to probe and no move to give up.
-            CaptureProbe | Futility | LateMove => Cell::Never,
+            // A side without a move has no capture to probe, no move to give up and no table move
+            // to ask about.
+            CaptureProbe | Multicut | Futility | LateMove => Cell::Never,
             ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
                 Cell::Row(STALEMATED, STALEMATE_FREE, Value::Drawn)
             }
@@ -216,9 +233,8 @@ fn cell(state: State, exit: Exit) -> Cell {
         State::Hundredth => match exit {
             CaptureProbe => Cell::Row(TAKE_100, TAKE, Value::Drawn),
             Futility | LateMove => Cell::Row(PAWNS_100, PAWNS, Value::Drawn),
-            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
-                Cell::Row(QUEEN_100, QUEEN, Value::Drawn)
-            }
+            ReverseFutility | NullMove | Multicut | Stored | QuiescenceStored | StandPat
+            | LastPly => Cell::Row(QUEEN_100, QUEEN, Value::Drawn),
         },
         State::NinetyNinth => match exit {
             // A capture or a promotion resets the count, so the rule decides no node that has one.
@@ -230,7 +246,7 @@ fn cell(state: State, exit: Exit) -> Cell {
                 Value::Drawn,
                 "the last ply stands on the evaluation",
             ),
-            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat => {
+            ReverseFutility | NullMove | Multicut | Stored | QuiescenceStored | StandPat => {
                 Cell::Row(QUEEN_99, QUEEN, Value::Drawn)
             }
         },
@@ -239,16 +255,15 @@ fn cell(state: State, exit: Exit) -> Cell {
             Futility | LateMove => Cell::Row(PAWNS_REPEATED, PAWNS_HALF, Value::Drawn),
             // The like is the same position first reached, so the table holds its answer.
             Stored | QuiescenceStored => Cell::Row(QUEEN_REPEATED, QUEEN, Value::Drawn),
-            ReverseFutility | NullMove | StandPat | LastPly => {
+            ReverseFutility | NullMove | Multicut | StandPat | LastPly => {
                 Cell::Row(QUEEN_REPEATED, QUEEN_HALF, Value::Drawn)
             }
         },
         State::Insufficient => match exit {
             CaptureProbe => Cell::Row(BISHOPS, BISHOPS_PAWN, Value::Drawn),
             Futility | LateMove => Cell::Row(BARE, BARE_PAWN, Value::Drawn),
-            ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
-                Cell::Row(BISHOP, BISHOP_PAWN, Value::Drawn)
-            }
+            ReverseFutility | NullMove | Multicut | Stored | QuiescenceStored | StandPat
+            | LastPly => Cell::Row(BISHOP, BISHOP_PAWN, Value::Drawn),
         },
     }
 }
@@ -263,7 +278,7 @@ struct Asked {
     ply: usize,
     nodes: u64,
     /// In the order of [`ANSWERS`].
-    counts: [u64; 6],
+    counts: [u64; 7],
 }
 
 /// The depth, ply and window a rule is asked at, from the node's static evaluation. At a decided
@@ -285,6 +300,14 @@ fn question(
             HCE.unsigned(Tunable::ProbcutDepth),
             Some(score::raised_by(eval, 100)),
         ),
+        // Open, so no margin rule and no capture probe answers first, and closed at the planted
+        // entry's singular beta.
+        Exit::Multicut => {
+            let depth = DEFAULT.unsigned(Tunable::SingularDepth);
+            let margin = DEFAULT.get(Tunable::SingularMargin);
+            let beta = singular_beta(score::from_tt(PLANTED, plies), depth, margin);
+            return (depth, plies, -INFINITE, beta);
+        }
         Exit::Futility if decided == Some(Value::Drawn) => {
             (1, Some(score::above(futile.max(score::below(DRAW)))))
         }
@@ -309,13 +332,24 @@ fn question(
 /// A rule's question put to the node at the end of `line`. Its moves are made as a search makes
 /// them, so the null move is open to the node and an earlier position of the line can repeat.
 fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> Asked {
-    let mut board = position(fen);
+    let mut board = if exit == Exit::Multicut {
+        support::netted(fen)
+    } else {
+        position(fen)
+    };
     for uci in moves {
         let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
         board.make_move(m);
     }
     let eval = eval::evaluate(&board);
     let (depth, ply, alpha, beta) = question(exit, eval, moves.len(), decided);
+    // A lower bound one ply shallower than the question, so it is evidence and not a cutoff.
+    if exit == Exit::Multicut
+        && let Some(&first) = generate_legal(&board).as_slice().first()
+    {
+        let below = u8::try_from(depth - 1).expect("a small depth");
+        tt.store(board.key(), first, PLANTED, below, Bound::Lower);
+    }
     let stop = AtomicBool::new(false);
     let mut search = support::search(Limits::depth(depth.max(1)), &stop, tt);
     let score = search.node_window(&mut board, depth, ply, alpha, beta);
@@ -330,6 +364,7 @@ fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> As
             search.reverse_futility_cutoffs(),
             search.null_cutoffs(),
             search.probcut_cutoffs(),
+            search.multicut_cutoffs(),
             search.futility_skipped(),
             search.lmp_skipped(),
             search.quiescence_table_cutoffs(),
@@ -352,6 +387,9 @@ fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
         Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
             counted(exit, first)
         }
+        // The node and its verification are two; a third is a move the verification searched, so
+        // the cut stands on a move and not on a margin.
+        Exit::Multicut => counted(exit, first) && first.nodes > 2,
         Exit::LateMove => counted(exit, first) && !counted(Exit::Futility, first),
         Exit::Stored => first.nodes > 1 && second.nodes == 1 && second.score == first.score,
         Exit::QuiescenceStored => counted(exit, second),

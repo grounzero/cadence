@@ -131,6 +131,25 @@ pub fn position(fen: &str) -> cadence_engine::position::Position {
     )
 }
 
+/// The same scored by the net the build ships, whose search reads the net's set and so asks what
+/// only a net's search asks.
+///
+/// # Panics
+///
+/// If `fen` does not parse, or the build ships no net or one that does not load.
+#[must_use]
+pub fn netted(fen: &str) -> cadence_engine::position::Position {
+    static NET: std::sync::OnceLock<cadence_nnue::AnyNetwork> = std::sync::OnceLock::new();
+    let net = NET.get_or_init(shipped_net).clone();
+    cadence_engine::position::Position::with_net(position(fen).into_board(), net)
+}
+
+fn shipped_net() -> cadence_nnue::AnyNetwork {
+    cadence_nnue::AnyNetwork::shipped(cadence_nnue::net::EMBEDDED)
+        .expect("a shipped net")
+        .expect("the shipped net loads")
+}
+
 /// With `limits` already set, which every gate would otherwise write out.
 #[must_use]
 pub fn search<'a>(

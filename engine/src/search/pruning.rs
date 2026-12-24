@@ -221,7 +221,7 @@ mod proofs {
 
     /// No margin rule fires on a decided bound or in check, and none overflows near a mate.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn no_margin_fires_on_a_decided_bound() {
         let tunables = Tunables::any();
         let (eval, depth): (Option<Score>, u32) = (kani::any(), kani::any());
@@ -244,7 +244,7 @@ mod proofs {
     /// Late move pruning gives up no move before `REDUCTION_INDEX`, nor in check, nor at a PV node,
     /// nor with alpha a decided loss.
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(24)]
     fn late_move_pruning_keeps_its_exemptions() {
         let tunables = Tunables::any();
         let (in_check, pv) = (kani::any(), kani::any());

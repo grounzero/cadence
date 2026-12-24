@@ -9,7 +9,7 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
-use crate::tt::{Bound, MOVE_ONLY};
+use crate::tt::{Bound, Hit, MOVE_ONLY};
 
 /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
 /// has since cut short; only the entry's move is kept.
@@ -33,10 +33,13 @@ fn plies_to_mate(written: i16) -> Option<u32> {
 /// A stored score and its bound, read whatever the entry's depth.
 pub(in crate::search) type Stored = (Score, Bound);
 
+/// A stored score and its bound with the entry they were read from.
+pub(in crate::search) type Read = (Stored, Hit);
+
 impl<S: crate::search::Settings> Search<'_, S> {
     /// The move comes back whatever the depth says, so the two halves return separately, and the
-    /// hit's static evaluation and score beside them. The score is held to the clock's guards but
-    /// not the depth's.
+    /// hit's static evaluation, score and entry beside them. The score and the entry are held to the
+    /// clock's guards but not the depth's.
     pub(in crate::search) fn probe(
         &self,
         board: &Board,
@@ -45,7 +48,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         alpha: Score,
         beta: Score,
-    ) -> (Move, Option<Score>, Option<Score>, Option<Stored>) {
+    ) -> (Move, Option<Score>, Option<Score>, Option<Read>) {
         let Some(hit) = self.tt.probe(key) else {
             return (Move::NULL, None, None, None);
         };
@@ -64,7 +67,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return (hit.mv, None, eval, None);
         }
         let score = score::from_tt(hit.score, ply);
-        let stored = Some((score, hit.bound));
+        let stored = Some(((score, hit.bound), hit));
         if u32::from(hit.depth) < depth {
             return (hit.mv, None, eval, stored);
         }
@@ -94,6 +97,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         eval: Option<Score>,
     ) {
+        // The excluded node's value answers another question, and once stored nothing would tell
+        // the two apart.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
         // An aborted node's value is `ABORTED` and not a bound, and the draw score besides.
         debug_assert!(!self.run.aborted, "a store after the stop");
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
@@ -155,13 +163,14 @@ pub(super) enum Lookup {
     Search(Found),
 }
 
-/// The table's move to try first, the floor and ceiling the node keeps, and the static evaluation
-/// and score the table holds for it.
+/// The table's move to try first, the floor and ceiling the node keeps, the static evaluation and
+/// score the table holds for it, and the entry the score came from.
 pub(super) struct Found {
     pub(super) tt_move: Move,
     pub(super) bounds: (Score, Score),
     pub(super) eval: Option<Score>,
     pub(super) stored: Option<Stored>,
+    pub(super) hit: Option<Hit>,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -177,6 +186,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: &mut Score,
         beta: &mut Score,
     ) -> Lookup {
+        // The excluded node is its parent's position without one move, which neither the table, the
+        // tablebases nor a repetition through that move can answer for.
+        if !self.excluded[ply].is_null() {
+            return Lookup::Search(Found {
+                tt_move: Move::NULL,
+                bounds: (-INFINITE, INFINITE),
+                eval: None,
+                stored: None,
+                hit: None,
+            });
+        }
         // The node is worth at least the draw, and takes no cutoff from a score stored under an
         // earlier history.
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
@@ -205,7 +225,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 tt_move,
                 bounds,
                 eval,
-                stored: stored.filter(|_| !repeats),
+                stored: stored.filter(|_| !repeats).map(|(stored, _)| stored),
+                hit: stored.filter(|_| !repeats).map(|(_, hit)| hit),
             }),
             Err(score) => Lookup::Cutoff(score),
         }

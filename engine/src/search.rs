@@ -47,9 +47,10 @@ mod stop;
 
 use counters::Stats;
 pub use depth::{
-    EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, checks_from_ahead, cut_node_reduction, extension,
-    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
-    pv_reduction, reduced_depth, reduction,
+    EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, SINGULAR_OFF, asks_singular, checks_from_ahead,
+    child_depth, counted, cut_node_reduction, extension, granted, headroom, history_reduction,
+    iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction,
+    reduced_depth, reduction, singular_admission, singular_beta, verification_depth,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;
@@ -244,6 +245,16 @@ pub struct Search<'a, S: Settings = Play> {
     root_depth: u32,
     /// Made from a value of `S`, so only code that can make one has this copy.
     settings: PhantomData<S>,
+    /// The extensions of every kind the line has taken above each ply, the root's none. One longer
+    /// than the plies, since a move at the last ply writes its child's.
+    extensions: [u32; MAX_PLY + 1],
+    /// The most extensions a line may hold below each ply: the least, over the line's nodes, of a
+    /// node's depth and the count that reached it, so no node starts a line past `line_plies`.
+    reach: [u32; MAX_PLY],
+    /// The move each node's verification leaves out, `Move::NULL` where none is.
+    excluded: [Move; MAX_PLY],
+    /// How many verifications enclose the node being searched.
+    verifying: u32,
     /// The iteration's evidence for `KEEPS_LATER`, which play's copy has no room for.
     kept: S::Kept,
     /// The move made at each ply of the current path, which each call's entry takes.
@@ -505,6 +516,10 @@ impl<'a, S: Settings> Search<'a, S> {
             pawns: PawnCache::new(),
             root_depth: 0,
             settings: PhantomData,
+            extensions: [0; MAX_PLY + 1],
+            reach: [u32::MAX; MAX_PLY],
+            excluded: [Move::NULL; MAX_PLY],
+            verifying: 0,
             kept: S::Kept::default(),
             #[cfg(debug_assertions)]
             moved: [Move::NULL; MAX_PLY],
@@ -630,6 +645,9 @@ impl<'a, S: Settings> Search<'a, S> {
         self.run.clear();
         self.heuristics.clear();
         self.stats = Stats::default();
+        self.excluded = [Move::NULL; MAX_PLY];
+        self.reach = [u32::MAX; MAX_PLY];
+        self.verifying = 0;
     }
 
     /// The table, the stop flag and the node slots are all a group shares.

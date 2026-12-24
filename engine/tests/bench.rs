@@ -11,6 +11,7 @@ use cadence_core::{Colour, generate_legal};
 use cadence_engine::bench::{self, DEPTH, POSITIONS, Report};
 use cadence_engine::search::Limits;
 use cadence_engine::time::budget;
+use cadence_engine::tune::{PARAMS, Tunable, Tunables};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -183,6 +184,24 @@ fn the_count_equals_bench_txt() {
         got, expected,
         "bench is {got} nodes, bench.txt says {expected}: if the change is intended, update \
          bench.txt and put `Bench: {got}` in the commit message"
+    );
+}
+
+/// The net's count with the singular question off: the bench of the tag the question is merged
+/// onto, whose search the off switch must give back node for node.
+const WITHOUT_THE_QUESTION: u64 = 7_576_696;
+
+/// A guard of the off switch, which the fixes leave as it was: with the question off, the net's
+/// search on every position is the one the question was added to.
+#[test]
+fn the_net_with_the_question_off_counts_as_before_it() {
+    let mut off = Tunables::DEFAULT;
+    PARAMS[Tunable::SingularDepth as usize].set(&mut off, 0);
+    let got = bench::under(off).nodes;
+    assert_eq!(
+        got, WITHOUT_THE_QUESTION,
+        "with singular_depth 0 the net's bench is {got} nodes, not the {WITHOUT_THE_QUESTION} it \
+         was before the question"
     );
 }
 

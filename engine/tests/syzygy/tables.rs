@@ -7,9 +7,10 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen::game::{Switches, research};
 use cadence_engine::score::{self, is_decisive, points, tb_win_in};
-use cadence_engine::search::Limits;
+use cadence_engine::search::{Limits, singular_beta};
 use cadence_engine::syzygy::{Tables, Wdl};
 use cadence_engine::tt::Bound;
+use cadence_engine::tune::{Tunable, Tunables};
 
 use super::{fixture_files, fixture_set, fixtures, loaded, scratch, wdl_only};
 use crate::support::{self, Engine, board, table};
@@ -209,6 +210,64 @@ fn a_floor_one_under_beta_leaves_the_pv_node_s_window_open() {
         score::above(floor),
     );
     assert!(value >= floor, "{value} under the floor {floor}");
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// Black is lost by the tables, which bound the node from above without cutting a window open
+/// below every table loss. A stored king move asks the question and the other king move holds its
+/// singular beta, yet the node returns nothing the tables disprove.
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn multicut_returns_nothing_past_a_table_loss() {
+    let only = fixture_set("multicut-ceiling");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/8/8/8/1K2R3/6k1 b - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Loss));
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut node = support::netted(fen);
+    let held = parse_uci(&generate_legal(&node), "g1f1").expect("a legal king move");
+    tt.store(node.key(), held, -5_000, 7, Bound::Lower);
+    let margin = Tunables::DEFAULT.get(Tunable::SingularMargin);
+    let s_beta = singular_beta(points(-5_000), 8, margin);
+    let mut search = support::search(Limits::depth(8), &stop, &tt);
+    search.set_tables(&tables, false);
+    let value = search.node_window(&mut node, 8, 1, -score::INFINITE, s_beta);
+    assert_eq!(search.singular_tests(), 1, "the question was not asked");
+    assert!(
+        value <= score::tb_loss_in(1),
+        "{value} above the table's loss"
+    );
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// White wins by the tables, which floor the node without cutting its open window. A stored rook
+/// move asks the question, and the verification searches a move rather than take the table's win.
+#[test]
+#[cfg(debug_assertions)]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn the_excluded_node_takes_no_table_answer() {
+    let only = fixture_set("excluded-no-table");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    assert_eq!(tables.probe_wdl(&board(fen)), Some(Wdl::Win));
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut node = support::netted(fen);
+    let rook = parse_uci(&generate_legal(&node), "a1a4").expect("a legal rook move");
+    tt.store(node.key(), rook, 300, 7, Bound::Lower);
+    let mut search = support::search(Limits::depth(8), &stop, &tt);
+    search.set_tables(&tables, false);
+    search.trace_calls();
+    let _ = search.node_window(&mut node, 8, 1, -score::INFINITE, score::INFINITE);
+    assert_eq!(search.singular_tests(), 1, "the question was not asked");
+    assert!(
+        search
+            .calls()
+            .iter()
+            .any(|c| c.verifying == 1 && c.ply == 2),
+        "the verification searched no move"
+    );
     let _ = std::fs::remove_dir_all(only);
 }
 

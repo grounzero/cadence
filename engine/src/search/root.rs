@@ -6,7 +6,7 @@ use std::io::Write;
 
 use cadence_core::{Move, MoveList, generate_legal};
 
-use super::depth::extension;
+use super::depth::child_depth;
 use super::sealed::{Evidence, Keeps};
 use super::{Expected, MAX_DEPTH, Search, Via};
 use crate::level;
@@ -352,6 +352,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.expect(0, depth, Expected::Pv, alpha, beta);
         self.visit(0);
         self.table.clear(0);
+        // The root's lines are held to its depth, as every node's are to its own.
+        self.reach[0] = self.reach_at(0, depth);
         #[cfg(test)]
         self.run.trace.push(RootStep::Window { depth, alpha, beta });
         let mut best = Move::NULL;
@@ -368,8 +370,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.name_current(m, i + 1, legal, out);
             self.make(board, 0, m);
             // The root extends a checking move like any node.
-            let ext = extension(board, board.in_check(), 1, depth);
-            let child = depth - 1 + ext;
+            let ext = self.extend(board, board.in_check(), false, 0);
+            let child = child_depth(depth, ext);
             let mut score = if searched == 0 {
                 let first = self.derive(Expected::Pv, Via::First);
                 self.child(board, child, 0, alpha, beta, first)

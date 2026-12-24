@@ -23,6 +23,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         side: Colour,
         stored: Option<Score>,
     ) -> Option<Score> {
+        // The excluded node is its parent's position, whose row was written moments before, and it
+        // stores nothing, so it needs no reading of its own.
+        if !self.excluded[ply].is_null() {
+            return None;
+        }
         if in_check {
             self.heuristics.evals[ply] = None;
             return None;
