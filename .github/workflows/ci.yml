@@ -15,10 +15,12 @@ on:
         description: Run the Intel macOS leg too
         type: boolean
         default: false
-  # The `intel` job runs on this nightly schedule, or when a run started by hand asks for it,
-  # because pull requests and pushes skip it. Every other job runs here too.
+  # The `intel` job runs every night, or when a run started by hand asks for it, because pull
+  # requests and pushes skip it. Every other job runs every night too, except the installer tests,
+  # which run on Sundays.
   schedule:
-    - cron: '41 2 * * *'
+    - cron: '41 2 * * 1-6'
+    - cron: '41 2 * * 0'
 
 permissions:
   contents: read
@@ -904,35 +906,54 @@ jobs:
           [ "${sh_got# }" = "$expect" ] || { echo "::error::install.sh read the rustflags as$sh_got, not $expect"; exit 1; }
           [ "${ps_got# }" = "$expect" ] || { echo "::error::install.ps1 read the rustflags as$ps_got, not $expect"; exit 1; }
 
-  # Finds out from the merge commit what a pull request changes, so that later jobs can skip what it
-  # cannot affect. Any other event runs them all, and so does a failure here.
+  # Finds out what a pull request or a merge changes, so that later jobs can skip what it cannot
+  # affect. If this job fails, they all run.
   changes:
-    name: the files a pull request changes
+    name: the files a change touches
     runs-on: ubuntu-latest
     outputs:
       install: ${{ steps.diff.outputs.install }}
       kind: ${{ steps.diff.outputs.kind }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 2
 
       - id: diff
         shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
           set -eu
+          installers='^(install\.sh|install\.ps1|\.github/workflows/.+)$'
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "a $GITHUB_EVENT_NAME run: the install jobs run, and every leg runs in full"
-            printf 'install=true\nkind=code\n' >> "$GITHUB_OUTPUT"
+            install=true
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              # Skips the installer tests only when every command here succeeds. A version with no
+              # tag is about to be released, so its merges always run them.
+              version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' Cargo.toml)
+              if git fetch --quiet --depth 1 origin "$BEFORE" \
+                && files=$(git diff --name-only --no-renames "$BEFORE" HEAD) \
+                && [ -n "$files" ] && printf '%s\n' "$files" \
+                && git ls-remote --exit-code origin "refs/tags/$version" \
+                && [ "$(grep -cE "$installers" <<< "$files")" = 0 ]; then
+                install=false
+              fi
+            elif [ "$SCHEDULE" = '41 2 * * 1-6' ]; then
+              install=false
+            fi
+            echo "a $GITHUB_EVENT_NAME run: every leg runs in full, and the install jobs run: $install"
+            printf 'install=%s\nkind=code\n' "$install" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # The merge commit's first parent is the base, so this lists what the pull request brings.
           git rev-parse --verify --quiet HEAD^2 > /dev/null || { echo "::error::HEAD is not a merge commit"; exit 1; }
-          files=$(git diff --name-only HEAD^1 HEAD)
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           printf '%s\n' "$files"
           install=false
-          if printf '%s\n' "$files" | grep -qE '^(install\.sh|install\.ps1|\.github/workflows/.+)$'; then install=true; fi
+          if grep -qE "$installers" <<< "$files"; then install=true; fi
           echo "the install jobs run: $install"
           echo "install=$install" >> "$GITHUB_OUTPUT"
           # Docs means Markdown files and docs/ alone, and tests means test directories besides
