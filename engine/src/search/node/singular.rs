@@ -9,7 +9,7 @@ use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
 use crate::search::depth::{singular_admission, verification_depth};
 use crate::search::{Expected, Search};
-use crate::tt::Hit;
+use crate::transposition_table::Hit;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// `Ok` says whether the table's move is singular: this node searched again without it falls

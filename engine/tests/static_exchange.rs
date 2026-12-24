@@ -13,7 +13,7 @@ use cadence_core::types::{File, Rank};
 use cadence_core::{
     Bitboard, Colour, Move, Piece, PieceType, START_FEN, Square, generate_legal, parse_uci,
 };
-use cadence_engine::see::{VALUES, see, see_ge, value};
+use cadence_engine::static_exchange::{VALUES, see, see_ge, value};
 use support::{Rng, board, mirror_fen};
 
 // ---------------------------------------------------------------------------

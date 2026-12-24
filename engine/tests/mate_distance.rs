@@ -12,7 +12,7 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::score::{Score, mate_in, mated_in};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 

@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{
     Chunk, GameRecord, HEADER_LEN, KIND_STANDARD, KIND_UNIFORM, TRAILER_LEN, chunk_name,
 };
@@ -26,7 +26,7 @@ use cadence_engine::datagen::packed::{
 };
 use cadence_engine::datagen::{HASH_MB, game};
 use cadence_engine::score;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_engine::version::{COMMIT_FULL, MODIFIED, VERSION};
 use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};

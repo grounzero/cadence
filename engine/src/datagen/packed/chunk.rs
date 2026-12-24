@@ -17,7 +17,7 @@ use super::settings::{Build, Settings};
 use crate::datagen::opening;
 use crate::datagen::pool::{self, Plan};
 use crate::datagen::{HASH_MB, MAX_THREADS, NODES};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// One chunk, from its `.tmp` to its rename; the games written by kind.
 pub(super) fn write_chunk(

@@ -9,7 +9,7 @@ use std::process::Command;
 
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Square, generate_legal, parse_uci};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
 use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};

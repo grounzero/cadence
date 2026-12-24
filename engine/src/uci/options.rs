@@ -14,7 +14,7 @@ use super::{MAX_MOVE_OVERHEAD_MS, MAX_THREADS, NetOptions, Session};
 use crate::level;
 use crate::position::shipped_net_in;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 use crate::tune::{self, Param};
 
 impl NetOptions {

@@ -21,10 +21,10 @@ pub mod features;
 pub mod fen;
 mod magic;
 pub mod movegen;
-pub mod mv;
+pub mod moves;
 pub mod perft;
 pub mod position;
-pub mod rng;
+pub mod random;
 pub mod types;
 pub mod zobrist;
 
@@ -37,7 +37,7 @@ pub use features::{
 };
 pub use fen::{FenError, FenStyle, START_FEN};
 pub use movegen::{generate_legal, generate_noisy, has_legal_move, is_legal};
-pub use mv::{MAX_MOVES, Move, MoveList, parse_uci, to_uci};
+pub use moves::{MAX_MOVES, Move, MoveList, parse_uci, to_uci};
 pub use perft::{perft, perft_divide};
 pub use position::{Board, StateInfo};
 pub use types::{Colour, OptSquare, Piece, PieceType, Square};

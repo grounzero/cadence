@@ -19,12 +19,12 @@ use super::{
     Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
     remember_killer,
 };
-use crate::conthist::{self, Frame, OFFSETS};
-use crate::corrhist::CorrectionKeys;
+use crate::continuation_history::{self, Frame, OFFSETS};
+use crate::correction_history::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 use lookup::Lookup;
 
 mod late_move;
@@ -375,8 +375,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let ordered = usize::from(order_first(legal, tt_move));
         let killers = self.heuristics.killers[ply];
         // The frames above this ply, which no child's move rewrites.
-        let contexts =
-            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        let contexts = OFFSETS
+            .map(|offset| continuation_history::context(&self.heuristics.frames, ply, offset));
         for context in contexts {
             self.stats.continuation_absent.add_if(context.is_none());
         }
@@ -396,7 +396,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// Every descent into `negamax` makes its move here, so a child's frames are its path's.
     pub(super) fn make(&mut self, board: &mut Position, ply: usize, m: Move) {
-        self.heuristics.frames[ply] = conthist::frame(board, m);
+        self.heuristics.frames[ply] = continuation_history::frame(board, m);
         #[cfg(debug_assertions)]
         {
             self.moved[ply] = m;

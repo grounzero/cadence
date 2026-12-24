@@ -10,7 +10,7 @@
 pub mod generative;
 pub mod naive;
 
-use cadence_core::mv::Move;
+use cadence_core::moves::Move;
 use cadence_core::position::Board;
 use cadence_core::{generate_legal, perft};
 use std::collections::BTreeMap;

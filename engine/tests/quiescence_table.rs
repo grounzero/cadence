@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::Score;
 use cadence_engine::search::{Limits, Search};
-use cadence_engine::tt::{Bound, MOVE_ONLY, Table};
+use cadence_engine::transposition_table::{Bound, MOVE_ONLY, Table};
 use support::table;
 
 // Captures on both sides, out of check, and far from any mate.

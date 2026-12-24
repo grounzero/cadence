@@ -9,7 +9,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use cadence_core::Colour;
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::constants::RANDOM_PLIES;
 use cadence_dataset::filter::{dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex};

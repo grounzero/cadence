@@ -7,8 +7,8 @@ use cadence_core::position::Board;
 use cadence_core::types::PromoPiece;
 use cadence_core::{MAX_MOVES, Move, MoveList, Piece, PieceType, Square};
 
-use crate::conthist::{self, OFFSETS};
-use crate::see;
+use crate::continuation_history::{self, OFFSETS};
+use crate::static_exchange;
 
 const fn rank(pt: PieceType) -> i32 {
     match pt {
@@ -91,7 +91,7 @@ fn move_key(board: &Board, m: Move, losing: Losing) -> i32 {
         return QUIET;
     }
     let key = noisy_key(board, m);
-    if matches!(losing, Losing::Kept) || see::see_ge(board, m, 0) {
+    if matches!(losing, Losing::Kept) || static_exchange::see_ge(board, m, 0) {
         key
     } else {
         key - LOSING
@@ -158,7 +158,7 @@ impl<'a> Tables<'a> {
         if self.continuation.iter().all(Option::is_none) {
             return butterfly;
         }
-        let column = conthist::piece_to(board, m);
+        let column = continuation_history::piece_to(board, m);
         let rows = self.continuation.iter().flatten();
         butterfly + rows.map(|row| i32::from(row[column])).sum::<i32>()
     }
@@ -382,7 +382,7 @@ impl Picker {
                     self.exchanges += 1;
                     #[cfg(feature = "counters")]
                     READS.with(|r| r.set(r.get() + 1));
-                    if see::see_ge(board, moves[u], 0) {
+                    if static_exchange::see_ge(board, moves[u], 0) {
                         bring(moves, slots, self.next, u);
                         return true;
                     }

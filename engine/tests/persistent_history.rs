@@ -13,7 +13,7 @@ use support::table;
 /// Deep enough that every table is written and the move order moves the node count.
 const DEPTH: u32 = 6;
 
-/// The UCI half's depth, which `tests/tt.rs` already runs through the binary.
+/// The UCI half's depth, which `tests/transposition_table.rs` already runs through the binary.
 const UCI_DEPTH: u32 = 7;
 
 /// White is mated, so a run returns straight after its start and leaves what `begin` left.

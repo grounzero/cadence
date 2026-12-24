@@ -9,11 +9,11 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, MoveList, generate_legal, parse_uci};
-use cadence_engine::conthist::{self, Frame, OFFSETS, PIECE_TO};
+use cadence_engine::continuation_history::{self, Frame, OFFSETS, PIECE_TO};
 use cadence_engine::history::HISTORY_MAX;
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, Search};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use support::{board, table};
 
 /// The butterfly's gate's depth, deep enough that the rows are well written before the last
@@ -46,7 +46,7 @@ fn the_order_follows(b: &Board, row: &[i16], offset: usize) {
     assert!(quiets.len() > 1, "offset {offset}: no quiet moves to rank");
     let scores: Vec<i16> = quiets
         .iter()
-        .map(|&m| row[conthist::piece_to(b, m)])
+        .map(|&m| row[continuation_history::piece_to(b, m)])
         .collect();
     let high = *scores.iter().max().expect("a quiet move");
     let low = *scores.iter().min().expect("a quiet move");
@@ -83,7 +83,7 @@ fn the_order_follows(b: &Board, row: &[i16], offset: usize) {
         "offset {offset}: the row separates the quiet moves and the same one came first anyway"
     );
     assert_eq!(
-        row[conthist::piece_to(b, ranked.as_slice()[cut])],
+        row[continuation_history::piece_to(b, ranked.as_slice()[cut])],
         high,
         "offset {offset}: the best-scoring quiet move is not first"
     );
@@ -94,7 +94,7 @@ fn a_cutoff_writes_the_row_of_the_move_before_it_and_the_order_follows() {
     let (stop, tt) = (AtomicBool::new(false), table());
     let (s, pv) = searched(&stop, &tt);
     let mut b = board(MIDDLEGAME);
-    let context = conthist::frame(&b, pv[0]).expect("a frame");
+    let context = continuation_history::frame(&b, pv[0]).expect("a frame");
     b.make_move(pv[0]);
     the_order_follows(&b, s.continuation().row(context), 1);
 }
@@ -104,7 +104,7 @@ fn a_cutoff_writes_the_row_of_the_move_two_plies_up_and_the_order_follows() {
     let (stop, tt) = (AtomicBool::new(false), table());
     let (s, pv) = searched(&stop, &tt);
     let mut b = board(MIDDLEGAME);
-    let context = conthist::frame(&b, pv[0]).expect("a frame");
+    let context = continuation_history::frame(&b, pv[0]).expect("a frame");
     b.make_move(pv[0]);
     b.make_move(pv[1]);
     the_order_follows(&b, s.continuation().row(context), 2);
@@ -116,16 +116,28 @@ fn a_cutoff_writes_the_row_of_the_move_two_plies_up_and_the_order_follows() {
 fn a_null_move_leaves_its_ply_absent_and_the_ply_above_it_present() {
     let b = board(&support::standard_fen("kiwipete"));
     let m = generate_legal(&b).iter().next().expect("a move");
-    let root = conthist::frame(&b, m);
+    let root = continuation_history::frame(&b, m);
     let frames: [Frame; 3] = [root, None, None];
     assert_eq!(
-        conthist::context(&frames, 2, 1),
+        continuation_history::context(&frames, 2, 1),
         None,
         "the null move's ply"
     );
-    assert_eq!(conthist::context(&frames, 2, 2), root, "the move above it");
-    assert_eq!(conthist::context(&frames, 1, 2), None, "above the root");
-    assert_eq!(conthist::context(&frames, 0, 1), None, "the root");
+    assert_eq!(
+        continuation_history::context(&frames, 2, 2),
+        root,
+        "the move above it"
+    );
+    assert_eq!(
+        continuation_history::context(&frames, 1, 2),
+        None,
+        "above the root"
+    );
+    assert_eq!(
+        continuation_history::context(&frames, 0, 1),
+        None,
+        "the root"
+    );
 
     let (stop, tt) = (AtomicBool::new(false), table());
     let (s, _) = searched(&stop, &tt);
@@ -185,9 +197,13 @@ fn every_frame_indexes_inside_the_table() {
     for fen in support::corpus_fens() {
         let b = board(&fen);
         for m in generate_legal(&b).iter() {
-            let i = conthist::piece_to(&b, m);
+            let i = continuation_history::piece_to(&b, m);
             assert!(i < PIECE_TO, "{fen}: {m:?} indexes past the table");
-            assert_eq!(conthist::frame(&b, m), Some(i as u16), "{fen}: {m:?}");
+            assert_eq!(
+                continuation_history::frame(&b, m),
+                Some(i as u16),
+                "{fen}: {m:?}"
+            );
             seen += 1;
         }
     }
@@ -217,7 +233,7 @@ fn a_move_indexes_its_piece_and_its_destination() {
     for (fen, uci, index) in cases {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), uci).unwrap_or_else(|| panic!("{fen}: no {uci}"));
-        assert_eq!(conthist::piece_to(&b, m), index, "{fen}: {uci}");
+        assert_eq!(continuation_history::piece_to(&b, m), index, "{fen}: {uci}");
     }
 }
 

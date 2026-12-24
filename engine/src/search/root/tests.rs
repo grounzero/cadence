@@ -15,7 +15,7 @@ use crate::datagen::game::ending;
 use crate::position::Position;
 use crate::score::{self, INFINITE, Score};
 use crate::search::{Learned, Limits, Play, Search, Settings, sealed};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// Play's copy of the search but for keeping a later root move, as datagen's copies do.
 #[derive(Clone, Copy)]

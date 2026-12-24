@@ -5,7 +5,7 @@
 use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastleSide, ci};
-use crate::mv::{Move, MoveList};
+use crate::moves::{Move, MoveList};
 use crate::position::Board;
 use crate::types::{PieceType, PromoPiece, Rank, Square};
 

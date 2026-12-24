@@ -10,7 +10,7 @@ use cadence_core::{Move, Square};
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, MAX_EVAL, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::{self, Bound, Entry};
+use cadence_engine::transposition_table::{self, Bound, Entry};
 
 use super::{bench_position, table};
 use crate::support::{self, Rng};
@@ -59,7 +59,7 @@ fn an_entry_round_trips_through_the_two_words() {
             let entry = Entry::new(mv, score, depth, bound, age);
             let word1 = entry.to_bits();
             let word0 = key ^ word1;
-            let hit = tt::verify(word0, word1, key)
+            let hit = transposition_table::verify(word0, word1, key)
                 .unwrap_or_else(|| panic!("{mv:?} {score} {depth} {bound:?} did not verify"));
             assert_eq!(hit.mv, mv);
             assert_eq!(hit.score, score);
@@ -88,7 +88,7 @@ fn the_unused_bits_of_a_slot_are_zero() {
 /// it, from an entry and through a table.
 #[test]
 fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
-    let max = tt::MAX_STORED_EVAL;
+    let max = transposition_table::MAX_STORED_EVAL;
     for (mv, score, depth, bound) in packable() {
         let entry = Entry::new(mv, score, depth, bound, 5);
         for eval in [-max, -1, 0, 1, max] {
@@ -148,16 +148,16 @@ fn a_torn_read_is_rejected() {
         let (word0_a, word0_b) = (key_a ^ data_a, key_b ^ data_b);
 
         // Without this the rest passes against a `verify` that always says no.
-        assert!(tt::verify(word0_a, data_a, key_a).is_some());
-        assert!(tt::verify(word0_b, data_b, key_b).is_some());
+        assert!(transposition_table::verify(word0_a, data_a, key_a).is_some());
+        assert!(transposition_table::verify(word0_b, data_b, key_b).is_some());
 
         if key_a ^ data_a != key_b ^ data_b {
             assert!(
-                tt::verify(word0_a, data_b, key_a).is_none(),
+                transposition_table::verify(word0_a, data_b, key_a).is_none(),
                 "a torn read verified against key A"
             );
             assert!(
-                tt::verify(word0_b, data_a, key_b).is_none(),
+                transposition_table::verify(word0_b, data_a, key_b).is_none(),
                 "a torn read verified against key B"
             );
             mixed += 1;
@@ -168,11 +168,11 @@ fn a_torn_read_is_rejected() {
         if i < 8 {
             for bit in 0..64 {
                 assert!(
-                    tt::verify(word0_a ^ (1 << bit), data_a, key_a).is_none(),
+                    transposition_table::verify(word0_a ^ (1 << bit), data_a, key_a).is_none(),
                     "bit {bit} of the key word survived"
                 );
                 assert!(
-                    tt::verify(word0_a, data_a ^ (1 << bit), key_a).is_none(),
+                    transposition_table::verify(word0_a, data_a ^ (1 << bit), key_a).is_none(),
                     "bit {bit} of the data word survived"
                 );
                 flipped += 2;
@@ -190,11 +190,11 @@ fn an_untouched_slot_is_never_a_hit() {
     assert_eq!(Entry::EMPTY.to_bits(), 0);
     assert!(Entry::EMPTY.decode().is_none());
     assert!(
-        tt::verify(0, 0, 0).is_none(),
+        transposition_table::verify(0, 0, 0).is_none(),
         "the zero key hit an empty slot"
     );
     for _ in 0..1000 {
-        assert!(tt::verify(0, 0, rng.next_u64()).is_none());
+        assert!(transposition_table::verify(0, 0, rng.next_u64()).is_none());
     }
     let empty = table(1);
     for _ in 0..1000 {

@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, PieceType, START_FEN, generate_legal, generate_noisy};
-use cadence_engine::corrhist::CorrectionKeys;
+use cadence_engine::correction_history::CorrectionKeys;
 use cadence_engine::eval;
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, Score, mate_in, points};

@@ -19,7 +19,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::random::{Rng, splitmix64};
 use cadence_dataset::durable::{self, Disk, Steps, UNSYNCED};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::stamp;
@@ -512,7 +512,7 @@ mod tests {
     use cadence_core::chess960::dfrc_fen;
     use cadence_core::generate_legal;
     use cadence_core::position::Board;
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
     use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, encode_move};
     use cadence_dataset::durable::{Logged, Step};
     use cadence_dataset::sha256::{hex, sha256};

@@ -10,7 +10,7 @@ use std::path::Path;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::trainer::{RECORD_LEN, encode};
 
 use crate::validate::{Example, example, sigmoid, target};

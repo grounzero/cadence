@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::{INFINITE, Score, points};
 use cadence_engine::search::{Limits, iir_reduction};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::{PAWN_ENDGAMES, table};
 

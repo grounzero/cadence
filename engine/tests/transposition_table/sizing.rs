@@ -2,7 +2,7 @@
 
 //! Sizing, and the option that sets it.
 
-use cadence_engine::tt::{self, Table};
+use cadence_engine::transposition_table::{self, Table};
 use cadence_engine::uci::{DEFAULT_THREADS, MAX_THREADS, Session};
 
 use super::{no_table, table};
@@ -31,7 +31,7 @@ fn the_hash_option_changes_the_allocation() {
     let mut s = Session::new();
     assert_eq!(
         s.tt().bytes(),
-        tt::DEFAULT_HASH_MB << 20,
+        transposition_table::DEFAULT_HASH_MB << 20,
         "a fresh session is not at the declared default"
     );
     let mut seen = Vec::new();
@@ -46,10 +46,16 @@ fn the_hash_option_changes_the_allocation() {
 
     // Out of range is clamped, not obeyed and not refused.
     s.handle_line("setoption name Hash value 0");
-    assert_eq!(s.tt().bytes(), tt::MIN_HASH_MB << 20);
+    assert_eq!(s.tt().bytes(), transposition_table::MIN_HASH_MB << 20);
     // Read at the clamp: the largest table is more than a test machine holds.
-    assert_eq!(Table::clamped_mb(tt::MAX_HASH_MB + 1), tt::MAX_HASH_MB);
-    assert_eq!(Table::clamped_mb(usize::MAX), tt::MAX_HASH_MB);
+    assert_eq!(
+        Table::clamped_mb(transposition_table::MAX_HASH_MB + 1),
+        transposition_table::MAX_HASH_MB
+    );
+    assert_eq!(
+        Table::clamped_mb(usize::MAX),
+        transposition_table::MAX_HASH_MB
+    );
 
     // Nonsense leaves the table alone.
     s.handle_line("setoption name Hash value 8");
@@ -68,9 +74,9 @@ fn uci_declares_hash_and_threads() {
     let expected = [
         format!(
             "option name Hash type spin default {} min {} max {}",
-            tt::DEFAULT_HASH_MB,
-            tt::MIN_HASH_MB,
-            tt::MAX_HASH_MB
+            transposition_table::DEFAULT_HASH_MB,
+            transposition_table::MIN_HASH_MB,
+            transposition_table::MAX_HASH_MB
         ),
         format!("option name Threads type spin default {DEFAULT_THREADS} min 1 max {MAX_THREADS}"),
     ];
@@ -98,13 +104,13 @@ fn uci_declares_hash_and_threads() {
 fn a_hash_far_beyond_free_memory_is_refused_with_the_reason() {
     let out = support::talk(&format!(
         "setoption name Hash value {}\nisready\nquit\n",
-        tt::MAX_HASH_MB
+        transposition_table::MAX_HASH_MB
     ));
     let refusal = out
         .lines()
         .find(|l| l.starts_with("info string setoption Hash: "))
         .unwrap_or_else(|| panic!("no refusal in {out:?}"));
-    let kept = format!("keeping {} MB", tt::DEFAULT_HASH_MB);
+    let kept = format!("keeping {} MB", transposition_table::DEFAULT_HASH_MB);
     assert!(
         refusal.contains(" MB free") && refusal.ends_with(&kept),
         "{refusal}"

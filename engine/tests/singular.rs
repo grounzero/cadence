@@ -13,7 +13,7 @@ use cadence_engine::score;
 use cadence_engine::search::{
     Limits, child_depth, singular_admission, singular_beta, verification_depth,
 };
-use cadence_engine::tt::{Bound, Hit};
+use cadence_engine::transposition_table::{Bound, Hit};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::table;
 

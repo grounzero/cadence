@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use cadence_core::{Colour, MAX_MOVES, MAX_PLY, Move, MoveList};
 
-use crate::conthist::{ContinuationHistory, Frame};
-use crate::corrhist::CorrectionHistory;
+use crate::continuation_history::{ContinuationHistory, Frame};
+use crate::correction_history::CorrectionHistory;
 use crate::eval::PawnCache;
 use crate::history::History;
 use crate::level;
@@ -28,7 +28,7 @@ pub struct Verdict {
     pub depth: u32,
 }
 use crate::time::{self, Budget};
-use crate::tt::{Bound, Table};
+use crate::transposition_table::{Bound, Table};
 use crate::tune::{Tunable, Tunables};
 
 mod counters;
@@ -38,8 +38,8 @@ mod expected;
 mod learning;
 mod limits;
 mod node;
+mod principal_variation;
 mod pruning;
-mod pv;
 mod quiesce;
 mod report;
 mod root;
@@ -56,12 +56,12 @@ pub use depth::{
 pub use expected::Call;
 pub use expected::{Expected, Via};
 pub(crate) use limits::KEYWORDS;
+use principal_variation::PvTable;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
     lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
     reverse_futility_margin,
 };
-use pv::PvTable;
 pub use stop::PonderHit;
 
 /// One frame per ply to `MAX_PLY`, each holding a `MoveList`; 16 MiB is far above that in any

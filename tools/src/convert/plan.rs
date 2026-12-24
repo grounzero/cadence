@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, game_key};
 
 use super::counts::Game;

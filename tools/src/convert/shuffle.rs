@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::sha256::Sha256;
 use cadence_dataset::trainer::RECORD_LEN;
 
@@ -93,7 +93,7 @@ pub(super) fn shuffle<T>(items: &mut [T], rng: &mut Rng) {
 
 #[cfg(test)]
 mod tests {
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
     use cadence_dataset::sha256::sha256;
     use cadence_dataset::trainer::RECORD_LEN;
 

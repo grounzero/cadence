@@ -13,7 +13,7 @@ use cadence_engine::score::{self, mate_in};
 use cadence_engine::search::{
     Limits, checks_from_ahead, child_depth, counted, extension, granted, headroom,
 };
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::{EXTEND_WITHIN, pv_bound, sample};
 use crate::support::{self, searched as search, table};

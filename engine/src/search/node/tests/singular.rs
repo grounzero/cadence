@@ -8,12 +8,12 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 
 use super::{BETA, DEPTH, HIGH, MIDDLEGAME, at, searcher};
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
 use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
-use crate::tt::{Bound, Table};
+use crate::transposition_table::{Bound, Table};
 use crate::tune::{PARAMS, Tunable, Tunables};
 
 /// The frozen set asking from a net's shallowest depth.

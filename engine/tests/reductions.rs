@@ -15,7 +15,7 @@ use cadence_engine::search::{
     Limits, REDUCTION_INDEX, cut_node_reduction, history_reduction, lmr_reduction, losing_capture,
     move_history, pv_reduction, reduced_depth, reduction,
 };
-use cadence_engine::see::see;
+use cadence_engine::static_exchange::see;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 

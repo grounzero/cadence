@@ -5,7 +5,7 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::chess960::dfrc_fen;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen;
 use cadence_engine::datagen::game::{self, Ending, Label, Outcome, Played, ending};
@@ -13,7 +13,7 @@ use cadence_engine::datagen::opening::{self, RANDOM_PLIES, WINDOW};
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::search::{Learned, Limits};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::table;
 use crate::support::{self, board};

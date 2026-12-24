@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::HASH_MB;
 use crate::search::search_thread;
 use crate::sync::{lock, unpoisoned};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// How a run's games are handed out.
 pub(crate) struct Plan {
@@ -275,7 +275,7 @@ mod tests {
     use crate::datagen::game::play;
     use crate::datagen::{HASH_MB, NODES};
     use crate::position::Position;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
 
     /// The games in the order they were written, and no write taken once `room` are held.
     struct Kept {

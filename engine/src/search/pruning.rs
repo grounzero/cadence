@@ -8,7 +8,7 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::{REDUCTION_INDEX, line_plies};
 use crate::score::{self, Score};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// Whether the table refuses a pass: an entry whose score bounds the node from above below beta

@@ -6,7 +6,7 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 
 use super::lookup::mate_window;
-use crate::conthist;
+use crate::continuation_history;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in, points};
@@ -14,7 +14,7 @@ use crate::search::{Play, Search, Settings, StoredInLoop};
 // The call record exists in a debug build alone, so the tests that read it are built there too.
 #[cfg(debug_assertions)]
 use crate::search::{Call, Expected, Via};
-use crate::tt::{Bound, Hit, Table};
+use crate::transposition_table::{Bound, Hit, Table};
 
 const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
 
@@ -226,12 +226,12 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
         "the null move was refused"
     );
     assert_eq!(
-        conthist::context(&search.heuristics.frames, 2, 1),
+        continuation_history::context(&search.heuristics.frames, 2, 1),
         None,
         "one ply up"
     );
     assert_eq!(
-        conthist::context(&search.heuristics.frames, 2, 2),
+        continuation_history::context(&search.heuristics.frames, 2, 2),
         Some(root_frame),
         "two plies up"
     );

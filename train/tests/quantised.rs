@@ -6,7 +6,7 @@
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_nnue::net::{HEADER_LEN, PAYLOAD_LEN};
 use cadence_nnue::{AccumulatorStack, HIDDEN, Inputs, Network, Provenance, WIDE, WIDER};
 use cadence_train::validate::{Example, quantised_check};

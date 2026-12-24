@@ -3,7 +3,7 @@
 //! Compiled in so a tune cannot change what the engine is. Integers only: `exp` on `f64` is not
 //! reproducible across hosts.
 
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 
 /// Also the lowest number the option accepts.
 pub const MIN_ELO: u32 = 1000;

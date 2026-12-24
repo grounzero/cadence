@@ -13,7 +13,7 @@ use cadence_engine::eval;
 use cadence_engine::position::{Position, shipped_net};
 use cadence_engine::score::{self, DRAW, INFINITE, Score, mate_in, mated_in};
 use cadence_engine::search::{Limits, Search, reverse_futility_margin};
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::transposition_table::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 

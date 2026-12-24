@@ -5,7 +5,7 @@
 
 use cadence_core::Colour;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
 
 /// What a conversion read, for its manifest.

@@ -5,7 +5,7 @@
 use cadence_core::Colour;
 
 use super::Search;
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, Score};

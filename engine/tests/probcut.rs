@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_engine::score::{self, MATE_IN_MAX_PLY, mate_in, points};
 use cadence_engine::search::{Limits, bound_for, probcut_bound};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::table;
 

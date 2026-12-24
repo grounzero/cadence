@@ -15,7 +15,7 @@ use crate::level;
 use crate::search::{Learned, PonderHit};
 use crate::syzygy::{self, Tables};
 use crate::time;
-use crate::tt::{self, Table};
+use crate::transposition_table::{self, Table};
 use crate::tune::{self, Tunables};
 
 mod answer;
@@ -155,7 +155,8 @@ impl Session {
     /// A session whose build ships the net in `net`, which is empty where it ships none.
     fn shipping(net: &[u8]) -> Session {
         #[allow(clippy::expect_used, reason = "the default table is sixteen mebibytes")]
-        let tt = Table::new(tt::DEFAULT_HASH_MB).expect("the default transposition table");
+        let tt = Table::new(transposition_table::DEFAULT_HASH_MB)
+            .expect("the default transposition table");
         Session {
             board: start_position(),
             chess960: false,
@@ -233,9 +234,9 @@ impl Session {
                 // Hash=64 at LTC, and an ignored option would have both sides play the default.
                 say(format_args!(
                     "option name Hash type spin default {} min {} max {}",
-                    tt::DEFAULT_HASH_MB,
-                    tt::MIN_HASH_MB,
-                    tt::MAX_HASH_MB
+                    transposition_table::DEFAULT_HASH_MB,
+                    transposition_table::MIN_HASH_MB,
+                    transposition_table::MAX_HASH_MB
                 ));
                 // Helpers reach the primary only through the table. The default stays at one, which
                 // every rating list and SPRT plays.

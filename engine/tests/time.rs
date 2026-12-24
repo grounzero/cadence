@@ -28,7 +28,7 @@ use cadence_core::{Colour, Move};
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, Search};
 use cadence_engine::time::{Budget, budget};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use support::HEDGEHOG;
 
 fn limits(s: &str) -> Limits {

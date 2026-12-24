@@ -8,7 +8,7 @@ use cadence_core::{Colour, Move, PieceType};
 
 use crate::history;
 use crate::score::{self, Score};
-use crate::tt::{Bound, Hit};
+use crate::transposition_table::{Bound, Hit};
 use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The backstop beside the count's cap at the root depth, which refuses a grant here first. At

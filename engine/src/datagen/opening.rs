@@ -5,14 +5,14 @@
 
 use cadence_core::chess960::{ARRAYS, dfrc_fen};
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Move, generate_legal};
 use cadence_nnue::AnyNetwork;
 
 use super::game;
 use crate::position::Position;
 use crate::score::{self, Score};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// Half for each side.
 pub const RANDOM_PLIES: usize = cadence_dataset::constants::RANDOM_PLIES;
@@ -100,11 +100,11 @@ fn draw_array(rng: &mut Rng) -> u32 {
 mod tests {
     use std::cell::Cell;
 
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
 
     use super::{SCREEN_NODES, game, next_of_kind};
     use crate::datagen::HASH_MB;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
 
     /// A probe that does not finish refuses its start rather than reading as balanced.
     #[test]

@@ -9,7 +9,7 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
-use crate::tt::{Bound, Hit, MOVE_ONLY};
+use crate::transposition_table::{Bound, Hit, MOVE_ONLY};
 
 /// The key does not carry the fifty-move clock, so from here a cutoff could rest on a line the draw
 /// has since cut short; only the entry's move is kept.

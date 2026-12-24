@@ -3,7 +3,7 @@
 //! The gate for `rng`. The known answers are splitmix64's published reference outputs for seed
 //! zero, so the stream is pinned to the algorithm and not only to itself.
 
-use cadence_core::rng::{Rng, splitmix64};
+use cadence_core::random::{Rng, splitmix64};
 
 #[test]
 fn seed_zero_gives_the_reference_outputs() {

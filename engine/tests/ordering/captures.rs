@@ -5,8 +5,8 @@
 use cadence_core::{Move, generate_legal, generate_noisy};
 use cadence_engine::picker::{Tables, noisy_key, sort_from, sort_noisy};
 use cadence_engine::search::order_first;
-use cadence_engine::see::see;
-use cadence_engine::tt::Table;
+use cadence_engine::static_exchange::see;
+use cadence_engine::transposition_table::Table;
 
 use super::{
     NO_KILLERS, corpus_and_children, deep_fens, dense_fens, late_killers, losing_and_rest,

@@ -18,7 +18,7 @@ use super::packed::{self, chunk_seed};
 use super::{HASH_MB, NODES, Played, game_seed};
 use crate::eval::{self, PHASE_MAX};
 use crate::position::Position;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// In pawns; the ends hold everything past them.
 pub const BALANCE_CAP: i32 = 9;

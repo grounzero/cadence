@@ -16,7 +16,7 @@ use cadence_engine::search::{Limits, PonderHit};
 use cadence_engine::time::{
     Budget, another_iteration_fits, drop_scale, hit_budget, soft_for_drop, soft_for_run,
 };
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use support::HEDGEHOG;
 

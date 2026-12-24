@@ -9,7 +9,7 @@ mod run;
 mod settings;
 
 use cadence_core::Move;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{
     GameRecord, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, SCORE_LIMIT, encode_move,
 };
@@ -19,7 +19,7 @@ use super::game::{self, Label, Switches};
 use super::opening::{self, Probe};
 use super::{NODES, game_seed};
 use crate::score;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 pub use repair::{repair, repair_with};
 pub use run::{Player, Written, run, utc};
 pub use settings::{Build, Settings, build_refusal, parse_seed, settings_from_args};

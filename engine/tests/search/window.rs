@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::{self, Score, points};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::transposition_table::{Bound, Table};
 
 use super::sample;
 use crate::support;

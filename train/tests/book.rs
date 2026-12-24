@@ -15,7 +15,7 @@ use bulletformat::ChessBoard;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::features::feature_index;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Colour, FenStyle, generate_legal};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN};
 use cadence_train::book::{convert, parse_line};

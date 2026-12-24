@@ -497,7 +497,7 @@ impl<const H: usize> Network<H> {
         let Layout { inputs, outputs } = layout;
         let mut state = seed;
         let mut draw = |span: i16| {
-            let (out, next) = cadence_core::rng::splitmix64(state);
+            let (out, next) = cadence_core::random::splitmix64(state);
             state = next;
             let span_u = u64::from(span.unsigned_abs()) * 2 + 1;
             i16::try_from(out % span_u).unwrap_or(0) - span

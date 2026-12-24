@@ -9,9 +9,9 @@ use cadence_core::chess960::dfrc_fen;
 use cadence_core::features::{
     KING_BUCKETS, NUM_INPUTS, bucketed_feature_index, king_bucket, mirrored_feature_index, mirrors,
 };
-use cadence_core::mv::parse_uci;
+use cadence_core::moves::parse_uci;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Colour, FenStyle, Move, Piece, Square, generate_legal};
 use cadence_nnue::net::{EMBEDDED, HEADER_LEN, LEELA_MIX, PAYLOAD_LEN, payload_len};
 use cadence_nnue::{
@@ -455,7 +455,7 @@ fn corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest
@@ -635,7 +635,7 @@ fn wide_corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest
@@ -1237,7 +1237,7 @@ fn wider_corpus_digest() -> u64 {
             let _ = board.make_move(m);
             let value = net.evaluate(&net.refresh(&board), board.side_to_move(), 0);
             let word = u64::from(value.cast_unsigned());
-            digest = cadence_core::rng::splitmix64(digest ^ word).0;
+            digest = cadence_core::random::splitmix64(digest ^ word).0;
         }
     }
     digest

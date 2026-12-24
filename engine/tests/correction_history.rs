@@ -5,7 +5,9 @@
 //! it makes the engine stronger is the SPRT's question.
 
 use cadence_core::Colour;
-use cadence_engine::corrhist::{CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION};
+use cadence_engine::correction_history::{
+    CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION,
+};
 use cadence_engine::tune::{Tunable, Tunables};
 
 /// The frozen set, so a gate here reads the constants the rules were written with.

@@ -15,7 +15,7 @@ use crate::position::Position;
 use crate::search::{KEYWORDS, Learned, Limits, PonderHit, search_thread};
 use crate::syzygy::{Rank, Tables};
 use crate::time;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 impl Session {
     /// After a failed `position` a search still running is stopped and nothing is searched: the
@@ -382,7 +382,7 @@ mod tests {
     use super::{ponder_move, probing_allowed};
     use crate::position::Position;
     use crate::search::{Limits, PonderHit, Search};
-    use crate::tt::{Bound, Table};
+    use crate::transposition_table::{Bound, Table};
 
     /// White takes a queen, and the position after it holds a deep exact entry for Black's reply,
     /// so the search's line stops at the capture where that entry cuts.

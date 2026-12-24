@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use cadence_core::Move;
 
 use super::{Limits, Search, Verdict};
-use crate::conthist::ContinuationHistory;
+use crate::continuation_history::ContinuationHistory;
 use crate::history::History;
 use crate::score::Score;
 
@@ -357,7 +357,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use crate::search::Search;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
 
     /// The one externally visible thing `Threads` above one changes; asserted directly because a
     /// search shows it only when helpers get scheduled.

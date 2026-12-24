@@ -24,8 +24,8 @@ use cadence_engine::picker::{Tables, noisy_key, sort_from};
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::search::Limits;
-use cadence_engine::see::see;
-use cadence_engine::tt::{self, Table};
+use cadence_engine::static_exchange::see;
+use cadence_engine::transposition_table::{self, Table};
 use support::board;
 
 // ---------------------------------------------------------------------------
@@ -40,7 +40,7 @@ fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u6
     (best, s.reported_score(), s.nodes())
 }
 
-/// The same set as `tests/tt.rs`, so the node counts are comparable.
+/// The same set as `tests/transposition_table.rs`, so the node counts are comparable.
 fn deep_fens() -> Vec<String> {
     let mut out: Vec<String> = support::ENDGAME_FENS
         .iter()
@@ -70,7 +70,7 @@ fn dense_fens() -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 fn table() -> Table {
-    Table::new(tt::DEFAULT_HASH_MB).expect("a default-sized transposition table")
+    Table::new(transposition_table::DEFAULT_HASH_MB).expect("a default-sized transposition table")
 }
 
 // ---------------------------------------------------------------------------

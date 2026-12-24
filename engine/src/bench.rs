@@ -15,7 +15,7 @@ use cadence_nnue::AnyNetwork;
 use crate::position::Position;
 use crate::search::search_thread;
 use crate::search::{Limits, Search};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 use crate::tune::Tunables;
 
 /// What the STC preset passes.

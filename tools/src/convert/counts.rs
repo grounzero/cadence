@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::chunk::GameRecord;
 
 use super::shuffle::{Buckets, HOLDOUT_BUCKETS, TRAIN_BUCKETS};
@@ -503,7 +503,7 @@ pub(super) fn copies(sorted: &[u64]) -> [u64; 5] {
 
 #[cfg(test)]
 mod tests {
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
 
     use super::{BUCKETS, CopyCounts, KeySet, bucket, copies};
 

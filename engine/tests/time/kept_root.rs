@@ -10,7 +10,7 @@ use cadence_core::{Colour, START_FEN, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 use cadence_engine::time::{Budget, budget};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::{HASH_MB, assert_the_run_is_the_trailing_one, searched};
 use crate::support::{self, Engine, HEDGEHOG};

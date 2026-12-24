@@ -15,7 +15,7 @@ use cadence_dataset::sha256::sha256;
 use cadence_engine::datagen;
 use cadence_engine::position::shipped_net_in;
 use cadence_engine::score;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_nnue::net::LEELA_MIX;
 use cadence_nnue::{LoadError, Network, Provenance};
 

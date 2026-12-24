@@ -14,7 +14,7 @@ use super::{HASH_MB, NODES, game, played_by};
 use crate::position::Position;
 use crate::score;
 use crate::search::search_thread;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// `walk`'s settings: datagen's node count, its switches off and the shipped net by default, or
 /// the file `--net` names.

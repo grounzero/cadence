@@ -4,7 +4,7 @@
 
 use cadence_core::{Move, generate_legal};
 use cadence_engine::bench;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::transposition_table::{self, Bound, Table};
 
 use super::{bench_position, one_bucket, search_with, table};
 use crate::support;
@@ -72,10 +72,10 @@ fn the_bench_records_the_table_size_it_ran_at() {
 fn a_table_cutoff_is_refused_late_in_the_fifty_move_window() {
     let early = "7k/8/8/8/8/8/8/KQ6 w - - 0 1";
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 98 1";
-    let warm = table(tt::DEFAULT_HASH_MB);
+    let warm = table(transposition_table::DEFAULT_HASH_MB);
     let _ = search_with(&mut support::position(early), 2, &warm);
     let (_, on_warm, _) = search_with(&mut support::position(late), 2, &warm);
-    let empty = table(tt::DEFAULT_HASH_MB);
+    let empty = table(transposition_table::DEFAULT_HASH_MB);
     let (_, on_empty, _) = search_with(&mut support::position(late), 2, &empty);
     assert_eq!(
         on_warm, on_empty,
@@ -89,10 +89,10 @@ fn a_table_cutoff_is_refused_late_in_the_fifty_move_window() {
 fn a_score_cut_short_by_the_fifty_move_rule_is_not_reused_early_in_the_window() {
     let early = "7k/8/8/8/8/8/8/KQ6 w - - 0 1";
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 98 1";
-    let warm = table(tt::DEFAULT_HASH_MB);
+    let warm = table(transposition_table::DEFAULT_HASH_MB);
     let _ = search_with(&mut support::position(late), 2, &warm);
     let (_, on_warm, _) = search_with(&mut support::position(early), 2, &warm);
-    let empty = table(tt::DEFAULT_HASH_MB);
+    let empty = table(transposition_table::DEFAULT_HASH_MB);
     let (_, on_empty, _) = search_with(&mut support::position(early), 2, &empty);
     assert_eq!(
         on_warm, on_empty,
@@ -165,7 +165,7 @@ fn a_stored_score_is_not_reused_past_a_threefold_the_game_has_since_reached() {
 fn a_deep_result_is_refused_where_its_depth_reaches_the_fifty_move_draw() {
     let late = "7k/8/8/8/8/8/8/KQ6 w - - 88 1";
     let planted = |depth: Option<u8>| {
-        let t = table(tt::DEFAULT_HASH_MB);
+        let t = table(transposition_table::DEFAULT_HASH_MB);
         let mut b = support::position(late);
         if let Some(depth) = depth {
             for m in generate_legal(&b).iter() {

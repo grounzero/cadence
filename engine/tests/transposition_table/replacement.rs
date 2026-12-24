@@ -3,7 +3,7 @@
 //! Replacement and aging.
 
 use cadence_core::Move;
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::transposition_table::{Bound, Table};
 
 use super::{one_bucket, table};
 use crate::support::Rng;

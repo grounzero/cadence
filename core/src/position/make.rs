@@ -7,7 +7,7 @@ use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastlingRights, ci};
 use crate::dirty::{DirtyPiece, DirtyPieces};
-use crate::mv::Move;
+use crate::moves::Move;
 use crate::types::{Colour, OptSquare, Piece, PieceType, Square};
 use crate::zobrist;
 use alloc::boxed::Box;

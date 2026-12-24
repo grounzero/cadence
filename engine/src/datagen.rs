@@ -21,7 +21,7 @@ mod walk;
 use std::fs;
 use std::path::Path;
 
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::sha256::sha256;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;

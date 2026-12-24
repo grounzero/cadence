@@ -13,7 +13,7 @@ use cadence_dataset::chunk::GameRecord;
 
 use super::chunk::write_chunk;
 use super::settings::{Build, Settings, build_refusal};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// What plays one game, so a test can play a cheap one or make one panic.
 pub type Player<'a> = dyn Fn(u64, u32, u8, &Table) -> GameRecord + Sync + 'a;

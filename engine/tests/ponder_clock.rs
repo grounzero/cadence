@@ -13,7 +13,7 @@ use cadence_core::{Colour, START_FEN};
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, PonderHit};
 use cadence_engine::time::budget;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 fn limits(s: &str) -> Limits {
     Limits::parse(s.split_whitespace())

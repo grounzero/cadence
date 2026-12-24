@@ -13,7 +13,7 @@ use std::process::Command;
 use bulletformat::ChessBoard;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{FenStyle, START_FEN, generate_legal};
 use cadence_dataset::trainer::encode;
 use cadence_train::data::{holdout_sha256, verify, verify_holdout};

@@ -13,7 +13,7 @@ use crate::position::Position;
 use crate::score::Score;
 use crate::search::{Learned, Limits, Search, Settings, Verdict, sealed};
 use crate::syzygy::Tables;
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// Every variant is a rule of chess.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,7 +433,7 @@ mod tests {
     /// ply and, at some, play a later root move like the completed iteration's in noisiness.
     #[test]
     fn datagen_s_searches_keep_a_later_root_move_and_every_label() {
-        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
         let mut kept = 0;
         for fen in crate::bench::positions().into_iter().take(12) {
             tt.clear();
@@ -482,7 +482,7 @@ mod tests {
 
     fn cut<S: Settings>(settings: S, beta: Score) -> Score {
         let stop = AtomicBool::new(false);
-        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
         let mut board = Position::new(Board::from_fen(STAND_PAT).expect("a fen"));
         let mut search = Search::with_settings(&stop, &tt, settings);
         search.node_window(&mut board, 0, 1, score::below(beta), beta)
@@ -523,7 +523,7 @@ mod tests {
     /// The same search in play's copy and in each of datagen's.
     fn nodes_at<S: Settings>(settings: S, depth: u32) -> u64 {
         let stop = AtomicBool::new(false);
-        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
         let mut board = Position::new(Board::from_fen(MARGINS).expect("a fen"));
         let mut search = Search::with_settings(&stop, &tt, settings);
         search.set_limits(Limits {
@@ -579,7 +579,7 @@ mod tests {
     /// a walk sent to another setting's copy would pass.
     #[test]
     fn a_walk_along_a_game_finds_its_moves_and_labels_under_every_setting() {
-        let tt = Table::new(crate::tt::DEFAULT_HASH_MB).expect("a table");
+        let tt = Table::new(crate::transposition_table::DEFAULT_HASH_MB).expect("a table");
         let mut games: Vec<(Switches, Played)> = Vec::new();
         for stand_pat_fail_soft in [false, true] {
             for table_margins in [false, true] {

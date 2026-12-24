@@ -181,7 +181,7 @@ mod tests {
     use crate::score::points;
     use crate::search::{CLOCK_INTERVAL, Limits, Search};
     use crate::time::{self, Budget};
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
     use cadence_core::position::Board;
     use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

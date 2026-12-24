@@ -7,17 +7,17 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, PieceType, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
-use crate::corrhist::CorrectionKeys;
+use crate::correction_history::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
-use crate::see;
+use crate::static_exchange;
 use crate::tune::Tunable;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether a capture's exchange falls short of the margin this search reads.
     fn loses_too_much(&self, board: &Position, m: Move) -> bool {
-        !see::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
+        !static_exchange::see_ge(board, m, self.tunables.get(Tunable::QuiescenceSeeMargin))
     }
 
     /// Mate and stalemate as they are, then the fifty-move draw, and otherwise the static

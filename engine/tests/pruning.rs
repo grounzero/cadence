@@ -12,7 +12,7 @@ use cadence_core::{START_FEN, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::score::points;
 use cadence_engine::search::{Limits, pass_refused};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use support::{PAWN_ENDGAMES, board, table};
 
 /// Deep enough for plentiful null-window nodes above beta, shallow enough that no endgame pawn

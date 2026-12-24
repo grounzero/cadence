@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use cadence_core::features::NUM_INPUTS;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, MAX_EVAL};

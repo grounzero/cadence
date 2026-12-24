@@ -5,7 +5,7 @@
 //! wrap to zero, which the corpus's 218-move position cannot reach.
 
 use cadence_core::castling::CastleSide;
-use cadence_core::mv::{MAX_MOVES, Move, MoveList, parse_uci, to_uci};
+use cadence_core::moves::{MAX_MOVES, Move, MoveList, parse_uci, to_uci};
 use cadence_core::types::{PromoPiece, Square};
 
 /// What a constructor builds, from which every predicate value follows.

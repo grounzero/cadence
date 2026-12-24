@@ -6,7 +6,7 @@ use super::Board;
 use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastleSide, ci};
-use crate::mv::Move;
+use crate::moves::Move;
 use crate::types::{Colour, PieceType, PromoPiece, Square};
 
 impl Board {

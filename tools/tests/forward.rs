@@ -206,7 +206,7 @@ fn too_few_positions_or_a_short_raw_file_is_refused() {
 /// The engine's own scores at random positions, as the trainer's evaluation would print them, each
 /// shifted by `shift` centipawns.
 fn trainer_file(net: &Network, shift: f64) -> String {
-    let mut rng = cadence_core::rng::Rng::new(77);
+    let mut rng = cadence_core::random::Rng::new(77);
     let mut out = String::new();
     for _ in 0..200 {
         let mut board =
@@ -421,7 +421,7 @@ fn positions_are_read_from_a_file_when_one_is_named() {
     let dir = scratch("fens");
     let file = Network::seeded(11, Provenance::SelfPlay).to_bytes();
     let net = write(&dir, "net.cdnn", &file);
-    let mut rng = cadence_core::rng::Rng::new(7);
+    let mut rng = cadence_core::random::Rng::new(7);
     let mut lines = Vec::new();
     while lines.len() < 1_000 {
         let fen = cadence_core::chess960::dfrc_fen(rng.below(960) as u32, rng.below(960) as u32);

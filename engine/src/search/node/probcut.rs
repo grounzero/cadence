@@ -9,7 +9,7 @@ use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
 use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
-use crate::see;
+use crate::static_exchange;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Each capture is screened by the quiescence search before the reduced search; a cutoff is
@@ -48,7 +48,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let child = probcut_depth(&self.tunables, depth);
         for m in noisy.iter() {
             self.stats.probcut_exchanges.add_one();
-            if !see::see_ge(board, m, score::gap(raised, eval)) {
+            if !static_exchange::see_ge(board, m, score::gap(raised, eval)) {
                 continue;
             }
             self.make(board, ply, m);

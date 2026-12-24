@@ -31,7 +31,7 @@ use crate::score::{self, Score};
 use crate::search::search_thread;
 use crate::sync::unpoisoned;
 use crate::syzygy::{MAX_PROBE_LIMIT, Tables, Wdl};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
 /// A chunk's outcome: the note of a publish whose directory sync failed, or why it was refused.
 type Written = Result<Option<String>, String>;

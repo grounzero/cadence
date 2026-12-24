@@ -8,7 +8,7 @@ use cadence_core::position::Board;
 use cadence_core::{Move, Square, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::order_first;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::transposition_table::{self, Bound, Table};
 
 use super::{deep_fens, dense_fens, search_with, table};
 use crate::support::{self, board};
@@ -293,7 +293,7 @@ fn the_tables_move_saves_nodes() {
         let (_, _, w) = search_with(
             &mut support::position(fen),
             DEEP,
-            &Table::new(tt::DEFAULT_HASH_MB).expect("a table"),
+            &Table::new(transposition_table::DEFAULT_HASH_MB).expect("a table"),
         );
         let (_, _, wo) = search_with(
             &mut support::position(fen),

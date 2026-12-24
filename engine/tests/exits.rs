@@ -12,7 +12,7 @@ use cadence_core::{MAX_PLY, generate_legal, parse_uci};
 use cadence_engine::eval;
 use cadence_engine::score::{self, DRAW, INFINITE, Score, mated_in};
 use cadence_engine::search::{Limits, futility_margin, reverse_futility_margin, singular_beta};
-use cadence_engine::tt::{Bound, Table};
+use cadence_engine::transposition_table::{Bound, Table};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::{position, table};
 

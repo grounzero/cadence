@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::MAX_PLY;
-use cadence_engine::corrhist::MAX_CORRECTION;
+use cadence_engine::correction_history::MAX_CORRECTION;
 use cadence_engine::eval::evaluate;
 use cadence_engine::score::{
     self, MAX_EVAL, TB_WIN, TB_WIN_IN_MAX_PLY, from_tt, is_decisive, is_mate, mate_in, mated_in,

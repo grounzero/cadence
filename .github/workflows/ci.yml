@@ -232,7 +232,7 @@ jobs:
     env: &check-env
       CONFIG_ARG: ${{ matrix.config && format('--config {0}', matrix.config) || '' }}
       # The engine's slowest test files, which a pull request runs once, in the release-binary pass.
-      SLOW_TESTS: limit_strength bench tt tune fresh_rule write_errors
+      SLOW_TESTS: limit_strength bench transposition_table tune fresh_rule write_errors
       CHANGE_CLASS: ${{ needs.changes.outputs.kind }}
     # Every step under bash, so $CONFIG_ARG and the scripts read the same on Windows as elsewhere.
     defaults: &check-defaults

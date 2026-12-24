@@ -155,23 +155,25 @@ fn shipped_net() -> cadence_nnue::AnyNetwork {
 pub fn search<'a>(
     limits: cadence_engine::search::Limits,
     stop: &'a std::sync::atomic::AtomicBool,
-    tt: &'a cadence_engine::tt::Table,
+    tt: &'a cadence_engine::transposition_table::Table,
 ) -> cadence_engine::search::Search<'a> {
     let mut search = cadence_engine::search::Search::new(stop, tt);
     search.set_limits(limits);
     search
 }
 
-/// Fresh per search, so a gate's count depends on the position and depth alone; `tests/tt.rs` keeps
+/// Fresh per search, so a gate's count depends on the position and depth alone; `tests/transposition_table.rs` keeps
 /// its own across searches.
 ///
 /// # Panics
 ///
 /// If the table cannot be allocated.
 #[must_use]
-pub fn table() -> cadence_engine::tt::Table {
-    cadence_engine::tt::Table::new(cadence_engine::tt::DEFAULT_HASH_MB)
-        .expect("a default-sized transposition table")
+pub fn table() -> cadence_engine::transposition_table::Table {
+    cadence_engine::transposition_table::Table::new(
+        cadence_engine::transposition_table::DEFAULT_HASH_MB,
+    )
+    .expect("a default-sized transposition table")
 }
 
 /// What one search returned, compared whole where two searches must agree.
@@ -734,7 +736,7 @@ pub fn sort_from(
     tables: &cadence_engine::picker::Tables<'_>,
 ) {
     use cadence_engine::picker::noisy_key;
-    use cadence_engine::see::see;
+    use cadence_engine::static_exchange::see;
     const BAND: i32 = 1 << 16;
     const QUIET: i32 = -512;
     const KILLER: [i32; 2] = [-128, -129];

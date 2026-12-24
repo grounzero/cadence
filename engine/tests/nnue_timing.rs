@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_core::{DirtyPieces, generate_legal};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;

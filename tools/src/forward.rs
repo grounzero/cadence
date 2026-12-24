@@ -11,7 +11,7 @@ use cadence_core::chess960::dfrc_fen;
 use cadence_core::features::{bucketed_feature_index, feature_index, mirrored_feature_index};
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_nnue::net::{HEADER_LEN, QA, QB, SCALE};
 use cadence_nnue::{AnyNetwork, Inputs, Network, Outputs, output_bucket};
 

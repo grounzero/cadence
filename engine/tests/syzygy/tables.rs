@@ -9,7 +9,7 @@ use cadence_engine::datagen::game::{Switches, research};
 use cadence_engine::score::{self, is_decisive, points, tb_win_in};
 use cadence_engine::search::{Limits, singular_beta};
 use cadence_engine::syzygy::{Tables, Wdl};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::{Tunable, Tunables};
 
 use super::{fixture_files, fixture_set, fixtures, loaded, scratch, wdl_only};

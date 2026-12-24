@@ -26,7 +26,7 @@ use cadence_engine::datagen::values::{self, What};
 use cadence_engine::datagen::{HASH_MB, Played, played_by, verify};
 use cadence_engine::eval::phase;
 use cadence_engine::syzygy::{MAX_PROBE_LIMIT, Tables};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_engine::version::VERSION;
 use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 

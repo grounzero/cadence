@@ -12,7 +12,7 @@ use cadence_engine::bench::{DEPTH, HASH_MB, positions};
 use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, Search};
 use cadence_engine::time::{Budget, another_iteration_fits, budget, soft_for_run, starts_another};
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 

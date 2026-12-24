@@ -9,7 +9,7 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::score::{mate_in, mated_in};
 use cadence_engine::search::Limits;
-use cadence_engine::tt::{self, Bound, Table};
+use cadence_engine::transposition_table::{self, Bound, Table};
 
 use super::{no_table, search_with, table};
 use crate::support::{self, Rng};
@@ -65,7 +65,7 @@ fn the_table_saves_nodes() {
         let with = nodes_without_iir(
             &mut support::position(fen),
             GATE_DEPTH,
-            &table(tt::DEFAULT_HASH_MB),
+            &table(transposition_table::DEFAULT_HASH_MB),
         );
         total_with += with;
         total_without += without;
@@ -105,7 +105,7 @@ fn no_entry_claims_more_depth_than_was_searched() {
         support::standard_fen("pos3"),
         support::ENDGAME_FENS[3].to_string(),
     ] {
-        let tt = table(tt::DEFAULT_HASH_MB);
+        let tt = table(transposition_table::DEFAULT_HASH_MB);
         let mut b = support::position(&fen);
         let _ = search_with(&mut b, depth, &tt);
         let mut at_full_depth = 0;
@@ -150,7 +150,7 @@ fn a_repeated_search_reuses_a_warm_table() {
     let fens = gate_fens();
     let mut warmed = 0;
     for fen in &fens {
-        let tt = table(tt::DEFAULT_HASH_MB);
+        let tt = table(transposition_table::DEFAULT_HASH_MB);
         let (_, _, first_nodes) = search_with(&mut support::position(fen), GATE_DEPTH, &tt);
         let mut cheapest = first_nodes;
         for _ in 1..6 {
@@ -183,7 +183,7 @@ fn mate_distances_survive_a_warm_table() {
         ("7k/8/6K1/8/8/8/8/1R6 w - - 0 1", mate_in(1)),
     ];
     for (fen, expected) in positions {
-        let tt = table(tt::DEFAULT_HASH_MB);
+        let tt = table(transposition_table::DEFAULT_HASH_MB);
         for repeat in 0..4 {
             let (_, score, _) = search_with(&mut support::position(fen), 4, &tt);
             assert_eq!(score, expected, "{fen}: search {repeat} scored {score}");
@@ -201,7 +201,7 @@ fn mate_distances_survive_a_warm_table() {
 
     // Being mated keeps its distance too, at every depth past the mate.
     let fen = "7k/8/6K1/8/8/8/8/1R6 b - - 0 1";
-    let tt = table(tt::DEFAULT_HASH_MB);
+    let tt = table(transposition_table::DEFAULT_HASH_MB);
     for depth in [3, 4, 5, 6, 5, 4, 3] {
         let (_, score, _) = search_with(&mut support::position(fen), depth, &tt);
         assert_eq!(score, mated_in(2), "depth {depth}: scored {score}");
@@ -255,7 +255,10 @@ fn ucinewgame_makes_the_next_search_cold() {
 #[test]
 fn setting_hash_makes_the_next_search_cold() {
     let setup = format!("position fen {}", support::standard_fen("startpos"));
-    let same = format!("setoption name Hash value {}", tt::DEFAULT_HASH_MB);
+    let same = format!(
+        "setoption name Hash value {}",
+        transposition_table::DEFAULT_HASH_MB
+    );
     let counts = three_searches(&setup, &[&same]);
     assert!(counts[1] < counts[0], "{counts:?}");
     assert_eq!(

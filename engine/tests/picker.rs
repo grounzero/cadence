@@ -11,12 +11,12 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::fen::FenStyle;
 use cadence_core::position::Board;
 use cadence_core::{Colour, MAX_MOVES, Move, MoveList, generate_legal};
-use cadence_engine::conthist::PIECE_TO;
+use cadence_engine::continuation_history::PIECE_TO;
 use cadence_engine::history::SPAN;
 use cadence_engine::picker::{self, Picker, Slot, Tables, noisy_key, sort_from};
 use cadence_engine::search::{Limits, order_first};
-use cadence_engine::see::{self, see};
-use cadence_engine::tt::{self, Table};
+use cadence_engine::static_exchange::{self, see};
+use cadence_engine::transposition_table::{self, Table};
 use support::board;
 
 /// The corpus and every position one move from it, about eleven hundred, so that losing captures,
@@ -46,7 +46,8 @@ struct Searched {
 fn searched() -> &'static Searched {
     static SEARCHED: OnceLock<Searched> = OnceLock::new();
     SEARCHED.get_or_init(|| {
-        let tt = Table::new(tt::DEFAULT_HASH_MB).expect("a default-sized transposition table");
+        let tt = Table::new(transposition_table::DEFAULT_HASH_MB)
+            .expect("a default-sized transposition table");
         let stop = AtomicBool::new(false);
         let mut s = support::search(Limits::depth(9), &stop, &tt);
         let mut b = support::position(&support::standard_fen("kiwipete"));
@@ -370,13 +371,17 @@ fn the_picker_says_which_moves_it_yields_from_a_losing_band() {
 #[test]
 fn a_search_reads_each_exchange_where_it_is_counted() {
     use support::MIDDLEGAME;
-    let tt = Table::new(tt::DEFAULT_HASH_MB).expect("a default-sized transposition table");
+    let tt = Table::new(transposition_table::DEFAULT_HASH_MB)
+        .expect("a default-sized transposition table");
     let stop = AtomicBool::new(false);
     let mut s = support::search(Limits::depth(8), &stop, &tt);
     let mut b = support::position(MIDDLEGAME);
-    let (all, picked) = (see::reads(), picker::exchanges_read());
+    let (all, picked) = (static_exchange::reads(), picker::exchanges_read());
     let _ = s.node(&mut b, 8, 0);
-    let (all, picked) = (see::reads() - all, picker::exchanges_read() - picked);
+    let (all, picked) = (
+        static_exchange::reads() - all,
+        picker::exchanges_read() - picked,
+    );
     let others = s.probcut_exchanges() + s.quiescence_exchanges() + s.evasion_exchanges();
     assert!(
         picked > 0 && s.quiescence_exchanges() > 0,

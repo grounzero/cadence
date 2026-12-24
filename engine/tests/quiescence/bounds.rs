@@ -5,7 +5,7 @@
 use cadence_core::{Move, generate_legal, generate_noisy};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
-use cadence_engine::see::see;
+use cadence_engine::static_exchange::see;
 
 use super::{DEFENDED_BLOCKER, STAND_PAT, best_static_reply, both_colours, fen, root_re_searches};
 use crate::support::{self, searched as search};
@@ -15,7 +15,7 @@ use crate::support::{self, searched as search};
 // ---------------------------------------------------------------------------
 
 // Out of check a noisy move with negative `see` is refused unsearched; in check nothing is, since
-// every evasion answers the check. What `see` gets right is `tests/see.rs`'s gate.
+// every evasion answers the check. What `see` gets right is `tests/static_exchange.rs`'s gate.
 
 /// Asserted to be the same move and value after every quiet root move; a noisy root move is the
 /// main search's business and is skipped.

@@ -26,7 +26,7 @@ use crate::help;
 #[cfg(feature = "packed-datagen")]
 use crate::sync::unpoisoned;
 #[cfg(feature = "packed-datagen")]
-use crate::tt::Table;
+use crate::transposition_table::Table;
 #[cfg(feature = "packed-datagen")]
 use crate::version;
 

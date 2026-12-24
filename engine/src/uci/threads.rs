@@ -16,7 +16,7 @@ use crate::position::Position;
 use crate::search::search_thread;
 use crate::search::{Learned, Limits, PonderHit, Search};
 use crate::syzygy::{Rank, Tables};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 use crate::tune::Tunables;
 
 /// Only the primary reports and chooses; helpers start from rotated root orders and reach each

@@ -3,7 +3,7 @@
 //! Built at compile time from a fixed seed, so two builds agree.
 
 use crate::castling::CastlingRights;
-use crate::rng::splitmix64;
+use crate::random::splitmix64;
 use crate::types::{File, Piece, Square};
 
 /// Changing it invalidates any stored record that carried keys.

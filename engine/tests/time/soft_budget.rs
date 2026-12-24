@@ -15,7 +15,7 @@ use cadence_engine::time::{
     STABILITY_CALLS, STABILITY_SCALE, another_iteration_fits, budget, drop_scale, soft_for_drop,
     soft_for_run, starts_another,
 };
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::{
     HASH_MB, INCS, MTG, TIMES, assert_the_run_is_the_trailing_one, clocked, limits, searched,

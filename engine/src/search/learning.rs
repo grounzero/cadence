@@ -7,11 +7,11 @@ use cadence_core::{Colour, Move};
 
 use super::Search;
 use super::node::Searched;
-use crate::conthist::{self, OFFSETS};
-use crate::corrhist::CorrectionKeys;
+use crate::continuation_history::{self, OFFSETS};
+use crate::correction_history::CorrectionKeys;
 use crate::history;
 use crate::score::{self, Score};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Whether the quiet, continuation and correction tables the search holds now, its own or a
@@ -103,11 +103,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return;
         }
         let us = board.side_to_move();
-        let contexts =
-            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        let contexts = OFFSETS
+            .map(|offset| continuation_history::context(&self.heuristics.frames, ply, offset));
         let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
-        let cut_to = conthist::piece_to(board, cut);
+        let cut_to = continuation_history::piece_to(board, cut);
         for &context in contexts.iter().flatten() {
             self.heuristics.conthist.update(context, cut_to, bonus);
             self.stats.continuation_credits.add_one();
@@ -118,7 +118,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             self.stats.history_debits.add_one();
             self.heuristics.history.update(us, beaten, -bonus);
-            let beaten_to = conthist::piece_to(board, beaten);
+            let beaten_to = continuation_history::piece_to(board, beaten);
             for &context in contexts.iter().flatten() {
                 self.heuristics.conthist.update(context, beaten_to, -bonus);
                 self.stats.continuation_debits.add_one();
@@ -129,11 +129,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
 #[cfg(test)]
 mod tests {
-    use crate::conthist;
+    use crate::continuation_history;
     use crate::history;
     use crate::search::Search;
     use crate::search::node::Searched;
-    use crate::tt::Table;
+    use crate::transposition_table::Table;
     use cadence_core::position::Board;
     use cadence_core::{START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::AtomicBool;
@@ -165,7 +165,8 @@ mod tests {
                 "the butterfly, {m:?}"
             );
             for context in contexts {
-                let entry = search.heuristics.conthist.row(context)[conthist::piece_to(&board, m)];
+                let entry = search.heuristics.conthist.row(context)
+                    [continuation_history::piece_to(&board, m)];
                 assert_eq!(i32::from(entry), expected, "row {context}, {m:?}");
             }
         }

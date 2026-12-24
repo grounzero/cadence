@@ -4,7 +4,7 @@
 //! little-endian. A record's bytes depend only on its game, so a regenerated chunk's records match.
 
 use cadence_core::chess960::dfrc_fen;
-use cadence_core::mv::MoveList;
+use cadence_core::moves::MoveList;
 use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal};
 

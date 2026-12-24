@@ -12,7 +12,7 @@ use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::score::{self, MATE_IN_MAX_PLY, Score, is_decisive, mate_in, mated_in, points};
 use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips, margin_eval};
-use cadence_engine::tt::Bound;
+use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 

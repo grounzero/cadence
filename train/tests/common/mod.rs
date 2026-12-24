@@ -15,7 +15,7 @@ use std::process::Command;
 use cadence_core::chess960::dfrc_fen;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
 use cadence_dataset::constants::{MATE_BOUND, RANDOM_PLIES};
 use cadence_dataset::sha256::{hex, sha256};

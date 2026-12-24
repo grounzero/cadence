@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::splitmix64;
+use cadence_core::random::splitmix64;
 use cadence_dataset::chunk::{GameRecord, NO_SCORE, decode_move};
 use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::filter::{Dropped, dropped, is_mate, ply_band};

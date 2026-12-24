@@ -6,19 +6,19 @@
 
 mod support;
 
-#[path = "tt/slot.rs"]
+#[path = "transposition_table/slot.rs"]
 mod slot;
 
-#[path = "tt/sizing.rs"]
+#[path = "transposition_table/sizing.rs"]
 mod sizing;
 
-#[path = "tt/replacement.rs"]
+#[path = "transposition_table/replacement.rs"]
 mod replacement;
 
-#[path = "tt/search.rs"]
+#[path = "transposition_table/search.rs"]
 mod search;
 
-#[path = "tt/bench_seam.rs"]
+#[path = "transposition_table/bench_seam.rs"]
 mod bench_seam;
 
 use std::sync::atomic::AtomicBool;
@@ -28,7 +28,7 @@ use cadence_core::position::Board;
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::search::Limits;
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
 
