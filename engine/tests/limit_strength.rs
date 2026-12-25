@@ -153,16 +153,23 @@ fn the_number_is_inert_at_every_value_while_the_gate_is_off() {
     }
 }
 
-/// `UCI_Elo` starts at the highest level, so the switch alone must use that level. Every level has
-/// the same number of candidates, so this shows only that a level is on.
+/// `UCI_Elo` starts at the highest level, so the switch alone must play as that level does. Every
+/// level chooses among the same candidates, so only the moves played tell two levels apart.
 #[test]
 fn the_gate_alone_takes_the_top_of_the_ladder() {
-    let out = search(FENS[0], &["setoption name UCI_LimitStrength value true"]);
-    let top = level::policy(MAX_ELO);
-    assert_eq!(
-        candidate_moves(&out).len(),
-        top.candidates,
-        "the gate alone did not take the top rung's candidate count"
+    let choices = |setup: &[&str]| {
+        FENS.map(|fen| {
+            let out = search(fen, setup);
+            (candidate_moves(&out), played(&out))
+        })
+    };
+    let alone = choices(&["setoption name UCI_LimitStrength value true"]);
+    let top = choices(&as_refs(&level_on(MAX_ELO)));
+    let bottom = choices(&as_refs(&level_on(MIN_ELO)));
+    assert_eq!(alone, top, "the gate alone did not play as the top rung");
+    assert_ne!(
+        alone, bottom,
+        "the two ends of the ladder play the same here, so this could not tell them apart"
     );
 }
 

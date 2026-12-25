@@ -301,15 +301,16 @@ fn the_phase_spans_the_scale() {
     assert_eq!(phase(&board(START_FEN)), PHASE_MAX);
     assert_eq!(phase(&board("8/1k6/8/8/8/8/6K1/8 w - - 0 1")), 0);
     assert_eq!(phase(&board("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")), 0);
-    // The start position is already at `PHASE_MAX`, so this checks only that the phase never passes
-    // that limit.
-    let base = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
-    for sq in ["a8", "b8", "c8", "d8", "e7", "h1", "g1", "d1"] {
-        assert!(phase(&without(base, sq)) <= PHASE_MAX, "{sq}");
-    }
     // Pawns do not count toward the phase, but pieces do.
-    assert_eq!(phase(&without(base, "e7")), PHASE_MAX);
-    assert!(phase(&without(base, "d8")) < PHASE_MAX);
+    assert!(phase(&without(START_FEN, "d8")) < PHASE_MAX);
+    // With the queens off the phase is below its maximum, which would otherwise hide a piece that
+    // counted the wrong way.
+    let base = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w - - 0 1";
+    let full = phase(&board(base));
+    for sq in ["a8", "b8", "c8", "f1", "g1", "h1"] {
+        assert!(phase(&without(base, sq)) < full, "{sq}");
+    }
+    assert_eq!(phase(&without(base, "e7")), full);
     // Promotions can add more material than the start position has, and the phase must then stay at
     // its maximum.
     assert_eq!(
