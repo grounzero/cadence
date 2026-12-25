@@ -178,15 +178,27 @@ pub fn output_bucket(pieces: u32) -> usize {
     band.min(OUTPUT_BUCKETS - 1)
 }
 
+/// A row of `H` weights that starts on a cache line. Left to the allocator, rows usually start part
+/// way into one, and then every other wide read has to fetch two lines.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub(crate) struct Row<const H: usize>(pub(crate) [i16; H]);
+
+const _: () = assert!(align_of::<Row<HIDDEN>>() == 64);
+// A row must fill its lines, or there would be gaps between the rows.
+const _: () = assert!(size_of::<Row<HIDDEN>>() == 2 * HIDDEN);
+const _: () = assert!(size_of::<Row<WIDE>>() == 2 * WIDE);
+const _: () = assert!(size_of::<Row<WIDER>>() == 2 * WIDER);
+
 /// The weights in the order the trainer writes them: a row of `H` for each input feature, and in a
 /// bucketed net one whole block of rows for each king bucket in turn.
 pub struct Network<const H: usize = HIDDEN> {
-    pub(crate) weights: Box<[[i16; H]; ROWS]>,
+    pub(crate) weights: Box<[Row<H>; ROWS]>,
     pub(crate) bias: [i16; H],
     /// Within a layer the side to move's weights come first and then the other side's, as the
     /// trainer writes them. A net with one output layer holds a copy of it in every place, so that
     /// `evaluate` can index by bucket without asking.
-    pub(crate) output: Box<[[[i16; H]; 2]; OUTPUT_BUCKETS]>,
+    pub(crate) output: Box<[[Row<H>; 2]; OUTPUT_BUCKETS]>,
     pub(crate) output_bias: [i16; OUTPUT_BUCKETS],
     origin: Origin,
 }
@@ -269,16 +281,15 @@ impl<const H: usize> Network<H> {
             .map(|&w| i16::from_le_bytes(w));
         let mut next = || words.next().unwrap_or(0);
         let mut weights = zeroed_columns::<H>();
-        fill(
-            weights[..origin.inputs.rows()].as_flattened_mut(),
-            &mut next,
-        );
+        for row in &mut weights[..origin.inputs.rows()] {
+            fill(&mut row.0, &mut next);
+        }
         let mut bias = [0; H];
         fill(&mut bias, &mut next);
         let count = origin.outputs.count();
         let mut output = zeroed_outputs::<H>();
-        for layer in &mut output[..count] {
-            fill(layer.as_flattened_mut(), &mut next);
+        for row in output[..count].as_flattened_mut() {
+            fill(&mut row.0, &mut next);
         }
         let mut output_bias = [0; OUTPUT_BUCKETS];
         fill(&mut output_bias[..count], &mut next);
@@ -419,9 +430,9 @@ impl<const H: usize> Network<H> {
         let count = outputs.count();
         let words = self.weights[..inputs.rows()]
             .iter()
-            .flatten()
+            .flat_map(|row| &row.0)
             .chain(&self.bias)
-            .chain(self.output[..count].iter().flatten().flatten())
+            .chain(self.output[..count].iter().flatten().flat_map(|row| &row.0))
             .chain(&self.output_bias[..count]);
         for w in words {
             out.extend_from_slice(&w.to_le_bytes());
@@ -440,7 +451,7 @@ impl<const H: usize> Network<H> {
                 .0
             {
                 for (m, column) in magnitudes.iter_mut().zip(bucket) {
-                    *m = i64::from(column[lane]).abs();
+                    *m = i64::from(column.0[lane]).abs();
                 }
                 magnitudes.select_nth_unstable_by(MAX_ACTIVE - 1, |a, b| b.cmp(a));
                 let largest: i64 = magnitudes[..MAX_ACTIVE].iter().sum();
@@ -452,14 +463,14 @@ impl<const H: usize> Network<H> {
         }
         let layers = self.output[..self.origin.outputs.count()].iter();
         for (perspective, weights) in layers.flatten().enumerate() {
-            for (i, &weight) in weights.iter().enumerate() {
+            for (i, &weight) in weights.0.iter().enumerate() {
                 if !(-127..=127).contains(&weight) {
                     let index = perspective * H + i;
                     return Err(LoadError::OutputWeight { index, weight });
                 }
             }
             // The evaluation adds up each block in `i32`, so each must fit on its own.
-            for block in weights.chunks(OUTPUT_BLOCK) {
+            for block in weights.0.chunks(OUTPUT_BLOCK) {
                 let magnitudes: i64 = block.iter().map(|&w| i64::from(w).abs()).sum();
                 let bound = i64::from(QA * QA) * magnitudes;
                 if bound > i64::from(i32::MAX) {
@@ -493,13 +504,15 @@ impl<const H: usize> Network<H> {
             i16::try_from(out % span_u).unwrap_or(0) - span
         };
         let mut weights = zeroed_columns::<H>();
-        fill(weights[..inputs.rows()].as_flattened_mut(), || draw(400));
+        for row in &mut weights[..inputs.rows()] {
+            fill(&mut row.0, || draw(400));
+        }
         let mut bias = [0; H];
         fill(&mut bias, || draw(200));
         let count = outputs.count();
         let mut output = zeroed_outputs::<H>();
-        for layer in &mut output[..count] {
-            fill(layer.as_flattened_mut(), || draw(60));
+        for row in output[..count].as_flattened_mut() {
+            fill(&mut row.0, || draw(60));
         }
         let mut output_bias = [0; OUTPUT_BUCKETS];
         fill(&mut output_bias[..count], || draw(500));
@@ -522,13 +535,13 @@ impl<const H: usize> Network<H> {
     }
 }
 
-fn zeroed_outputs<const H: usize>() -> Box<[[[i16; H]; 2]; OUTPUT_BUCKETS]> {
-    Box::new([[[0; H]; 2]; OUTPUT_BUCKETS])
+fn zeroed_outputs<const H: usize>() -> Box<[[Row<H>; 2]; OUTPUT_BUCKETS]> {
+    Box::new([[Row([0; H]); 2]; OUTPUT_BUCKETS])
 }
 
 /// Puts a net's only output layer in every bucket's place, which `evaluate` relies on.
 fn spread<const H: usize>(
-    output: &mut [[[i16; H]; 2]; OUTPUT_BUCKETS],
+    output: &mut [[Row<H>; 2]; OUTPUT_BUCKETS],
     bias: &mut [i16; OUTPUT_BUCKETS],
 ) {
     let (first, first_bias) = (output[0], bias[0]);
@@ -536,8 +549,8 @@ fn spread<const H: usize>(
     bias.fill(first_bias);
 }
 
-fn zeroed_columns<const H: usize>() -> Box<[[i16; H]; ROWS]> {
-    vec![[0; H]; ROWS]
+fn zeroed_columns<const H: usize>() -> Box<[Row<H>; ROWS]> {
+    vec![Row([0; H]); ROWS]
         .into_boxed_slice()
         .try_into()
         .unwrap_or_else(|_| unreachable!("a vector of ROWS columns is ROWS long"))
@@ -546,5 +559,27 @@ fn zeroed_columns<const H: usize>() -> Box<[[i16; H]; ROWS]> {
 fn fill(cells: &mut [i16], mut next: impl FnMut() -> i16) {
     for cell in cells {
         *cell = next();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HIDDEN, Network, Provenance, WIDE, WIDER};
+
+    /// Several nets are held at once, because one could land on a cache line by luck.
+    fn assert_rows_start_on_cache_lines<const H: usize>() {
+        let nets = [1, 2, 3].map(|seed| Network::<H>::generate(seed, Provenance::Canary));
+        for net in &nets {
+            for row in net.weights.iter().chain(net.output.as_flattened()) {
+                assert_eq!(row.0.as_ptr().addr() % 64, 0, "width {H}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_row_of_weights_starts_on_a_cache_line() {
+        assert_rows_start_on_cache_lines::<HIDDEN>();
+        assert_rows_start_on_cache_lines::<WIDE>();
+        assert_rows_start_on_cache_lines::<WIDER>();
     }
 }
