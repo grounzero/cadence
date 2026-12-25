@@ -550,8 +550,10 @@ fn spread<const H: usize>(
 }
 
 fn zeroed_columns<const H: usize>() -> Box<[Row<H>; ROWS]> {
-    vec![Row([0; H]); ROWS]
-        .into_boxed_slice()
+    let mut rows = Vec::with_capacity(ROWS);
+    cadence_unsafe::ask_for_huge_pages(rows.spare_capacity_mut());
+    rows.resize(ROWS, Row([0; H]));
+    rows.into_boxed_slice()
         .try_into()
         .unwrap_or_else(|_| unreachable!("a vector of ROWS columns is ROWS long"))
 }
