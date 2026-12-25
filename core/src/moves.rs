@@ -320,6 +320,21 @@ impl MoveList {
         }
     }
 
+    /// Puts `m` before all the others, which keep their order.
+    pub fn push_front(&mut self, m: Move) {
+        self.push(m);
+        self.as_mut_slice().rotate_right(1);
+    }
+
+    /// Takes out `m` if it stands at or after `start`, and leaves the others in their order.
+    pub fn remove_from(&mut self, start: usize, m: Move) {
+        let moves = self.as_mut_slice();
+        if let Some(at) = (start..moves.len()).find(|&at| moves[at] == m) {
+            moves[at..].rotate_left(1);
+            self.len -= 1;
+        }
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.len as usize

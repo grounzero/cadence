@@ -136,8 +136,8 @@ pub trait Settings: sealed::Sealed + Copy {
     /// Let the pruning margins use the table's score instead of the static evaluation where its
     /// bound shows the evaluation to be too low or too high.
     const TABLE_MARGINS: bool;
-    /// Search the table's move before generating the others. Only a test turns this off, to compare
-    /// the two ways.
+    /// Search the table's move before generating the others, and out of check leave the quiet moves
+    /// until they are reached. Only a test turns this off, to compare the two ways.
     const STORED_FIRST: bool = true;
     /// When a stop cuts an iteration short, play a root move that had already beaten the completed
     /// iteration's move. Only data generation turns this on.
@@ -159,8 +159,8 @@ impl Settings for Play {
     type Kept = ();
 }
 
-/// Lets a test check that searching the table's move early changes nothing: here the move loop
-/// searches it instead.
+/// Lets a test check that searching the table's move early and the quiet moves late changes
+/// nothing: here every move is made at once, and the move loop searches them all.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StoredInLoop;
