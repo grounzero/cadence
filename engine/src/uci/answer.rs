@@ -111,8 +111,8 @@ impl Drop for Finishing<'_> {
 }
 
 /// Drops the search's `info` lines once the answer is given, because none should follow a
-/// `bestmove`. A line already past the check when another thread answers can still be printed after
-/// it.
+/// `bestmove`. It checks while it holds the output lock, because a `bestmove` could otherwise be
+/// printed between the check and the line.
 pub(super) struct Gated<'a> {
     pub(super) answer: &'a Answer,
     pub(super) out: io::Stdout,
@@ -120,10 +120,11 @@ pub(super) struct Gated<'a> {
 
 impl Write for Gated<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut out = self.out.lock();
         if self.answer.given() {
             return Ok(buf.len());
         }
-        self.out.write(buf)
+        out.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -133,10 +134,11 @@ impl Write for Gated<'_> {
     /// Passed on whole, because `Stdout` then writes it under one lock and no other line can land
     /// inside it.
     fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        let mut out = self.out.lock();
         if self.answer.given() {
             return Ok(());
         }
-        self.out.write_fmt(args)
+        out.write_fmt(args)
     }
 }
 
@@ -155,5 +157,71 @@ pub(super) fn watch(answer: &Arc<Answer>, stop: &Arc<AtomicBool>, deadline: Inst
         say(format_args!(
             "info string go: could not start the deadline watch: {e}"
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Answer, Gated};
+    use cadence_core::MoveList;
+    use std::io::Write;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const SECOND_RUN: &str = "CADENCE_TEST_ANSWERS_FIRST";
+
+    /// Runs itself again as a second process, because only a real output shows the order in which
+    /// the lines leave.
+    #[test]
+    fn no_line_of_a_search_follows_its_bestmove() {
+        if std::env::var_os(SECOND_RUN).is_some() {
+            answer_while_a_line_waits();
+            return;
+        }
+        let printed = Command::new(std::env::current_exe().expect("this test's own path"))
+            .args([
+                "--exact",
+                "uci::answer::tests::no_line_of_a_search_follows_its_bestmove",
+                "--nocapture",
+            ])
+            .env(SECOND_RUN, "1")
+            .output()
+            .expect("a second run of this test");
+        assert!(
+            printed.status.success(),
+            "the second run failed: {printed:?}"
+        );
+        let printed = String::from_utf8_lossy(&printed.stdout);
+        let (_, after) = printed
+            .split_once("bestmove 0000")
+            .expect("the second run prints a bestmove");
+        assert!(
+            !after.contains("info "),
+            "a line followed the bestmove: {printed}"
+        );
+    }
+
+    /// The pause lets the other thread reach the output lock. If it is too short the test still
+    /// passes, so a slow machine cannot make it fail.
+    fn answer_while_a_line_waits() {
+        let answer = Answer::new(MoveList::new(), false, "0000".to_string());
+        let held = std::io::stdout().lock();
+        std::thread::scope(|scope| {
+            let (starting, started) = mpsc::channel();
+            let answer = &answer;
+            scope.spawn(move || {
+                let mut out = Gated {
+                    answer,
+                    out: std::io::stdout(),
+                };
+                starting.send(()).expect("the first thread is waiting");
+                writeln!(out, "info depth 1").expect("the output is open");
+            });
+            started.recv().expect("the second thread has started");
+            std::thread::sleep(Duration::from_millis(200));
+            answer.give("bestmove 0000");
+            drop(held);
+        });
     }
 }
