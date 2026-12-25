@@ -127,17 +127,18 @@ fn the_count_is_the_documented_count() {
     }
 }
 
-/// At depth 9 a node of 256 moves is far past the count, so only the depth limit can be what
-/// refuses it.
+/// The count grows with the depth, so each depth gets one move more than its own count, and only
+/// the depth limit can refuse it.
 #[test]
 fn no_pruning_past_the_depth_limit() {
-    assert!(
-        lmp_index(HCE, false, false, 8, 256, points(0)).is_some(),
-        "depth eight"
-    );
+    let admitted = |depth| {
+        let moves = lmp_count(HCE, depth) + 1;
+        lmp_index(HCE, false, false, depth, moves, points(0)).is_some()
+    };
+    assert!(admitted(8), "depth eight");
     for depth in 9..64 {
         assert!(
-            lmp_index(HCE, false, false, depth, 256, points(0)).is_none(),
+            !admitted(depth),
             "depth {depth}: the node was admitted past the limit"
         );
     }

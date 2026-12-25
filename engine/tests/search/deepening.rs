@@ -3,7 +3,7 @@
 //! Deepening, and with it the tests that a search repeats exactly, that its `info` lines are right,
 //! and that it plays whole legal games.
 
-use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci, to_uci};
+use cadence_core::{Colour, Move, START_FEN, generate_legal, parse_uci};
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 
@@ -135,7 +135,7 @@ fn info_lines_report_each_iteration_and_agree_with_bestmove() {
 }
 
 #[test]
-fn a_mate_is_reported_as_mate_and_spelled_per_the_option() {
+fn a_mate_is_reported_as_mate() {
     let out = support::Engine::go(
         &["position fen 7k/8/6K1/8/8/8/8/1R6 w - - 0 1"],
         "go depth 3",
@@ -147,28 +147,6 @@ fn a_mate_is_reported_as_mate_and_spelled_per_the_option() {
         "{out}"
     );
     assert_eq!(support::bestmove(&out), "b1b8");
-    // The option changes only how a castle is spelled, and here only queenside castling has two
-    // spellings, `e1c1` and `e1a1`.
-    let fen = "1k6/8/8/8/8/8/8/R3K1R1 w GA - 0 1";
-    let b = board(fen);
-    let legal = generate_legal(&b);
-    for chess960 in [false, true] {
-        let out = support::Engine::go(
-            &[
-                &format!("setoption name UCI_Chess960 value {chess960}"),
-                &format!("position fen {fen}"),
-            ],
-            "go depth 2",
-        )
-        .join("\n");
-        let bm = support::bestmove(&out);
-        let m = parse_uci(&legal, &bm).unwrap_or_else(|| panic!("{bm} illegal"));
-        assert_eq!(
-            bm,
-            to_uci(m, &legal, chess960),
-            "spelling under chess960={chess960}"
-        );
-    }
 }
 
 fn engine_player(depth: u32, nodes: &mut u64) -> impl FnMut(&mut Position) -> Move + '_ {

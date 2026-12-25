@@ -450,9 +450,9 @@ fn a_syzygy_path_keeps_its_own_spacing() {
     );
 }
 
-/// The spelling is tested only where the move is a castle, and at least four of the moves must be
-/// castles. The search repeats exactly, so a failure on every machine means the king's table of
-/// square values changed, and a failure on some means a race.
+/// The spelling is tested only where the move is a castle, so at least two of the moves must be
+/// castles under each value of the option. The search repeats exactly, so a failure on every
+/// machine means the king's table of square values changed, and a failure on some means a race.
 #[test]
 fn castling_bestmove_is_spelled_per_the_option() {
     let fens = [
@@ -471,8 +471,8 @@ fn castling_bestmove_is_spelled_per_the_option() {
         "nnrkqbbr/pppppppp/8/8/8/8/PPPPPPPP/NNRKQBBR w HChc - 0 1",
         "nnrkqbbr/pppppppp/8/8/8/8/PPPPPPPP/NNRKQBBR b HChc - 0 1",
     ];
-    let mut castles = 0;
     for chess960 in [false, true] {
+        let mut castles = 0;
         for fen in fens {
             let value = if chess960 { "true" } else { "false" };
             // Waits for `bestmove` before quitting, because `quit` stops the search, and the move
@@ -499,11 +499,12 @@ fn castling_bestmove_is_spelled_per_the_option() {
                 castles += 1;
             }
         }
+        assert!(
+            castles >= 2,
+            "only {castles} castling bestmoves under chess960={chess960}, so its spelling went \
+             under-tested"
+        );
     }
-    assert!(
-        castles >= 4,
-        "only {castles} castling bestmoves, so the spelling branch went under-tested"
-    );
 }
 
 #[test]
