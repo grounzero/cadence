@@ -582,3 +582,28 @@ fn a_full_move_list_refuses_another_move() {
     assert_eq!(list.len(), MAX_MOVES);
     assert_eq!(list.as_slice(), full.as_slice());
 }
+
+#[test]
+fn a_move_put_in_front_leaves_the_others_in_their_order() {
+    let [first, a, b] = [1, 2, 3].map(Move::from_bits);
+    let mut list = MoveList::new();
+    for m in [a, b, first] {
+        list.push_front(m);
+    }
+    assert_eq!(list.as_slice(), [first, b, a]);
+}
+
+/// The search keeps the table's move at the head of its list, so when the same move is made again
+/// only the later copy may go.
+#[test]
+fn removing_a_move_spares_the_places_before_the_start() {
+    let [table_move, a, b, c] = [1, 2, 3, 4].map(Move::from_bits);
+    let mut list = MoveList::new();
+    for m in [table_move, a, table_move, b, c] {
+        list.push(m);
+    }
+    list.remove_from(1, table_move);
+    assert_eq!(list.as_slice(), [table_move, a, b, c]);
+    list.remove_from(1, table_move);
+    assert_eq!(list.as_slice(), [table_move, a, b, c], "the head was taken");
+}

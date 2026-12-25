@@ -29,35 +29,54 @@ struct Ctx {
 /// its node counts.
 #[must_use]
 pub fn generate_legal(board: &Board) -> MoveList {
-    generate::<false, false>(board, Bitboard::FULL)
+    let mut list = MoveList::new();
+    generate::<ALL, false>(board, Bitboard::FULL, &mut list);
+    list
 }
 
 /// The captures and promotions of [`generate_legal`], in the same order.
 #[must_use]
 pub fn generate_noisy(board: &Board) -> MoveList {
-    generate::<true, false>(board, Bitboard::FULL)
+    let mut list = MoveList::new();
+    generate::<NOISY, false>(board, Bitboard::FULL, &mut list);
+    list
+}
+
+/// Adds the moves of [`generate_legal`] that [`generate_noisy`] leaves out to the end of `list`, in
+/// the same order. A search can then put off making them until the noisy moves are not enough.
+pub fn append_quiet(board: &Board, list: &mut MoveList) {
+    generate::<QUIET, false>(board, Bitboard::FULL, list);
 }
 
 /// Does less work than [`generate_legal`], because it stops after the first group of pieces that
 /// has a move.
 #[must_use]
 pub fn has_legal_move(board: &Board) -> bool {
-    !generate::<false, true>(board, Bitboard::FULL).is_empty()
+    let mut list = MoveList::new();
+    generate::<ALL, true>(board, Bitboard::FULL, &mut list);
+    !list.is_empty()
 }
 
 /// Generates the moves of one piece only, so that the search can check a move remembered from
 /// earlier and try it before making the whole list.
 #[must_use]
 pub fn is_legal(board: &Board, m: Move) -> bool {
-    !m.is_null()
-        && board.by_colour(board.side_to_move()).contains(m.from_sq())
-        && generate::<false, false>(board, m.from_sq().bb()).contains(m)
+    if m.is_null() || !board.by_colour(board.side_to_move()).contains(m.from_sq()) {
+        return false;
+    }
+    let mut list = MoveList::new();
+    generate::<ALL, false>(board, m.from_sq().bb(), &mut list);
+    list.contains(m)
 }
 
-/// `NOISY` must only skip moves and never reorder them, because the noisy list has to keep the
-/// order of the full one. `ANY` returns early, after the first group of pieces that has a move.
-fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -> MoveList {
-    let mut list = MoveList::new();
+const ALL: u8 = 0;
+const NOISY: u8 = 1;
+const QUIET: u8 = 2;
+
+/// `KIND` must only skip moves and never reorder them, because the noisy and the quiet moves must
+/// keep the order of the full list. `ANY` returns early, after the first group of pieces that has a
+/// move.
+fn generate<const KIND: u8, const ANY: bool>(board: &Board, from: Bitboard, list: &mut MoveList) {
     let us = board.side_to_move();
     let them = us.flip();
     let occ = board.occupied();
@@ -70,7 +89,7 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
     let not_a_king = !board.pieces(them, PieceType::King);
 
     let occ_without_king = occ.without(ksq);
-    let king_targets = (if NOISY { enemy } else { !own }) & not_a_king;
+    let king_targets = kind::<KIND>(!own, enemy) & not_a_king;
     let king_moves = if from.contains(ksq) {
         attacks::king_attacks(ksq)
     } else {
@@ -85,7 +104,7 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
     // When more than one piece gives check, only a king move helps. This must come before
     // `targets`, which allows for one checking piece.
     if checkers.more_than_one() || (ANY && !list.is_empty()) {
-        return list;
+        return;
     }
 
     let ctx = Ctx {
@@ -105,7 +124,7 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
 
     // Castling is written as the king taking its own rook, but nothing is captured, so it is never
     // noisy.
-    if !NOISY && checkers.is_empty() && from.contains(ksq) {
+    if KIND != NOISY && checkers.is_empty() && from.contains(ksq) {
         let layout = board.layout();
         for s in CastleSide::ALL {
             if board.can_castle(us, s)
@@ -119,20 +138,24 @@ fn generate<const NOISY: bool, const ANY: bool>(board: &Board, from: Bitboard) -
         }
     }
 
-    pieces::<NOISY, ANY>(board, &ctx, &mut list);
+    pieces::<KIND, ANY>(board, &ctx, list);
     if ANY && !list.is_empty() {
-        return list;
+        return;
     }
-    pawns::<NOISY>(board, &ctx, &mut list);
-    list
+    pawns::<KIND>(board, &ctx, list);
 }
 
-fn pieces<const NOISY: bool, const ANY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
-    let targets = if NOISY {
-        c.targets & c.enemy
-    } else {
-        c.targets
-    };
+/// The squares of `targets` that a move of this kind lands on, for every piece but a pawn.
+fn kind<const KIND: u8>(targets: Bitboard, enemy: Bitboard) -> Bitboard {
+    match KIND {
+        NOISY => targets & enemy,
+        QUIET => targets & !enemy,
+        _ => targets,
+    }
+}
+
+fn pieces<const KIND: u8, const ANY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
+    let targets = kind::<KIND>(c.targets, c.enemy);
     for from in board.pieces(c.us, PieceType::Knight) & !c.pinned & c.from {
         for to in attacks::knight_attacks(from) & targets {
             list.push(capture_or_quiet(from, to, c.enemy));
@@ -166,7 +189,7 @@ fn pieces<const NOISY: bool, const ANY: bool>(board: &Board, c: &Ctx, list: &mut
 }
 
 /// A push that promotes is noisy, although it captures nothing.
-fn pawns<const NOISY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
+fn pawns<const KIND: u8>(board: &Board, c: &Ctx, list: &mut MoveList) {
     let promo_rank = Bitboard::rank(Rank::Eight.relative(c.us));
     let start_rank = Bitboard::rank(Rank::Two.relative(c.us));
     let ep = board.ep_square();
@@ -185,14 +208,16 @@ fn pawns<const NOISY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
         if let Some(to) = single.lsb() {
             if allowed.contains(to) {
                 if promo_rank.contains(to) {
-                    for p in PromoPiece::ALL {
-                        list.push(Move::new_promotion(from, to, p));
+                    if KIND != QUIET {
+                        for p in PromoPiece::ALL {
+                            list.push(Move::new_promotion(from, to, p));
+                        }
                     }
-                } else if !NOISY {
+                } else if KIND != NOISY {
                     list.push(Move::new_quiet(from, to));
                 }
             }
-            if !NOISY
+            if KIND != NOISY
                 && (from_bb & start_rank).any()
                 && let Some(to2) = (single.forward(c.us) & !c.occ & allowed).lsb()
             {
@@ -200,6 +225,9 @@ fn pawns<const NOISY: bool>(board: &Board, c: &Ctx, list: &mut MoveList) {
             }
         }
 
+        if KIND == QUIET {
+            continue;
+        }
         for to in attacks::pawn_attacks(c.us, from) & c.enemy & allowed {
             if promo_rank.contains(to) {
                 for p in PromoPiece::ALL {

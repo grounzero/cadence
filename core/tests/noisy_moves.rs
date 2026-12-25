@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `generate_noisy` must give exactly the captures and promotions of `generate_legal`, and in the
-//! same order, because another order would change the search and with it the bench node count. The
-//! walks choose rare kinds of move often and count them, so the test can tell that each kind was
-//! reached.
+//! `generate_noisy` must give exactly the captures and promotions of `generate_legal`, and
+//! `append_quiet` all the others, each in the same order, because another order would change the
+//! search and with it the bench node count. The walks choose rare kinds of move often and count
+//! them, so the test can tell that each kind was reached.
 
 mod support;
 
 use cadence_core::position::Board;
-use cadence_core::{FenStyle, Move, generate_legal, generate_noisy};
+use cadence_core::{FenStyle, Move, append_quiet, generate_legal, generate_noisy};
 use support::generative as generate;
 
 const WALKS: usize = 200;
@@ -33,7 +33,7 @@ struct Seen {
     castles: usize,
 }
 
-fn assert_noisy_subsequence(label: &str, board: &Board, seen: &mut Seen) {
+fn assert_noisy_then_quiet(label: &str, board: &Board, seen: &mut Seen) {
     let legal = generate_legal(board);
     let noisy = generate_noisy(board);
     let expected: Vec<Move> = legal.iter().filter(|m| m.is_noisy()).collect();
@@ -45,6 +45,16 @@ fn assert_noisy_subsequence(label: &str, board: &Board, seen: &mut Seen) {
         noisy.len(),
         noisy.as_slice(),
         expected.len(),
+    );
+    let mut both = noisy.clone();
+    append_quiet(board, &mut both);
+    let quiet = legal.iter().filter(|m| !m.is_noisy());
+    let expected_both: Vec<Move> = expected.iter().copied().chain(quiet).collect();
+    assert_eq!(
+        both.as_slice(),
+        expected_both.as_slice(),
+        "{label}\n  {}\n  append_quiet after the noisy moves",
+        board.to_fen(FenStyle::Shredder),
     );
 
     seen.nodes += 1;
@@ -99,11 +109,11 @@ fn corpus_fens() -> Vec<String> {
 }
 
 #[test]
-fn generate_noisy_is_the_noisy_subsequence_in_every_corpus_position() {
+fn noisy_then_quiet_moves_are_the_legal_moves_in_every_corpus_position() {
     let mut seen = Seen::default();
     for fen in corpus_fens() {
         let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        assert_noisy_subsequence(&fen, &board, &mut seen);
+        assert_noisy_then_quiet(&fen, &board, &mut seen);
     }
     eprintln!("corpus: {seen:?}");
     // The corpus is built to hold all of these, so each must have come up.
@@ -121,7 +131,7 @@ fn generate_noisy_is_the_noisy_subsequence_in_every_corpus_position() {
 /// Rare kinds of move are chosen half the time there is one, because purely random games seldom
 /// reach them.
 #[test]
-fn generate_noisy_is_the_noisy_subsequence_along_walks() {
+fn noisy_then_quiet_moves_are_the_legal_moves_along_walks() {
     let seeds = generate::walk_seeds();
     let mut rng = generate::Rng::new(0x0151_0000_0000_0003);
     let mut seen = Seen::default();
@@ -129,7 +139,7 @@ fn generate_noisy_is_the_noisy_subsequence_along_walks() {
         let fen = &seeds[walk % seeds.len()];
         let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
         for ply in 0..PLIES_PER_WALK {
-            assert_noisy_subsequence(
+            assert_noisy_then_quiet(
                 &format!("walk {walk} ply {ply} from {fen}"),
                 &board,
                 &mut seen,
