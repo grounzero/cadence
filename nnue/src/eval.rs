@@ -16,7 +16,7 @@ impl<const H: usize> Network<H> {
         let output = &self.output[bucket];
         let us = &acc.sums[stm.index()];
         let them = &acc.sums[stm.flip().index()];
-        let sum = layer(us, &output[0]) + layer(them, &output[1]);
+        let sum = layer(us, &output[0].0) + layer(them, &output[1].0);
         let value = round_div(
             (sum / i64::from(QA) + i64::from(self.output_bias[bucket])) * i64::from(SCALE),
             i64::from(QA * QB),
@@ -31,8 +31,8 @@ impl<const H: usize> Network<H> {
         let output = &self.output[bucket];
         let mut sum = 0_i64;
         for (sums, weights) in [
-            (&acc.sums[stm.index()], &output[0]),
-            (&acc.sums[stm.flip().index()], &output[1]),
+            (&acc.sums[stm.index()], &output[0].0),
+            (&acc.sums[stm.flip().index()], &output[1].0),
         ] {
             for (&s, &w) in sums.iter().zip(weights) {
                 let c = i64::from(s).clamp(0, i64::from(QA));

@@ -265,7 +265,7 @@ impl<const H: usize> Network<H> {
         if H > WIDE {
             match (removed, added) {
                 (&[out], &[into]) => {
-                    let (out, into) = (&self.weights[out], &self.weights[into]);
+                    let (out, into) = (&self.weights[out].0, &self.weights[into].0);
                     for ((to, &from), (&out, &into)) in
                         child.iter_mut().zip(parent).zip(out.iter().zip(into))
                     {
@@ -274,8 +274,8 @@ impl<const H: usize> Network<H> {
                     return;
                 }
                 (&[out, taken], &[into]) => {
-                    let (out, taken) = (&self.weights[out], &self.weights[taken]);
-                    let into = &self.weights[into];
+                    let (out, taken) = (&self.weights[out].0, &self.weights[taken].0);
+                    let into = &self.weights[into].0;
                     for (((to, &from), (&out, &taken)), &into) in child
                         .iter_mut()
                         .zip(parent)
@@ -294,13 +294,13 @@ impl<const H: usize> Network<H> {
         for (at, (from, to)) in from.iter().zip(to).enumerate() {
             let mut block = *from;
             for &row in removed {
-                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
+                let (rows, _) = self.weights[row].0.as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s -= w;
                 }
             }
             for &row in added {
-                let (rows, _) = self.weights[row].as_chunks::<BLOCK>();
+                let (rows, _) = self.weights[row].0.as_chunks::<BLOCK>();
                 for (s, &w) in block.iter_mut().zip(&rows[at]) {
                     *s += w;
                 }
@@ -354,7 +354,7 @@ impl<const H: usize> Network<H> {
 
     fn add(&self, sums: &mut [i16; H], index: usize) {
         debug_assert!(index < self.inputs().rows(), "a row outside the layout's");
-        for (s, &w) in sums.iter_mut().zip(&self.weights[index]) {
+        for (s, &w) in sums.iter_mut().zip(&self.weights[index].0) {
             *s += w;
         }
     }
