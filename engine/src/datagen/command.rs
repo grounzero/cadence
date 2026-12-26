@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Picks the `cadence datagen` subcommand and runs it. `walk`, `values` and the settings of `run`
-//! read their arguments in their own files.
+//! Picks the `cadence datagen` subcommand and runs it. `walk`, `values`, `lines` and the settings
+//! of `run` read their arguments in their own files.
 
 #[cfg(feature = "packed-datagen")]
 use std::io::{self, Write};
@@ -22,7 +22,9 @@ use cadence_dataset::durable::UNSYNCED;
 use super::staged::{Staged, publish, stage_name};
 use super::walk::walk_from_args;
 #[cfg(feature = "packed-datagen")]
-use super::{HASH_MB, MAX_THREADS, packed, panic_text, played_by, spawn_search, values, verify};
+use super::{
+    HASH_MB, MAX_THREADS, lines, packed, panic_text, played_by, spawn_search, values, verify,
+};
 use crate::help;
 #[cfg(feature = "packed-datagen")]
 use crate::sync::unpoisoned;
@@ -47,8 +49,9 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("values") => values_from_args(&args[1..]),
         Some("verify") => verify_from_args(&args[1..]),
         Some("walk") => walk_from_args(&args[1..]),
+        Some("lines") => lines_from_args(&args[1..]),
         _ => Err(Failure::Usage(
-            "name run, repair, values, verify or walk".to_string(),
+            "name run, repair, values, verify, walk or lines".to_string(),
         )),
     };
     match result {
@@ -267,6 +270,16 @@ fn values_from_args(args: &[String]) -> Result<(), Failure> {
 
 #[cfg(not(feature = "packed-datagen"))]
 fn values_from_args(_: &[String]) -> Result<(), Failure> {
+    Err(Failure::Work(WITHOUT_PACKED.to_string()))
+}
+
+#[cfg(feature = "packed-datagen")]
+fn lines_from_args(args: &[String]) -> Result<(), Failure> {
+    lines::from_args(args)
+}
+
+#[cfg(not(feature = "packed-datagen"))]
+fn lines_from_args(_: &[String]) -> Result<(), Failure> {
     Err(Failure::Work(WITHOUT_PACKED.to_string()))
 }
 
