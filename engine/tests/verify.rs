@@ -20,6 +20,7 @@ use cadence_dataset::chunk::{
 };
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::sha256::{hex, sha256};
+use cadence_dataset::values::{UNSEARCHED, Values};
 use cadence_engine::datagen::game::Switches;
 use cadence_engine::datagen::packed::{self, Build, Settings};
 use cadence_engine::datagen::values::{self, What};
@@ -518,12 +519,38 @@ fn a_re_search_takes_only_the_chunk_s_own_net() {
     let _ = std::fs::remove_dir_all(&nets);
     let (tables, _) = Tables::load("", MAX_PROBE_LIMIT);
     let tt = Table::new(HASH_MB).expect("a table");
-    let research = |p: &Played| values::encoded(&bytes, What::Researched(&tables, p), Some(&tt));
+    let research = |p: &Played| {
+        let what = What::Researched(&tables, p, None);
+        values::encoded(&bytes, what, Some(&tt))
+    };
     research(&played).expect("re-searched with the chunk's own net");
     for refused in [research(&other), research(&Played::handcrafted())] {
         let error = refused.expect_err("re-searched with another net");
         assert!(error.contains("the header names network"), "{error}");
     }
+}
+
+/// A label from another node count is new wherever the filter keeps a position, so the piece
+/// limits of a re-search with the tables do not hold for it.
+#[test]
+fn a_re_search_at_a_named_count_scores_every_kept_position() {
+    let (dir, nets) = (scratch("research-count"), scratch("research-count-net"));
+    let played = named(&nets.join("a.cdnn"), 5);
+    let path = written_by(&dir, SEED, &played);
+    let bytes = std::fs::read(&path).expect("the chunk");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nets);
+    let (tables, _) = Tables::load("", MAX_PROBE_LIMIT);
+    let tt = Table::new(HASH_MB).expect("a table");
+    let scored = |count: Option<u64>| {
+        let what = What::Researched(&tables, &played, count);
+        let out = values::encoded(&bytes, what, Some(&tt)).expect("re-searched");
+        let read = Values::read(&out).expect("a values file");
+        let all = read.games.iter().flatten();
+        all.filter(|&&v| v != UNSEARCHED).count()
+    };
+    let (few, every) = (scored(None), scored(Some(200)));
+    assert!(every > few, "{every} positions against {few}");
 }
 
 /// Chunks from builds for another target, or with other features or settings, are not one dataset.

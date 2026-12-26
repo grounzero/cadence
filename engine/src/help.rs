@@ -103,8 +103,8 @@ with the packed-datagen feature.";
 
 const DATAGEN_VALUES: &str = "\
 usage: cadence datagen values PATH... --what handcrafted|proven|researched
-                              [--syzygy DIR] [--net FILE] --out DIR
-                              [--threads N]
+                              [--syzygy DIR] [--net FILE] [--nodes N]
+                              --out DIR [--threads N]
 
 Writes one value for every stored move of each chunk into DIR, in a file named
 for the chunk and tied to it by the chunk's SHA-256, which the converter reads
@@ -124,6 +124,10 @@ packed-datagen feature.
                        SyzygyPath takes them
   --net FILE           the network file --what researched searches with, in
                        place of the built-in one
+  --nodes N            the node count --what researched searches to, in place
+                       of the chunk's own: every kept position is then
+                       searched, whatever its pieces, and --syzygy may be
+                       left out
   --out DIR            where the files go, made if it is not there
   --threads N          threads to use";
 
