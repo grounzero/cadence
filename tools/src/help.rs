@@ -135,7 +135,9 @@ unit. A binpack counts plies from its game's start, so the ply window is
 shifted by the random plies. Each score is read as an expected-score difference
 scaled to 32,000 and kept as 400 ln((1 + v) / (1 - v)), 400 being the trainer's
 own score-to-result scale, and each result as the file stores it. Binpack
-files refuse the filters that read a whole game or values beside it.
+files refuse the filters that read a whole game or values beside it, except
+that --researched may be given: its scores label the games and leave the
+binpack positions as they are.
 
   --binpack FILE
       read FILE's positions, block by block; a block cut short at the file's end
@@ -146,11 +148,11 @@ files refuse the filters that read a whole game or values beside it.
 
 Chess960 binpack files are read the same way, after the games and before the
 other binpacks, and their positions are counted with the games' Chess960 starts.
-They may stand in for the manifests, as the Chess960 half of a unit. A castling
-right is kept on a position only where the format's own castle plays it: the
-king on e1 or e8 with the rook in its corner, or the castle a chain starts with.
-A chain that goes on after a castle the format plays on the wrong side is
-refused.
+They may stand in for the manifests, as the Chess960 half of a unit, so they
+refuse --researched, which would have no game to label. A castling right is
+kept on a position only where the format's own castle plays it: the king on e1
+or e8 with the rook in its corner, or the castle a chain starts with. A chain
+that goes on after a castle the format plays on the wrong side is refused.
 
   --binpack960 FILE
       read FILE's positions as Chess960 games

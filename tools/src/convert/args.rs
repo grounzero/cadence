@@ -23,7 +23,9 @@ const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
 
 const BINPACK_ALONE: &str = "--binpack and --binpack960 refuse --adjudicate, --swing-cap, \
-     --piece-keep, --contradiction-skip, --values, --proven, --researched and --copy-shards above 1";
+     --piece-keep, --contradiction-skip, --values, --proven and --copy-shards above 1";
+
+const NO_GAMES_TO_LABEL: &str = "--binpack960 refuses --researched, which labels games";
 
 fn blank() -> Request {
     Request {
@@ -127,11 +129,15 @@ fn paired(request: &Request) -> Result<(), String> {
         || request.contradiction_skip.is_some()
         || request.values.is_some()
         || request.proven.is_some()
-        || request.researched.is_some()
         || request.copy_shards > 1;
     let binpacked = !request.binpacks.is_empty() || !request.binpacks960.is_empty();
     if binpacked && whole_games {
         return Err(BINPACK_ALONE.to_string());
+    }
+    // A re-searched score labels a game's position and leaves a binpack's alone, so the two may
+    // be read together. Chess960 binpacks can stand in for the games, which leaves none to label.
+    if request.researched.is_some() && !request.binpacks960.is_empty() {
+        return Err(NO_GAMES_TO_LABEL.to_string());
     }
     Ok(())
 }
@@ -456,10 +462,12 @@ mod tests {
             let args = ["--binpack", "b", "--binpack-take", bad];
             assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");
         }
+        let mut labelled = vec!["--binpack", "b", "--binpack-take", "7"];
+        labelled.extend_from_slice(&["--researched", "r"]);
+        assert!(ask(&labelled).is_ok_and(|r| r.researched.is_some()));
         for other in [
             ["--swing-cap", "900"],
             ["--values", "v"],
-            ["--researched", "r"],
             ["--copy-shards", "2"],
         ] {
             let mut args = vec!["--binpack", "b", "--binpack-take", "7"];
@@ -515,5 +523,7 @@ mod tests {
         assert!(ask(&with(&[&read[..], &["cp"]].concat())).is_err_and(|e| e.contains("q or")));
         let refused = [&read[..], &["q", "--values", "v"]].concat();
         assert!(ask(&with(&refused)).is_err_and(|e| e.contains("--binpack960 refuse")));
+        let relabel = [&read[..], &["q", "--researched", "r"]].concat();
+        assert!(ask(&with(&relabel)).is_err_and(|e| e.contains("--binpack960 refuse")));
     }
 }
