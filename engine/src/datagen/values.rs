@@ -41,14 +41,15 @@ const FEWEST: u32 = 6;
 const MOST: u32 = 9;
 
 const WHAT: &str = "--what takes handcrafted, proven or researched";
+const NODE_COUNT: &str = "--nodes takes a count above zero";
 
 /// Which value a file holds, with the tables a proven result or a re-search reads and the net a
-/// re-search plays with.
+/// re-search plays with. A re-search may also name a node count to take in place of each chunk's.
 #[derive(Clone, Copy)]
 pub enum What<'a> {
     Handcrafted,
     Proven(&'a Tables),
-    Researched(&'a Tables, &'a Played),
+    Researched(&'a Tables, &'a Played, Option<u64>),
 }
 
 impl What<'_> {
@@ -115,20 +116,30 @@ fn proven_by(
     })
 }
 
-fn to_search(ply: usize, pieces: u32, in_check: bool, noisy: bool, score: i16) -> bool {
+fn kept(ply: usize, in_check: bool, noisy: bool, score: i16) -> bool {
     let stored = (score != NO_SCORE).then_some(i32::from(score));
-    (FEWEST..=MOST).contains(&pieces) && dropped(ply, in_check, noisy, stored).is_none()
+    dropped(ply, in_check, noisy, stored).is_none()
 }
 
-/// For each move, also says whether the position it was played from is to be searched again.
-fn chosen(record: &GameRecord) -> Result<(Vec<Move>, Vec<bool>), String> {
+fn to_search(ply: usize, pieces: u32, in_check: bool, noisy: bool, score: i16) -> bool {
+    (FEWEST..=MOST).contains(&pieces) && kept(ply, in_check, noisy, score)
+}
+
+/// For each move, also says whether the position it was played from is to be searched again. With
+/// `every` set that is each position the filter keeps, whatever its pieces.
+fn chosen(record: &GameRecord, every: bool) -> Result<(Vec<Move>, Vec<bool>), String> {
     let mut board = record.start()?;
     let (mut moves, mut wanted) = (Vec::new(), Vec::new());
     for (ply, &(bits, score)) in record.moves.iter().enumerate() {
         let m = decode_move(&generate_legal(&board), bits)
             .ok_or_else(|| format!("move {bits:#06x} is not legal"))?;
         let pieces = board.occupied().count();
-        let again = to_search(ply, pieces, board.in_check(), m.is_noisy(), score);
+        let (check, noisy) = (board.in_check(), m.is_noisy());
+        let again = if every {
+            kept(ply, check, noisy, score)
+        } else {
+            to_search(ply, pieces, check, noisy, score)
+        };
         wanted.push(again);
         moves.push(m);
         board.play(m);
@@ -146,8 +157,8 @@ fn stored(score: Option<Score>) -> i16 {
 }
 
 /// Runs datagen's search again, now with `tables`, at the positions of 6 to 9 pieces that the
-/// filter keeps. `nodes` and `switches` must be the chunk's own, or it would not be the same search
-/// again.
+/// filter keeps, or at every kept position where `every` is set. `switches` must be the chunk's
+/// own, and `nodes` too unless a label from a longer search is what is wanted.
 ///
 /// # Errors
 ///
@@ -155,10 +166,10 @@ fn stored(score: Option<Score>) -> i16 {
 pub fn researched(
     record: &GameRecord,
     (tables, net): (&Tables, Option<&AnyNetwork>),
-    (nodes, switches): (u64, Switches),
+    (nodes, switches, every): (u64, Switches, bool),
     tt: &Table,
 ) -> Result<Vec<i16>, String> {
-    let (moves, wanted) = chosen(record)?;
+    let (moves, wanted) = chosen(record, every)?;
     let mut position = Position::scored_by(record.start()?, net.cloned());
     let lines = (moves.as_slice(), wanted.as_slice());
     let found = game::research(&mut position, lines, (nodes, switches), tt, tables);
@@ -186,7 +197,7 @@ fn researchable(header: &Header, net: [u8; 32]) -> Result<(), String> {
 /// other settings or another net.
 pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, String> {
     let read = Chunk::read(chunk)?;
-    if let What::Researched(_, played) = what {
+    if let What::Researched(_, played, _) = what {
         researchable(&read.header, played.sha256)?;
     }
     let switches = Switches {
@@ -199,10 +210,11 @@ pub fn encoded(chunk: &[u8], what: What, tt: Option<&Table>) -> Result<Vec<u8>, 
         let values = match what {
             What::Handcrafted => handcrafted(record),
             What::Proven(tables) => proven(record, tables),
-            What::Researched(tables, played) => {
+            What::Researched(tables, played, named) => {
                 let tt = tt.ok_or("no table for the re-search")?;
                 let net = played.net.as_ref();
-                researched(record, (tables, net), (nodes, switches), tt)
+                let how = (named.unwrap_or(nodes), switches, named.is_some());
+                researched(record, (tables, net), how, tt)
             }
         };
         match values {
@@ -315,10 +327,16 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
     let (flags, paths) = split(args).map_err(Failure::Usage)?;
     let (mut out, mut what, mut threads, mut syzygy) = (None, None, 1, None);
     let mut net: Option<PathBuf> = None;
+    let mut nodes: Option<u64> = None;
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => out = Some(PathBuf::from(value)),
             "--net" => net = Some(PathBuf::from(value)),
+            "--nodes" => {
+                let count = number(name, value).ok().filter(|&n| n > 0);
+                let refused = || Failure::Usage(NODE_COUNT.to_string());
+                nodes = Some(count.ok_or_else(refused)?);
+            }
             "--what" => what = Some(value.as_str()),
             "--syzygy" => syzygy = Some(value.as_str()),
             "--threads" => {
@@ -333,15 +351,22 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
         Some("proven" | "researched") => true,
         _ => return Err(Failure::Usage(WHAT.into())),
     };
-    if proving != syzygy.is_some() {
-        return Err(Failure::Usage(
-            "--syzygy DIR goes with --what proven or researched and nothing else".to_string(),
-        ));
-    }
     let researching = what == Some("researched");
     if net.is_some() && !researching {
         return Err(Failure::Usage(
             "--net FILE goes with --what researched and nothing else".to_string(),
+        ));
+    }
+    if nodes.is_some() && !researching {
+        return Err(Failure::Usage(
+            "--nodes N goes with --what researched and nothing else".to_string(),
+        ));
+    }
+    // A re-search at a named count is new at every position, so it may go without the tables.
+    let missing = proving && nodes.is_none() && syzygy.is_none();
+    if missing || (syzygy.is_some() && !proving) {
+        return Err(Failure::Usage(
+            "--syzygy DIR goes with --what proven or researched and nothing else".to_string(),
         ));
     }
     let Some(out) = out else {
@@ -356,17 +381,24 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
         Played::handcrafted()
     };
     let tables = syzygy.map(loaded).transpose().map_err(Failure::Usage)?;
+    let (none, _) = Tables::load("", MAX_PROBE_LIMIT);
     let what = match (what, tables.as_ref()) {
-        (Some("researched"), Some(tables)) => What::Researched(tables, &played),
+        (Some("researched"), found) => What::Researched(found.unwrap_or(&none), &played, nodes),
         (_, Some(tables)) => What::Proven(tables),
         _ => What::Handcrafted,
     };
     let notes = write_all(&paths, &out, threads, what);
+    report(notes.as_deref().unwrap_or_default(), tables.as_ref(), what);
+    notes.map(|_| ()).map_err(Failure::Work)
+}
+
+/// Says what the files hold and what nobody checked, after the notes of the chunks themselves.
+fn report(notes: &[String], tables: Option<&Tables>, what: What) {
     let mut stdout = io::stdout().lock();
-    for note in notes.as_deref().unwrap_or_default() {
+    for note in notes {
         let _ = writeln!(stdout, "{note}");
     }
-    if let Some(tables) = &tables {
+    if let Some(tables) = tables {
         let _ = writeln!(
             stdout,
             "tables {} files, probing up to {} pieces, probes answered {} failed {}",
@@ -380,19 +412,26 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
             "  not examined: the table files against their published checksums"
         );
     }
-    if researching {
-        let net = hex(&played.sha256);
-        let _ = writeln!(
-            stdout,
-            "re-searched positions of {FEWEST} to {MOST} pieces with the net {net}, at each \
-             chunk's own node count and switches"
-        );
+    if let What::Researched(_, played, named) = what {
+        let _ = writeln!(stdout, "{}", researched_line(&hex(&played.sha256), named));
     }
     let _ = writeln!(
         stdout,
         "  not examined: each game's ending and its regeneration (datagen verify's)"
     );
-    notes.map(|_| ()).map_err(Failure::Work)
+}
+
+fn researched_line(net: &str, named: Option<u64>) -> String {
+    match named {
+        Some(n) => format!(
+            "re-searched every kept position with the net {net}, at {n} nodes and each chunk's \
+             own switches"
+        ),
+        None => format!(
+            "re-searched positions of {FEWEST} to {MOST} pieces with the net {net}, at each \
+             chunk's own node count and switches"
+        ),
+    }
 }
 
 #[cfg(test)]

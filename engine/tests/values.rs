@@ -136,6 +136,8 @@ fn another_kind_of_value_or_no_directory_is_refused() {
         &[from, "--what", "handcrafted", "--syzygy", from][..],
         &[from, "--what", "handcrafted", "--net", from, "--out", "x"][..],
         &[from, "--what", "proven", "--syzygy", from, "--out", "x"][..],
+        &[from, "--what", "researched", "--nodes", "0", "--out", "x"][..],
+        &[from, "--what", "proven", "--nodes", "9", "--out", "x"][..],
     ] {
         let ran = values(args);
         assert_eq!(ran.status.code(), Some(2), "{ran:?}");

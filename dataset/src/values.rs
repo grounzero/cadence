@@ -22,9 +22,10 @@ pub const PROVEN: u8 = 1;
 /// In a [`PROVEN`] file, a position whose result the tablebases do not settle.
 pub const UNPROVEN: i16 = i16::MIN;
 
-/// The score, as the mover sees it, of a second search that also uses the tablebases, made only at
-/// positions of 6 to 9 pieces that training keeps. A mate or tablebase result is stored as
-/// [`DECIDED_WIN`] or [`DECIDED_LOSS`], and [`UNSEARCHED`] means that there is no score.
+/// The score, as the mover sees it, of a second search at positions that training keeps: with the
+/// tablebases at 6 to 9 pieces, or at every such position where a node count was named. A mate or
+/// tablebase result is stored as [`DECIDED_WIN`] or [`DECIDED_LOSS`], and [`UNSEARCHED`] means that
+/// there is no score.
 pub const RESEARCHED: u8 = 2;
 
 /// In a [`RESEARCHED`] file, a position that was not searched again, or whose search did not finish
