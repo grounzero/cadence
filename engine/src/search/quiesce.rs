@@ -147,8 +147,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if !in_check && self.loses_too_much(board, m) {
                 continue;
             }
-            // Start fetching the child's table entry now, while the network's sums are updated,
-            // because the child reads it first.
             let tt = self.tt;
             board.make_move_then(m, |key| tt.touch(key));
             let score = self.quiescence_child(board, ply, alpha, beta);

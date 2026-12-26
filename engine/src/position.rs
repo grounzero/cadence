@@ -154,8 +154,8 @@ impl Position {
     }
 
     /// As [`Position::make_move`], but calls `moved` with the new position's key before the
-    /// accumulator is updated. The caller can then start fetching that key's table entry, and it
-    /// loads while the accumulator is updated.
+    /// accumulator is updated. The search uses `moved` to start loading that position's table
+    /// entry, so that it loads during the update and the next node waits less for it.
     #[inline]
     pub fn make_move_then(&mut self, m: Move, moved: impl FnOnce(u64)) -> DirtyPieces {
         let dirty = self.board.make_move(m);

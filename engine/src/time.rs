@@ -18,8 +18,7 @@ pub struct Limits {
     pub movetime: Option<u64>,
     /// Give no answer before `stop`.
     pub infinite: bool,
-    /// Search on the opponent's time. No time limit applies, because the opponent has not moved yet
-    /// and an answer now would come before it was asked for.
+    /// Search on the opponent's time, with no time limit until a `ponderhit`.
     pub ponder: bool,
     /// Milliseconds left, indexed by `Colour`.
     pub time: [Option<u64>; 2],
@@ -60,8 +59,8 @@ impl Limits {
         self.time[us.index()].map(|t| (t, self.inc[us.index()].unwrap_or(0)))
     }
 
-    /// Whether the `go` named either side's clock. Where it named only the opponent's, the engine's
-    /// own time is taken as zero and not as unlimited.
+    /// Whether the `go` gave either side's clock or increment, or `movestogo`. If it leaves out the
+    /// engine's own clock, that time counts as zero and not as unlimited.
     #[must_use]
     pub fn is_clocked(&self) -> bool {
         self.time.iter().chain(self.inc.iter()).any(Option::is_some) || self.movestogo.is_some()
@@ -128,8 +127,6 @@ impl Budget {
 /// when the `ponderhit` comes. A `movetime` is used even when a clock is given as well.
 #[must_use]
 pub fn budget(limits: &Limits, us: Colour) -> Option<Budget> {
-    // A search on the opponent's time has no limit until a `ponderhit` brings one, which
-    // `hit_budget` works out.
     if limits.ponder {
         return None;
     }
