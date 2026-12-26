@@ -403,10 +403,15 @@ fn filters(request: &Request, beside: &Beside) -> String {
             Some(n) => format!("a decided one a proven result at {n}"),
             None => "a decided one dropped as decided".to_string(),
         };
+        let whose = if request.binpacks.is_empty() {
+            ""
+        } else {
+            " in the games and in no binpack"
+        };
         let _ = write!(
             filters,
-            ", the re-searched scores {digest} as the labels of the scored positions they hold, \
-             {decided}"
+            ", the re-searched scores {digest} as the labels of the scored positions they \
+             hold{whose}, {decided}"
         );
     }
     filters.push_str(&binpack_filters(request));

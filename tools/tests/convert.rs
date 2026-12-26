@@ -1737,6 +1737,61 @@ fn binpack_positions_are_kept_beside_the_games() {
     }
 }
 
+/// What is left of `all` once each record of `some` has been taken out of it once.
+fn without(all: &[Vec<u8>], some: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut left = sorted(all.to_vec());
+    for record in some {
+        let at = left.binary_search(record).expect("a record of both");
+        left.remove(at);
+    }
+    left
+}
+
+/// One conversion of games with re-searched scores and a binpack must hold the records of the two
+/// done apart. The binpack's positions then keep the scores and results they had without the
+/// re-searched scores.
+#[test]
+fn re_searched_scores_label_the_games_and_no_binpack_position() {
+    let dir = scratch("researched-binpack");
+    let chunks = [games(39, 30, |_| 0)];
+    let manifest = dataset(&dir.join("data"), 39, &chunks);
+    let held = dir.join("held");
+    values_of(&held, 39, &chunks, RESEARCHED, research_of);
+    let packed = dir.join("example.binpack");
+    std::fs::write(&packed, EXAMPLE_BINPACK).expect("writes");
+    let path = held.to_str().expect("a path");
+    let file = packed.to_str().expect("a path");
+    let labels = ["--researched", path];
+    let takes = ["--binpack", file, "--binpack-take", "2"];
+    let together = [&labels[..], &takes[..]].concat();
+    let run = |out: &str, extra: &[&str]| {
+        let flags = [&["--shuffle-seed", "5"][..], extra].concat();
+        let (ok, text, units) = convert(&[&manifest], &dir.join(out), &flags);
+        assert!(ok, "{out}: {text}");
+        let written = std::fs::read_to_string(units[0].join("MANIFEST.tsv")).expect("a manifest");
+        (text, written, all_records(&units[0]))
+    };
+    let (_, _, plain) = run("plain", &[]);
+    let (_, alone, labelled) = run("labelled", &labels);
+    let (_, _, beside) = run("beside", &takes);
+    let (text, written, both) = run("both", &together);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(sorted(labelled.clone()), sorted(plain.clone()));
+    let added = without(&beside, &plain);
+    let mut kept: Vec<(i16, u8)> = added.iter().map(|r| label(r)).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [(-1, LOSS), (1, WIN)]);
+    let mut apart = labelled;
+    apart.extend(added);
+    assert_eq!(sorted(both), sorted(apart));
+    let row = "labelled by a re-searched score ";
+    let line = "chains 1 positions 2";
+    assert!(text.contains(row) && text.contains(line), "{text}");
+    let only = " in the games and in no binpack, ";
+    assert!(written.contains(only), "{written}");
+    assert!(!alone.contains(only), "{alone}");
+}
+
 #[test]
 fn a_binpack_cut_inside_a_block_is_read_to_its_last_whole_one() {
     let dir = scratch("binpack-cut");
