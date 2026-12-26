@@ -97,6 +97,15 @@ fn values(args: &[&str]) -> std::process::Output {
         .expect("runs")
 }
 
+fn lines(args: &[&str]) -> std::process::Output {
+    Command::new(support::binary())
+        .arg("datagen")
+        .arg("lines")
+        .args(args)
+        .output()
+        .expect("runs")
+}
+
 #[test]
 fn a_chunk_s_values_are_tied_to_it_and_count_its_moves() {
     let dir = scratch("written");
@@ -134,20 +143,13 @@ fn a_chunk_s_lines_hold_its_games_and_their_stored_moves_in_order() {
     let name = chunk_name(SEED, 0);
     std::fs::write(dir.join(&name), &bytes).expect("writes");
     let from = dir.display().to_string();
-    let lines = |args: &[&str]| {
-        Command::new(support::binary())
-            .arg("datagen")
-            .arg("lines")
-            .args(args)
-            .output()
-            .expect("runs")
-    };
     let ran = lines(&[from.as_str()]);
     assert!(ran.status.success(), "{ran:?}");
     let printed = String::from_utf8(ran.stdout).expect("text");
     let mut printed = printed.lines();
     let first = printed.next().expect("the chunk's name");
-    assert!(first.starts_with("# ") && first.ends_with(name.as_str()), "{first}");
+    let named = first.starts_with("# ") && first.ends_with(name.as_str());
+    assert!(named, "{first}");
     for record in &records {
         let line = printed.next().expect("a line for each game");
         let (fen, moves) = line.split_once(" moves").expect("the moves");

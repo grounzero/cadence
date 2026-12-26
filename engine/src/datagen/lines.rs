@@ -52,7 +52,8 @@ pub(super) fn from_args(args: &[String]) -> Result<(), Failure> {
         return Err(Failure::Usage("lines needs a chunk".to_string()));
     }
     if let Some(option) = args.iter().find(|a| a.starts_with("--")) {
-        return Err(Failure::Usage(format!("{option} is not a lines option")));
+        let refused = format!("{option} is not a lines option");
+        return Err(Failure::Usage(refused));
     }
     let mut out = BufWriter::new(io::stdout().lock());
     for path in args {
@@ -92,7 +93,8 @@ mod tests {
             record.moves.push((encode_move(m), 0));
             board.play(m);
         }
-        assert_eq!(line(&record), Ok(format!("{start} moves e2e4 e7e5 g1f3")));
+        let expected = format!("{start} moves e2e4 e7e5 g1f3");
+        assert_eq!(line(&record), Ok(expected));
         record.moves[1].0 = record.moves[0].0;
         assert!(line(&record).is_err());
     }
