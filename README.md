@@ -15,8 +15,6 @@ Cadence is a Rust chess engine that plays standard chess, Chess960 and double Ch
 | [0.7.1](https://github.com/grounzero/cadence/releases/tag/0.7.1) | - | - | [3351 ± 31](https://computerchess.org.uk/4040/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.7.1%2064-bit) | 2026-12-04 |
 | [0.7.0](https://github.com/grounzero/cadence/releases/tag/0.7.0) | 3418 ± 9 | - | - | 2026-11-25 |
 | [0.6.0](https://github.com/grounzero/cadence/releases/tag/0.6.0) | - | [2817 ± 17](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit) | - | 2026-11-14 |
-| [0.6.0-rc.3](https://github.com/grounzero/cadence/releases/tag/0.6.0-rc.3) | 2796 ± 9 | - | - | - |
-| [0.4.8](https://github.com/grounzero/cadence/tree/0.4.8) | 2289 ± 14 | - | - | 2026-09-04 |
 
 Estimates are from gauntlets against rated engines. CCRL columns are CCRL's official ratings. CCRL lists the 40/15 rating under the name Cadence 0.7.1, from games by 0.7.0 and 0.7.1.
 
@@ -56,9 +54,9 @@ xattr -d com.apple.quarantine cadence-<version>-<build>   # macOS only
 
 ### Install with a script
 
-The script picks the right build, verifies it, and can update or uninstall it later. It installs to `~/.local/bin`, or `%LOCALAPPDATA%\Cadence` on Windows. For a Windows GUI, use the PowerShell script, not WSL, which installs a Linux binary.
+The script picks the right build, verifies it and installs it to `~/.local/bin`, or `%LOCALAPPDATA%\Cadence` on Windows. For a Windows GUI, use the PowerShell script, not WSL, which installs a Linux binary.
 
-If a download fails its checksum, attestation or bench check, the script stops. It builds from source only with `--source`, or where there is no binary for your system (such as Windows on ARM64). It asks before building, installing Rust, changing your PATH or downloading tablebases. If a run fails, attach the log it names to a GitHub issue.
+It asks before building from source, installing Rust, changing your PATH or downloading tablebases.
 
 #### Windows (PowerShell)
 
@@ -111,51 +109,39 @@ AVX-512BW. Build from the repository's root, where Cargo finds
 
 | Option | Default | What it does |
 |---|---|---|
-| `Hash` | 16 | Memory for the search table, in MB (1 to 262144). A size the machine cannot give is refused and the table kept; on Linux that is any size over twice the free memory. |
-| `Threads` | 1 | Search threads (1 to 1024). Only one thread gives the same result every time. |
-| `MultiPV` | 1 | How many best lines to show. More lines cost search time. |
-| `Ponder` | off | Think on the opponent's time. Rating lists turn this off. |
+| `Hash` | 16 | Memory for the search table, in MB (1 to 262144). |
+| `Threads` | 1 | Search threads (1 to 1024); only one thread gives the same result every time. |
+| `MultiPV` | 1 | How many best lines to show. |
+| `Ponder` | off | Think on the opponent's time. |
 | `Move Overhead` | 5 | Milliseconds kept back from every move for the GUI and the connection (0 to 5000). |
 | `Clear Hash` | button | Empties the search table. |
 | `UCI_LimitStrength` | off | Play weaker, at the level set by `UCI_Elo`. |
-| `UCI_Elo` | 1800 | The level to play at when `UCI_LimitStrength` is on (1000 to 1800). The levels are approximate, not yet measured against rated play. |
-| `UCI_Chess960` | off | Chess960 castling. GUIs set this for you. |
-| `SyzygyPath` | empty | Folders of Syzygy tablebase files, separated by `:` (`;` on Windows). Empty means no tablebases. |
+| `UCI_Elo` | 1800 | The level for `UCI_LimitStrength` (1000 to 1800), approximate and not yet measured. |
+| `UCI_Chess960` | off | Chess960 castling, which GUIs set for you. |
+| `SyzygyPath` | empty | Folders of Syzygy tablebase files, separated by `:` (`;` on Windows). |
 | `SyzygyProbeLimit` | 7 | The most pieces a position can have for the search to look it up (0 to 7). |
-| `Use NNUE` | on | Score positions with a network instead of the handcrafted evaluation: the one `EvalFile` loaded, or else the one built into the engine. Off plays with the handcrafted evaluation. |
-| `EvalFile` | empty | A network file to use in place of the built-in one, which emptying this restores. The engine reads networks of 256, 512 or 768 units a perspective, as the file's header names. A file for another network shape, or one whose weights could overflow, is refused with the reason and leaves the built-in network, if there is one. |
+| `Use NNUE` | on | Score positions with the network instead of the handcrafted evaluation. |
+| `EvalFile` | empty | A network file to use in place of the built-in one. |
 | `UCI_EngineAbout` | read only | The engine's name, version, author and repository. |
 
-The engine holds at most 128 table files open at once, closing the one read
-longest ago, so no open-file limit needs raising for any set. Keep the tables
-on a local disk: if a stalled drive holds a read, `stop` is answered within a
-second and a timed search just past its deadline, with the move of its last
-completed depth.
+Keep tablebases on a local disk, as a stalled drive can delay a move. No
+open-file limit needs raising: at most 128 table files are open at once.
 
 ### Tuning builds
 
 A build made with `make TUNE=1` also lists the search's constants as UCI
-options, for a tuner to set. Release builds do not list them. `cadence spsa`
-prints each one's current default and range.
+options, and its `cadence spsa` prints their defaults and ranges.
 
 ### Unusual commands
 
-- `go searchmoves` searches only the listed legal moves, and answers
-  `bestmove 0000` if none of them is legal or the list is empty.
-- `setoption name Hash` during a search stops that search first, so `bestmove` comes at once.
-- After a `position` command fails, or is longer than 1 MiB and discarded,
-  `go` answers `bestmove 0000` until a valid `position`.
+`go` answers `bestmove 0000` if `searchmoves` lists no legal move, or after a
+`position` that failed. Setting `Hash` during a search stops that search first.
 
 ## How it is tested
 
-Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv). Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
+Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv), which is brought up to date about once a week. Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
 
-You can also check:
-
-* **Benchmark**: `cadence bench` gives a fixed node count that changes only when the engine's thinking does. CI checks it against `bench.txt`.
-* **Move generation**: verified against the [perft corpus](docs/testing/perft.md), a published set of positions with known answers.
-
-Tests run on the project's own machines. For worker setup, run `python3 openbench/setup-worker.py --help`.
+The project runs these tests itself. For worker setup, run `python3 openbench/setup-worker.py --help`.
 
 ## For developers
 
@@ -192,21 +178,8 @@ Engine commands, from `cadence`:
 | `cadence spsa` | Printing the input an SPSA tuner needs, for a build made with `make TUNE=1`. |
 | `cadence datagen` | Playing self-play games into packed datasets and checking them, in a build with the `packed-datagen` feature. |
 
-Data and training tools, from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the workspace):
-
-| Command | What it is for |
-|---|---|
-| `cadence-tools magics` | Finding the sliding-attack magic numbers. |
-| `cadence-tools convert` | Turning game datasets into the trainer's records. |
-| `cadence-tools forward` | Checking a network file's quantised evaluation. |
-| `cadence-train run` | Training a network (needs a GPU). |
-| `cadence-train validate` | Scoring saved checkpoints on the holdout (needs a GPU). |
-| `cadence-train export` | Writing a checkpoint as a network file. |
-| `cadence-train book` | Turning a tuning set into the trainer's records. |
-| `cadence-train eval` | Printing a checkpoint's scores for positions (needs a GPU). |
-| `cadence-train overfit` | Checking a training setup before a full run. |
-
-Run any of them with `--help` for its options.
+Run any of them with `--help` for its options. The data and training tools are
+listed in [CONTRIBUTING.md](CONTRIBUTING.md#data-and-training-tools).
 
 ## Get involved
 

@@ -68,6 +68,23 @@ message ends with a line `Bench: <n>`. Any other change leaves the counts alone.
   check where it touches the search's inner loop.
 - **Tools, builds, tests and documentation** need only review and CI.
 
+## Data and training tools
+
+These come from `cadence-tools` (in `tools/`) and `cadence-train` (in `train/`, outside the
+workspace). Run any of them with `--help` for its options.
+
+| Command | What it is for |
+|---|---|
+| `cadence-tools magics` | Finding the sliding-attack magic numbers. |
+| `cadence-tools convert` | Turning game datasets into the trainer's records. |
+| `cadence-tools forward` | Checking a network file's quantised evaluation. |
+| `cadence-train run` | Training a network (needs a GPU). |
+| `cadence-train validate` | Scoring saved checkpoints on the holdout (needs a GPU). |
+| `cadence-train export` | Writing a checkpoint as a network file. |
+| `cadence-train book` | Turning a tuning set into the trainer's records. |
+| `cadence-train eval` | Printing a checkpoint's scores for positions (needs a GPU). |
+| `cadence-train overfit` | Checking a training setup before a full run. |
+
 ## Terms
 
 By opening a pull request, you agree that:
