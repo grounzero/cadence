@@ -125,8 +125,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 11.25,
         r_end: 0.002,
     },
-    // How far, in centipawns, the first window reaches on either side of the last finished
-    // iteration's score. A window that misses the score is widened and searched again.
+    // How far, in centipawns, the first window reaches either side of the last iteration's score.
     Param {
         tunable: Tunable::AspirationDelta,
         name: "aspiration_delta",
@@ -138,8 +137,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 2.8,
         r_end: 0.002,
     },
-    // The part of the null move's reduction that does not depend on the depth, in thousandths of a
-    // ply.
+    // The null move's reduction before the depth adds to it, in thousandths of a ply.
     Param {
         tunable: Tunable::NullBase,
         name: "null_base",
@@ -163,8 +161,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.045,
         r_end: 0.002,
     },
-    // The part of a late move's reduction that depends on neither the depth nor the move's place in
-    // the order, in thousandths of a ply.
+    // A late move's reduction before the depth and order add to it, in thousandths of a ply.
     Param {
         tunable: Tunable::LmrBase,
         name: "lmr_base",
@@ -176,8 +173,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.15,
         r_end: 0.002,
     },
-    // How much a late move's reduction grows with the depth and with its place in the order, in
-    // thousandths of a ply for each unit of their two logarithms multiplied together.
+    // Thousandths of a ply added for each unit of log2(depth) times log2(place in the order).
     Param {
         tunable: Tunable::LmrFactor,
         name: "lmr_factor",
@@ -241,7 +237,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 96.0,
         r_end: 0.002,
     },
-    // What half the window's width is multiplied by each time it misses the score, in thousandths.
+    // What the window's reach is multiplied by on the side the score missed, in thousandths.
     Param {
         tunable: Tunable::AspirationWidening,
         name: "aspiration_widening",
@@ -253,8 +249,7 @@ pub const PARAMS: &[Param] = &[
         c_end: 0.1375,
         r_end: 0.002,
     },
-    // Below this depth an iteration costs too little and its score is too unsettled for a window to
-    // be worth it.
+    // The first depth searched with a narrow window, because earlier iterations are quick anyway.
     Param {
         tunable: Tunable::AspirationDepth,
         name: "aspiration_depth",

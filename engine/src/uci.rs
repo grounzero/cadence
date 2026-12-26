@@ -115,8 +115,7 @@ struct Thinking {
 /// `on` is the option `Use NNUE` and `file` is the option `EvalFile`.
 #[derive(Default)]
 struct NetOptions {
-    /// On by default only where the build ships a net. Any other build scores with the handcrafted
-    /// evaluation until this is on and `EvalFile` has loaded a net.
+    /// On by default only where the build ships a net, and no net is used while it is off.
     on: bool,
     file: String,
     /// The net `EvalFile` loaded, or the shipped net where it names no file or one that was
@@ -236,9 +235,7 @@ impl Session {
                 say(format_args!(
                     "option name UCI_Chess960 type check default false"
                 ));
-                // OpenBench sends 16 for its short tests and 64 for its long ones, so an engine
-                // that declared this option and ignored it would be tested at the default size
-                // without anyone being told.
+                // OpenBench sets this for every test, so it must never be ignored.
                 say(format_args!(
                     "option name Hash type spin default {} min {} max {}",
                     transposition_table::DEFAULT_HASH_MB,
@@ -253,8 +250,6 @@ impl Session {
                 say(format_args!(
                     "option name MultiPV type spin default 1 min 1 max {MAX_MOVES}"
                 ));
-                // `UCI_Elo` does nothing until this is on, so a GUI may send a rating without
-                // changing how the engine plays.
                 say(format_args!(
                     "option name UCI_LimitStrength type check default false"
                 ));
@@ -264,8 +259,6 @@ impl Session {
                     level::MIN_ELO,
                     level::MAX_ELO
                 ));
-                // Off by default because rating lists play without pondering, which lets a side
-                // think on the other side's time too.
                 say(format_args!("option name Ponder type check default false"));
                 say(format_args!(
                     "option name Move Overhead type spin default {} min 0 max {MAX_MOVE_OVERHEAD_MS}",
@@ -290,8 +283,7 @@ impl Session {
                     "option name UCI_EngineAbout type string default {ENGINE_NAME} \
                      {ENGINE_VERSION} by {ENGINE_AUTHOR}, {ENGINE_REPOSITORY}"
                 ));
-                // These come from the table that `cadence spsa` prints, so a tuner's names are
-                // always names declared here. Only a build made for tuning has any.
+                // Only a build made for tuning has any of these.
                 for param in tune::offered() {
                     say(format_args!("{}", param.uci_option()));
                 }
@@ -381,8 +373,6 @@ impl Session {
             };
             board.play(m);
         }
-        // No legal game reaches this position, but it can be searched, so it is accepted and the
-        // GUI is told.
         if board.opponent_in_check() {
             say(format_args!(
                 "info string position: the side not to move is in check; \

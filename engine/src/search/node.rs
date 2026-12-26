@@ -132,8 +132,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Must come before the first child, which may be the null move's or ProbCut's.
         self.reach[ply] = self.reach_at(ply, depth);
 
-        // Looked up before any move is generated, because a hit that ends the node here saves that
-        // work.
         let key = board.key();
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
@@ -336,8 +334,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 let mut score = if i == 0 {
                     self.own_window(board, child, ply, alpha, beta, kind, Via::First)
                 } else {
-                    // How late the move comes decides whether it is reduced, and its history
-                    // decides by how much.
                     let base = reduction(
                         &self.tunables,
                         in_check,
@@ -389,7 +385,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
             }
         }
-        // A score that came from the tablebases is stored as they store theirs.
+        // A score outside the tablebases' limits is replaced by the nearer limit before it is
+        // stored. `TABLE_DEPTH` lets it be used only while the fifty-move count is zero, because at
+        // any other count the tablebases' win or loss may be a draw.
         let tabled = best < found.bounds.0 || best > found.bounds.1;
         // The score may lie outside the window, so the bound is worked out from the score. A
         // stopped search never gets here, so nothing half-finished is stored.
@@ -449,8 +447,6 @@ impl<S: crate::search::Settings> Search<'_, S> {
         {
             self.moved[ply] = m;
         }
-        // Start fetching the child's table entry now, while the network's sums are updated, because
-        // the child reads it first.
         let tt = self.tt;
         board.make_move_then(m, |key| tt.touch(key));
     }
