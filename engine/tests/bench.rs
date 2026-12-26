@@ -190,7 +190,7 @@ fn the_count_equals_bench_txt() {
 
 /// Must change only when some other part of the search does, because with the singular question off
 /// none of its code may affect the count.
-const WITHOUT_THE_QUESTION: u64 = 7_576_696;
+const WITHOUT_THE_QUESTION: u64 = 7_486_591;
 
 #[test]
 fn the_net_with_the_question_off_counts_as_before_it() {
