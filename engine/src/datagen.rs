@@ -5,6 +5,8 @@
 
 mod command;
 pub mod game;
+#[cfg(feature = "packed-datagen")]
+pub mod lines;
 pub mod opening;
 #[cfg(feature = "packed-datagen")]
 pub mod packed;

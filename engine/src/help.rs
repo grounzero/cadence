@@ -17,6 +17,7 @@ pub fn text(args: &[String]) -> Option<&'static str> {
         (Some("datagen"), Some("values")) => Some(DATAGEN_VALUES),
         (Some("datagen"), Some("verify")) => Some(DATAGEN_VERIFY),
         (Some("datagen"), Some("walk")) => Some(DATAGEN_WALK),
+        (Some("datagen"), Some("lines")) => Some(DATAGEN_LINES),
         (Some("datagen"), _) => Some(DATAGEN),
         _ => None,
     }
@@ -32,6 +33,7 @@ pub fn datagen_usage() -> String {
         DATAGEN_VALUES,
         DATAGEN_VERIFY,
         DATAGEN_WALK,
+        DATAGEN_LINES,
     ];
     let usages = commands.map(|help| help.split("\n\n").next().unwrap_or(help));
     usages.join("\n")
@@ -60,10 +62,10 @@ Prints an SPSA tuner's input block: one line for each search constant a tune
 may move, with its default, range and step.";
 
 const DATAGEN: &str = "\
-usage: cadence datagen <run | repair | values | verify | walk> ...
+usage: cadence datagen <run | repair | values | verify | walk | lines> ...
 
 Self-play games in packed chunks. Run `cadence datagen <command> --help` for
-each command. run, repair, values and verify are built only with the
+each command. run, repair, values, verify and lines are built only with the
 packed-datagen feature.";
 
 const DATAGEN_RUN: &str = "\
@@ -167,6 +169,17 @@ taking its rook, and the score `none` where no depth finished.
   --net FILE           this network file in place of the shipped one, refused
                        unless its header says self-play";
 
+const DATAGEN_LINES: &str = "\
+usage: cadence datagen lines PATH...
+
+Prints every game of the chunks as a line `cadence datagen walk` reads: the
+position its first stored move is played from as a FEN, then `moves` and the
+stored moves. Castling is written as the king taking its rook, and each
+castling right by its rook's file. A line starting with `#` names each chunk
+before its games, which come in the chunk's order, so a line's moves match the
+values `cadence datagen values` writes for that game one for one. Built only
+with the packed-datagen feature.";
+
 #[cfg(test)]
 mod tests {
     use super::{datagen_usage, text};
@@ -187,6 +200,7 @@ mod tests {
             "datagen values",
             "datagen verify",
             "datagen walk",
+            "datagen lines",
         ] {
             let help = text(&words(line)).unwrap_or_else(|| panic!("no help for {line}"));
             assert!(
@@ -201,7 +215,7 @@ mod tests {
     #[test]
     fn the_datagen_usage_is_each_subcommand_s_own() {
         let usage = datagen_usage();
-        let commands = ["run", "repair", "values", "verify", "walk"];
+        let commands = ["run", "repair", "values", "verify", "walk", "lines"];
         for command in commands {
             let help = text(&words(&format!("datagen {command}"))).expect("its help");
             let own = help.split("\n\n").next().expect("a first paragraph");

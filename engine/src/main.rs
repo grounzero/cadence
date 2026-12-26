@@ -24,7 +24,7 @@ const SUBCOMMANDS: &[(&str, &str)] = &[
     ),
     (
         "datagen",
-        "self-play games in packed chunks: datagen run, repair, values and verify, with the packed-datagen feature | datagen walk",
+        "self-play games in packed chunks: datagen run, repair, values, verify and lines, with the packed-datagen feature | datagen walk",
     ),
 ];
 
