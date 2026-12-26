@@ -219,12 +219,44 @@ Report security problems privately through **Report a vulnerability** on the Sec
 - [Lichess](https://lichess.org) and
   [lichess-bot](https://github.com/lichess-bot-devs/lichess-bot), where
   Cadence plays as Mithandros.
-- The authors of [Ethereal](https://github.com/AndyGrant/Ethereal),
+- The authors of [akimbo](https://github.com/jw1912/akimbo),
+  [Alexandria](https://github.com/PGG106/Alexandria),
+  [Berserk](https://github.com/jhonnold/berserk),
+  [Black Marlin](https://github.com/jnlt3/blackmarlin),
+  [Caissa](https://github.com/Witek902/Caissa),
+  [Carp](https://github.com/dede1751/carp),
+  [Cinder](https://github.com/brunocodutra/cinder),
+  [Clover](https://github.com/lucametehau/CloverEngine),
+  [Ethereal](https://github.com/AndyGrant/Ethereal),
+  [Fructosita](https://github.com/josantesbo/Fructosita-Chess-Engine),
+  [FunComp](https://github.com/Moxnar/FunComp),
+  [Gaia](https://github.com/jromang/gaiachess),
+  [Halogen](https://github.com/KierenP/Halogen),
+  [Hobbes](https://github.com/kelseyde/hobbes-chess-engine),
+  [Integral](https://github.com/aronpetko/integral),
+  [Jackal](https://github.com/TomaszJaworski777/Jackal),
+  [Minke](https://github.com/enfmarinho/Minke),
   [Obsidian](https://github.com/gab8192/Obsidian),
+  [pawnocchio](https://github.com/JonathanHallstrom/pawnocchio),
+  [PlentyChess](https://github.com/Yoshie2000/PlentyChess),
+  [Princhess](https://github.com/princesslana/princhess),
   [Reckless](https://github.com/codedeliveryservice/Reckless),
-  [Stockfish](https://github.com/official-stockfish/Stockfish) and
-  [Weiss](https://github.com/TerjeKir/weiss), whose open-source engines were
-  studied to understand the techniques Cadence implements in its own code.
+  [Renegade](https://github.com/pkrisz99/Renegade),
+  [Seer](https://github.com/connormcmonigle/seer-nnue),
+  [Stockfish](https://github.com/official-stockfish/Stockfish),
+  [Svart](https://github.com/1337crisis/svart),
+  [Titan](https://github.com/jeff-pow/Titan),
+  [Triumviratus](https://github.com/Tors3/Triumviratus),
+  [Velvet](https://github.com/mhonert/velvet-chess),
+  [Weiawaga](https://github.com/Heiaha/Weiawaga) and
+  [Weiss](https://github.com/TerjeKir/weiss), whose engines were studied to
+  understand the techniques Cadence implements in its own code.
+- The authors of [JustBot](https://github.com/HasanFakih21/JustBot),
+  [Luminex](https://github.com/changcheng967/Luminex),
+  [Lynx](https://github.com/lynx-chess/Lynx) and
+  [Viridithas](https://github.com/cosmobobak/viridithas), whose release notes,
+  commit messages, write-ups and published test results were studied for the
+  same purpose.
 
 ## License
 
