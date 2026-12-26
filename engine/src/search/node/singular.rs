@@ -13,9 +13,10 @@ use crate::search::{Expected, Search};
 use crate::transposition_table::Hit;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// `Ok` says whether the table's move is singular, so that the caller can extend it. `Err` ends
-    /// the node with the value inside, either because the search was stopped or because another
-    /// move beats `beta` too, which is called multicut.
+    /// `Ok` is how many plies to add to the table's move: 1 if it is singular, and -1 if another
+    /// move comes close to it and the node looks likely to cut. `Err` ends the node with the value
+    /// inside, either because the search was stopped or because another move beats `beta` too,
+    /// which is called multicut.
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
@@ -24,11 +25,12 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ply: usize,
         kind: Expected,
         (beta, ceiling): (Score, Score),
-    ) -> Result<bool, Score> {
+    ) -> Result<i32, Score> {
         let admitted = singular_admission(listed, depth, ply, &self.tunables);
         let (Some(hit), Some(s_beta)) = (listed, admitted) else {
-            return Ok(false);
+            return Ok(0);
         };
+        let cut = kind == Expected::Cut;
         // The verification's window is closed, so a PV node's kind cannot be kept. It becomes
         // `All`, because the verification fails low when the move is singular; any other node
         // keeps its own.
@@ -41,13 +43,21 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if self.run.aborted {
             return Err(ABORTED);
         }
-        // When `beta` is a mate or tablebase score, a shallower search is not enough to end the
-        // node. A ceiling below the singular beta means the tablebases prove that score wrong.
-        if v >= s_beta && s_beta >= beta && !score::is_decisive(beta) && s_beta <= ceiling {
+        if v < s_beta {
+            return Ok(1);
+        }
+        // When `beta` is a mate or tablebase score, a shallower search is not enough to judge the
+        // move by. A ceiling below the singular beta means the tablebases prove that score wrong.
+        if score::is_decisive(beta) || s_beta > ceiling {
+            return Ok(0);
+        }
+        if s_beta >= beta {
             self.stats.multicut_cutoffs.add_one();
             return Err(s_beta);
         }
-        Ok(v < s_beta)
+        // Another move comes close, so if the node is likely to cut whichever is tried first, the
+        // table's move needs less depth.
+        Ok(-i32::from(cut || score::from_tt(hit.score, ply) >= beta))
     }
 
     /// The move's slot is cleared before the stop is checked, so that a stopped search does not

@@ -2,7 +2,8 @@
 
 //! How much deeper or shallower a move is searched, and when to ask if the table's move is
 //! singular. A second search can undo each late move's reduction, but not [`iir_reduction`], the
-//! null move's or a verification's; rules that skip without any search are in `pruning`.
+//! null move's, a verification's or the ply that the table's move loses when another move comes
+//! close to it; rules that skip without any search are in `pruning`.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move, PieceType};
