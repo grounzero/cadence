@@ -241,6 +241,7 @@ impl Table {
     pub fn with_buckets(buckets: usize) -> Option<Table> {
         let mut v: Vec<Bucket> = Vec::new();
         v.try_reserve_exact(buckets).ok()?;
+        cadence_unsafe::ask_for_huge_pages(v.spare_capacity_mut());
         v.resize_with(buckets, Bucket::empty);
         Some(Table {
             buckets: v.into_boxed_slice(),

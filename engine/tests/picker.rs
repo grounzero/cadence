@@ -183,6 +183,51 @@ fn the_picker_yields_the_sorted_order_in_every_position() {
     assert!(nodes > 4_000, "only {nodes} nodes checked");
 }
 
+/// A search may leave the quiet moves out until the picker asks for them. That must not change what
+/// is handed out, or the bench would change with it.
+#[test]
+fn quiet_moves_added_on_request_come_in_the_same_order() {
+    let history = searched_history();
+    let nodes = each_node(
+        &butterfly(&history),
+        |fen, b, mut list, start, killers, side| {
+            let mut late = MoveList::new();
+            let mut quiets = Vec::new();
+            for (i, m) in list.iter().enumerate() {
+                if i < start || m.is_noisy() {
+                    late.push(m);
+                } else {
+                    quiets.push(m);
+                }
+            }
+            let (mut slots, mut late_slots) = (fresh(), fresh());
+            let mut whole = Picker::new(b, &mut list, start, killers, &mut slots);
+            let mut picker =
+                Picker::new(b, &mut late, start, killers, &mut late_slots).quiets_due(true);
+            let mut asked = 0;
+            loop {
+                let want = whole.next(b, &mut list, &mut slots, || *side);
+                let add = |added: &mut MoveList| {
+                    asked += 1;
+                    for &m in &quiets {
+                        added.push(m);
+                    }
+                };
+                let got = picker.next_with(b, &mut late, &mut late_slots, || *side, add);
+                assert_eq!(got, want, "{fen}: start {start}, killers {killers:?}");
+                assert_eq!(picker.exchanges(), whole.exchanges(), "{fen}");
+                let early =
+                    want.is_some_and(|(m, i, _)| i < start || (m.is_noisy() && !whole.lost()));
+                assert_eq!(asked, usize::from(!early), "{fen}: asked at {want:?}");
+                if want.is_none() {
+                    break;
+                }
+            }
+        },
+    );
+    assert!(nodes > 4_000, "only {nodes} nodes checked");
+}
+
 /// The history changes while the earlier moves are searched, so the picker must ask for it only
 /// when it reaches the first quiet move that is not a killer, and only once.
 #[test]

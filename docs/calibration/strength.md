@@ -16,8 +16,8 @@ games alone. Versions after each one listed have not been measured this way.
 
 ## CCRL Blitz
 
-CCRL Blitz lists Cadence 0.6.0 at 2815 ± 17 from 991 games, as of
-2026-12-12 ([CCRL's page](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit)).
+CCRL Blitz lists Cadence 0.6.0 at 2817 ± 17 from 1,023 games, as of
+2026-12-25 ([CCRL's page](https://computerchess.org.uk/404/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.6.0%2064-bit)).
 
 That is CCRL's own rating, from games its testers played, and not one of
 the estimates above. Those are the project's own estimates: 0.6.0-rc.3's
@@ -25,10 +25,10 @@ the estimates above. Those are the project's own estimates: 0.6.0-rc.3's
 
 ## CCRL 40/15
 
-CCRL 40/15 lists 3324 ± 41 under the name Cadence 0.7.1
+CCRL 40/15 lists 3351 ± 31 under the name Cadence 0.7.1
 ([CCRL's page](https://computerchess.org.uk/4040/cgi/engine_details.cgi?print=Details&each_game=1&eng=Cadence%200.7.1%2064-bit)).
-Its games began on 2026-11-26, before 0.7.1 was released on 2026-12-04, so
-the rating is shown here against 0.7.0.
+Its 274 games, as of 2026-12-24, are a mix of 0.7.0 and 0.7.1, and the
+rating is shown here against 0.7.1, the version CCRL names.
 
 That is CCRL's own rating too, and not one of the estimates above.
 

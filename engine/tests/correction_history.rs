@@ -268,17 +268,6 @@ fn a_search_is_still_a_function_of_the_position_and_the_depth() {
 }
 
 #[test]
-fn a_node_in_check_contributes_nothing() {
-    // A node in check has no static evaluation, so there is no error to record.
-    let (_, updates, _) = search_to("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", 2);
-    let (_, deep, _) = search_to("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", DEPTH);
-    assert!(
-        deep >= updates,
-        "a deeper search of one position folds in at least as many"
-    );
-}
-
-#[test]
 fn the_correction_is_bounded_where_the_search_reads_it() {
     // A larger correction could push an ordinary score in among the mate scores.
     let mut t = CorrectionHistory::new();

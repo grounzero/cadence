@@ -273,6 +273,9 @@ pub struct Picker {
     /// Where the losing captures begin, once the quiet moves have been put in front of them.
     losing: usize,
     quiets: usize,
+    /// Whether the list holds no quiet moves yet, and they are to be asked for when they are
+    /// reached.
+    due: bool,
     exchanges: u32,
     lost: bool,
     killers: [Move; 2],
@@ -311,6 +314,7 @@ impl Picker {
             demoted: 0,
             losing: moves.len(),
             quiets: 0,
+            due: false,
             exchanges: 0,
             lost: false,
             killers,
@@ -318,11 +322,19 @@ impl Picker {
         }
     }
 
+    /// For a list that holds only the noisy moves and the ones at its head. [`Picker::next_with`]
+    /// then adds the quiet moves when they are reached.
+    #[must_use]
+    pub fn quiets_due(mut self, due: bool) -> Picker {
+        self.due = due;
+        self
+    }
+
     /// Returns a move, its index in the list, and how many quiet moves came before it, whether or
     /// not those were searched. `tables` is called only when the quiet moves are reached, so that
     /// they are ranked by what the searches of the earlier moves learned.
-    // This and `place` are forced inline because the compiler may otherwise choose to call them,
-    // which measured about one percent slower on the bench.
+    // This, `next_with` and `place` are forced inline because the compiler may otherwise choose to
+    // call them, which measured about one percent slower on the bench.
     #[inline(always)]
     pub fn next<'t>(
         &mut self,
@@ -331,11 +343,25 @@ impl Picker {
         slots: &mut [Slot],
         tables: impl FnOnce() -> Tables<'t>,
     ) -> Option<(Move, usize, usize)> {
-        let moves = list.as_mut_slice();
-        if !self.place(board, moves, slots, tables) {
+        self.next_with(board, list, slots, tables, |_| {})
+    }
+
+    /// As [`Picker::next`]. `quiets` adds the quiet moves to the end of the list, and is called at
+    /// most once, when every noisy move that keeps material has been handed out.
+    // Forced inline for the reason given at `next`.
+    #[inline(always)]
+    pub fn next_with<'t>(
+        &mut self,
+        board: &Board,
+        list: &mut MoveList,
+        slots: &mut [Slot],
+        tables: impl FnOnce() -> Tables<'t>,
+        quiets: impl FnOnce(&mut MoveList),
+    ) -> Option<(Move, usize, usize)> {
+        if !self.place(board, list, slots, tables, quiets) {
             return None;
         }
-        let m = moves[self.next];
+        let m = list.as_slice()[self.next];
         self.lost = self.next >= self.start
             && matches!(
                 slots[self.next].band(),
@@ -368,18 +394,31 @@ impl Picker {
     fn place<'t>(
         &mut self,
         board: &Board,
-        moves: &mut [Move],
+        list: &mut MoveList,
         slots: &mut [Slot],
         tables: impl FnOnce() -> Tables<'t>,
+        quiets: impl FnOnce(&mut MoveList),
     ) -> bool {
         let mut tables = Some(tables);
+        let mut quiets = Some(quiets);
         loop {
+            let moves = list.as_mut_slice();
             match self.stage {
                 Stage::Head if self.next < self.start => return true,
                 Stage::Head => self.stage = Stage::Noisy,
                 Stage::Noisy => {
                     let u = self.next + self.demoted;
                     if u == self.noisy_end {
+                        if self.due
+                            && let Some(quiets) = quiets.take()
+                        {
+                            quiets(list);
+                            let added = self.noisy_end..list.len();
+                            for (generated, slot) in slots[added].iter_mut().enumerate() {
+                                *slot = Slot::new(0, generated as u8, Band::Quiet);
+                            }
+                            self.due = false;
+                        }
                         self.stage = Stage::Killer(0);
                         continue;
                     }

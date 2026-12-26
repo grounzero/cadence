@@ -241,9 +241,21 @@ fn a_ponder_does_not_answer_on_its_own_budget() {
     );
 }
 
-/// With several threads too, the search that answers must be given the hit flag, or the answer
-/// comes only from the session's deadline watch, once the whole hard budget is spent. The limit
-/// here is too long to tell the two apart.
+/// A search that misses the hit is answered for by the session's deadline watch, once the whole
+/// hard budget is spent. That `bestmove` looks like any other, but the line before it says why.
+fn assert_the_search_answered(out: &[String], hit: &str) {
+    assert!(
+        out.last().is_some_and(|l| l.starts_with("bestmove ")),
+        "no move after {hit}: {out:?}"
+    );
+    assert!(
+        !out.iter().any(|l| l.contains("held up")),
+        "the session answered for the search after {hit}: {out:?}"
+    );
+}
+
+/// With several threads too, the search that answers must be given the hit. A helper that missed
+/// it would not show here, because the end of the main search stops every helper.
 #[test]
 fn a_ponderhit_is_answered_at_more_than_one_thread() {
     let out = Engine::within(Duration::from_secs(30), || {
@@ -262,15 +274,11 @@ fn a_ponderhit_is_answered_at_more_than_one_thread() {
         e.quit();
         out
     });
-    assert!(
-        out.last().is_some_and(|l| l.starts_with("bestmove ")),
-        "no move after ponderhit at Threads=4: {out:?}"
-    );
+    assert_the_search_answered(&out, "a ponderhit at Threads=4");
 }
 
 /// A ponder that has finished its iterations waits to be told, and a hit that comes then must end
-/// that wait. Otherwise the answer comes only from the session's deadline watch, once the whole
-/// hard budget is spent.
+/// that wait.
 #[test]
 fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
     for threads in [1, 2] {
@@ -293,9 +301,9 @@ fn a_ponderhit_after_the_ponder_has_finished_is_answered() {
             e.quit();
             out
         });
-        assert!(
-            out.last().is_some_and(|l| l.starts_with("bestmove ")),
-            "no move after a ponderhit on a finished ponder at Threads={threads}: {out:?}"
+        assert_the_search_answered(
+            &out,
+            &format!("a ponderhit on a finished ponder at Threads={threads}"),
         );
     }
 }

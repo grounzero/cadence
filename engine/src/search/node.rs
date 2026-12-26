@@ -5,7 +5,8 @@
 
 use cadence_core::position::Board;
 use cadence_core::{
-    Colour, MAX_MOVES, MAX_PLY, Move, MoveList, generate_legal, has_legal_move, is_legal,
+    Colour, MAX_MOVES, MAX_PLY, Move, MoveList, append_quiet, generate_legal, generate_noisy,
+    has_legal_move, is_legal,
 };
 
 #[cfg(debug_assertions)]
@@ -188,9 +189,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Move::NULL
         };
         self.stats.stored_first.add_if(!stored.is_null());
+        // Out of check the quiet moves are made only when the picker reaches them, because at many
+        // nodes a noisy move cuts first.
+        let mut quiets_due = S::STORED_FIRST && !in_check;
         let mut legal = MoveList::new();
         if stored.is_null() {
-            legal = generate_legal(board);
+            legal = if quiets_due {
+                generate_noisy(board)
+            } else {
+                generate_legal(board)
+            };
+            if quiets_due && legal.is_empty() {
+                append_quiet(board, &mut legal);
+                quiets_due = false;
+            }
             if legal.is_empty() {
                 return if in_check { mated_in(ply) } else { DRAW };
             }
@@ -257,7 +269,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             self.remember_history(board, ply, &[stored], 0, &searched, depth);
         } else {
             if !stored.is_null() {
-                legal = generate_legal(board);
+                legal = if quiets_due {
+                    generate_noisy(board)
+                } else {
+                    generate_legal(board)
+                };
             }
             // The table's move is ordered first, and the others are ranked by the histories as they
             // stand after its search.
@@ -266,19 +282,32 @@ impl<S: crate::search::Settings> Search<'_, S> {
             } else {
                 found.tt_move
             };
-            let (killers, mut picker, contexts) = self.order(board, &mut legal, first, ply);
+            let (killers, mut picker, contexts) =
+                self.order(board, &mut legal, first, ply, quiets_due);
 
+            // The number of moves is not known until the quiet ones are made. Assuming the most is
+            // safe, because the rule skips a quiet move only once enough others have come first.
+            let count = if quiets_due { usize::MAX } else { legal.len() };
             // This rule and the futility margin can skip the same move; asking one before the other
             // changes only which counter goes up.
-            let give_up = lmp_index(&self.tunables, in_check, pv, depth, legal.len(), alpha)
-                .filter(|_| clock_open);
+            let give_up =
+                lmp_index(&self.tunables, in_check, pv, depth, count, alpha).filter(|_| clock_open);
             self.stats.lmp_nodes.add_if(give_up.is_some());
 
-            while let Some((m, i, quiet_index)) =
-                picker.next(board, &mut legal, &mut self.slots[ply], || {
-                    self.heuristics.quiet_tables(us, contexts)
-                })
-            {
+            while let Some((m, i, quiet_index)) = picker.next_with(
+                board,
+                &mut legal,
+                &mut self.slots[ply],
+                || self.heuristics.quiet_tables(us, contexts),
+                |list| {
+                    let start = list.len();
+                    append_quiet(board, list);
+                    // A quiet stored move is at the head of the list already.
+                    if !stored.is_null() && !stored.is_noisy() {
+                        list.remove_from(start, stored);
+                    }
+                },
+            ) {
                 // Already searched, above the loop.
                 if i == 0 && !stored.is_null() {
                     continue;
@@ -381,8 +410,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         legal: &mut MoveList,
         tt_move: Move,
         ply: usize,
+        quiets_due: bool,
     ) -> ([Move; 2], Picker, [Frame; OFFSETS.len()]) {
-        let ordered = usize::from(order_first(legal, tt_move));
+        // The list has no quiet moves yet, so a quiet table move is not there to be moved up and
+        // has to be added.
+        let ordered = if quiets_due && !tt_move.is_null() && !tt_move.is_noisy() {
+            legal.push_front(tt_move);
+            1
+        } else {
+            usize::from(order_first(legal, tt_move))
+        };
         let killers = self.heuristics.killers[ply];
         // Read once here: these belong to earlier plies, so no child changes them.
         let contexts = OFFSETS
@@ -390,7 +427,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         for context in contexts {
             self.stats.continuation_absent.add_if(context.is_none());
         }
-        let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply]);
+        let picker = Picker::new(board, legal, ordered, killers, &mut self.slots[ply])
+            .quiets_due(quiets_due);
         (killers, picker, contexts)
     }
 

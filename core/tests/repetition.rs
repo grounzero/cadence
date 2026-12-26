@@ -8,7 +8,7 @@
 mod support;
 
 use cadence_core::position::Board;
-use cadence_core::{Move, generate_legal};
+use cadence_core::{Move, Square, generate_legal};
 
 const P0: &str = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
 
@@ -116,14 +116,16 @@ fn returning_to_an_interior_node_inside_the_tree_is_a_repetition() {
 
 #[test]
 fn a_different_side_to_move_is_a_different_position() {
-    // White's king is back on e1 after three moves, but Black's is on d7, so this is not the root
-    // again.
-    let mut board = Board::from_fen(P0).expect("P0 parses");
-    line(&mut board, "e1d1 e8d8 d1d2 d8d7 d2e1");
+    // White's king comes back in three moves and Black's in two, so only the side to move differs
+    // from the root.
+    let root = Board::from_fen(P0).expect("P0 parses");
+    let mut board = root.duplicate();
+    line(&mut board, "e1d1 e8d8 d1d2 d8e8 d2e1");
+    assert_ne!(board.side_to_move(), root.side_to_move());
+    for square in Square::all() {
+        assert_eq!(board.piece_at(square), root.piece_at(square), "{square}");
+    }
     assert!(!board.is_repetition());
-    // Black's next move does bring back the root.
-    line(&mut board, "d7e8");
-    assert!(board.is_repetition());
 }
 
 /// The two earlier occurrences are in the game's history, so a scan that stopped at the root would

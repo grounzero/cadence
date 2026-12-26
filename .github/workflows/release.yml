@@ -465,7 +465,19 @@ jobs:
             --jq '.total_count')
           [ "$passed" -gt 0 ] \
             || { echo "::error::no push run of CI has passed at $COMMIT, so nothing is drafted from it"; exit 1; }
-          echo "$COMMIT is on main and CI passed there"
+          # CI can pass on main without running the seven installer tests. So they must have passed
+          # at this commit, in one run.
+          tested=false
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&per_page=100" \
+            --jq '.workflow_runs[] | select(.event != "pull_request") | .id'); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              --jq '[.jobs[] | select((.name | startswith("install.")) and .conclusion == "success")] | length')
+            echo "CI run $run passed $n of the seven installer tests"
+            [ "$n" -ne 7 ] || tested=true
+          done
+          [ "$tested" = true ] \
+            || { echo "::error::no run of CI has passed all seven installer tests at $COMMIT: run ci.yml by hand at the tag, then run this job again"; exit 1; }
+          echo "$COMMIT is on main, and CI and the installer tests passed there"
 
       # A published version is never attested again, so that a second run cannot vouch for a rebuild
       # of it. The draft step checks once more, for a release published while this ran.

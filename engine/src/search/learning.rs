@@ -128,13 +128,38 @@ impl<S: crate::search::Settings> Search<'_, S> {
 #[cfg(test)]
 mod tests {
     use crate::continuation_history;
+    use crate::correction_history::CorrectionKeys;
     use crate::history;
+    use crate::position::Position;
+    use crate::score::points;
     use crate::search::Search;
     use crate::search::node::Searched;
-    use crate::transposition_table::Table;
+    use crate::transposition_table::{Bound, Table};
     use cadence_core::position::Board;
     use cadence_core::{START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::AtomicBool;
+
+    /// A node in check has no evaluation, so there is no error to learn from. In the second
+    /// position the rook gives no check, which shows that nothing else refuses the result.
+    #[test]
+    fn a_node_in_check_learns_no_correction() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = Search::new(&stop, &tt);
+        for (fen, learned) in [
+            ("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", 0),
+            ("4k3/8/8/8/8/8/7r/R3K3 w Q - 0 1", 1),
+        ] {
+            let board = Position::new(Board::from_fen(fen).expect("a rook each"));
+            let legal = generate_legal(&board);
+            let quiet = legal.iter().find(|m| !m.is_noisy()).expect("a quiet move");
+            let keys = CorrectionKeys::of(&board);
+            let us = board.side_to_move();
+            search.corrected_eval(&board, 1, board.in_check(), &keys, us, None);
+            search.remember_correction(&keys, us, 1, points(50), quiet, Bound::Exact, 3);
+            assert_eq!(search.stats.corrhist_updates.get(), learned, "{fen}");
+        }
+    }
 
     /// Reads the entries themselves, because the search's own counters leave out skipped moves
     /// before they count and so could not show this.
