@@ -5,7 +5,7 @@
 [![Latest release](https://img.shields.io/github/v/release/grounzero/cadence?label=latest%20release)](https://github.com/grounzero/cadence/releases/latest)
 [![Pre-release](https://img.shields.io/github/v/release/grounzero/cadence?include_prereleases&label=pre-release)](https://github.com/grounzero/cadence/releases)
 
-Cadence is a Rust chess engine that plays standard chess, Chess960 and double Chess960 (DFRC). Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros), where it also chats about its games.
+Cadence is a chess engine written in Rust, with an alpha-beta search, a neural network evaluation (NNUE) and Syzygy tablebase support. It plays standard chess, Chess960 and double Chess960 (DFRC). Play it on Lichess as [Mithandros](https://lichess.org/@/Mithandros), where it also chats about its games.
 
 ## Strength
 
@@ -51,6 +51,8 @@ On x86-64 Windows and Linux, use the `avx512` build if your processor supports i
 chmod +x cadence-<version>-<build>
 xattr -d com.apple.quarantine cadence-<version>-<build>   # macOS only
 ```
+
+**Android**: use a chess app that can load engine files, such as [DroidFish](https://f-droid.org/packages/org.petero.droidfish/), and add the `linux-aarch64-musl` file to it.
 
 ### Install with a script
 
@@ -219,12 +221,13 @@ Report security problems privately through **Report a vulnerability** on the Sec
 - [Lichess](https://lichess.org) and
   [lichess-bot](https://github.com/lichess-bot-devs/lichess-bot), where
   Cadence plays as Mithandros.
-- The authors of [Ethereal](https://github.com/AndyGrant/Ethereal),
+- [Stockfish](https://github.com/official-stockfish/Stockfish),
+  [Berserk](https://github.com/jhonnold/berserk),
+  [Ethereal](https://github.com/AndyGrant/Ethereal),
   [Obsidian](https://github.com/gab8192/Obsidian),
-  [Reckless](https://github.com/codedeliveryservice/Reckless),
-  [Stockfish](https://github.com/official-stockfish/Stockfish) and
-  [Weiss](https://github.com/TerjeKir/weiss), whose open-source engines were
-  studied to understand the techniques Cadence implements in its own code.
+  [PlentyChess](https://github.com/Yoshie2000/PlentyChess),
+  [Reckless](https://github.com/codedeliveryservice/Reckless) and many others,
+  for sharing their ideas.
 
 ## License
 
