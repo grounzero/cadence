@@ -215,8 +215,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let listed = !stored.is_null() || legal.contains(found.tt_move);
         let hit = found.hit.filter(|_| listed);
         let window = (beta, found.bounds.1);
-        let singular = match self.singular_verdict(board, hit, depth, ply, kind, window) {
-            Ok(singular) => singular,
+        let verdict = match self.singular_verdict(board, hit, depth, ply, kind, window) {
+            Ok(verdict) => verdict,
             Err(score) => return score,
         };
 
@@ -242,7 +242,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let cut = !stored.is_null() && {
             searched.set(0);
             self.make(board, ply, stored);
-            let ext = self.extend(board, board.in_check(), singular, ply);
+            let ext = self.extend(board, board.in_check(), verdict, ply);
             let child = child_depth(depth, ext);
             let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
@@ -327,7 +327,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.make(board, ply, m);
                 // Costs nothing once the move is made, and moves that give check are not reduced.
                 let gives_check = board.in_check();
-                let ext = self.extend(board, gives_check, singular && m == found.tt_move, ply);
+                let asked = if m == found.tt_move { verdict } else { 0 };
+                let ext = self.extend(board, gives_check, asked, ply);
                 let child = child_depth(depth, ext);
                 // The first move gets the node's whole window. Each later one is first asked only
                 // whether it beats alpha, which is cheaper to answer.
@@ -455,11 +456,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
     /// position after the move and writes the child's count of extensions. A singular move is
     /// extended even if it is a check from far ahead, and one that would be extended as a check too
     /// still gets only one ply.
-    pub(super) fn extend(&mut self, board: &Board, check: bool, singular: bool, ply: usize) -> i32 {
+    pub(super) fn extend(&mut self, board: &Board, check: bool, verdict: i32, ply: usize) -> i32 {
         let taken = self.extensions[ply];
         let checked = extension(board, check, ply + 1, self.root_depth);
-        let singular = singular && within_reach(ply + 1, self.root_depth);
-        let asked = checked.max(u32::from(singular)).cast_signed();
+        let singular = verdict > 0 && within_reach(ply + 1, self.root_depth);
+        // A check may decide the line, so a doubt about the move does not make its search
+        // shallower.
+        let asked = if check || verdict > 0 {
+            checked.max(u32::from(singular)).cast_signed()
+        } else {
+            verdict
+        };
         let ext = if asks_singular(&self.tunables) {
             let room = i32::try_from(self.reach[ply].saturating_sub(taken)).unwrap_or(i32::MAX);
             granted(asked, taken, self.root_depth).min(room)

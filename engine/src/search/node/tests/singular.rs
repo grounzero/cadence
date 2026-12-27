@@ -306,27 +306,41 @@ fn a_singular_move_takes_one_ply_however_it_is_granted() {
     search.tunables = asking();
     search.root_depth = 8;
     let board = Board::from_fen(MIDDLEGAME).expect("the middlegame");
-    for (check, singular, want) in [
-        (false, false, 0),
-        (true, false, 1),
-        (false, true, 1),
-        (true, true, 1),
-    ] {
+    for (check, verdict, want) in [(false, 0, 0), (true, 0, 1), (false, 1, 1), (true, 1, 1)] {
         search.extensions[3] = 2;
         assert_eq!(
-            search.extend(&board, check, singular, 3),
+            search.extend(&board, check, verdict, 3),
             want,
-            "{check} {singular}"
+            "{check} {verdict}"
         );
         assert_eq!(search.extensions[4], 2 + want.unsigned_abs());
         search.extensions[3] = 8;
         assert_eq!(
-            search.extend(&board, check, singular, 3),
+            search.extend(&board, check, verdict, 3),
             0,
-            "at the cap: {check} {singular}"
+            "at the cap: {check} {verdict}"
         );
     }
     assert_eq!(search.stats.singular_extensions.get(), 1);
+}
+
+/// The ply a doubted move loses must not be counted as an extension given back, or a line could be
+/// extended past its limit later.
+#[test]
+fn a_doubted_table_move_loses_a_ply_unless_it_gives_check() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = Search::new(&stop, &tt);
+    search.tunables = asking();
+    search.root_depth = 8;
+    let board = Board::from_fen(MIDDLEGAME).expect("the middlegame");
+    for taken in [2, 8] {
+        search.extensions[3] = taken;
+        assert_eq!(search.extend(&board, false, -1, 3), -1, "{taken} taken");
+        assert_eq!(search.extensions[4], taken, "{taken} taken");
+    }
+    search.extensions[3] = 2;
+    assert_eq!(search.extend(&board, true, -1, 3), 1);
 }
 
 /// The limit on the count of extensions comes with the singular question, so with the question off
@@ -343,7 +357,7 @@ fn the_handcrafted_set_neither_asks_nor_caps() {
     search.root_depth = 8;
     search.extensions[3] = 8;
     let board = Board::from_fen(MIDDLEGAME).expect("the middlegame");
-    assert_eq!(search.extend(&board, true, false, 3), 1);
+    assert_eq!(search.extend(&board, true, 0, 3), 1);
 }
 
 /// A queen's check on a bare king is not extended for being a check, because there is nearly always
@@ -357,9 +371,9 @@ fn a_singular_check_from_far_ahead_still_takes_its_ply() {
     search.root_depth = 8;
     let board = Board::from_fen("k7/8/8/8/8/8/8/Q6K b - - 0 1").expect("a queen's check");
     assert!(board.in_check(), "no check to extend");
-    for (singular, want) in [(false, 0), (true, 1)] {
+    for (verdict, want) in [(-1, 0), (0, 0), (1, 1)] {
         search.extensions[3] = 2;
-        assert_eq!(search.extend(&board, true, singular, 3), want, "{singular}");
+        assert_eq!(search.extend(&board, true, verdict, 3), want, "{verdict}");
     }
     assert_eq!(search.stats.singular_extensions.get(), 1);
 }
@@ -465,11 +479,11 @@ fn a_singular_table_move_that_checks_is_extended_once() {
 
 /// Either pawn can take the queen, so leaving one capture out does not lower the score.
 #[test]
-fn two_moves_that_hold_extend_neither() {
+fn two_moves_that_hold_take_a_ply_from_the_table_move_at_a_cut_node() {
     let lower = (Bound::Lower, 100);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), HIGH_WINDOW);
     assert_eq!((found.tests, found.multicuts), (1, 0));
-    assert_eq!(depths_of(&found.calls, found.table_move), [3]);
+    assert_eq!(depths_of(&found.calls, found.table_move), [2]);
 }
 
 /// Depth 4 is too shallow for `ProbCut`, which would otherwise end the node first.
@@ -761,7 +775,11 @@ fn a_shortened_node_holds_its_lines_to_the_shortened_depth() {
 }
 
 /// Asks for the verdict directly, because in a whole search another rule could end the node first.
-fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>, u64, Score) {
+fn verdict_on_two_captures(
+    beta: Score,
+    ceiling: Score,
+    kind: Expected,
+) -> (Result<i32, Score>, u64, Score) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
@@ -771,7 +789,7 @@ fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>,
     tt.store(key, capture, 100, 3, Bound::Lower);
     search.root_depth = 4;
     let hit = tt.probe(key);
-    let verdict = search.singular_verdict(&mut board, hit, 4, 1, Expected::Cut, (beta, ceiling));
+    let verdict = search.singular_verdict(&mut board, hit, 4, 1, kind, (beta, ceiling));
     let margin = Tunables::HCE.get(Tunable::SingularMargin);
     let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
     (verdict, search.stats.multicut_cutoffs.get(), s_beta)
@@ -782,21 +800,53 @@ fn verdict_on_two_captures(beta: Score, ceiling: Score) -> (Result<bool, Score>,
 #[test]
 fn multicut_refuses_a_table_beta_and_the_decided_edge() {
     for beta in [score::tb_loss_in(4), -score::TB_WIN_IN_MAX_PLY] {
-        let (verdict, multicuts, _) = verdict_on_two_captures(beta, INFINITE);
-        assert_eq!((verdict, multicuts), (Ok(false), 0), "beta {beta}");
+        let (verdict, multicuts, _) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
+        assert_eq!((verdict, multicuts), (Ok(0), 0), "beta {beta}");
     }
     let beta = score::above(-score::TB_WIN_IN_MAX_PLY);
-    let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE);
+    let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
     assert_eq!((verdict, multicuts), (Err(s_beta), 1), "beta {beta}");
+}
+
+/// A losing tablebase beta lies below the singular beta, where only multicut could act. A winning
+/// one lies above it, so this alone shows that the table's move keeps its depth there too.
+#[test]
+fn a_winning_tablebase_beta_does_not_shorten_the_table_move() {
+    let beta = score::tb_win_in(4);
+    let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
+    assert!(s_beta < beta, "multicut answers first");
+    assert_eq!((verdict, multicuts), (Ok(0), 0));
 }
 
 /// The ceiling is the most that the tablebases allow the node. It is given directly here, so that
 /// no table files are needed.
 #[test]
 fn multicut_holds_to_the_ceiling_it_is_given() {
-    let (_, _, s_beta) = verdict_on_two_captures(INFINITE, INFINITE);
-    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, score::below(s_beta));
-    assert_eq!((verdict, multicuts), (Ok(false), 0));
-    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, s_beta);
+    let (_, _, s_beta) = verdict_on_two_captures(INFINITE, INFINITE, Expected::Cut);
+    let (verdict, multicuts, _) =
+        verdict_on_two_captures(s_beta, score::below(s_beta), Expected::Cut);
+    assert_eq!((verdict, multicuts), (Ok(0), 0));
+    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, s_beta, Expected::Cut);
     assert_eq!((verdict, multicuts), (Err(s_beta), 1));
+}
+
+/// Beta is above the singular beta throughout, so that multicut does not end the node first.
+#[test]
+fn a_second_good_move_is_a_doubt_only_where_the_node_looks_like_a_cut() {
+    let stored = score::from_tt(100, 1);
+    let past = score::above(stored);
+    for (kind, beta, want) in [
+        (Expected::Cut, stored, -1),
+        (Expected::Cut, past, -1),
+        (Expected::All, stored, -1),
+        (Expected::All, past, 0),
+        (Expected::Pv, stored, -1),
+        (Expected::Pv, past, 0),
+    ] {
+        let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE, kind);
+        assert!(s_beta < beta, "multicut answers first");
+        assert_eq!((verdict, multicuts), (Ok(want), 0), "{kind:?} under {beta}");
+        let (verdict, _, _) = verdict_on_two_captures(beta, score::below(s_beta), kind);
+        assert_eq!(verdict, Ok(0), "{kind:?} under {beta}, past the ceiling");
+    }
 }
