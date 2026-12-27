@@ -5,12 +5,9 @@
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::chess960::dfrc_fen;
-use cadence_core::random::Rng;
 use cadence_core::{Move, generate_legal, parse_uci};
 use cadence_engine::datagen;
 use cadence_engine::datagen::game::{self, Ending, Label, Outcome, Played, ending};
-use cadence_engine::datagen::opening::{self, RANDOM_PLIES, WINDOW};
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::search::{Learned, Limits};
@@ -18,7 +15,6 @@ use cadence_engine::transposition_table::Table;
 
 use super::table;
 use crate::support::{self, board};
-use cadence_engine::score;
 
 // Endings
 
@@ -78,39 +74,6 @@ fn the_third_occurrence_ends_the_game_and_the_second_does_not() {
 }
 
 // Reproducibility
-
-/// Draws the start as the packed writer does, refusing one that a quick search finds already
-/// decided, and plays the game from it.
-fn seeded(seed: u64, tt: &Table) -> ((u32, u32), Vec<Move>, Played) {
-    let screen = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
-    let (mut start, _) = opening::next_of_kind(&mut Rng::new(seed), tt, false, &screen, None);
-    let played = game::play(&mut start.board, datagen::NODES, tt);
-    ((start.white, start.black), start.plies, played)
-}
-
-#[test]
-fn a_game_is_a_function_of_its_seed_and_number_alone() {
-    let fresh = seeded(datagen::game_seed(11, 3), &table());
-    let dirty = table();
-    let _ = seeded(datagen::game_seed(11, 4), &dirty);
-    assert_eq!(seeded(datagen::game_seed(11, 3), &dirty), fresh);
-    assert_ne!(seeded(datagen::game_seed(12, 3), &dirty), fresh);
-}
-
-#[test]
-fn a_game_replays_to_the_ending_it_names() {
-    let tt = table();
-    for number in 0..2 {
-        let ((white, black), plies, played) = seeded(datagen::game_seed(9, number), &tt);
-        let mut b = Position::new(board(&dfrc_fen(white, black)));
-        let moves = plies.iter().chain(played.moves.iter().map(|(m, _)| m));
-        for &m in moves {
-            assert_eq!(ending(&b), None, "game {number} ended early");
-            b.play(m);
-        }
-        assert_eq!(ending(&b), Some((played.ending, played.outcome)));
-    }
-}
 
 #[test]
 fn a_game_from_a_position_ignores_what_the_table_held() {
@@ -249,24 +212,6 @@ fn each_game_starts_from_empty_histories() {
         labels(&fresh),
         "an earlier game's histories changed nothing, so this cannot tell"
     );
-}
-
-// Openings
-
-#[test]
-fn a_start_that_passes_is_inside_the_window_after_its_random_plies() {
-    let tt = table();
-    let mut rng = Rng::new(3);
-    let screen = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
-    for _ in 0..12 {
-        let (mut o, _) = opening::next_of_kind(&mut rng, &tt, false, &screen, None);
-        assert_eq!(o.plies.len(), RANDOM_PLIES);
-        assert!(o.white < 960 && o.black < 960);
-        assert_eq!(ending(&o.board), None);
-        let score = game::probe(&mut o.board, opening::SCREEN_NODES, &table());
-        let score = score.expect("a probe at the screen's count finishes depth 1");
-        assert!(score::value(score).abs() <= WINDOW, "screened {score}");
-    }
 }
 
 /// A 0 recorded for an unfinished search would read as a balanced position, so such a move carries

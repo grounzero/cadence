@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_PLIES};
+use cadence_dataset::constants::{FIRST_PLY, LAST_PLY, RANDOM_MOVES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, WIN};
 
@@ -435,7 +435,7 @@ fn binpack_filters(request: &Request) -> String {
         let _ = write!(
             text,
             ", Chess960 binpack positions kept up to {n} before any other binpack, each score \
-             {read}, the ply window shifted by {RANDOM_PLIES} plies"
+             {read}, the ply window shifted by {RANDOM_MOVES} plies"
         );
     }
     if let Some(take) = request.binpack_take {
@@ -451,7 +451,7 @@ fn binpack_filters(request: &Request) -> String {
         let _ = write!(
             text,
             ", binpack positions kept up to {kept}, each score {READ_AS}, the ply window \
-             shifted by {RANDOM_PLIES} plies"
+             shifted by {RANDOM_MOVES} plies"
         );
     }
     text

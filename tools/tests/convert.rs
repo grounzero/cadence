@@ -11,7 +11,7 @@ use cadence_core::position::Board;
 use cadence_core::random::Rng;
 use cadence_core::{Square, generate_legal, parse_uci};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, NO_SCORE, chunk_name, encode_move};
-use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_PLIES};
+use cadence_dataset::constants::{DECIDED_BOUND, FIRST_PLY, LAST_PLY, MATE_BOUND, RANDOM_MOVES};
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_dataset::trainer::{DRAW, LOSS, RECORD_LEN, WIN, encode};
 use cadence_dataset::values::{
@@ -39,7 +39,7 @@ fn game(rng: &mut Rng, index: u32, kind: u8, length: usize) -> GameRecord {
     let mut board =
         Board::from_fen(&dfrc_fen(u32::from(white), u32::from(black))).expect("a start");
     let mut plies = Vec::new();
-    for _ in 0..RANDOM_PLIES {
+    for _ in 0..RANDOM_MOVES {
         let legal = generate_legal(&board);
         let m = legal.as_slice()[rng.below(legal.len())];
         plies.push(encode_move(m));
@@ -84,7 +84,7 @@ fn header(run_seed: u64, chunk_index: u32) -> Header {
         nodes: 5_000,
         screen_nodes: 5_000,
         hash_mb: 16,
-        random_plies: RANDOM_PLIES as u8,
+        random_plies: RANDOM_MOVES as u8,
         window: 200,
         standard_share: 50,
         run_seed,
@@ -121,7 +121,7 @@ fn dataset(dir: &Path, run_seed: u64, chunks: &[Vec<GameRecord>]) -> PathBuf {
     let manifest = dir.join("MANIFEST.tsv");
     let text = format!(
         "# cadence dataset manifest\ncommit\t{}\nversion\t0.0.0-test\nnodes\t5000\nscreen-nodes\t5000\n\
-         hash\t16\nrandom-plies\t{RANDOM_PLIES}\nwindow\t200\nstandard-share\t50\n\
+         hash\t16\nrandom-plies\t{RANDOM_MOVES}\nwindow\t200\nstandard-share\t50\n\
          chunk-games\t1000\nrun-seeds\t{run_seed:016x}\n\
          chunk\tsha256\tgames\tplies\tuniform\tstandard\n{rows}",
         hex(&[1; 20])

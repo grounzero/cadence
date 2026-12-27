@@ -7,13 +7,14 @@ mod command;
 pub mod game;
 #[cfg(feature = "packed-datagen")]
 pub mod lines;
-pub mod opening;
 #[cfg(feature = "packed-datagen")]
 pub mod packed;
 #[cfg(any(test, feature = "packed-datagen"))]
 mod pool;
 #[cfg(any(test, feature = "packed-datagen"))]
 mod staged;
+#[cfg(feature = "packed-datagen")]
+pub mod starts;
 #[cfg(feature = "packed-datagen")]
 pub mod values;
 #[cfg(feature = "packed-datagen")]

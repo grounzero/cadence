@@ -172,17 +172,6 @@ impl From<Verdict> for Label {
     }
 }
 
-/// Scores a start for the opening's screen. It searches from an empty table, so that nothing
-/// searched earlier can matter, and gives `None` if the search did not finish depth 1.
-pub fn probe(board: &mut Position, nodes: u64, tt: &Table) -> Option<Score> {
-    tt.clear();
-    let stop = AtomicBool::new(false);
-    let mut search = Search::new(&stop, tt);
-    search.set_limits(node_limit(nodes));
-    search.run(board, &mut io::sink());
-    label(&search).map(Label::score)
-}
-
 /// The same board and node count always give the same game, whatever `tt` held before. One set of
 /// histories is lent to every search of the game, so that each starts from what the moves before it
 /// taught.

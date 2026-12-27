@@ -12,8 +12,8 @@ pub const NODES: u64 = 5_000;
 /// The size of the transposition table, which is cleared at the start of every game.
 pub const HASH_MB: usize = 16;
 
-/// Each side plays half of them.
-pub const RANDOM_PLIES: usize = 8;
+/// An even number gives each side as many and leaves White to move.
+pub const RANDOM_MOVES: usize = 8;
 
 /// Kept apart from [`NODES`], so that changing that number still gives the same starts.
 pub const SCREEN_NODES: u64 = 5_000;
