@@ -70,13 +70,12 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 #### Linux, macOS, or Windows with Git Bash or WSL
 
 ```sh
-curl -fsSLO https://github.com/grounzero/cadence/releases/latest/download/install.sh
-bash install.sh
+curl -fsSL https://github.com/grounzero/cadence/releases/latest/download/install.sh | bash
 ```
 
 #### Install script options
 
-Both scripts take the same flags.
+Both scripts take the same flags. With the one-line command, put them after `bash -s --`, as in `| bash -s -- --tables`.
 
 | Flag | What it does |
 |---|---|
