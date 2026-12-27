@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! How each training game gets its start. A stored game can be checked only while its seed still
-//! gives the same start, so these tests compare with numbers worked out apart from the engine and
-//! with games already stored.
+//! A stored game can be checked only while its seed still gives the same start, so these tests
+//! compare with numbers worked out apart from the engine.
 
 use cadence_core::random::Rng;
 use cadence_core::{Colour, Move, START_FEN, generate_legal};
@@ -18,11 +17,10 @@ use cadence_engine::datagen::starts::{self, Start};
 use super::table;
 use crate::support::board;
 
-/// A stored game whose record counts no start turned down, so its first attempt is known to reach
-/// the balance test.
+/// This stored game's record counts no start turned down, so its first attempt reaches the balance
+/// test.
 const PASSED_AT_ONCE: u64 = 0xFE4A_3B21_5996_8006;
 
-/// The start a game gets when the balance test passes everything.
 fn untested(seed: u64, share: u8) -> Start {
     starts::choose(seed, share, None, |_| Some(0))
 }
@@ -32,7 +30,6 @@ fn searched(seed: u64, share: u8) -> Start {
     starts::choose(seed, share, None, |at| starts::balance(at, &tt))
 }
 
-/// Everything about a start that its game's record holds.
 fn stored(start: &Start) -> (u8, u16, u16, Vec<u16>, u16) {
     let moves = start.moves.iter().map(|&m| encode_move(m)).collect();
     (start.kind, start.white, start.black, moves, start.refused)
@@ -54,119 +51,139 @@ fn written(moves: &[Move]) -> String {
     texts.join(" ")
 }
 
-// The draws
-
 enum Next {
-    /// The place of the first random move in the list of legal moves.
     Place(usize),
-    /// White's back rank, then Black's.
-    Ranks(u16, u16),
+    Ranks { white: u16, black: u16 },
 }
 
-/// The run seed, the chunk, the game, the chunk's seed, the game's seed, the draw that decides the
-/// kind, and what the first attempt draws next when half the games are standard.
-const FIRST_DRAWS: [(u64, u32, u32, u64, u64, usize, Next); 9] = [
-    (
-        0x1,
-        0,
-        0,
-        0x5E41_AB08_7439_611E,
-        0xE281_95DD_D9EE_4956,
-        20,
-        Next::Place(18),
-    ),
-    (
-        0x1,
-        0,
-        1,
-        0x5E41_AB08_7439_611E,
-        0x3FA2_5E16_57E0_24C1,
-        89,
-        Next::Ranks(837, 669),
-    ),
-    (
-        0x1,
-        0,
-        2,
-        0x5E41_AB08_7439_611E,
-        0x90C2_4400_C951_0BF2,
-        2,
-        Next::Place(17),
-    ),
-    (
-        0x1,
-        0,
-        999,
-        0x5E41_AB08_7439_611E,
-        0x5BD3_33B7_F06B_4211,
-        67,
-        Next::Ranks(775, 392),
-    ),
-    (
-        0x1,
-        7,
-        0,
-        0x7716_DA39_CBA2_75B2,
-        0x0B77_1E28_40CE_D8DB,
-        58,
-        Next::Ranks(722, 726),
-    ),
-    (
-        0x1,
-        7,
-        1,
-        0x7716_DA39_CBA2_75B2,
-        0xDFF4_7534_6529_3C66,
-        29,
-        Next::Place(17),
-    ),
-    (
-        0x2A,
-        0,
-        0,
-        0x57E1_FABA_6510_7204,
-        0xC161_29EC_D0DC_5B93,
-        79,
-        Next::Ranks(885, 308),
-    ),
-    (
-        0x2A,
-        0,
-        2,
-        0x57E1_FABA_6510_7204,
-        0x5AE4_F560_BD26_F9B6,
-        9,
-        Next::Place(7),
-    ),
-    (
-        0x2A,
-        7,
-        999,
-        0x1606_2D6C_1339_E500,
-        0x2C3D_1F7B_2D20_53C6,
-        1,
-        Next::Place(10),
-    ),
+struct FirstDraws {
+    run_seed: u64,
+    chunk: u32,
+    game: u32,
+    chunk_seed: u64,
+    game_seed: u64,
+    kind_draw: usize,
+    next_at_share_50: Next,
+}
+
+const FIRST_DRAWS: [FirstDraws; 9] = [
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 0,
+        game: 0,
+        chunk_seed: 0x5E41_AB08_7439_611E,
+        game_seed: 0xE281_95DD_D9EE_4956,
+        kind_draw: 20,
+        next_at_share_50: Next::Place(18),
+    },
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 0,
+        game: 1,
+        chunk_seed: 0x5E41_AB08_7439_611E,
+        game_seed: 0x3FA2_5E16_57E0_24C1,
+        kind_draw: 89,
+        next_at_share_50: Next::Ranks {
+            white: 837,
+            black: 669,
+        },
+    },
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 0,
+        game: 2,
+        chunk_seed: 0x5E41_AB08_7439_611E,
+        game_seed: 0x90C2_4400_C951_0BF2,
+        kind_draw: 2,
+        next_at_share_50: Next::Place(17),
+    },
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 0,
+        game: 999,
+        chunk_seed: 0x5E41_AB08_7439_611E,
+        game_seed: 0x5BD3_33B7_F06B_4211,
+        kind_draw: 67,
+        next_at_share_50: Next::Ranks {
+            white: 775,
+            black: 392,
+        },
+    },
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 7,
+        game: 0,
+        chunk_seed: 0x7716_DA39_CBA2_75B2,
+        game_seed: 0x0B77_1E28_40CE_D8DB,
+        kind_draw: 58,
+        next_at_share_50: Next::Ranks {
+            white: 722,
+            black: 726,
+        },
+    },
+    FirstDraws {
+        run_seed: 0x1,
+        chunk: 7,
+        game: 1,
+        chunk_seed: 0x7716_DA39_CBA2_75B2,
+        game_seed: 0xDFF4_7534_6529_3C66,
+        kind_draw: 29,
+        next_at_share_50: Next::Place(17),
+    },
+    FirstDraws {
+        run_seed: 0x2A,
+        chunk: 0,
+        game: 0,
+        chunk_seed: 0x57E1_FABA_6510_7204,
+        game_seed: 0xC161_29EC_D0DC_5B93,
+        kind_draw: 79,
+        next_at_share_50: Next::Ranks {
+            white: 885,
+            black: 308,
+        },
+    },
+    FirstDraws {
+        run_seed: 0x2A,
+        chunk: 0,
+        game: 2,
+        chunk_seed: 0x57E1_FABA_6510_7204,
+        game_seed: 0x5AE4_F560_BD26_F9B6,
+        kind_draw: 9,
+        next_at_share_50: Next::Place(7),
+    },
+    FirstDraws {
+        run_seed: 0x2A,
+        chunk: 7,
+        game: 999,
+        chunk_seed: 0x1606_2D6C_1339_E500,
+        game_seed: 0x2C3D_1F7B_2D20_53C6,
+        kind_draw: 1,
+        next_at_share_50: Next::Place(10),
+    },
 ];
 
 #[test]
 fn a_game_s_first_draws_follow_from_its_seed() {
     let first_moves = generate_legal(&board(START_FEN));
-    for (run, chunk, number, chunk_is, game_is, draw, next) in FIRST_DRAWS {
-        let named = format!("run {run:x}, chunk {chunk}, game {number}");
-        assert_eq!(chunk_seed(run, chunk), chunk_is, "{named}");
-        let seed = game_seed(chunk_is, u64::from(number));
-        assert_eq!(seed, game_is, "{named}");
-        assert_eq!(Rng::new(seed).below(100), draw, "{named}");
+    for first in FIRST_DRAWS {
+        let named = format!(
+            "run {:x}, chunk {}, game {}",
+            first.run_seed, first.chunk, first.game
+        );
+        let chunk = chunk_seed(first.run_seed, first.chunk);
+        assert_eq!(chunk, first.chunk_seed, "{named}");
+        let seed = game_seed(first.chunk_seed, u64::from(first.game));
+        assert_eq!(seed, first.game_seed, "{named}");
+        assert_eq!(Rng::new(seed).below(100), first.kind_draw, "{named}");
         let start = untested(seed, 50);
         let ranks = (start.white, start.black);
-        match next {
+        match first.next_at_share_50 {
             Next::Place(place) => {
                 assert_eq!(start.kind, KIND_STANDARD, "{named}");
                 assert_eq!(ranks, (STANDARD_ARRAY, STANDARD_ARRAY), "{named}");
                 assert_eq!(start.moves[0], first_moves.as_slice()[place], "{named}");
             }
-            Next::Ranks(white, black) => {
+            Next::Ranks { white, black } => {
                 assert_eq!(start.kind, KIND_UNIFORM, "{named}");
                 assert_eq!(ranks, (white, black), "{named}");
             }
@@ -187,7 +204,6 @@ fn the_first_position_s_legal_moves_keep_their_order() {
     );
 }
 
-/// The counts were worked out from the seeds alone, and each is close to its share of a thousand.
 #[test]
 fn the_share_decides_how_many_games_are_standard() {
     for (share, want) in [(0, 0), (10, 122), (50, 520), (90, 907), (100, 1_000)] {
@@ -205,123 +221,129 @@ fn the_share_decides_how_many_games_are_standard() {
     }
 }
 
-// Stored games
+struct StoredGame {
+    number: u32,
+    seed: u64,
+    kind: u8,
+    white: u16,
+    black: u16,
+    refused: u16,
+    moves: &'static str,
+}
 
-/// One stored chunk's games: the number, the seed, the kind, White's back rank and Black's, the
-/// starts turned down, and the random moves.
-const STORED: [(u32, u64, u8, u16, u16, u16, &str); 12] = [
-    (
-        0,
-        0xBC1F_FADF_F52E_71A8,
-        KIND_STANDARD,
-        518,
-        518,
-        1,
-        "f2f4 h7h6 b1a3 g7g5 f4g5 g8f6 g1f3 h6g5",
-    ),
-    (
-        1,
-        0xECBD_E5BC_4B15_8261,
-        KIND_UNIFORM,
-        917,
-        107,
-        0,
-        "h1g3 a7a5 g3f5 h7h6 e2e3 a5a4 g2g4 d8c6",
-    ),
-    (
-        2,
-        0x7343_42D7_0C6B_19F6,
-        KIND_UNIFORM,
-        430,
-        330,
-        1,
-        "e2e4 b7b6 a2a3 f7f5 d2d4 a7a5 b1d2 d7d6",
-    ),
-    (
-        3,
-        PASSED_AT_ONCE,
-        KIND_STANDARD,
-        518,
-        518,
-        0,
-        "d2d3 b8a6 h2h4 g8h6 g1h3 e7e5 d3d4 d8h4",
-    ),
-    (
-        10,
-        0x9793_AF05_8626_A6E9,
-        KIND_STANDARD,
-        518,
-        518,
-        3,
-        "e2e3 g8f6 b2b4 a7a5 a2a3 e7e6 c2c3 b8a6",
-    ),
-    (
-        15,
-        0xF185_3534_63F5_8581,
-        KIND_STANDARD,
-        518,
-        518,
-        2,
-        "e2e3 g7g6 g1f3 d7d5 f1b5 b8d7 h1g1 d5d4",
-    ),
-    (
-        31,
-        0x1EF4_0995_B84E_590B,
-        KIND_UNIFORM,
-        315,
-        929,
-        2,
-        "f2f3 h7h5 f1f2 d7d6 a1b3 c7c5 d2d3 c5c4",
-    ),
-    (
-        36,
-        0x47FB_9D04_40ED_8715,
-        KIND_UNIFORM,
-        83,
-        244,
-        3,
-        "b1a3 g7g5 e2e4 f8g7 h2h3 e7e5 b2b4 e8e7",
-    ),
-    (
-        62,
-        0xAFDA_ACAB_EFC7_189D,
-        KIND_STANDARD,
-        518,
-        518,
-        4,
-        "g2g3 a7a5 d2d4 c7c6 d1d3 d7d6 d3c4 a8a6",
-    ),
-    (
-        85,
-        0xC9AE_0B7B_0723_1F8D,
-        KIND_UNIFORM,
-        226,
-        767,
-        4,
-        "f2f4 d8c6 b1c3 g7g6 c3a4 b7b5 h2h3 h7h5",
-    ),
-    (
-        119,
-        0x73A1_EBA5_7CFB_2E56,
-        KIND_UNIFORM,
-        827,
-        735,
-        5,
-        "d2d4 e8f6 c1b3 f8e8 d1d2 f6e4 c2c3 g7g6",
-    ),
-    (
-        160,
-        0x26AF_E219_EC4C_DE23,
-        KIND_STANDARD,
-        518,
-        518,
-        5,
-        "a2a4 g7g5 b2b4 b7b5 d2d3 d7d5 b1a3 c7c5",
-    ),
+const STORED: [StoredGame; 12] = [
+    StoredGame {
+        number: 0,
+        seed: 0xBC1F_FADF_F52E_71A8,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 1,
+        moves: "f2f4 h7h6 b1a3 g7g5 f4g5 g8f6 g1f3 h6g5",
+    },
+    StoredGame {
+        number: 1,
+        seed: 0xECBD_E5BC_4B15_8261,
+        kind: KIND_UNIFORM,
+        white: 917,
+        black: 107,
+        refused: 0,
+        moves: "h1g3 a7a5 g3f5 h7h6 e2e3 a5a4 g2g4 d8c6",
+    },
+    StoredGame {
+        number: 2,
+        seed: 0x7343_42D7_0C6B_19F6,
+        kind: KIND_UNIFORM,
+        white: 430,
+        black: 330,
+        refused: 1,
+        moves: "e2e4 b7b6 a2a3 f7f5 d2d4 a7a5 b1d2 d7d6",
+    },
+    StoredGame {
+        number: 3,
+        seed: PASSED_AT_ONCE,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 0,
+        moves: "d2d3 b8a6 h2h4 g8h6 g1h3 e7e5 d3d4 d8h4",
+    },
+    StoredGame {
+        number: 10,
+        seed: 0x9793_AF05_8626_A6E9,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 3,
+        moves: "e2e3 g8f6 b2b4 a7a5 a2a3 e7e6 c2c3 b8a6",
+    },
+    StoredGame {
+        number: 15,
+        seed: 0xF185_3534_63F5_8581,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 2,
+        moves: "e2e3 g7g6 g1f3 d7d5 f1b5 b8d7 h1g1 d5d4",
+    },
+    StoredGame {
+        number: 31,
+        seed: 0x1EF4_0995_B84E_590B,
+        kind: KIND_UNIFORM,
+        white: 315,
+        black: 929,
+        refused: 2,
+        moves: "f2f3 h7h5 f1f2 d7d6 a1b3 c7c5 d2d3 c5c4",
+    },
+    StoredGame {
+        number: 36,
+        seed: 0x47FB_9D04_40ED_8715,
+        kind: KIND_UNIFORM,
+        white: 83,
+        black: 244,
+        refused: 3,
+        moves: "b1a3 g7g5 e2e4 f8g7 h2h3 e7e5 b2b4 e8e7",
+    },
+    StoredGame {
+        number: 62,
+        seed: 0xAFDA_ACAB_EFC7_189D,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 4,
+        moves: "g2g3 a7a5 d2d4 c7c6 d1d3 d7d6 d3c4 a8a6",
+    },
+    StoredGame {
+        number: 85,
+        seed: 0xC9AE_0B7B_0723_1F8D,
+        kind: KIND_UNIFORM,
+        white: 226,
+        black: 767,
+        refused: 4,
+        moves: "f2f4 d8c6 b1c3 g7g6 c3a4 b7b5 h2h3 h7h5",
+    },
+    StoredGame {
+        number: 119,
+        seed: 0x73A1_EBA5_7CFB_2E56,
+        kind: KIND_UNIFORM,
+        white: 827,
+        black: 735,
+        refused: 5,
+        moves: "d2d4 e8f6 c1b3 f8e8 d1d2 f6e4 c2c3 g7g6",
+    },
+    StoredGame {
+        number: 160,
+        seed: 0x26AF_E219_EC4C_DE23,
+        kind: KIND_STANDARD,
+        white: 518,
+        black: 518,
+        refused: 5,
+        moves: "a2a4 g7g5 b2b4 b7b5 d2d3 d7d5 b1a3 c7c5",
+    },
 ];
 
-/// The start a game gets after `refused` others. A start whose game is already over never reaches
-/// the balance test, so how many the test itself must turn down is found by trying each number.
+/// A start whose game is already over never reaches the balance test, so how many the test itself
+/// turned down is found by trying each number.
 fn start_after(seed: u64, share: u8, refused: u16) -> Option<Start> {
     (0..=refused).find_map(|failing| {
         let mut left = failing;
@@ -341,17 +363,18 @@ fn start_after(seed: u64, share: u8, refused: u16) -> Option<Start> {
 #[test]
 fn stored_games_get_their_starts_again_from_their_seeds() {
     let chunk = chunk_seed(0x0228_3D6B_F763_7ADB, 3_916);
-    for (number, seed, kind, white, black, refused, moves) in STORED {
-        assert_eq!(game_seed(chunk, u64::from(number)), seed, "game {number}");
-        let found = start_after(seed, 50, refused);
+    for game in STORED {
+        let number = game.number;
+        let seed = game_seed(chunk, u64::from(number));
+        assert_eq!(seed, game.seed, "game {number}");
+        let found = start_after(seed, 50, game.refused);
         let start = found.unwrap_or_else(|| panic!("game {number}: no such start"));
-        assert_eq!(start.kind, kind, "game {number}");
-        assert_eq!((start.white, start.black), (white, black), "game {number}");
-        assert_eq!(written(&start.moves), moves, "game {number}");
+        assert_eq!(start.kind, game.kind, "game {number}");
+        let ranks = (start.white, start.black);
+        assert_eq!(ranks, (game.white, game.black), "game {number}");
+        assert_eq!(written(&start.moves), game.moves, "game {number}");
     }
 }
-
-// Starts turned down
 
 /// `verify` refuses a chunk whose header names other values, so a change to one makes every stored
 /// game impossible to check.
@@ -379,8 +402,6 @@ fn a_start_passes_up_to_the_limit_for_either_side_and_never_without_a_score() {
     }
 }
 
-/// The count may be a little above the balance test's own refusals, because a start whose game is
-/// already over is turned down without being tested.
 #[test]
 fn a_start_turned_down_is_counted_and_replaced_by_one_of_the_same_kind() {
     const FAILING: u16 = 300;
@@ -401,8 +422,6 @@ fn a_start_turned_down_is_counted_and_replaced_by_one_of_the_same_kind() {
     }
 }
 
-/// The table is shared by the starts chosen here one after another, as a worker's is, and each must
-/// still be the start that an empty table gives.
 #[test]
 fn a_chosen_start_is_even_and_does_not_depend_on_the_table() {
     let tt = table();
@@ -418,8 +437,6 @@ fn a_chosen_start_is_even_and_does_not_depend_on_the_table() {
         assert!((-WINDOW..=WINDOW).contains(&score), "game {number}");
     }
 }
-
-// Whole games
 
 fn ends_as_it_says(record: &GameRecord) {
     let mut line = record.start().expect("a start");
@@ -437,7 +454,6 @@ fn ends_as_it_says(record: &GameRecord) {
     );
 }
 
-/// The first game is played with an empty table, and the second with what the first one left there.
 #[test]
 fn a_game_played_again_with_a_used_table_gives_the_same_record() {
     let (tt, chunk) = (table(), chunk_seed(1, 0));
@@ -461,7 +477,6 @@ fn data_generation_s_switches_leave_a_game_s_start_alone() {
     ends_as_it_says(&record);
 }
 
-/// Played with few nodes a move, so that several whole games stay quick.
 #[test]
 fn a_game_goes_on_from_its_start_to_the_ending_it_names() {
     const FEW_NODES: u64 = 200;

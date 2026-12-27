@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Chooses the position each game is played from. Stored games are checked by drawing their starts
-//! again from their seeds, so the order of the draws and the range of each may never change.
+//! Stored games are checked by drawing their starts again from their seeds, so the order of the
+//! draws and the range of each may never change.
 
 use std::io;
 use std::sync::atomic::AtomicBool;
@@ -27,16 +27,11 @@ pub struct Start {
     pub black: u16,
     pub moves: Vec<Move>,
     /// The game must go on from this very position, because the random moves are part of its
-    /// history for the repetition and fifty-move rules.
+    /// history.
     pub position: Position,
-    /// Stops at the largest number a record can hold, so that a longer count cannot wrap round to a
-    /// small one.
     pub refused: u16,
 }
 
-/// `balance` gives a position's score for the side to move, or `None` if it has none, which turns
-/// the start down. It is passed in so that a test can choose starts without searching.
-///
 /// # Panics
 ///
 /// If two back ranks give no legal position, which no numbers drawn here can do.
@@ -84,9 +79,8 @@ fn back_rank_number(rng: &mut Rng) -> u16 {
     rng.below(ARRAYS as usize) as u16
 }
 
-/// Gives the random moves it played, or `None` if the start is turned down. A position with no
-/// legal move must end the attempt without another draw, or every later draw of the game would
-/// change.
+/// A position with no legal move must end the attempt without another draw, or every later draw of
+/// the game would change.
 fn open(
     position: &mut Position,
     rng: &mut Rng,
@@ -109,8 +103,8 @@ fn open(
     (-WINDOW..=WINDOW).contains(&score).then_some(moves)
 }
 
-/// The score that decides whether a start is even enough to play from. It uses the search that
-/// plays the engine's own games, so that no switch of data generation can change a game's start.
+/// It uses the search that plays the engine's own games, so that no switch of data generation can
+/// change a game's start.
 #[must_use]
 pub fn balance(position: &mut Position, tt: &Table) -> Option<i32> {
     score_within(position, SCREEN_NODES, tt)
@@ -145,8 +139,6 @@ mod tests {
         Table::new(HASH_MB).expect("a datagen table")
     }
 
-    /// Opens from `fen`, which must be turned down without a balance test after exactly `draws`
-    /// draws.
     fn turned_down_after(fen: &str, draws: usize) {
         let (mut used, mut counted) = (Rng::new(7), Rng::new(7));
         let mut tested = false;
@@ -169,8 +161,6 @@ mod tests {
         turned_down_after("7k/5Q2/8/8/8/8/1q6/K7 w - - 0 1", 1);
     }
 
-    /// Two bare kings always have a move, so all the random moves are played before the game is
-    /// found to be over.
     #[test]
     fn a_game_over_after_the_random_moves_is_turned_down_untested() {
         turned_down_after("8/8/8/4k3/8/8/8/4K3 w - - 0 1", RANDOM_MOVES);
@@ -190,8 +180,6 @@ mod tests {
         let fresh = balance(&mut position, &table());
         assert_eq!(position.key(), key, "the position was changed");
         let used = table();
-        // A longer search of the same position leaves deeper entries for it, which could change
-        // the score if they were still there.
         let _ = score_within(&mut position, 4 * SCREEN_NODES, &used);
         assert_eq!(balance(&mut position, &used), fresh);
     }
