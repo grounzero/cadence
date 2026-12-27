@@ -12,14 +12,16 @@ pub const NODES: u64 = 5_000;
 /// The size of the transposition table, which is cleared at the start of every game.
 pub const HASH_MB: usize = 16;
 
-/// Each side plays half of them.
-pub const RANDOM_PLIES: usize = 8;
+/// How many random moves a game opens with, both sides' counted together, so that games differ from
+/// the start. An even number gives each side as many and leaves White to move.
+pub const RANDOM_MOVES: usize = 8;
 
-/// Kept apart from [`NODES`], so that changing that number still gives the same starts.
+/// How many nodes are searched to test whether a start is even enough to play from. It is kept
+/// apart from [`NODES`], so that a new count for the moves of a game leaves its start as it was.
 pub const SCREEN_NODES: u64 = 5_000;
 
-/// A start is refused if its score is further from 0 than this. The aim is to remove lopsided
-/// starts, not to keep every start level.
+/// The largest score, for either side and in the engine's own units, that a start may have. A game
+/// that is all but decided before it begins teaches little.
 pub const WINDOW: i32 = 200;
 
 /// The first ply whose position may be used for training. The random plies come before ply 0,

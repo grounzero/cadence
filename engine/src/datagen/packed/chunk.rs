@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::{GameRecord, Header, Trailer, chunk_name};
+use cadence_dataset::constants::{RANDOM_MOVES, SCREEN_NODES, WINDOW};
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::durable::{self, Disk, Steps};
 use cadence_dataset::sha256::{Sha256, hex, sha256};
@@ -15,7 +16,6 @@ use cadence_dataset::sha256::{Sha256, hex, sha256};
 use super::chunk_seed;
 use super::run::{Control, Player, Status, control, log, unix_now};
 use super::settings::{Build, Settings};
-use crate::datagen::opening;
 use crate::datagen::pool::{self, Plan};
 use crate::datagen::{HASH_MB, MAX_THREADS, NODES};
 use crate::transposition_table::Table;
@@ -187,10 +187,10 @@ fn header(settings: &Settings, build: &Build, chunk_index: u32) -> Result<Header
         target: build.target.clone(),
         features: build.features.clone(),
         nodes: u32::try_from(NODES).map_err(|e| e.to_string())?,
-        screen_nodes: u32::try_from(opening::SCREEN_NODES).map_err(|e| e.to_string())?,
+        screen_nodes: u32::try_from(SCREEN_NODES).map_err(|e| e.to_string())?,
         hash_mb: u16::try_from(HASH_MB).map_err(|e| e.to_string())?,
-        random_plies: u8::try_from(opening::RANDOM_PLIES).map_err(|e| e.to_string())?,
-        window: i16::try_from(opening::WINDOW).map_err(|e| e.to_string())?,
+        random_plies: u8::try_from(RANDOM_MOVES).map_err(|e| e.to_string())?,
+        window: i16::try_from(WINDOW).map_err(|e| e.to_string())?,
         standard_share: settings.standard_share,
         run_seed: settings.run_seed,
         chunk_index,

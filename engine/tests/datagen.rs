@@ -11,6 +11,10 @@ mod games;
 #[path = "datagen/command.rs"]
 mod command;
 
+#[cfg(feature = "packed-datagen")]
+#[path = "datagen/starts.rs"]
+mod starts;
+
 use cadence_dataset::sha256::sha256;
 use cadence_engine::datagen;
 use cadence_engine::position::shipped_net_in;

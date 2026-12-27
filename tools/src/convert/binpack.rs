@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use cadence_core::Colour;
 use cadence_core::random::splitmix64;
-use cadence_dataset::constants::RANDOM_PLIES;
+use cadence_dataset::constants::RANDOM_MOVES;
 use cadence_dataset::filter::{dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex};
 use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
@@ -358,7 +358,7 @@ fn candidate(
     counts.visited += 1;
     // A binpack counts plies from the start of the game, but the filters count them from after the
     // random opening plies of Cadence's own games.
-    let ply = usize::from(p.ply).saturating_sub(RANDOM_PLIES);
+    let ply = usize::from(p.ply).saturating_sub(RANDOM_MOVES);
     let band = ply_band(ply);
     let pieces = (board.occupied().count() as usize).min(PIECE_ROWS - 1);
     let label = (p.score != format::NO_SCORE).then(|| label(p.score, reading.scale));

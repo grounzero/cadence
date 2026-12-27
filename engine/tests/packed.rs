@@ -13,17 +13,15 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cadence_core::random::Rng;
 use cadence_dataset::chunk::{
     Chunk, GameRecord, HEADER_LEN, KIND_STANDARD, KIND_UNIFORM, TRAILER_LEN, chunk_name,
 };
+use cadence_dataset::constants::RANDOM_MOVES;
 use cadence_dataset::durable::Logged;
 use cadence_dataset::sha256::{hex, sha256};
 use cadence_engine::datagen::game::Switches;
-use cadence_engine::datagen::game_seed;
-use cadence_engine::datagen::opening::{RANDOM_PLIES, SCREEN_NODES};
 use cadence_engine::datagen::packed::{
-    self, Build, Settings, build_refusal, chunk_seed, parse_seed, repair, start_kind, utc,
+    self, Build, Settings, build_refusal, chunk_seed, parse_seed, repair, utc,
 };
 use cadence_engine::datagen::{HASH_MB, game};
 use cadence_engine::score;
@@ -83,7 +81,7 @@ fn fake(index: u32, share: u8) -> GameRecord {
         },
         white: 518,
         black: 518,
-        plies: vec![0; RANDOM_PLIES],
+        plies: vec![0; RANDOM_MOVES],
         moves: vec![(0, 0); 3],
         outcome: 2,
         ending: 3,
@@ -126,54 +124,6 @@ fn a_run_writes_only_from_a_known_clean_commit() {
             .contains("no commit known")
     );
     assert!(build_refusal("unknown", true).is_some());
-}
-
-/// The games are drawn from a fixed seed, so the count is the same every time, and the range only
-/// asks that a share of 50 gives about half.
-#[test]
-fn the_start_kind_follows_the_share() {
-    let kinds = |share: u8, games: u64| -> Vec<u8> {
-        (0..games)
-            .map(|i| start_kind(&mut Rng::new(game_seed(chunk_seed(SEED, 0), i)), share))
-            .collect()
-    };
-    assert!(kinds(0, 200).iter().all(|&k| k == KIND_UNIFORM));
-    assert!(kinds(100, 200).iter().all(|&k| k == KIND_STANDARD));
-    let standard: usize = kinds(50, 400)
-        .iter()
-        .map(|&k| usize::from(k == KIND_STANDARD))
-        .sum();
-    println!("share 50: {standard} standard starts in 400");
-    assert!((160..=240).contains(&standard), "{standard} of 400");
-}
-
-/// A refused start is drawn again as the same kind, so that refusals do not change the share of
-/// standard starts. Array 518 is the standard one.
-#[test]
-fn a_refused_start_is_drawn_again_under_its_kind() {
-    let tt = Table::new(HASH_MB).expect("a table");
-    let calls = Mutex::new(0);
-    let probe = |board: &mut _, tt: &Table| {
-        let mut calls = calls.lock().expect("a lock");
-        *calls += 1;
-        if *calls <= 3 {
-            None
-        } else {
-            game::probe(board, SCREEN_NODES, tt)
-        }
-    };
-    let record = packed::play_with(
-        chunk_seed(SEED, 0),
-        0,
-        100,
-        Switches::default(),
-        &tt,
-        &probe,
-        None,
-    );
-    assert_eq!(record.kind, KIND_STANDARD);
-    assert_eq!((record.white, record.black), (518, 518));
-    assert_eq!(record.refused, 3);
 }
 
 /// With several threads the games finish in any order, so this shows that they are still written in

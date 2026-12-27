@@ -10,15 +10,11 @@ mod run;
 mod settings;
 
 use cadence_core::Move;
-use cadence_core::random::Rng;
-use cadence_dataset::chunk::{
-    GameRecord, KIND_STANDARD, KIND_UNIFORM, NO_SCORE, SCORE_LIMIT, encode_move,
-};
+use cadence_dataset::chunk::{GameRecord, NO_SCORE, SCORE_LIMIT, encode_move};
 use cadence_nnue::AnyNetwork;
 
 use super::game::{self, Label, Switches};
-use super::opening::{self, Probe};
-use super::{NODES, game_seed};
+use super::{NODES, game_seed, starts};
 use crate::score;
 use crate::transposition_table::Table;
 pub use repair::{repair, repair_with};
@@ -28,16 +24,6 @@ pub use settings::{Build, Settings, build_refusal, parse_seed, settings_from_arg
 #[must_use]
 pub fn chunk_seed(run_seed: u64, chunk_index: u32) -> u64 {
     game_seed(run_seed, u64::from(chunk_index))
-}
-
-/// Must be the first number drawn for a game, and is drawn whatever the share is, so that changing
-/// the share does not change the numbers that follow.
-pub fn start_kind(rng: &mut Rng, share: u8) -> u8 {
-    if rng.below(100) < usize::from(share) {
-        KIND_STANDARD
-    } else {
-        KIND_UNIFORM
-    }
 }
 
 /// Every argument but `tt` decides the game, and what `tt` held before never matters, so that
@@ -51,38 +37,16 @@ pub fn play(
     tt: &Table,
     net: Option<&AnyNetwork>,
 ) -> GameRecord {
-    let probe = |board: &mut _, tt: &Table| game::probe(board, opening::SCREEN_NODES, tt);
-    play_with(chunk_seed, index, share, switches, tt, &probe, net)
-}
-
-/// `switches` reach the game's searches and not the screen's, so that every setting draws the same
-/// starts. `probe` screens a start and is passed in so that a test can refuse some.
-///
-/// # Panics
-///
-/// If a score is one [`stored_score`] refuses, which no finished search of a game gives.
-pub fn play_with(
-    chunk_seed: u64,
-    index: u32,
-    share: u8,
-    switches: Switches,
-    tt: &Table,
-    probe: &Probe<'_>,
-    net: Option<&AnyNetwork>,
-) -> GameRecord {
     let seed = game_seed(chunk_seed, u64::from(index));
-    let mut rng = Rng::new(seed);
-    let kind = start_kind(&mut rng, share);
-    let (mut start, refused) =
-        opening::next_of_kind(&mut rng, tt, kind == KIND_STANDARD, probe, net);
-    let played = game::play_as(&mut start.board, NODES, tt, switches);
+    let mut start = starts::choose(seed, share, net, |position| starts::balance(position, tt));
+    let played = game::play_as(&mut start.position, NODES, tt, switches);
     GameRecord {
         index,
         seed,
-        kind,
-        white: u16::try_from(start.white).expect("an array number"),
-        black: u16::try_from(start.black).expect("an array number"),
-        plies: start.plies.iter().map(|&m| encode_move(m)).collect(),
+        kind: start.kind,
+        white: start.white,
+        black: start.black,
+        plies: start.moves.iter().map(|&m| encode_move(m)).collect(),
         moves: played
             .moves
             .iter()
@@ -90,7 +54,7 @@ pub fn play_with(
             .collect(),
         outcome: played.outcome.code(),
         ending: played.ending.code(),
-        refused: u16::try_from(refused).unwrap_or(u16::MAX),
+        refused: start.refused,
     }
 }
 

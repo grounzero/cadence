@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 
 use cadence_core::{Colour, PieceType, generate_legal};
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, chunk_name, decode_move};
+use cadence_dataset::constants::{RANDOM_MOVES, SCREEN_NODES, WINDOW};
 use cadence_dataset::filter::longest_won_run;
 use cadence_dataset::sha256::{hex, sha256};
 
 use super::game::{Ending, Outcome, Switches, ending};
-use super::opening::{RANDOM_PLIES, SCREEN_NODES, WINDOW};
 use super::packed::{self, chunk_seed};
 use super::{HASH_MB, NODES, Played, game_seed};
 use crate::eval::{self, PHASE_MAX};
@@ -173,7 +173,7 @@ pub(super) fn built_here(header: &Header, net: [u8; 32]) -> Result<(), String> {
         (
             "random plies",
             header.random_plies.into(),
-            i64::try_from(RANDOM_PLIES).unwrap_or(i64::MAX),
+            i64::try_from(RANDOM_MOVES).unwrap_or(i64::MAX),
         ),
         ("window", header.window.into(), WINDOW.into()),
     ];

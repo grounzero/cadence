@@ -17,9 +17,9 @@ use cadence_core::{generate_legal, parse_uci};
 use cadence_dataset::chunk::{
     Chunk, GameRecord, Header, KIND_UNIFORM, chunk_name, decode_move, encode_move,
 };
+use cadence_dataset::constants::RANDOM_MOVES;
 use cadence_dataset::sha256::sha256;
 use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
-use cadence_engine::datagen::opening::RANDOM_PLIES;
 use cadence_engine::datagen::values::handcrafted;
 use cadence_engine::eval::evaluate;
 use cadence_engine::score;
@@ -36,13 +36,13 @@ fn game(rng: &mut Rng, index: u32, length: usize) -> GameRecord {
     let fen = dfrc_fen(u32::from(white), u32::from(black));
     let mut board = Board::from_fen(&fen).expect("a start");
     let (mut plies, mut moves) = (Vec::new(), Vec::new());
-    for ply in 0..RANDOM_PLIES + length {
+    for ply in 0..RANDOM_MOVES + length {
         let legal = generate_legal(&board);
         if legal.is_empty() {
             break;
         }
         let m = legal.as_slice()[rng.below(legal.len())];
-        if ply < RANDOM_PLIES {
+        if ply < RANDOM_MOVES {
             plies.push(encode_move(m));
         } else {
             moves.push((encode_move(m), 0));
@@ -72,7 +72,7 @@ fn header() -> Header {
         nodes: 5_000,
         screen_nodes: 5_000,
         hash_mb: 16,
-        random_plies: u8::try_from(RANDOM_PLIES).expect("a byte"),
+        random_plies: u8::try_from(RANDOM_MOVES).expect("a byte"),
         window: 200,
         standard_share: 50,
         run_seed: SEED,
@@ -198,7 +198,7 @@ fn another_kind_of_value_or_no_directory_is_refused() {
 fn a_game_s_values_are_those_of_its_positions_after_the_random_plies() {
     let mut rng = Rng::new(11);
     let record = game(&mut rng, 0, 30);
-    assert_eq!(record.plies.len(), RANDOM_PLIES, "the random plies");
+    assert_eq!(record.plies.len(), RANDOM_MOVES, "the random plies");
     let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
     let mut board = Board::from_fen(&fen).expect("a start");
     for &bits in &record.plies {
