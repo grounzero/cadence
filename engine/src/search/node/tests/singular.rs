@@ -488,7 +488,7 @@ fn two_moves_that_hold_take_a_ply_from_the_table_move_at_a_cut_node() {
 
 /// Depth 4 is too shallow for `ProbCut`, which would otherwise end the node first.
 #[test]
-fn two_moves_beating_beta_return_the_singular_beta_unstored() {
+fn two_moves_beating_beta_return_the_verified_score_unstored() {
     let s_beta = singular_beta(
         score::from_tt(100, 1),
         4,
@@ -498,7 +498,8 @@ fn two_moves_beating_beta_return_the_singular_beta_unstored() {
     let window = (score::below(s_beta), s_beta);
     let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
     assert_eq!((found.tests, found.multicuts), (1, 1));
-    assert_eq!(found.value, s_beta);
+    assert_eq!(found.value, verified_without(TWO_CAPTURES, 100));
+    assert!(found.value > s_beta, "the two scores do not differ here");
     assert!(
         found.calls.iter().all(|c| c.verifying == 1),
         "a move was searched outside the verification: {:?}",
@@ -652,19 +653,32 @@ fn a_shallow_question_is_not_answered_by_its_own_entry() {
     }
 }
 
-/// The verification has shown that the node is worth at least the singular beta, so the node may
-/// return that higher score and not only `beta`.
+/// The verified score cuts on its own, although the singular beta does not reach `beta`. One point
+/// higher and it no longer does.
 #[test]
-fn a_singular_beta_above_beta_is_returned_whole() {
-    let margin = Tunables::HCE.get(Tunable::SingularMargin);
-    let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
-    let beta = score::lowered_by(s_beta, 50);
-    let lower = (Bound::Lower, 100);
-    let window = (score::below(beta), beta);
-    let found = below_a_table_move(QUEEN_HANGS_TWICE, lower, 4, asked_from(4), window);
-    assert_eq!((found.tests, found.multicuts), (1, 1));
-    assert_eq!(found.value, s_beta);
-    assert!(!found.stored, "the node stored over the entry");
+fn a_verified_score_cuts_above_the_singular_beta() {
+    let v = verified_without(TWO_CAPTURES, 100);
+    let (verdict, multicuts, s_beta) = verdict_on_two_captures(v, INFINITE, Expected::Cut);
+    assert!(s_beta < v, "the singular beta cuts here too");
+    assert_eq!((verdict, multicuts), (Err(v), 1));
+    let beta = score::above(v);
+    let (verdict, multicuts, _) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
+    assert_eq!((verdict, multicuts), (Ok(-1), 0));
+}
+
+/// The rook on the b-file mates as well. The stored score is above anything but a mate, so that the
+/// verification cannot stop on an ordinary move first.
+#[test]
+fn a_verified_mate_gives_only_the_singular_beta() {
+    const TWO_MATES: (&str, &str) = ("6k1/5ppp/8/8/8/8/8/RR4K1 w - - 0 1", "a1a8");
+    const STORED: i16 = 2_000;
+    assert!(score::is_decisive(verified_without(TWO_MATES, STORED)));
+    let s_beta = s_beta_of(STORED);
+    for (beta, want, cuts) in [(s_beta, Err(s_beta), 1), (score::above(s_beta), Ok(-1), 0)] {
+        let window = (beta, INFINITE);
+        let (verdict, multicuts, _) = verdict_on(TWO_MATES, STORED, window, Expected::Cut);
+        assert_eq!((verdict, multicuts), (want, cuts), "beta {beta}");
+    }
 }
 
 /// `ABORTED` is higher than every real score, so it would look like a cut if the stop were not
@@ -774,25 +788,53 @@ fn a_shortened_node_holds_its_lines_to_the_shortened_depth() {
     assert_eq!(search.reach[1], 9 - search.iir_plies);
 }
 
+/// A position and the table move in it that a question is asked about.
+const TWO_CAPTURES: (&str, &str) = (QUEEN_HANGS_TWICE, "e4d5");
+
+fn s_beta_of(stored: i16) -> Score {
+    let margin = Tunables::HCE.get(Tunable::SingularMargin);
+    singular_beta(score::from_tt(stored, 1), 4, margin)
+}
+
 /// Asks for the verdict directly, because in a whole search another rule could end the node first.
-fn verdict_on_two_captures(
-    beta: Score,
-    ceiling: Score,
+/// `window` is the node's beta and the ceiling the tablebases set.
+fn verdict_on(
+    (fen, uci): (&str, &str),
+    stored: i16,
+    window: (Score, Score),
     kind: Expected,
 ) -> (Result<i32, Score>, u64, Score) {
     let stop = AtomicBool::new(false);
     let tt = Table::new(1).expect("a one mebibyte table");
     let mut search = searcher(&stop, &tt);
     search.tunables = asked_from(4);
-    let (mut board, capture) = position_and_move(QUEEN_HANGS_TWICE, "e4d5");
+    let (mut board, held) = position_and_move(fen, uci);
     let key = board.key();
-    tt.store(key, capture, 100, 3, Bound::Lower);
+    tt.store(key, held, stored, 3, Bound::Lower);
     search.root_depth = 4;
     let hit = tt.probe(key);
-    let verdict = search.singular_verdict(&mut board, hit, 4, 1, kind, (beta, ceiling));
-    let margin = Tunables::HCE.get(Tunable::SingularMargin);
-    let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
-    (verdict, search.stats.multicut_cutoffs.get(), s_beta)
+    let verdict = search.singular_verdict(&mut board, hit, 4, 1, kind, window);
+    let multicuts = search.stats.multicut_cutoffs.get();
+    (verdict, multicuts, s_beta_of(stored))
+}
+
+fn verdict_on_two_captures(
+    beta: Score,
+    ceiling: Score,
+    kind: Expected,
+) -> (Result<i32, Score>, u64, Score) {
+    verdict_on(TWO_CAPTURES, 100, (beta, ceiling), kind)
+}
+
+/// What the verification itself returns when `verdict_on` is asked the same question.
+fn verified_without((fen, uci): (&str, &str), stored: i16) -> Score {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search = searcher(&stop, &tt);
+    search.tunables = asked_from(4);
+    let (mut board, held) = position_and_move(fen, uci);
+    search.root_depth = 4;
+    search.singular(&mut board, 4, 1, held, s_beta_of(stored), Expected::Cut)
 }
 
 /// `-TB_WIN_IN_MAX_PLY` is the highest score that counts as a decided loss. One point above it is
@@ -804,8 +846,9 @@ fn multicut_refuses_a_table_beta_and_the_decided_edge() {
         assert_eq!((verdict, multicuts), (Ok(0), 0), "beta {beta}");
     }
     let beta = score::above(-score::TB_WIN_IN_MAX_PLY);
-    let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
-    assert_eq!((verdict, multicuts), (Err(s_beta), 1), "beta {beta}");
+    let (verdict, multicuts, _) = verdict_on_two_captures(beta, INFINITE, Expected::Cut);
+    let v = verified_without(TWO_CAPTURES, 100);
+    assert_eq!((verdict, multicuts), (Err(v), 1), "beta {beta}");
 }
 
 /// A losing tablebase beta lies below the singular beta, where only multicut could act. A winning
@@ -826,15 +869,21 @@ fn multicut_holds_to_the_ceiling_it_is_given() {
     let (verdict, multicuts, _) =
         verdict_on_two_captures(s_beta, score::below(s_beta), Expected::Cut);
     assert_eq!((verdict, multicuts), (Ok(0), 0));
-    let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, s_beta, Expected::Cut);
-    assert_eq!((verdict, multicuts), (Err(s_beta), 1));
+    let v = verified_without(TWO_CAPTURES, 100);
+    for (ceiling, want) in [(s_beta, s_beta), (score::below(v), s_beta), (v, v)] {
+        let (verdict, multicuts, _) = verdict_on_two_captures(s_beta, ceiling, Expected::Cut);
+        assert_eq!((verdict, multicuts), (Err(want), 1), "ceiling {ceiling}");
+    }
 }
 
-/// Beta is above the singular beta throughout, so that multicut does not end the node first.
+/// Beta is above the verified score throughout, so that multicut does not end the node first, and
+/// the stored score is close enough above it that the other capture still counts as good.
 #[test]
 fn a_second_good_move_is_a_doubt_only_where_the_node_looks_like_a_cut() {
-    let stored = score::from_tt(100, 1);
+    let v = verified_without(TWO_CAPTURES, 100);
+    let stored = score::raised_by(v, 4);
     let past = score::above(stored);
+    let kept = score::to_tt(stored, 1);
     for (kind, beta, want) in [
         (Expected::Cut, stored, -1),
         (Expected::Cut, past, -1),
@@ -843,10 +892,12 @@ fn a_second_good_move_is_a_doubt_only_where_the_node_looks_like_a_cut() {
         (Expected::Pv, stored, -1),
         (Expected::Pv, past, 0),
     ] {
-        let (verdict, multicuts, s_beta) = verdict_on_two_captures(beta, INFINITE, kind);
-        assert!(s_beta < beta, "multicut answers first");
+        let window = (beta, INFINITE);
+        let (verdict, multicuts, s_beta) = verdict_on(TWO_CAPTURES, kept, window, kind);
+        assert!(s_beta <= v && v < beta, "another rule answers first");
         assert_eq!((verdict, multicuts), (Ok(want), 0), "{kind:?} under {beta}");
-        let (verdict, _, _) = verdict_on_two_captures(beta, score::below(s_beta), kind);
+        let window = (beta, score::below(s_beta));
+        let (verdict, _, _) = verdict_on(TWO_CAPTURES, kept, window, kind);
         assert_eq!(verdict, Ok(0), "{kind:?} under {beta}, past the ceiling");
     }
 }

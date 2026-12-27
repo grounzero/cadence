@@ -308,7 +308,7 @@ fn question(
             Some(score::raised_by(eval, 100)),
         ),
         // The window is open so that no other rule can answer first. Its beta is the singular beta,
-        // the highest at which multicut can end the node.
+        // which every other move reaches, so multicut ends the node.
         Exit::Multicut => {
             let depth = DEFAULT.unsigned(Tunable::SingularDepth);
             let margin = DEFAULT.get(Tunable::SingularMargin);

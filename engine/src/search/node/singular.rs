@@ -51,9 +51,16 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if score::is_decisive(beta) || s_beta > ceiling {
             return Ok(0);
         }
-        if s_beta >= beta {
+        // The verification is shallow and leaves a move out, so a mate or tablebase score it finds,
+        // or one the tablebases prove too high, shows only that the singular beta was reached.
+        let proven = if score::is_decisive(v) || v > ceiling {
+            s_beta
+        } else {
+            v
+        };
+        if proven >= beta {
             self.stats.multicut_cutoffs.add_one();
-            return Err(s_beta);
+            return Err(proven);
         }
         // Another move comes close, so if the node is likely to cut whichever is tried first, the
         // table's move needs less depth.
