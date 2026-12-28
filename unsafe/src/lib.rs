@@ -14,7 +14,7 @@
 mod huge_pages;
 mod output;
 
-pub use huge_pages::{ask_for_huge_pages, ask_for_huge_pages_twin};
+pub use huge_pages::{HUGE_PAGE, ask_for_huge_pages, ask_for_huge_pages_twin};
 pub use output::{LANES as OUTPUT_LANES, output_dot, output_dot_twin};
 
 /// Asks the processor to bring the cache line where `value` starts closer before it is needed. It

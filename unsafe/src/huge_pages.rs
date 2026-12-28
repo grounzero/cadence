@@ -3,12 +3,9 @@
 //! Asking Linux to hold a large block of memory in huge pages. The processor remembers where only
 //! so many pages are, and with pages 512 times the size it has to look one up far less often.
 
-use core::mem::MaybeUninit;
-
 /// The size of a huge page on x86-64, and on 64-bit ARM where the ordinary page is 4 KiB. Where the
 /// size is another one the request does no good and no harm.
-#[cfg(any(kani, test, target_os = "linux"))]
-const HUGE_PAGE: usize = 2 << 20;
+pub const HUGE_PAGE: usize = 2 << 20;
 
 /// Asks Linux to use huge pages for the part of `memory` that whole ones fit in. Ask before the
 /// memory is first written, because that is when the kernel chooses a page's size.
@@ -16,7 +13,7 @@ const HUGE_PAGE: usize = 2 << 20;
 /// The contract: no byte of `memory` changes, and if the kernel refuses, or the target is not
 /// Linux, nothing happens at all, as in the twin. Whether it was granted is not reported, because
 /// the memory is used in the same way in either case.
-pub fn ask_for_huge_pages<T>(memory: &mut [MaybeUninit<T>]) {
+pub fn ask_for_huge_pages<T>(memory: &mut [T]) {
     #[cfg(all(target_os = "linux", not(any(kani, miri))))]
     {
         let bytes = size_of_val(memory);
@@ -32,7 +29,7 @@ pub fn ask_for_huge_pages<T>(memory: &mut [MaybeUninit<T>]) {
 
 /// The safe twin of [`ask_for_huge_pages`]. It does nothing, because a program must find the same
 /// memory whether or not it asked.
-pub fn ask_for_huge_pages_twin<T>(memory: &mut [MaybeUninit<T>]) {
+pub fn ask_for_huge_pages_twin<T>(memory: &mut [T]) {
     let _ = memory;
 }
 
@@ -63,8 +60,6 @@ fn advise(start: *mut u8, len: usize) {
 
 #[cfg(test)]
 mod tests {
-    use core::mem::MaybeUninit;
-
     use super::{HUGE_PAGE, ask_for_huge_pages, ask_for_huge_pages_twin, whole_pages};
 
     #[test]
@@ -88,24 +83,15 @@ mod tests {
         let large = if cfg!(miri) { 4096 } else { 2 * HUGE_PAGE };
         for bytes in [0, 100, large] {
             for ask in [ask_for_huge_pages, ask_for_huge_pages_twin] {
-                let mut block = vec![MaybeUninit::new(0_u8); bytes];
+                let mut block = vec![0_u8; bytes];
                 for (at, byte) in (0_u8..=255).cycle().zip(&mut block).step_by(997) {
-                    byte.write(at);
+                    *byte = at;
                 }
                 let before = block.clone();
                 ask(&mut block);
-                assert_eq!(read(&block), read(&before));
+                assert_eq!(block, before);
             }
         }
-    }
-
-    fn read(block: &[MaybeUninit<u8>]) -> Vec<u8> {
-        let value = |byte: &MaybeUninit<u8>| {
-            // SAFETY: the test gives every byte a value when it makes the block, and only ever
-            // writes other values over them.
-            unsafe { byte.assume_init() }
-        };
-        block.iter().map(value).collect()
     }
 
     /// The kernel lists the memory that asked with the flag `hg`, so a call that it turned away

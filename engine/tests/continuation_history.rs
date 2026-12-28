@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
 use cadence_core::{Move, MoveList, generate_legal, parse_uci};
-use cadence_engine::continuation_history::{self, Frame, OFFSETS, PIECE_TO};
+use cadence_engine::continuation_history::{self, ContinuationHistory, Frame, OFFSETS, PIECE_TO};
 use cadence_engine::history::HISTORY_MAX;
 use cadence_engine::picker::{Tables, sort_from};
 use cadence_engine::search::{Limits, Search};
@@ -237,6 +237,29 @@ fn a_move_indexes_its_piece_and_its_destination() {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), uci).unwrap_or_else(|| panic!("{fen}: no {uci}"));
         assert_eq!(continuation_history::piece_to(&b, m), index, "{fen}: {uci}");
+    }
+}
+
+/// Writes the table's first and last scores, because a table that started in the wrong place would
+/// lose one end of itself.
+#[test]
+fn the_table_starts_on_its_boundary_and_holds_both_its_ends() {
+    let boundary = if cfg!(target_os = "linux") {
+        2 << 20
+    } else {
+        64
+    };
+    let (first, last) = (0, PIECE_TO - 1);
+    for _ in 0..3 {
+        let mut table = ContinuationHistory::new();
+        assert!(table.is_clear(), "a new table holds a score");
+        assert_eq!(table.row(0).as_ptr().addr() % boundary, 0);
+        table.update(first as u16, first, 100);
+        table.update(last as u16, last, 100);
+        assert!(table.row(first as u16)[first] > 0, "the first score");
+        assert!(table.row(last as u16)[last] > 0, "the last score");
+        table.clear();
+        assert!(table.is_clear(), "clearing left a score behind");
     }
 }
 

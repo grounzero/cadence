@@ -6,7 +6,7 @@
 use cadence_core::position::Board;
 use cadence_core::{Move, Piece, Square};
 
-use crate::history::{Row, apply};
+use crate::history::apply;
 
 /// One index for each coloured piece and each square it can move to.
 pub const PIECE_TO: usize = 12 * 64;
@@ -60,44 +60,68 @@ pub fn context(frames: &[Frame], ply: usize, offset: usize) -> Frame {
     }
 }
 
+const SCORES: usize = PIECE_TO * PIECE_TO;
+
+/// Where the table may start, in bytes: on Linux where a huge page does, so that the processor needs
+/// one address translation for the whole table and not one for every 4 KiB. No other system is asked
+/// for huge pages, so there a cache line is enough.
+const BOUNDARY: usize = if cfg!(target_os = "linux") {
+    cadence_unsafe::HUGE_PAGE
+} else {
+    64
+};
+
 /// Kept on the heap because it is over a megabyte, and `Search`, which holds it, is returned by
 /// value.
 pub struct ContinuationHistory {
-    rows: Box<[Row<PIECE_TO>]>,
+    /// Longer than the table, so that a boundary for it to start on always lies inside.
+    memory: Box<[i16]>,
+    start: usize,
 }
 
 impl ContinuationHistory {
     #[must_use]
     pub fn new() -> ContinuationHistory {
-        ContinuationHistory {
-            rows: vec![Row([0; PIECE_TO]); PIECE_TO].into_boxed_slice(),
-        }
+        let step = BOUNDARY / size_of::<i16>();
+        // Rounded up, because the kernel gives a huge page only where the whole of it may be used.
+        let whole = SCORES.next_multiple_of(step);
+        let mut memory = vec![0_i16; whole + step].into_boxed_slice();
+        let start = memory.as_ptr().addr().wrapping_neg() % BOUNDARY / size_of::<i16>();
+        cadence_unsafe::ask_for_huge_pages(&mut memory[start..start + whole]);
+        ContinuationHistory { memory, start }
+    }
+
+    fn scores(&self) -> &[i16] {
+        &self.memory[self.start..self.start + SCORES]
+    }
+
+    fn scores_mut(&mut self) -> &mut [i16] {
+        &mut self.memory[self.start..self.start + SCORES]
     }
 
     /// Must be cleared wherever the butterfly history is, so that both hold scores from the same
     /// searches.
     pub fn clear(&mut self) {
-        for row in &mut self.rows {
-            row.0.fill(0);
-        }
+        self.scores_mut().fill(0);
     }
 
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
-        self.rows.iter().flat_map(|row| row.0).all(|v| v == 0)
+        self.scores().iter().all(|&v| v == 0)
     }
 
     /// The row is indexed by the later move's [`piece_to`].
     #[must_use]
     pub fn row(&self, context: u16) -> &[i16] {
-        &self.rows[usize::from(context)].0
+        let start = usize::from(context) * PIECE_TO;
+        &self.scores()[start..start + PIECE_TO]
     }
 
     /// Uses the butterfly history's own update, which keeps both on one scale, so the move picker
     /// can add their scores.
     pub fn update(&mut self, context: u16, piece_to: usize, bonus: i32) {
-        let entry = &mut self.rows[usize::from(context)].0[piece_to];
+        let entry = &mut self.scores_mut()[usize::from(context) * PIECE_TO + piece_to];
         *entry = apply(i32::from(*entry), bonus) as i16;
     }
 }
