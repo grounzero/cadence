@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files written beside their targets and published together or not at all.
+//! Files written beside their destinations and put in place as a set, so that an error undoes the
+//! ones already placed. A crash between two renames can still leave only some of them in place.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -10,54 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cadence_dataset::durable::{self, Disk, Steps};
 
-/// Refused before anything is created: an output or a stage that is the input, or another output
-/// or stage, would be written or published over it.
-pub(super) fn distinct(paths: &[&Path]) -> Result<(), String> {
-    let resolved = paths
-        .iter()
-        .map(|&p| resolve(p))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (i, a) in resolved.iter().enumerate() {
-        if let Some(j) = resolved[i + 1..].iter().position(|b| same_file(a, b)) {
-            return Err(format!(
-                "{} and {} name one file",
-                paths[i].display(),
-                paths[i + 1 + j].display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Where `path` is or would be: itself resolved where it exists, else its directory resolved and
-/// its name added, so two spellings of one file resolve alike.
-fn resolve(path: &Path) -> Result<PathBuf, String> {
-    let failed = |e: io::Error| format!("{}: {e}", path.display());
-    if path.exists() {
-        return std::fs::canonicalize(path).map_err(failed);
-    }
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    Ok(std::fs::canonicalize(dir).map_err(failed)?.join(name))
-}
-
-/// Spellings differing only in case are one file where the file system ignores case, as macOS and
-/// Windows do by default.
-fn same_file(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-    } else {
-        a == b
-    }
-}
-
-/// Beside `path`, named by this process and a count, so no two stages share a name and an earlier
-/// run's leftover is refused by the creation rather than written over.
+/// The process id and a count make each name new, so that no two stages share one. A file an
+/// earlier run left under the same name is refused when the stage is created, and not written over.
 pub(super) fn stage_name(path: &Path) -> Result<PathBuf, String> {
     beside(path, "partial")
 }
@@ -73,18 +28,18 @@ fn beside(path: &Path, kind: &str) -> Result<PathBuf, String> {
     Ok(path.with_file_name(temp))
 }
 
-/// A file written under a temporary name beside its own and renamed to it only once complete, so
-/// a stage that fails leaves nothing a later one could read as whole.
+/// Written under a temporary name and renamed only once it is complete, so that a stage that fails
+/// leaves nothing that could be read as whole.
 pub(super) struct Staged {
     path: PathBuf,
     temp: PathBuf,
     file: Option<BufWriter<File>>,
-    /// Until it is, dropping the stage removes its file, written out or not.
+    /// While this is false, dropping the stage removes its file.
     published: bool,
 }
 
 impl Staged {
-    /// Created new, so a stage can never be a file already there.
+    /// Fails where the name is taken, so that a stage can never write over a file already there.
     pub(super) fn create(path: &Path, temp: PathBuf) -> Result<Staged, String> {
         let file = File::options()
             .write(true)
@@ -99,7 +54,8 @@ impl Staged {
         })
     }
 
-    /// Written out, synced and closed, so its contents are durable before its name is published.
+    /// The contents must be synced before the rename, or a crash could leave the final name on a
+    /// file that is not whole.
     fn close(&mut self) -> Result<(), String> {
         if let Some(file) = self.file.take() {
             let file = file
@@ -111,8 +67,8 @@ impl Staged {
         Ok(())
     }
 
-    /// A file already at the destination is moved aside first, and every step is recorded so a
-    /// later failure can undo it.
+    /// A file already at the destination is moved aside and not overwritten, and every step is
+    /// added to `undo`, so that a later failure can put it back.
     fn publish(
         &mut self,
         steps: &mut dyn Steps,
@@ -157,7 +113,7 @@ impl Write for Staged {
 }
 
 impl Drop for Staged {
-    /// The file is closed before it is removed, which some platforms require.
+    /// The file must be closed before it is removed, which some platforms require.
     fn drop(&mut self) {
         drop(self.file.take());
         if !self.published {
@@ -166,21 +122,22 @@ impl Drop for Staged {
     }
 }
 
-/// What puts one step of a publish back.
 enum Undo {
-    /// The destination's earlier file, moved aside, returns over whatever replaced it.
+    /// The file that was there before was moved aside, and goes back over whatever replaced it.
     Restore { aside: PathBuf, path: PathBuf },
-    /// The destination had no file, so the one published there is removed.
+    /// There was no file before, so the one published is removed.
     Remove(PathBuf),
 }
 
-/// Each file whose directory sync failed after its rename, reported and left published.
+/// Returns a note for each file whose directory could not be synced after its rename. Such a file
+/// stays published.
 pub(super) fn publish(stages: Vec<Staged>) -> Result<Vec<String>, String> {
     publish_with(stages, &mut Disk)
 }
 
-/// Every stage is written out and every destination checked before any is renamed, and a rename
-/// that fails undoes those before it, so the set is published whole or not at all.
+/// Every file is completed and every destination checked before the first rename, and a rename that
+/// fails undoes those before it. Only a crash, or an undo that fails, can leave a part of the set
+/// in place.
 fn publish_with(mut stages: Vec<Staged>, steps: &mut dyn Steps) -> Result<Vec<String>, String> {
     for stage in &mut stages {
         stage
@@ -208,8 +165,8 @@ fn publish_with(mut stages: Vec<Staged>, steps: &mut dyn Steps) -> Result<Vec<St
     Ok(notes)
 }
 
-/// Last step first, each tried whatever became of the one before, and any that fails named after
-/// `error`; only a roll back with none failing says nothing was published.
+/// The last step is undone first, and a step that fails is named in the error without stopping the
+/// rest. Only if none fails may the error say that nothing was published.
 fn roll_back(undo: Vec<Undo>, steps: &mut dyn Steps, mut error: String) -> String {
     let mut whole = true;
     for step in undo.into_iter().rev() {
@@ -237,16 +194,13 @@ fn roll_back(undo: Vec<Undo>, steps: &mut dyn Steps, mut error: String) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
+    use std::io::Write;
     use std::path::Path;
 
-    use super::{Staged, publish_with, stage_name};
-    use crate::datagen::command::extract_to;
-    use crate::datagen::generate;
+    use super::{Staged, publish, publish_with, stage_name};
     use cadence_dataset::durable::{Logged, Step};
 
-    /// The pair is published whole or not at all: a rename that fails, whichever it is, leaves both
-    /// destinations as they were and nothing beside them.
+    /// Every rename is made to fail in turn, those that move an earlier file aside included.
     #[test]
     fn a_failed_rename_leaves_the_original_pair_untouched() {
         let dir = std::env::temp_dir();
@@ -278,8 +232,6 @@ mod tests {
         assert!(failed >= 2, "the second rename was never made to fail");
     }
 
-    /// A directory sync that fails after a rename leaves that file published and says so, and the
-    /// rest of the set is still published: nothing is rolled back.
     #[test]
     fn a_failed_sync_after_a_rename_is_reported_and_rolls_nothing_back() {
         let dir =
@@ -300,7 +252,6 @@ mod tests {
         );
     }
 
-    /// Each file's name is synced in its directory right after the rename that publishes it.
     #[test]
     fn each_published_file_has_its_directory_synced_after_its_rename() {
         let dir = std::env::temp_dir().join(format!("cadence-synced-{}", std::process::id()));
@@ -344,37 +295,23 @@ mod tests {
         std::fs::read_to_string(path).expect("reads")
     }
 
-    /// The report is written before anything is published, so a report that fails leaves neither
-    /// output nor a stage.
+    /// A directory at a destination must be found before anything is renamed. `Staged::publish`
+    /// would otherwise move it aside like an old file and put the new file in its place.
     #[test]
-    fn a_report_that_cannot_be_written_publishes_nothing() {
-        let dir = std::env::temp_dir().join(format!("cadence-report-{}", std::process::id()));
+    fn neither_file_is_published_when_one_destination_is_a_directory() {
+        let dir = std::env::temp_dir().join(format!("cadence-refused-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch directory");
-        let games = dir.join("games.txt");
-        let mut text = Vec::new();
-        generate(9, 2, 1, &mut text, &mut |_| {}).expect("a run into memory");
-        std::fs::write(&games, text).expect("writes");
-        let (train, held) = (dir.join("train.txt"), dir.join("held.txt"));
-        let refused = extract_to(&games, &train, &held, 10, &mut Closed);
-        let left = listed(&dir);
+        let (train, holdout) = (dir.join("train.txt"), dir.join("holdout"));
+        std::fs::write(&train, "train 1").expect("writes");
+        std::fs::create_dir(&holdout).expect("a directory");
+        let stages = vec![staged(&train, "train 2"), staged(&holdout, "holdout 2")];
+        let refused = publish(stages);
+        let (names, kept) = (listed(&dir), read(&train));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            refused.is_err(),
-            "a report nobody could read was taken as written"
-        );
-        assert_eq!(left, ["games.txt"]);
-    }
-
-    struct Closed;
-
-    impl Write for Closed {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
+        let error = refused.expect_err("published over a directory");
+        assert!(error.contains("a directory, not a file"), "{error}");
+        assert_eq!(names, ["holdout", "train.txt"]);
+        assert_eq!(kept, "train 1", "the first file was published");
     }
 }

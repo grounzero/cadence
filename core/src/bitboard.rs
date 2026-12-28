@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! No chess knowledge beyond which file a shift wraps.
+//! A set of squares, one bit for each, with A1 the lowest. How pieces move is left to `attacks`.
 
 use core::fmt;
 use core::mem::{align_of, size_of};
@@ -49,8 +49,6 @@ impl Bitboard {
         Bitboard(Self::RANK_1.0 << (8 * rank as u8))
     }
 
-    // --- queries ----------------------------------------------------------
-
     #[inline]
     #[must_use]
     pub const fn count(self) -> u32 {
@@ -81,7 +79,6 @@ impl Bitboard {
         self.0 & sq.bb().0 != 0
     }
 
-    /// Without removing it.
     #[inline]
     #[must_use]
     pub const fn lsb(self) -> Option<Square> {
@@ -91,8 +88,6 @@ impl Bitboard {
             Some(Square::new(self.0.trailing_zeros() as u8))
         }
     }
-
-    // --- construction -----------------------------------------------------
 
     #[inline]
     #[must_use]
@@ -121,7 +116,6 @@ impl Bitboard {
         self.0 ^= sq.bb().0;
     }
 
-    /// The one place a `Square` is built from `trailing_zeros()`.
     #[inline]
     pub fn pop_lsb(&mut self) -> Option<Square> {
         if self.0 == 0 {
@@ -131,9 +125,6 @@ impl Bitboard {
         self.0 &= self.0 - 1;
         Some(sq)
     }
-
-    // --- shifts -----------------------------------------------------------
-    // East and west mask the edge file first, so a set never wraps onto the next rank.
 
     #[inline]
     #[must_use]
@@ -147,6 +138,8 @@ impl Bitboard {
         Bitboard(self.0 >> 8)
     }
 
+    // This and the shifts below clear the edge file first, because a square on it would otherwise
+    // come back at the opposite edge of the board.
     #[inline]
     #[must_use]
     pub const fn east(self) -> Bitboard {
@@ -192,8 +185,6 @@ impl Bitboard {
         }
     }
 }
-
-// --- operators -------------------------------------------------------------
 
 impl BitAnd for Bitboard {
     type Output = Bitboard;
@@ -248,9 +239,7 @@ impl BitXorAssign for Bitboard {
     }
 }
 
-// --- iteration -------------------------------------------------------------
-
-/// Lowest first.
+/// Gives the lowest square first, which fixes the order moves are generated in.
 pub struct Squares(Bitboard);
 
 impl Iterator for Squares {
@@ -279,8 +268,6 @@ impl IntoIterator for Bitboard {
         Squares(self)
     }
 }
-
-// --- display ---------------------------------------------------------------
 
 impl fmt::Debug for Bitboard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Checks a message's bench declaration against bench.txt, staged or at COMMIT. It reads the message
-# as OpenBench does, so a stray phrase the server would take for a count fails here too.
+# Checks a message's bench declaration against bench.txt, as it is staged or as COMMIT holds it. The
+# message is read as OpenBench reads it, so a stray phrase that the test server would take for a
+# count fails here too.
 
 set -eu
 
@@ -17,8 +18,9 @@ fail() {
     exit 1
 }
 
-# Sets COUNT to what FILE holds, in the index for a commit being made and at COMMIT when CI reads
-# one already made, and MOVED to FILE where this commit changes it; both empty where it is absent.
+# Sets COUNT to what FILE holds, or to nothing if it is not there, and MOVED to FILE if this commit
+# changes it, though a deletion counts only in the index. The file is read from the index for a
+# commit being made, and at COMMIT when CI reads one already made.
 count_in() {
     COUNT=""
     MOVED=""
@@ -27,7 +29,8 @@ count_in() {
         MOVED=$(git diff --cached --name-only -- "$1")
     elif git cat-file -e "$COMMIT:$1" 2>/dev/null; then
         COUNT=$(git show "$COMMIT:$1" | tr -d '[:space:]')
-        # A merge declares a count only where it brings one no parent has; a root commit brings its own.
+        # A merge must declare a count only if none of its parents has it. A root commit has no
+        # parent, so it declares its own.
         MOVED=$1
         for parent in $(git rev-list --parents -n 1 "$COMMIT" | cut -s -d' ' -f2-); do
             if [ "$(git show "$parent:$1" 2>/dev/null | tr -d '[:space:]')" = "$COUNT" ]; then
@@ -57,13 +60,14 @@ STAGED=$COUNT
 CHANGED=$MOVED
 
 CLEAN=$("$(dirname "$0")/clean-message" ${COMMIT:+--stored} "$MSG_FILE")
-# No divider, so a `---` rule in the body does not hide the trailers below it.
+# Without --no-divider, a `---` line in the body would hide the trailers below it.
 TRAILERS=$(printf '%s\n' "$CLEAN" | git interpret-trailers --parse --no-divider)
 trailer_of Bench
 BENCH_LINES=$SEEN
 BENCH_VALUE=$VALUE
 
-# OpenBench's rule: the last `(?:BENCH|NODES)[ :=]+([0-9,]+)` anywhere, in any case, commas dropped.
+# This is OpenBench's own rule: the last `(?:BENCH|NODES)[ :=]+([0-9,]+)` anywhere in the message,
+# in any case, with the commas dropped.
 DECLARED=$(printf '%s\n' "$CLEAN" | grep -oiE '(bench|nodes)[ :=]+[0-9,]+' | tail -n 1 |
     sed -E 's/^[A-Za-z]+[ :=]+//' | tr -d ',' || true)
 
@@ -105,8 +109,8 @@ if [ -n "$DECLARED" ] && [ "$DECLARED" != "$STAGED" ]; then
          "in the message. Write the number before the word: \"1,234 nodes\"."
 fi
 
-# The handcrafted search's count is declared as the bench is, by any change that moves it.
-# The key names neither BENCH nor NODES, so OpenBench never reads it as the bench.
+# The handcrafted search's count is declared in the same way as the bench. Its key holds neither
+# BENCH nor NODES, so OpenBench never takes it for the bench.
 HAND_FILE="handcrafted-bench.txt"
 count_in "$HAND_FILE"
 HAND=$COUNT

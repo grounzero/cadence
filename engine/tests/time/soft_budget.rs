@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The soft budget scaled by the run of iterations on one move.
+//! After the soft budget no new iteration starts. It shrinks as the best move stands for more
+//! iterations, and stretches when the score falls.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -8,14 +9,14 @@ use std::time::{Duration, Instant};
 use cadence_core::position::Board;
 use cadence_core::{Colour, START_FEN, generate_legal};
 use cadence_engine::position::Position;
-use cadence_engine::score::{MATE, Score};
+use cadence_engine::score::{self, MATE, Score, points};
 use cadence_engine::search::{Limits, PonderHit, Search};
 use cadence_engine::time::{
     DROP_SCALE_MAX, DROP_STEP, DROP_WINDOW, MOVE_OVERHEAD_MS, MOVES_LEFT_FLOOR, MOVES_LEFT_HORIZON,
     STABILITY_CALLS, STABILITY_SCALE, another_iteration_fits, budget, drop_scale, soft_for_drop,
     soft_for_run, starts_another,
 };
-use cadence_engine::tt::Table;
+use cadence_engine::transposition_table::Table;
 
 use super::{
     HASH_MB, INCS, MTG, TIMES, assert_the_run_is_the_trailing_one, clocked, limits, searched,
@@ -23,10 +24,13 @@ use super::{
 };
 use crate::support::{self, HEDGEHOG};
 
-/// Every bin's edges and either side of them, with the extremes.
+fn scores<const N: usize>(numbers: [i32; N]) -> [Score; N] {
+    numbers.map(points)
+}
+
+/// The edges of every bin of the scale, the values either side of them, and the extremes.
 const RUNS: [usize; 12] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 20, 100, usize::MAX];
 
-/// The ceiling a move can spend is today's whatever the run, with or without an increment.
 #[test]
 fn the_scaled_budget_never_passes_the_hard_one() {
     for time in TIMES {
@@ -47,8 +51,7 @@ fn the_scaled_budget_never_passes_the_hard_one() {
     }
 }
 
-/// The scale moves time from a move the search has settled to one it has not, so a move that has
-/// just changed must be given more than one that has stood nine iterations.
+/// The scale takes time from a move the search has settled and gives it to one it has not.
 #[test]
 fn a_short_run_gets_more_of_the_soft_budget_than_a_long_one() {
     for l in [clocked(60_000, 0, None), clocked(8_000, 80, None)] {
@@ -62,7 +65,6 @@ fn a_short_run_gets_more_of_the_soft_budget_than_a_long_one() {
     }
 }
 
-/// A longer run is never given more, at any clock, and the table itself never rises.
 #[test]
 fn the_scaled_budget_never_grows_with_the_run() {
     assert!(
@@ -88,8 +90,8 @@ fn the_scaled_budget_never_grows_with_the_run() {
     }
 }
 
-/// Over the calls it was computed from the table spends the soft budget on average, so the expected
-/// spend per move is today's.
+/// The scale is meant to move time between moves and not to spend more, so over the calls it was
+/// measured on it must average one.
 #[test]
 fn the_scale_averages_one_over_the_calls_it_was_read_on() {
     let calls: u64 = STABILITY_CALLS.iter().sum();
@@ -105,7 +107,8 @@ fn the_scale_averages_one_over_the_calls_it_was_read_on() {
     );
 }
 
-/// A `movetime` is the time to spend, so no run changes it, even beside a clock it overrides.
+/// A `movetime` is exactly the time to spend, so no run changes it, even beside a clock it
+/// overrides.
 #[test]
 fn a_movetime_is_not_scaled() {
     for spec in [
@@ -122,8 +125,8 @@ fn a_movetime_is_not_scaled() {
     }
 }
 
-/// The iterations pondered searched the same position, so the run they built and their times survive
-/// the hit; a new search clearing them is `the_entries_do_not_survive_into_the_next_search`.
+/// The iterations searched while pondering are of the same position, so their run and their times
+/// must survive the hit.
 #[test]
 fn the_run_survives_a_ponderhit() {
     let stop = AtomicBool::new(false);
@@ -165,8 +168,9 @@ fn the_run_survives_a_ponderhit() {
     assert_the_run_is_the_trailing_one(&s);
 }
 
-/// The budget is spent from when `go` was read, so a search whose clock started a second before
-/// it, with 200 ms to spend, answers at its first clock check.
+/// The clock runs from when `go` was read, which can be well before the search begins. Here it
+/// started a second early with 200 ms to spend, so the search must answer at its first look at the
+/// clock.
 #[test]
 fn the_budget_is_spent_from_the_clock_origin() {
     let stop = AtomicBool::new(false);
@@ -188,69 +192,82 @@ fn the_budget_is_spent_from_the_clock_origin() {
     );
 }
 
-/// A score that holds or rises is no reason to think longer, at any length of search.
 #[test]
 fn a_score_that_holds_or_rises_keeps_the_budget() {
     let cases: [&[Score]; 6] = [
         &[],
-        &[40],
-        &[30, 30, 30, 30, 30],
-        &[0, 10, 20, 30, 40],
-        &[-200, -100, 0],
-        &[25, 25],
+        &scores([40]),
+        &scores([30, 30, 30, 30, 30]),
+        &scores([0, 10, 20, 30, 40]),
+        &scores([-200, -100, 0]),
+        &scores([25, 25]),
     ];
     for scores in cases {
         assert_eq!(drop_scale(scores), 1000, "{scores:?}");
     }
 }
 
-/// Forty centipawns under the window's average is forty steps.
+/// The fall is measured from the average of the scores before the last one.
 #[test]
 fn a_falling_score_stretches_the_budget_by_its_fall() {
-    assert_eq!(drop_scale(&[50, 50, 50, 50, 10]), 1000 + 40 * DROP_STEP);
-    assert_eq!(drop_scale(&[20, 40, 60, 80, 30]), 1000 + 20 * DROP_STEP);
-    assert_eq!(drop_scale(&[100, 90]), 1000 + 10 * DROP_STEP);
+    assert_eq!(
+        drop_scale(&scores([50, 50, 50, 50, 10])),
+        1000 + 40 * DROP_STEP
+    );
+    assert_eq!(
+        drop_scale(&scores([20, 40, 60, 80, 30])),
+        1000 + 20 * DROP_STEP
+    );
+    assert_eq!(drop_scale(&scores([100, 90])), 1000 + 10 * DROP_STEP);
 }
 
-/// A collapse is bounded, so one iteration's score cannot spend the hard budget on its own.
+/// Without a cap one iteration's bad score could spend the whole hard budget.
 #[test]
 fn the_stretch_is_capped() {
-    assert_eq!(drop_scale(&[500, 500, 500, 500, -500]), DROP_SCALE_MAX);
-    assert_eq!(drop_scale(&[2000, -2000]), DROP_SCALE_MAX);
+    assert_eq!(
+        drop_scale(&scores([500, 500, 500, 500, -500])),
+        DROP_SCALE_MAX
+    );
+    assert_eq!(drop_scale(&scores([2000, -2000])), DROP_SCALE_MAX);
 }
 
-/// Only the window before the last iteration is the reference, so an old score left behind
-/// does not count.
+/// Only a few iterations before the last are compared with it, so an older score must not count,
+/// however far away it is.
 #[test]
 fn the_reference_is_the_window_before_the_last_iteration() {
-    let mut scores = vec![-1000; 3];
-    scores.extend([0; DROP_WINDOW]);
-    scores.push(0);
+    let mut scores = vec![points(-1000); 3];
+    scores.extend([points(0); DROP_WINDOW]);
+    scores.push(points(0));
     assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
-    let mut scores = vec![1000; 3];
-    scores.extend([0; DROP_WINDOW]);
-    scores.push(0);
+    let mut scores = vec![points(1000); 3];
+    scores.extend([points(0); DROP_WINDOW]);
+    scores.push(points(0));
     assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
 }
 
-/// A mate score is not a margin on the evaluation's scale, so it stretches nothing.
+/// A mate score is not on the centipawn scale, so a change to or from one is not a fall that can be
+/// measured.
 #[test]
 fn a_decisive_score_stretches_nothing() {
     for scores in [
-        [0, 0, 0, MATE - 10],
-        [MATE - 10, MATE - 10, MATE - 10, 0],
-        [0, 0, 0, -MATE + 10],
+        [points(0), points(0), points(0), score::lowered_by(MATE, 10)],
+        [
+            score::lowered_by(MATE, 10),
+            score::lowered_by(MATE, 10),
+            score::lowered_by(MATE, 10),
+            points(0),
+        ],
+        [points(0), points(0), points(0), score::raised_by(-MATE, 10)],
     ] {
         assert_eq!(drop_scale(&scores), 1000, "{scores:?}");
     }
 }
 
-/// A larger fall is never given less time.
 #[test]
 fn a_larger_fall_never_gets_less() {
     let mut last = 0;
     for fall in 0..400 {
-        let scale = drop_scale(&[100, 100, 100, 100, 100 - fall]);
+        let scale = drop_scale(&scores([100, 100, 100, 100, 100 - fall]));
         assert!(scale >= last, "a fall of {fall} got {scale} after {last}");
         assert!(
             (1000..=DROP_SCALE_MAX).contains(&scale),
@@ -260,8 +277,6 @@ fn a_larger_fall_never_gets_less() {
     }
 }
 
-/// The stretched budget gives more than the soft one where there is room, and never passes the
-/// hard one at any clock.
 #[test]
 fn the_stretched_budget_stays_under_the_hard_one() {
     for time in TIMES {
@@ -290,7 +305,6 @@ fn the_stretched_budget_stays_under_the_hard_one() {
     );
 }
 
-/// A `movetime` is the time to spend, so no fall changes it.
 #[test]
 fn a_movetime_is_not_stretched() {
     for spec in ["movetime 200", "wtime 60000 btime 60000 movetime 500"] {
@@ -304,7 +318,8 @@ fn a_movetime_is_not_stretched() {
     }
 }
 
-/// What the search reads is the rule over its own recorded scores, at a hand-built middlegame.
+/// The tests above call the rule directly, and this one checks that the search gives it the scores
+/// it recorded.
 #[test]
 fn the_search_reads_the_scale_of_its_own_iterations() {
     searched(HEDGEHOG, Limits::depth(7), |s, _| {
@@ -313,8 +328,7 @@ fn the_search_reads_the_scale_of_its_own_iterations() {
     });
 }
 
-/// At every clock and run the decision turns where the soft budget stretched by `scale` ends, moved
-/// by the time pondered.
+/// The decision must turn exactly where the stretched soft budget ends, moved by the time pondered.
 #[test]
 fn starts_another_honours_the_scale() {
     for time in TIMES {
@@ -344,13 +358,13 @@ fn starts_another_honours_the_scale() {
     }
 }
 
-/// With the same times a falling score starts the iteration a steady one stops before, and after a
-/// hit too, both deadlines moved by the time pondered.
+/// A hit moves both deadlines by the time pondered, so the answer must be the same with and without
+/// one.
 #[test]
 fn a_falling_score_goes_on_where_a_steady_one_stops() {
     let l = limits("wtime 6000 btime 6000");
     let b = budget(&l, Colour::White).expect("a clock gives a budget");
-    let scale = drop_scale(&[30, 30, 30, 30, -70]);
+    let scale = drop_scale(&scores([30, 30, 30, 30, -70]));
     for run in [1, 2, 4, 9] {
         let soft = soft_for_run(&l, b, run);
         assert!(
@@ -371,8 +385,8 @@ fn a_falling_score_goes_on_where_a_steady_one_stops() {
     }
 }
 
-/// The largest stretch leaves the prediction against the hard deadline in force: an iteration
-/// predicted not to finish is not started, though the stretched soft budget would allow it.
+/// The stretch moves only the soft budget, so an iteration predicted to pass the hard one must
+/// still not be started.
 #[test]
 fn the_prediction_stops_the_largest_stretch() {
     let l = limits("wtime 6000 btime 6000");
@@ -398,8 +412,9 @@ fn the_prediction_stops_the_largest_stretch() {
     }
 }
 
-/// With no increment every move left pays the lag again, so a move never spends the time the
-/// floor's moves will lose to it, however late the game.
+/// With no increment every move still to come loses the lag, the time a move costs outside the
+/// engine, so that much is kept back. The count of moves left has a floor, which holds however late
+/// the game is.
 #[test]
 fn sudden_death_keeps_back_the_lag_of_the_moves_left() {
     for move_number in [1, 40, 80, 200, 400] {
@@ -415,8 +430,8 @@ fn sudden_death_keeps_back_the_lag_of_the_moves_left() {
     }
 }
 
-/// The move a clock with no increment runs out on, from the first, when every move spends its
-/// whole hard budget and `extra` more and loses `lag` besides.
+/// The move on which the clock runs out, where every move spends its whole hard budget and `extra`
+/// more, and loses `lag` as well.
 fn move_run_out_on(time: u64, overhead: u64, lag: u64, extra: u64) -> u64 {
     let mut clock = time;
     let mut move_number = 1;
@@ -435,9 +450,9 @@ fn move_run_out_on(time: u64, overhead: u64, lag: u64, extra: u64) -> u64 {
     }
 }
 
-/// Spending the whole hard budget every move, a clock with no increment pays every move before
-/// the horizon at any lag it has read. With a first iteration's few milliseconds on top, a `Move
-/// Overhead` of a second carries it past the horizon too.
+/// A clock with no increment is planned to last to the horizon, even where every move spends its
+/// whole hard budget. The last case adds the few milliseconds a first iteration can overrun by,
+/// which a `Move Overhead` of a second must cover.
 #[test]
 fn a_clock_with_no_increment_lasts_to_the_horizon() {
     for time in [60_000, 180_000] {
@@ -469,7 +484,8 @@ fn an_early_move_keeps_back_more_than_a_late_one() {
     );
 }
 
-/// The reserve is for a clock that gains nothing back, and a lag not yet measured keeps nothing.
+/// Time is kept back for lag only on a clock that gains nothing, and only once a lag has been
+/// measured.
 #[test]
 fn an_increment_or_an_unmeasured_lag_leaves_the_budget_as_it_was() {
     for go in [

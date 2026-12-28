@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A rename that publishes a file, then a sync of the directory that holds it: a file's own sync
-//! makes its contents durable and not its name.
+//! Publishes a finished file by renaming it into place and then syncing its directory. Syncing the
+//! file alone would make its contents safe from a crash, but not its new name.
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Where the directory sync is skipped, the "not examined" line that says so.
+/// What a tool must list as not examined on a system where the directory sync is skipped.
 pub const UNSYNCED: Option<&str> = if cfg!(unix) {
     None
 } else {
@@ -16,20 +16,19 @@ pub const UNSYNCED: Option<&str> = if cfg!(unix) {
     )
 };
 
-/// The two steps a publish takes, so a test can record the order they are taken in.
+/// The two steps of publishing a file, so that a test can record their order or make one fail.
 pub trait Steps {
     /// # Errors
     ///
-    /// The rename's.
+    /// If the rename fails.
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// # Errors
     ///
-    /// Opening or syncing the directory.
+    /// If the directory cannot be opened or synced.
     fn sync_dir(&mut self, dir: &Path) -> io::Result<()>;
 }
 
-/// The file system itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Disk;
 
@@ -45,21 +44,23 @@ impl Steps for Disk {
 
 /// # Errors
 ///
-/// Opening or syncing the directory, on Unix.
+/// On Unix, if the directory cannot be opened or synced.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(dir)?.sync_all()
     } else {
-        // Windows cannot open a directory to sync it, so the sync is skipped and the tools say so.
+        // Windows cannot open a directory to sync it, so the sync is skipped and `UNSYNCED` tells
+        // the tools to say so.
         Ok(())
     }
 }
 
-/// What a publish left: the new name synced into its directory, or published with that sync failed.
+/// The file is in place in both cases. `Durable` means that no sync failed, which does not make the
+/// name safe from a crash on a system where [`UNSYNCED`] is set.
 #[derive(Debug)]
 pub enum Published {
     Durable,
-    /// The rename was made and the directory sync after it failed, so nothing is rolled back.
+    /// The directory sync failed after the rename was made. The rename is left as it is.
     Unconfirmed {
         dir: PathBuf,
         error: io::Error,
@@ -67,7 +68,7 @@ pub enum Published {
 }
 
 impl Published {
-    /// The line a tool reports for `path` when the sync after its rename failed.
+    /// What a tool should report for `path` when the directory sync failed.
     #[must_use]
     pub fn note(&self, path: &Path) -> Option<String> {
         match self {
@@ -81,12 +82,12 @@ impl Published {
     }
 }
 
-/// Renamed into place, then the directory holding `to` synced; a sync that fails after the rename
-/// leaves the file published and says so.
+/// The sync must come after the rename, because the new name is what it makes safe. If the sync
+/// fails the file stays published, and the result says so.
 ///
 /// # Errors
 ///
-/// The rename's, and nothing is published then.
+/// If the rename fails, and then nothing is published.
 pub fn publish(steps: &mut dyn Steps, from: &Path, to: &Path) -> io::Result<Published> {
     steps.rename(from, to)?;
     let dir = parent(to);
@@ -99,7 +100,7 @@ pub fn publish(steps: &mut dyn Steps, from: &Path, to: &Path) -> io::Result<Publ
     })
 }
 
-/// The directory a path's entry is in, `.` for a bare name.
+/// Gives `.` for a bare file name, where [`Path::parent`] gives an empty path.
 #[must_use]
 pub fn parent(path: &Path) -> &Path {
     match path.parent() {
@@ -108,15 +109,14 @@ pub fn parent(path: &Path) -> &Path {
     }
 }
 
-/// One step, by the path it acted on: a rename's destination, or the directory synced.
+/// A step that was taken, with the name a rename gave the file or the directory that was synced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Rename(PathBuf),
     Sync(PathBuf),
 }
 
-/// Each step made on the file system and recorded in order, with one rename or one directory sync
-/// failing where a test chooses.
+/// For tests: takes each step for real, records it, and can make a chosen one fail.
 #[derive(Debug, Default)]
 pub struct Logged {
     pub steps: Vec<Step>,
@@ -127,7 +127,7 @@ pub struct Logged {
 }
 
 impl Logged {
-    /// Rename `n`, counted from 0, fails and is not made.
+    /// Rename number `n`, counted from 0, fails and is not made.
     #[must_use]
     pub fn failing_at(n: usize) -> Logged {
         Logged {
@@ -136,7 +136,7 @@ impl Logged {
         }
     }
 
-    /// Directory sync `n`, counted from 0, fails and is not recorded.
+    /// Directory sync number `n`, counted from 0, fails and is not recorded.
     #[must_use]
     pub fn failing_sync(n: usize) -> Logged {
         Logged {
@@ -191,7 +191,6 @@ mod tests {
         assert_eq!(logged.steps, [Step::Rename(to), Step::Sync(dir)]);
     }
 
-    /// A sync that fails after the rename leaves the file published, and the result says so.
     #[test]
     fn a_sync_that_fails_after_the_rename_leaves_the_file_published_and_says_so() {
         let dir = std::env::temp_dir().join(format!("cadence-unsynced-{}", std::process::id()));
@@ -212,8 +211,8 @@ mod tests {
         assert_eq!(logged.steps, [Step::Rename(to)]);
     }
 
-    /// Unix opens the directory to sync it, so a missing one fails there; elsewhere nothing is
-    /// opened and the skip is said.
+    /// Unix opens the directory to sync it, so a missing one is an error there. Elsewhere nothing
+    /// is opened, so there is no error and `UNSYNCED` must say so.
     #[test]
     fn the_directory_is_opened_on_unix_and_the_skip_said_elsewhere() {
         let missing = std::env::temp_dir().join(format!("cadence-no-dir-{}", std::process::id()));

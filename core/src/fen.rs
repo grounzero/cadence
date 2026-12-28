@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A position remembers which castling spelling it was given: round-tripped through the other, it
-//! is a different position.
+//! Reads and writes FEN, the text form of a position. Castling rights can be read as `KQkq` or as
+//! the rooks' files, but a board does not remember which it was given, so writing one takes a
+//! [`FenStyle`].
 
 use alloc::string::String;
 use core::fmt::Write as _;
@@ -16,36 +17,37 @@ pub const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum FenError {
-    /// Not four to six fields.
+    /// Fewer than four fields or more than six.
     Fields,
-    /// Not eight ranks of eight squares, or a pawn on the first or eighth rank.
+    /// Not eight ranks of eight squares, or a pawn on the first or last rank.
     Placement,
     SideToMove,
-    /// A castling character that is not a letter naming a side or a file, or two rooks named for
-    /// one right.
+    /// A character that names neither a side nor a file, or two different rooks named for one
+    /// right.
     Castling,
-    /// Not `-`, or not the empty square a pawn of the side not to move has just crossed with its
-    /// double push. `make_move` removes that pawn without looking, so anything else corrupts the
+    /// Neither `-` nor a square that an enemy pawn has just crossed with a double push. `make_move`
+    /// takes that pawn off without checking that it is there, so any other square would corrupt the
     /// board.
     EnPassant,
     Counter,
-    /// Not exactly one king of each colour.
+    /// A side without exactly one king.
     Kings,
-    /// More pawns, or more pieces beyond the starting set, than promotion from eight pawns gives.
+    /// More pawns and promoted pieces than a side's eight pawns can account for.
     Material,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FenStyle {
-    /// `KQkq` names the outermost rook; the file is named only when another rook stands outside it.
+    /// `KQkq`, where each letter means the outermost rook on that side of the king. A castling rook
+    /// that is not the outermost is written by its own file letter instead.
     XFen,
-    /// Always the rook's file.
+    /// Always the file letter of the rook that castles.
     Shredder,
 }
 
 impl Board {
-    /// Every rule it applies, what it reads, drops and refuses, is a row of
-    /// `core/tests/fen_rules.rs`.
+    /// `core/tests/fen_rules.rs` lists every rule this applies, so a change to one must be made
+    /// there too.
     ///
     /// # Errors
     ///
@@ -121,7 +123,8 @@ impl Board {
         }))
     }
 
-    /// The ep field follows every double push, as the specification says.
+    /// The en passant square is written after every double push, even when no pawn can capture
+    /// there, because the FEN standard says so.
     #[must_use]
     pub fn to_fen(&self, style: FenStyle) -> String {
         let mut out = String::with_capacity(90);
@@ -200,7 +203,8 @@ impl Board {
         }
     }
 
-    /// Read from the position, not the layout: a rook can arrive by promotion.
+    /// Looks at the board and not at the layout, because any other rook, even a promoted one, may
+    /// have moved to a square outside the one that castles.
     fn rook_outside(&self, c: Colour, s: CastleSide, rf: Square) -> bool {
         let rooks = self.pieces(c, PieceType::Rook) & Bitboard::rank(rf.rank());
         rooks.into_iter().any(|sq| match s {
@@ -210,8 +214,8 @@ impl Board {
     }
 }
 
-/// Every promoted piece is a pawn gone, so a side's pawns and its pieces beyond one queen, two
-/// rooks, two bishops and two knights number at most eight.
+/// Every piece that a side has beyond the starting set comes from a pawn that promoted, so those
+/// pieces and the pawns it still has number at most eight.
 fn check_material(mailbox: &[Option<Piece>; 64]) -> Result<(), FenError> {
     for c in Colour::ALL {
         let mut count = [0usize; 6];
@@ -234,8 +238,8 @@ fn check_material(mailbox: &[Option<Piece>; 64]) -> Result<(), FenError> {
     Ok(())
 }
 
-/// ASCII digits after an optional `+`, a count too long for any integer reading as the largest, so
-/// the caller clamps it to what the board holds.
+/// A number too long for any integer reads as the largest one, which the caller then lowers to what
+/// the board can hold.
 fn counter(field: &str) -> Result<u64, FenError> {
     let digits = field.strip_prefix('+').unwrap_or(field);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -278,8 +282,9 @@ fn parse_placement(field: &str) -> Result<[Option<Piece>; 64], FenError> {
     Ok(mailbox)
 }
 
-/// `K` and `k` mean the outermost rook on the king's side. A letter naming no rook on its king's
-/// back rank, or a king off it, is dropped, as a stale field from a game that moved on.
+/// `K` and `Q` mean the outermost rook on that side of the king. A right whose king or rook is not
+/// in place is dropped and not refused, because the field may be left over from earlier in the
+/// game.
 fn parse_castling(
     field: &str,
     mailbox: &[Option<Piece>; 64],
@@ -334,7 +339,7 @@ fn parse_castling(
         };
         let rf = Square::from_file_rank(file, back);
         let i = ci(c, side);
-        // The same right named twice must name the same rook.
+        // One right may be named twice, as in `KH`, only if both letters mean the same rook.
         if let Some(prev) = rook_from[i].get()
             && prev != rf
         {

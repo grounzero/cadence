@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the machine can give a table, read where the system says it: on Linux, `/proc/meminfo`.
+//! How much memory the machine can spare for a table. Only Linux is asked, through `/proc/meminfo`.
 
-/// How many times the free memory a request may be before it is refused. Past it, zeroing the new
-/// table would be paid in swap or ended by the system.
+/// A table of more than this many times the free memory is refused, because filling it with zeros
+/// would push the machine into swap or make the system end the engine.
 const REFUSED_BEYOND: u64 = 2;
 
-/// `MemAvailable` in mebibytes, or `None` where the text names none, as an old kernel's does.
+/// `MemAvailable` in mebibytes, or `None` where the text has no such line, as on an old kernel.
 #[must_use]
 pub fn available_mb(meminfo: &str) -> Option<u64> {
     let rest = meminfo
@@ -16,14 +16,13 @@ pub fn available_mb(meminfo: &str) -> Option<u64> {
     Some(kib / 1024)
 }
 
-/// Whether `asked` mebibytes are too many for a machine with `free` of them.
 #[must_use]
 pub fn too_large(asked: usize, free: u64) -> bool {
     u64::try_from(asked).unwrap_or(u64::MAX) > free.saturating_mul(REFUSED_BEYOND)
 }
 
-/// `None` off Linux and wherever the file cannot be read, where the allocation's own refusal
-/// stands.
+/// `None` off Linux and wherever the file cannot be read, and then only a failed allocation refuses
+/// a table.
 #[must_use]
 pub fn free_mb() -> Option<u64> {
     if cfg!(target_os = "linux") {

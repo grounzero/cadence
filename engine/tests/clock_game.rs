@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Games against the binary on a clock the test keeps, alone in a test binary of their own: cargo
-//! runs test binaries one at a time, so no other test's search competes for the cores a move is
-//! timed on.
+//! Plays games against the binary while the test keeps the clock. They have a test binary of their
+//! own because cargo runs test binaries one at a time, so no other test's search competes for the
+//! cores while a move is timed.
 
 mod support;
 
@@ -13,14 +13,13 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use cadence_engine::time::MOVE_OVERHEAD_MS;
 use support::Engine;
 
-/// Past half of what is left, the most the engine ever gives a move, timed around the pipe and the
-/// scheduler: a release build's clock check comes every millisecond or so, and this is for a loaded
-/// runner.
+/// How far past half of the time left, the most the engine ever gives a move, a move may be timed.
+/// A release build checks its clock about every millisecond, so this is for the pipe, the scheduler
+/// and a busy test machine.
 const MAX_OVERRUN_MS: u64 = 150;
 
-/// A game on the clock: the plies played, the clocks left, the worst overrun past the engine's hard
-/// cap, the longest round trip excused, and whether the board ended it with a mate, a stalemate or
-/// the fifty-move rule.
+/// `ended_by_board` is set when a mate, a stalemate or the fifty-move rule stopped the game before
+/// its last ply.
 struct Game {
     plies: u32,
     clocks: [u64; 2],
@@ -29,9 +28,9 @@ struct Game {
     ended_by_board: bool,
 }
 
-/// The game from `start`; or the first move timed past the clock or past the cap by more than
-/// [`MAX_OVERRUN_MS`]. Each move is charged its time less an `isready` round trip measured just
-/// before it, so a slow runner's pipe is excused and the engine's own budget is not.
+/// The error describes the first move that ran out of time or passed the engine's limit by more
+/// than [`MAX_OVERRUN_MS`]. An `isready` round trip is timed just before each move and taken off
+/// its time, so a slow pipe is excused and slow thinking is not.
 fn play_on_the_clock(start: &str) -> Result<Game, String> {
     let mut e = Engine::spawn();
     let mut board = Board::from_fen(start).unwrap();
@@ -78,7 +77,8 @@ fn play_on_the_clock(start: &str) -> Result<Game, String> {
                 time[us]
             ));
         }
-        // The engine's own hard cap is half of what is left after the overhead.
+        // As in `cadence_engine::time::budget`, which gives a move at most half of what is left
+        // after the overhead.
         let cap = time[us].saturating_sub(MOVE_OVERHEAD_MS) / 2;
         max_overrun_ms = max_overrun_ms.max(spent.saturating_sub(cap));
         if spent > cap + MAX_OVERRUN_MS {
@@ -103,8 +103,8 @@ fn play_on_the_clock(start: &str) -> Result<Game, String> {
     })
 }
 
-/// 1000 ms + 20 ms, timed around each `go` with the pipe and the scheduler included. A game that
-/// runs out or overruns is printed and played once more, and only a second such game fails.
+/// A busy machine can hold up a single move, so a game that fails on time is played once more, and
+/// only a second failure counts.
 fn played_on_the_clock(start: &str) -> Game {
     let game = play_on_the_clock(start).unwrap_or_else(|first| {
         println!("{first}; playing the game again");
@@ -125,8 +125,8 @@ fn played_on_the_clock(start: &str) -> Game {
     game
 }
 
-/// Long enough to have spent the clock, forty plies, or ended first by the board, which is a game
-/// played; a time loss or an overrun has already failed it.
+/// Forty plies are enough to have spent the starting clock, and a game that the board ended sooner
+/// was still played out. A move over its time has already failed the test before this.
 fn assert_played_out(game: &Game) {
     assert!(
         game.plies >= 40 || game.ended_by_board,
@@ -140,7 +140,7 @@ fn a_game_on_the_clock_never_runs_out_of_time() {
     assert_played_out(&played_on_the_clock(START_FEN));
 }
 
-/// Mate in two, which the board ends after a few plies with no time lost, so the game passes.
+/// White mates in two moves here, so the game ends long before forty plies and must still pass.
 #[test]
 fn a_game_the_board_ends_early_passes_on_the_clock() {
     assert_played_out(&played_on_the_clock("7k/8/5K2/8/8/8/8/Q7 w - - 0 1"));

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! searchmoves and mate.
+//! `go searchmoves`, which limits the root to the moves named, and `go mate`, which stops once a
+//! mate is proved.
 
 use cadence_core::START_FEN;
 
 use super::assert_bestmove_legal;
 use crate::support::{Engine, bestmove, talk};
 
-/// Waits for `bestmove` before quitting, so the search runs to its depth and the lines are there to
-/// read: a `quit` sent with the `go` stops it before its first iteration.
+/// Waits for `bestmove` before quitting, because a `quit` sent with the `go` would stop the search
+/// before its first iteration.
 #[test]
 fn go_searchmoves_searches_only_the_moves_named() {
     for threads in [1, 4] {
@@ -51,8 +52,8 @@ fn go_searchmoves_names_an_illegal_move_and_leaves_it_out() {
     assert_eq!(bestmove(&out), "h2h3", "{out:?}");
 }
 
-/// A bare `searchmoves`, with no list after it, names no move to search, so the answer is the null
-/// move, as for a list naming no legal move.
+/// `searchmoves` with no list after it names no move to search, as a list of illegal moves names
+/// none.
 #[test]
 fn a_bare_searchmoves_answers_the_null_move() {
     for go in ["go searchmoves depth 4", "go depth 4 searchmoves"] {
@@ -71,7 +72,8 @@ fn a_bare_searchmoves_answers_the_null_move() {
     }
 }
 
-/// With no other limit the search would run to its depth cap, so returning at all is the stop.
+/// With no other limit the search would run to the deepest depth there is, so returning at all
+/// shows that the mate stopped it.
 #[test]
 fn go_mate_returns_once_the_mate_is_proved() {
     let (_, lines) = Engine::go_within(
@@ -91,8 +93,8 @@ fn go_mate_returns_once_the_mate_is_proved() {
     assert_bestmove_legal(&out, "7k/8/5K2/8/8/8/8/Q7 w - - 0 1", false);
 }
 
-/// With no mate within the limit `go mate` must not stop on it: the search runs to its other limit,
-/// a depth here, and still answers. The second position mates in two and is asked for one.
+/// A mate longer than the one asked for must not stop the search. The second position is a mate in
+/// two, and its `go` asks for a mate in one.
 #[test]
 fn go_mate_with_no_mate_within_the_limit_runs_to_its_other_limit() {
     for (fen, go, depth) in [

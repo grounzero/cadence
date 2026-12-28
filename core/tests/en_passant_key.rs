@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The rules count two positions as one unless a capture en passant is legal in one of them, so the
-//! key carries the square exactly where one is. A pinned capturer is what a pawn's attack misreads.
+//! The rules treat two positions as the same unless an en passant capture is legal in one of them,
+//! so the key includes the en passant square only when such a capture is legal. It is not enough
+//! that a pawn attacks the square, because taking there may leave the king in check.
 
 mod support;
 
@@ -18,10 +19,10 @@ const FREE: &str = "7k/8/8/1Pp4r/K7/8/8/8 w - c6 0 2";
 /// One move before `PINNED`, Black to play c7c5.
 const BEFORE: &str = "7k/2p5/8/KP5r/8/8/8/8 b - - 0 1";
 
-/// Pawns pinned along a rank and a file, where en passant captures are often illegal.
+/// White's b5 pawn and Black's f4 pawn are each pinned along a rank, so en passant captures here
+/// are often illegal.
 const PINS: &str = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
 
-/// `fen` with no en passant square.
 fn without_square(fen: &str) -> String {
     let mut fields: Vec<&str> = fen.split_whitespace().collect();
     fields[3] = "-";
@@ -44,7 +45,6 @@ fn a_legal_capture_puts_the_square_in_the_key() {
     assert_ne!(board(FREE).key(), board(&without_square(FREE)).key());
 }
 
-/// The double push hashes as the position it reaches does, and taking it back restores the key.
 #[test]
 fn the_double_push_hashes_as_the_position_it_reaches() {
     let mut b = board(BEFORE);
@@ -58,8 +58,8 @@ fn the_double_push_hashes_as_the_position_it_reaches() {
     assert_eq!(b.key(), before);
 }
 
-/// The kings walk away and back after the pinned double push: the capture was never a possible
-/// move, so the rules count the return as the same position.
+/// After the double push the kings walk away and come back. The en passant capture was never legal,
+/// so the rules count this as the same position again.
 #[test]
 fn the_return_after_a_pinned_double_push_is_a_repetition() {
     let mut b = board(BEFORE);
@@ -72,8 +72,6 @@ fn the_return_after_a_pinned_double_push_is_a_repetition() {
     assert!(b.is_repetition());
 }
 
-/// Along seeded random games, the key carries the square exactly where the generator offers a
-/// capture there.
 #[test]
 fn the_key_carries_the_square_exactly_where_a_capture_is_legal() {
     let mut state = 0x5EED_0127_u64;

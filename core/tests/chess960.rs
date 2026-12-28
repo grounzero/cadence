@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The corpus's arrays must be reproduced byte for byte; the support decoder, written separately,
-//! is the second opinion over all 960.
+//! The start arrays are checked twice: letter for letter against the twenty in the perft corpus,
+//! and for all 960 against a second decoder in `support::generative`, which was written separately.
 
 mod support;
 

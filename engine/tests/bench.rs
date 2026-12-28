@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The count is only a signal if it is a function of the code alone. This pins the list's coverage,
-//! agreement to the node within and across processes, the last line's format for CI and
-//! `OpenBench`, and the count against `bench.txt`.
+//! The bench count shows a change in the search only if it depends on the code alone, so these
+//! tests hold it the same in every run and every process. A change that moves it must also update
+//! the count files at the repository root.
 
 mod support;
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, generate_legal};
-use cadence_engine::bench::{self, DEPTH, POSITIONS};
+use cadence_engine::bench::{self, DEPTH, POSITIONS, Report};
 use cadence_engine::search::Limits;
 use cadence_engine::time::budget;
+use cadence_engine::tune::{PARAMS, Tunable, Tunables};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+/// Each search is slow, so the tests that read only its counts share one run.
+static BENCH: LazyLock<Report> = LazyLock::new(bench::bench);
+static HANDCRAFTED: LazyLock<Report> = LazyLock::new(bench::handcrafted);
 
 fn positions() -> Vec<String> {
     POSITIONS
@@ -42,8 +49,8 @@ fn is_dfrc(board: &Board) -> bool {
 fn the_position_list_is_checked_in_and_covers_the_game() {
     let fens = positions();
     assert!(fens.len() >= 24, "only {} positions", fens.len());
-    // Through black_box: a stub depth of zero would otherwise make this a
-    // comparison clippy can decide at compile time.
+    // `DEPTH` is a constant, so without `black_box` clippy could decide this comparison at compile
+    // time and reject it.
     let depth = std::hint::black_box(DEPTH);
     assert!(depth >= 3, "depth {depth}");
     let mut dfrc = 0;
@@ -53,8 +60,8 @@ fn the_position_list_is_checked_in_and_covers_the_game() {
     let mut in_check = 0;
     for fen in &fens {
         let b = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        // The engine survives an unreachable position, but the bench list should be positions a
-        // game could reach, and this catches one at its source.
+        // No game can reach such a position, but the engine would search it without complaint, so
+        // it is caught here.
         assert!(
             !b.opponent_in_check(),
             "{fen}: the side not to move is in check"
@@ -76,7 +83,7 @@ fn the_position_list_is_checked_in_and_covers_the_game() {
             in_check += 1;
         }
     }
-    // No duplicates: a repeated position adds nothing but time.
+    // A repeated position would add time and detect nothing new.
     let mut sorted = fens.clone();
     sorted.sort();
     sorted.dedup();
@@ -94,8 +101,8 @@ fn the_position_list_is_checked_in_and_covers_the_game() {
 
 #[test]
 fn the_bench_runs_under_no_time_budget() {
-    // The contract at the allocation: a depth limit yields no budget, so
-    // the search never reads the clock on a decision path.
+    // With no budget the clock decides nothing, so the count cannot depend on how fast the machine
+    // is.
     assert_eq!(budget(&Limits::depth(DEPTH), Colour::White), None);
     assert_eq!(budget(&Limits::depth(DEPTH), Colour::Black), None);
 }
@@ -113,7 +120,8 @@ fn two_runs_in_one_process_agree_to_the_node_in_every_position() {
     assert_eq!(a.nodes, b.nodes);
 }
 
-/// Parsed as `(nodes, nps)`.
+/// CI and `OpenBench` read this line, so its format is checked as well as its numbers. Returns the
+/// nodes, then the nodes per second.
 fn last_line(out: &str) -> (u64, u64) {
     let line = out.lines().last().unwrap_or_else(|| panic!("empty output"));
     let toks: Vec<&str> = line.split_whitespace().collect();
@@ -147,8 +155,8 @@ fn two_processes_agree_with_each_other_and_with_the_library() {
     let (nb, _) = last_line(&b);
     assert_eq!(na, nb, "two processes disagree:\n{a}\n{b}");
     assert!(na > 100_000, "{na} nodes is not a bench");
-    // One line per position before the summary, each naming its node count,
-    // so a diff between two runs says where.
+    // Each position has a line of its own, so that comparing the output of two runs shows which
+    // position differs.
     let fens = positions();
     for fen in &fens {
         assert!(
@@ -160,8 +168,8 @@ fn two_processes_agree_with_each_other_and_with_the_library() {
     assert_eq!(na, lib.nodes, "the binary and the library disagree");
 }
 
-/// The local copy of the CI step that diffs the last line against `bench.txt`; the commit-msg hook
-/// holds the `Bench:` trailer to it.
+/// CI makes the same comparison, and the `commit-msg` hook holds a message's `Bench:` line to
+/// `bench.txt`.
 #[test]
 fn the_count_equals_bench_txt() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench.txt");
@@ -172,7 +180,7 @@ fn the_count_equals_bench_txt() {
         .trim()
         .parse()
         .unwrap_or_else(|_| panic!("bench.txt holds {text:?}, not a count"));
-    let got = bench::bench().nodes;
+    let got = BENCH.nodes;
     assert_eq!(
         got, expected,
         "bench is {got} nodes, bench.txt says {expected}: if the change is intended, update \
@@ -180,8 +188,24 @@ fn the_count_equals_bench_txt() {
     );
 }
 
-/// The handcrafted search's count, declared as the bench is. A change that moves it, feature or fix,
-/// updates the file in the same pull request and names the new count.
+/// Must change only when some other part of the search does, because with the singular question off
+/// none of its code may affect the count.
+const WITHOUT_THE_QUESTION: u64 = 7_459_776;
+
+#[test]
+fn the_net_with_the_question_off_counts_as_before_it() {
+    let mut off = Tunables::DEFAULT;
+    PARAMS[Tunable::SingularDepth as usize].set(&mut off, 0);
+    let got = bench::under(off).nodes;
+    assert_eq!(
+        got, WITHOUT_THE_QUESTION,
+        "with singular_depth 0 the net's bench is {got} nodes, not the {WITHOUT_THE_QUESTION} it \
+         was before the question"
+    );
+}
+
+/// The search with no net, which scores positions with the handcrafted evaluation. No command
+/// prints its count, so only these tests notice a change to it.
 #[test]
 fn the_handcrafted_count_equals_handcrafted_bench_txt() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../handcrafted-bench.txt");
@@ -192,11 +216,70 @@ fn the_handcrafted_count_equals_handcrafted_bench_txt() {
         .trim()
         .parse()
         .unwrap_or_else(|_| panic!("handcrafted-bench.txt holds {text:?}, not a count"));
-    let got = bench::handcrafted().nodes;
+    let got = HANDCRAFTED.nodes;
     assert_eq!(
         got, expected,
         "the handcrafted search took {got} nodes, handcrafted-bench.txt says {expected}: a change \
          that moves it updates the file in the same pull request and puts `Handcrafted: {got}` in \
          the commit message, as the bench is declared"
+    );
+}
+
+/// Each group's name in the list, and how many positions it holds.
+fn groups() -> Vec<(String, usize)> {
+    let mut groups: Vec<(String, usize)> = Vec::new();
+    for line in POSITIONS.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix("# --- ") {
+            let name = header.trim_end_matches('-').trim();
+            groups.push((name.to_string(), 0));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let group = groups
+                .last_mut()
+                .unwrap_or_else(|| panic!("{line}: a position above every group header"));
+            group.1 += 1;
+        }
+    }
+    groups
+}
+
+fn nodes_of(report: &Report, positions: Range<usize>) -> u64 {
+    report.lines[positions].iter().map(|l| l.nodes).sum()
+}
+
+/// Must write a line exactly as `bench-groups.txt` holds it: a group's nodes in the bench, its
+/// nodes in the handcrafted search, and its name.
+fn counted_groups() -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut first = 0;
+    for (name, positions) in groups() {
+        let held = first..first + positions;
+        let shipped = nodes_of(&BENCH, held.clone());
+        let handcrafted = nodes_of(&HANDCRAFTED, held);
+        lines.push(format!("{shipped:>10} {handcrafted:>10}  {name}"));
+        first += positions;
+    }
+    assert_eq!(first, BENCH.lines.len(), "the groups hold every position");
+    lines
+}
+
+/// The counts by group show which kind of position a change to the search affected, which the total
+/// cannot.
+#[test]
+fn each_groups_count_equals_bench_groups_txt() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench-groups.txt");
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("bench-groups.txt is missing at the repository root ({e})"));
+    let declared: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let counted = counted_groups();
+    let moved: Vec<&str> = counted
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !declared.contains(line))
+        .collect();
+    assert!(
+        moved.is_empty() && declared.len() == counted.len(),
+        "bench-groups.txt does not hold these lines: {moved:#?}\nA change that moves a group's \
+         count changes that group's line and no other. Its lines as this build counts them:\n{}",
+        counted.join("\n")
     );
 }

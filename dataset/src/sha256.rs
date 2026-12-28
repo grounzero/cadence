@@ -80,7 +80,7 @@ const H0: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// Fed in pieces of any size; the digest is the same however the input was cut.
+/// Takes its input in pieces of any size, and where the input is cut does not change the result.
 #[derive(Clone, Debug)]
 pub struct Sha256 {
     state: [u32; 8],
@@ -227,7 +227,6 @@ mod tests {
         );
     }
 
-    /// Cut at every length, the input hashes as it does whole.
     #[test]
     fn pieces_of_any_size_hash_as_the_whole() {
         let message: Vec<u8> = (0..300_u16).map(|i| (i % 251) as u8).collect();

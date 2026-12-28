@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 
 /// # Panics
 ///
-/// If `depth` past the board's ply is more than `MAX_PLY`, before any move is made: the board holds
-/// no more states than that.
+/// If `depth` more moves would take the board past `MAX_PLY`, the most it has room for. This is
+/// checked before any move is made.
 pub fn perft(board: &mut Board, depth: u32) -> u64 {
     within_reach(board, depth);
     count(board, depth)
@@ -31,12 +31,13 @@ fn count(board: &mut Board, depth: u32) -> u64 {
     nodes
 }
 
-/// King-takes-rook spellings, in generation order.
+/// The count under each move, which shows which one a wrong total comes from. Castling is written
+/// as the king taking its own rook.
 ///
 /// # Panics
 ///
-/// If `depth` past the board's ply is more than `MAX_PLY`, before any move is made: the board holds
-/// no more states than that.
+/// If `depth` more moves would take the board past `MAX_PLY`, the most it has room for. This is
+/// checked before any move is made.
 #[must_use]
 pub fn perft_divide(board: &mut Board, depth: u32) -> Vec<(String, u64)> {
     within_reach(board, depth);

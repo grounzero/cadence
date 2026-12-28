@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a search writes to its tables as it learns, and the readers that say which rows it wrote.
+//! What a node teaches the histories once it has been searched.
 
 use cadence_core::position::Board;
 use cadence_core::{Colour, Move};
 
+use super::Search;
 use super::node::Searched;
-use super::{NODE_PUBLISH_INTERVAL, Search};
-use crate::conthist::{self, OFFSETS};
-use crate::corrhist::CorrectionKeys;
+use crate::continuation_history::{self, OFFSETS};
+use crate::correction_history::CorrectionKeys;
 use crate::history;
 use crate::score::{self, Score};
-use crate::tt::Bound;
+use crate::transposition_table::Bound;
 
 impl<S: crate::search::Settings> Search<'_, S> {
-    /// Whether the quiet, continuation and correction tables the search holds now, its own or a
-    /// lent set, have any entry written, in that order.
+    /// The quiet, continuation and correction histories, in that order.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn learned_written(&self) -> [bool; 3] {
@@ -26,9 +25,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
-    /// Whether the killers, the move frames and the per-ply evaluations hold anything, in that
-    /// order. A run with no legal move at the root returns straight after `begin`, so it reads them
-    /// as `begin` left them.
+    /// The killers, the moves and the evaluations kept for each ply, in that order. A search with
+    /// no legal move at the root ends straight after `begin`, so a test can use one to see what
+    /// `begin` leaves.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn per_ply_written(&self) -> [bool; 3] {
@@ -43,34 +42,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         ]
     }
 
-    /// The same for the first iterations only, as the rule read them when the last of these
-    /// completed.
-    pub(super) fn drop_scale_of(&self, roots: &[(Move, Score)]) -> u64 {
-        if self.run.root_count == 1 {
-            return 1000;
-        }
-        let tail = &roots[roots.len().saturating_sub(crate::time::DROP_WINDOW + 1)..];
-        let mut scores: [Score; crate::time::DROP_WINDOW + 1] = [0; crate::time::DROP_WINDOW + 1];
-        for (slot, &(_, s)) in scores.iter_mut().zip(tail) {
-            *slot = s;
-        }
-        crate::time::drop_scale(&scores[..tail.len()])
-    }
-
-    #[inline]
-    pub(super) fn visit(&mut self, ply: usize) {
-        self.run.nodes += 1;
-        self.run.seldepth = self.run.seldepth.max(ply);
-        if self.run.nodes & (NODE_PUBLISH_INTERVAL - 1) == 0 {
-            self.publish_nodes();
-        }
-    }
-
-    /// Disqualified: no static reading, a decided score, a noisy or absent best move, or a bound
-    /// pointing against the difference.
+    /// Learns only from a quiet best move and an ordinary score. A bound that points the wrong way
+    /// says nothing about how far off the evaluation was.
     #[allow(
         clippy::too_many_arguments,
-        reason = "passing the keys and side follows pull request 231, where passing the pawn key measured +0.23% faster than reading it from the board (2026-11-08)"
+        reason = "passing a key measured 0.23% faster than reading it from the board again"
     )]
     pub(super) fn remember_correction(
         &mut self,
@@ -82,6 +58,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
         bound: Bound,
         depth: u32,
     ) {
+        // With a move left out, the score is not the score of this position.
+        if !self.excluded[ply].is_null() {
+            return;
+        }
         let Some(eval) = self.heuristics.evals[ply] else {
             return;
         };
@@ -94,16 +74,19 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Upper => best < eval,
         };
         if usable {
-            self.heuristics
-                .corrhist
-                .update(&self.tunables, keys, side, best - eval, depth);
+            self.heuristics.corrhist.update(
+                &self.tunables,
+                keys,
+                side,
+                score::gap(best, eval),
+                depth,
+            );
             self.stats.corrhist_updates.add_one();
         }
     }
 
-    /// Credits the cutter, `moves[cut]`, and debits every quiet move tried before it, in the
-    /// butterfly and in each continuation row the node's frames name. The board is the node's, its
-    /// moves unmade.
+    /// The quiet move that ended the node is credited, and the quiet moves searched before it are
+    /// marked down. `board` must be the node's own, with its moves taken back.
     pub(super) fn remember_history(
         &mut self,
         board: &Board,
@@ -118,11 +101,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return;
         }
         let us = board.side_to_move();
-        let contexts =
-            OFFSETS.map(|offset| conthist::context(&self.heuristics.frames, ply, offset));
+        let contexts = OFFSETS
+            .map(|offset| continuation_history::context(&self.heuristics.frames, ply, offset));
         let bonus = history::bonus(&self.tunables, depth);
         self.heuristics.history.update(us, cut, bonus);
-        let cut_to = conthist::piece_to(board, cut);
+        let cut_to = continuation_history::piece_to(board, cut);
         for &context in contexts.iter().flatten() {
             self.heuristics.conthist.update(context, cut_to, bonus);
             self.stats.continuation_credits.add_one();
@@ -133,7 +116,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             self.stats.history_debits.add_one();
             self.heuristics.history.update(us, beaten, -bonus);
-            let beaten_to = conthist::piece_to(board, beaten);
+            let beaten_to = continuation_history::piece_to(board, beaten);
             for &context in contexts.iter().flatten() {
                 self.heuristics.conthist.update(context, beaten_to, -bonus);
                 self.stats.continuation_debits.add_one();
@@ -144,17 +127,42 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
 #[cfg(test)]
 mod tests {
-    use crate::conthist;
+    use crate::continuation_history;
+    use crate::correction_history::CorrectionKeys;
     use crate::history;
+    use crate::position::Position;
+    use crate::score::points;
     use crate::search::Search;
     use crate::search::node::Searched;
-    use crate::tt::Table;
+    use crate::transposition_table::{Bound, Table};
     use cadence_core::position::Board;
     use cadence_core::{START_FEN, generate_legal, parse_uci};
     use std::sync::atomic::AtomicBool;
 
-    /// A cutoff after a quiet move the node searched and one it gave up, read in the entries
-    /// themselves: a search's own counters filter before they count, so they cannot see this.
+    /// A node in check has no evaluation, so there is no error to learn from. In the second
+    /// position the rook gives no check, which shows that nothing else refuses the result.
+    #[test]
+    fn a_node_in_check_learns_no_correction() {
+        let stop = AtomicBool::new(false);
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = Search::new(&stop, &tt);
+        for (fen, learned) in [
+            ("4k3/8/8/8/8/8/8/R3K2r w Q - 0 1", 0),
+            ("4k3/8/8/8/8/8/7r/R3K3 w Q - 0 1", 1),
+        ] {
+            let board = Position::new(Board::from_fen(fen).expect("a rook each"));
+            let legal = generate_legal(&board);
+            let quiet = legal.iter().find(|m| !m.is_noisy()).expect("a quiet move");
+            let keys = CorrectionKeys::of(&board);
+            let us = board.side_to_move();
+            search.corrected_eval(&board, 1, board.in_check(), &keys, us, None);
+            search.remember_correction(&keys, us, 1, points(50), quiet, Bound::Exact, 3);
+            assert_eq!(search.stats.corrhist_updates.get(), learned, "{fen}");
+        }
+    }
+
+    /// Reads the entries themselves, because the search's own counters leave out skipped moves
+    /// before they count and so could not show this.
     #[test]
     fn a_cutoff_debits_the_quiet_move_searched_and_not_the_one_given_up() {
         let stop = AtomicBool::new(false);
@@ -166,7 +174,7 @@ mod tests {
         let (tried, given_up, cutter) = (quiet("g1f3"), quiet("b1c3"), quiet("e2e4"));
         let mut searched = Searched::default();
         searched.set(0);
-        // Any two rows, as the moves one and two plies above the node.
+        // Any two rows will do for the moves one and two plies earlier.
         let contexts = [200, 100];
         search.heuristics.frames[..2].copy_from_slice(&contexts.map(Some));
         search.remember_history(&board, 2, &[tried, given_up, cutter], 2, &searched, 6);
@@ -180,7 +188,8 @@ mod tests {
                 "the butterfly, {m:?}"
             );
             for context in contexts {
-                let entry = search.heuristics.conthist.row(context)[conthist::piece_to(&board, m)];
+                let entry = search.heuristics.conthist.row(context)
+                    [continuation_history::piece_to(&board, m)];
                 assert_eq!(i32::from(entry), expected, "row {context}, {m:?}");
             }
         }

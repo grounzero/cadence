@@ -1,26 +1,19 @@
 # The tier of tests too expensive to run on every merge: the deep perft
-# values -- startpos d6-d7, Kiwipete d6, positions 3-6 to d6/d7 -- which are
-# the `#[ignore]`d half of core/tests/standard_perft.rs. Roughly 2.2e10 leaf
-# nodes, counted in bulk.
+# values, which are the ignored half of core/tests/standard_perft.rs. Perft counts every line of
+# play to a fixed depth, and these depths hold about 22 billion.
 #
-# Ubuntu only. Perft is architecture-independent and the macOS runner bills
-# at ten times the rate for the same answer. The fast tier, which runs on both
-# architectures on every push, is what catches a platform difference.
+# Ubuntu only, because perft gives the same answer on every processor and the macOS runner costs ten
+# times as much. The fast tier runs on every pull request and every push to main, on each platform
+# but Intel macOS, and it is what catches a difference between them.
 #
-# This is not the one-time completion run. That is startpos d7 and Kiwipete d6
-# run once by hand, against the same corpus values these tests use, so the two
-# differ in when they run and not in what they assert. What the by-hand run
-# adds is a date, a machine and a wall clock, none of which this repository
-# records. This job is the recurring half: it catches a later regression.
-#
-# The dependency audit at the end shares the schedule and nothing else.
+# The dependency audit at the end shares only the schedule.
 
 name: nightly
 
 on:
   schedule:
-    # 03:17 UTC. Off the hour deliberately: GitHub drops scheduled runs at
-    # popular times under load, and :00 is the most popular time there is.
+    # 03:17 UTC and not on the hour, because GitHub drops scheduled runs when many are due at once,
+    # and :00 is the most popular time.
     - cron: '17 3 * * *'
   workflow_dispatch:
 
@@ -44,14 +37,13 @@ jobs:
           rustup show active-toolchain
           rustc --version --verbose
 
-      # Release: the fast tier runs in the dev profile on every push, so the
-      # release build is exercised too, and the deep values would take hours
-      # unoptimised.
+      # Built in release, because the fast tier already covers the dev profile and the deep values
+      # would take hours unoptimised.
       - name: Build the deep tier
         run: cargo test --locked -p cadence-core --release --test standard_perft --no-run
 
-      # The ignored tests are listed first and every one must pass, so a tier that no longer
-      # compiles any test fails rather than reporting nothing run as success.
+      # The ignored tests are listed first, and every one listed must pass. Otherwise a tier that
+      # had stopped compiling its tests would run none and pass.
       - name: Deep perft
         shell: bash
         run: |
@@ -73,8 +65,8 @@ jobs:
           [ "$listed" -gt 0 ] && [ "$passed" -eq "$listed" ] \
             || { echo "::error::$passed of $listed ignored tests passed"; exit 1; }
 
-  # RustSec's advisories against Cargo.lock, and every licence and source in the dependency tree,
-  # held to deny.toml. Nightly because an advisory arrives without any change here.
+  # Checks Cargo.lock against RustSec's advisories, and every licence and source in the dependency
+  # tree against deny.toml. It runs nightly because an advisory can appear without any change here.
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
@@ -88,8 +80,9 @@ jobs:
       - name: Advisories, licences, bans and sources
         run: cargo deny --locked check
 
-      # A package outside the workspace holding a smallvec that RustSec lists and crates.io has not
-      # yanked: the check must fail on it by that advisory, or the clean read above proves nothing.
+      # The clean result above proves nothing unless the check can fail. So it is run on a package
+      # with a smallvec that RustSec lists and crates.io has not withdrawn, and it must fail on that
+      # advisory.
       - name: The check fails on a crate RustSec lists
         run: |
           dir="$RUNNER_TEMP/planted"

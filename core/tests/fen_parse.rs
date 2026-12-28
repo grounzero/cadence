@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A round trip passes a parser that consistently mis-assigns the castling rook files, so this
-//! reads the placement field itself and checks the parsed layout against it. What the parser reads,
-//! drops and refuses is pinned in `fen_rules.rs`.
+//! Reading a FEN and writing it back would not show a parser that gives the castling rights to the
+//! wrong rooks, so these tests read the piece field themselves and check that the rooks stand
+//! there. What the parser accepts, drops and refuses is tested in `fen_rules.rs`.
 
 mod support;
 
@@ -12,7 +12,7 @@ use cadence_core::position::Board;
 use cadence_core::types::{Colour, File, OptSquare, Piece, PieceType, Rank, Square};
 use support::generative as generate;
 
-/// Independently of the crate's parser.
+/// Reads the piece field without the crate's parser, which it is here to check.
 fn placement(fen: &str) -> [Option<Piece>; 64] {
     let field = fen.split_whitespace().next().expect("placement field");
     let mut out = [None; 64];
@@ -41,14 +41,14 @@ fn squares_of(mailbox: &[Option<Piece>; 64], piece: Piece) -> Vec<Square> {
         .collect()
 }
 
-/// The X-FEN spelling of a start array's castling field.
+/// Right only for a start array, where no rook stands outside a castling rook.
 fn as_xfen(shredder: &str) -> String {
     let mut fields: Vec<&str> = shredder.split_whitespace().collect();
     fields[2] = "KQkq";
     fields.join(" ")
 }
 
-/// For a castling field granting all four rights.
+/// Expects both sides to have both castling rights.
 fn assert_layout_matches_placement(label: &str, fen: &str) {
     let board =
         Board::from_fen(fen).unwrap_or_else(|e| panic!("{label}: rejected ({e:?})\n  {fen}"));
@@ -91,7 +91,6 @@ fn assert_layout_matches_placement(label: &str, fen: &str) {
                 CastleSide::Queen => assert!(rf.file() < king_sq.file(), "{label}: queenside rook"),
             }
         }
-        // Strictly between.
         let k = layout.rook_from[ci(c, CastleSide::King)]
             .get()
             .expect("checked");
@@ -105,10 +104,6 @@ fn assert_layout_matches_placement(label: &str, fen: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// All 960 arrays, both notations
-// ---------------------------------------------------------------------------
-
 #[test]
 fn every_start_array_parses_to_rooks_that_are_actually_there() {
     for (n, fen) in generate::all_960_start_fens().into_iter().enumerate() {
@@ -117,7 +112,6 @@ fn every_start_array_parses_to_rooks_that_are_actually_there() {
     }
 }
 
-/// Same rights, layout, key and fingerprint.
 #[test]
 fn both_notations_parse_a_start_array_identically() {
     for (n, fen) in generate::all_960_start_fens().into_iter().enumerate() {
@@ -144,7 +138,6 @@ fn both_notations_parse_a_start_array_identically() {
             generate::fingerprint(&xfen),
             "array {n}: fingerprint"
         );
-        // X-FEN is `KQkq` for a start array: no rook stands outside a castling rook.
         assert_eq!(
             shredder.to_fen(FenStyle::Shredder),
             fen,
@@ -158,7 +151,8 @@ fn both_notations_parse_a_start_array_identically() {
     }
 }
 
-/// The fallback row proves X-FEN names the file only where it must.
+/// One of the two rows has a rook outside the castling rook, which is the only case where X-FEN
+/// names the file.
 #[test]
 fn corpus_notation_rows_parse_to_the_same_position() {
     for f in support::fen_notations() {
@@ -178,10 +172,6 @@ fn corpus_notation_rows_parse_to_the_same_position() {
         assert_eq!(a.to_fen(FenStyle::XFen), f.xfen);
     }
 }
-
-// ---------------------------------------------------------------------------
-// The rights ⇒ rook_from invariant
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_held_right_always_has_a_rook_square() {
@@ -231,10 +221,6 @@ fn a_held_right_always_has_a_rook_square() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The other fields
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_other_fields_parse_and_emit_faithfully() {
     let b = Board::from_fen("rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2")
@@ -271,14 +257,14 @@ fn the_other_fields_parse_and_emit_faithfully() {
     assert!(b.castling_rights().is_empty());
     assert_eq!(b.to_fen(FenStyle::XFen), "8/8/8/8/8/8/8/K6k b - - 99 150");
 
-    // Four and five fields are accepted, counters defaulting to 0 and 1.
+    // The two counters may be left out, and then read as 0 and 1.
     let b = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - -").expect("four fields");
     assert_eq!((b.halfmove_clock(), b.fullmove_number()), (0, 1));
     let b = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 7").expect("five fields");
     assert_eq!((b.halfmove_clock(), b.fullmove_number()), (7, 1));
     assert_eq!(b.to_fen(FenStyle::XFen), "4k3/8/8/8/8/8/8/4K3 w - - 7 1");
 
-    // An ep square behind a pawn that has just double-pushed is kept as given, takers or not.
+    // The en passant square is kept even when no pawn can take there.
     for (fen, want) in [
         ("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1", Some(Square::E3)),
         ("4k3/8/8/4p3/8/8/8/4K3 w - e6 0 1", Some(Square::E6)),

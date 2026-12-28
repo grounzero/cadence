@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The round trips are genuine: a walker spells its random moves with `to_uci` under the session's
-//! option value, and the session must reach the walker's FEN, key and history from the strings
-//! alone.
+//! The UCI `position` command is tested with random games whose moves are written out as text and
+//! sent to a session. From the text alone the session must reach the same board, key and history.
 
 mod support;
 
@@ -15,7 +14,8 @@ fn shredder(board: &Board) -> String {
     board.to_fen(FenStyle::Shredder)
 }
 
-/// As UCI strings spelled for `chess960`, with the keys of every position left behind.
+/// Returns the moves as UCI text, the keys of the positions left behind, and the board at the end.
+/// `chess960` decides how castling is written.
 fn walk(fen: &str, seed: u64, plies: usize, chess960: bool) -> (Vec<String>, Vec<u64>, Board) {
     let mut board = Board::from_fen(fen).expect("walk seed parses");
     let mut rng = Rng::new(seed);
@@ -42,8 +42,6 @@ fn session_with(chess960: bool) -> Session {
     s
 }
 
-/// Feed one `position` line and check the session arrived where the walker
-/// did.
 fn check_round_trip(prefix: &str, fen: &str, seed: u64, plies: usize, chess960: bool) {
     let (moves, keys, want) = walk(fen, seed, plies, chess960);
     let mut line = String::from(prefix);
@@ -72,7 +70,8 @@ fn check_round_trip(prefix: &str, fen: &str, seed: u64, plies: usize, chess960: 
 
 #[test]
 fn position_startpos_moves_round_trips_long_games() {
-    // 300 plies is past MAX_PLY: the history is the game's, not the stack's.
+    // 300 plies is more than `MAX_PLY`, so this fails if the game's history is kept where the
+    // search keeps its own moves.
     for seed in 0..12u64 {
         check_round_trip("position startpos", START_FEN, seed, 300, seed % 2 == 0);
     }
@@ -99,7 +98,7 @@ fn position_fen_moves_round_trips_from_every_corpus_position() {
 #[test]
 fn position_startpos_is_the_start_position() {
     let mut s = Session::new();
-    // Something else first, so `startpos` is seen to replace it.
+    // Another position is set first, so that `startpos` is seen to replace it.
     s.handle_line("position fen 8/8/8/8/8/8/8/K6k w - - 0 1");
     assert_ne!(s.board().to_fen(FenStyle::XFen), START_FEN);
     s.handle_line("position startpos");
@@ -132,7 +131,7 @@ fn moves_with_nothing_after_it_is_the_position_itself() {
     s.handle_line("position startpos moves");
     assert_eq!(s.board().to_fen(FenStyle::XFen), START_FEN);
     s.handle_line("position startpos moves e2e4 moves");
-    // `moves` is not a move; the replay stops there.
+    // The second `moves` is not a move, so the replay stops there.
     assert_eq!(s.board().game_history().len(), 1);
 }
 
@@ -149,7 +148,6 @@ fn position_replaces_rather_than_appends() {
     );
 }
 
-/// Nothing panics, and the session goes on.
 #[test]
 fn an_illegal_move_stops_the_replay_without_ending_the_session() {
     for (line, want_history) in [
@@ -164,7 +162,7 @@ fn an_illegal_move_stops_the_replay_without_ending_the_session() {
         assert!(s.handle_line(line), "{line}");
         assert_eq!(s.board().game_history().len(), want_history, "{line}");
         assert_eq!(s.board().ply(), 0);
-        // Still alive and answering.
+        // `handle_line` is false only when the session has ended.
         assert!(s.handle_line("isready"));
     }
 }
@@ -187,11 +185,8 @@ fn a_bad_fen_leaves_the_previous_position_in_place() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Castling: both spellings, both option values
-// ---------------------------------------------------------------------------
-
-/// The castle found in the legal list by its king-takes-rook spelling.
+/// `castle_ktr` is the castling move written as the king taking its own rook, and `line_moves` is
+/// the text sent to the session for it.
 fn assert_castles(chess960: bool, fen: &str, castle_ktr: &str, line_moves: &str) {
     let mut want = Board::from_fen(fen).expect("castling fen parses");
     let legal = generate_legal(&want);
@@ -220,13 +215,14 @@ fn standard_castling_is_accepted_in_both_spellings_under_both_option_values() {
         assert_castles(chess960, fen, "e1h1", "e1g1");
         assert_castles(chess960, fen, "e1h1", "e1h1");
     }
-    // The queenside, for Black.
+    // Black can castle queenside here.
     let fen = "r3kbnr/pppqpppp/2n5/3p1b2/3P1B2/2N5/PPPQPPPP/R3KBNR b KQkq - 6 5";
     for chess960 in [false, true] {
         assert_castles(chess960, fen, "e8a8", "e8c8");
         assert_castles(chess960, fen, "e8a8", "e8a8");
     }
-    // And the literal result, as an anchor.
+    // The checks above take the expected position from the engine's own `play`, so one result is
+    // also written out in full.
     let mut s = Session::new();
     s.handle_line(
         "position fen r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 moves e1g1",
@@ -239,16 +235,16 @@ fn standard_castling_is_accepted_in_both_spellings_under_both_option_values() {
 
 #[test]
 fn dfrc_castling_is_accepted_in_both_spellings_under_both_option_values() {
-    // Kc1, Rh1: king-takes-rook is c1h1, king-to-destination is c1g1, and
-    // they differ.
+    // With the king on c1 and the rook on h1, castling is c1h1 as the king taking its rook and c1g1
+    // as the king going to its square. Neither is also an ordinary king move, so both must castle.
     let fen = "1k6/8/8/8/8/8/8/2K4R w H - 0 1";
     for chess960 in [false, true] {
         assert_castles(chess960, fen, "c1h1", "c1h1");
         assert_castles(chess960, fen, "c1h1", "c1g1");
     }
-    // Kb1, Ra1, queenside: b1a1 is the castle; b1c1 is the destination
-    // spelling -- and ALSO a legal quiet king move, so b1c1 must be the
-    // quiet move under both option values and b1a1 the castle.
+    // With the king on b1 and the rook on a1, castling takes the king to c1, where it can also go
+    // by an ordinary move. So b1c1 must be that move whatever the option says, and only b1a1
+    // castles.
     let fen = "1k6/8/8/8/8/8/8/RK6 w A - 0 1";
     for chess960 in [false, true] {
         assert_castles(chess960, fen, "b1a1", "b1a1");
@@ -260,7 +256,7 @@ fn dfrc_castling_is_accepted_in_both_spellings_under_both_option_values() {
             "chess960={chess960}: b1c1 is the quiet king move"
         );
     }
-    // Kf1, Rh1, g1 empty: f1g1 is a quiet king move and f1h1 the castle.
+    // Here f1g1 is an ordinary king move, and only f1h1 castles.
     let fen = "6k1/8/8/8/8/8/8/5K1R w H - 0 1";
     for chess960 in [false, true] {
         assert_castles(chess960, fen, "f1h1", "f1h1");
@@ -272,7 +268,7 @@ fn dfrc_castling_is_accepted_in_both_spellings_under_both_option_values() {
             "chess960={chess960}: f1g1 is the quiet king move"
         );
     }
-    // The corpus's immediate castles, both spellings where they differ.
+    // The fixture's `immediate-castles` positions, in the spelling that always means castling.
     for row in support::tsv("immediate-castles") {
         let (fen, ktr) = (&row[3], &row[4]);
         for chess960 in [false, true] {
@@ -280,10 +276,6 @@ fn dfrc_castling_is_accepted_in_both_spellings_under_both_option_values() {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Options
-// ---------------------------------------------------------------------------
 
 #[test]
 fn setoption_uci_chess960_is_read_case_insensitively_and_persists() {
@@ -295,22 +287,20 @@ fn setoption_uci_chess960_is_read_case_insensitively_and_persists() {
     assert!(!s.chess960());
     s.handle_line("setoption name UCI_Chess960 value TRUE");
     assert!(s.chess960());
-    // Other commands do not reset it.
+    // Other commands must not reset it.
     s.handle_line("ucinewgame");
     s.handle_line("position startpos");
     assert!(s.chess960());
-    // Unknown options and malformed lines are ignored, not fatal.
+    // Neither may a change to another option, nor a line with something missing.
     s.handle_line("setoption name Hash value 64");
     s.handle_line("setoption name UCI_Chess960");
     s.handle_line("setoption");
     assert!(s.chess960());
 }
 
-// ---------------------------------------------------------------------------
-// State after bad input: defined, observable, and never half-applied
-// ---------------------------------------------------------------------------
-// After an illegal move the board and history stop exactly where the replay did; after a malformed
-// FEN nothing changes. Either way the next `go` is legal in the position the board shows.
+// After an illegal move the board stands where the moves before it led, and after a bad FEN it does
+// not change. The session's own `go` answers `0000` until a valid `position`, so these tests search
+// a copy of the board themselves.
 
 use std::sync::atomic::AtomicBool;
 
@@ -318,7 +308,7 @@ use cadence_core::parse_uci;
 use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 
-/// Built independently of the handler.
+/// The expected position, reached without the session's own `position` code.
 fn replayed(fen: &str, moves: &[&str]) -> Board {
     let mut board = Board::from_fen(fen).expect("fen parses");
     for m in moves {
@@ -329,7 +319,6 @@ fn replayed(fen: &str, moves: &[&str]) -> Board {
     board
 }
 
-/// Board, both FENs, key, ply and the full history agree.
 fn assert_same_position(got: &Board, want: &Board, context: &str) {
     assert_eq!(shredder(got), shredder(want), "{context}");
     assert_eq!(
@@ -346,7 +335,7 @@ fn assert_same_position(got: &Board, want: &Board, context: &str) {
     );
 }
 
-/// On a duplicate of the session's board.
+/// The search gets a copy, so that it cannot change the session's board.
 fn assert_go_is_legal_here(s: &Session, context: &str) {
     let mut board = Position::new(s.board().duplicate());
     let stop = AtomicBool::new(false);
@@ -379,14 +368,13 @@ fn after_an_illegal_move_the_board_is_exactly_where_the_replay_stopped() {
             START_FEN,
             vec!["e2e4", "e7e5", "g1f3"],
         ),
-        // The bad token in the middle: everything after it is dropped, even
-        // though it would have been legal.
+        // Everything after the bad word is dropped, even a move that would have been legal.
         (
             "position startpos moves d2d4 d7d5 c2c4 zzz c7c6",
             START_FEN,
             vec!["d2d4", "d7d5", "c2c4"],
         ),
-        // From a FEN, with a castle in the applied prefix.
+        // From a FEN, with castling among the moves that are played.
         (
             "position fen 1k6/8/8/8/8/8/8/2K4R w H - 0 1 moves c1g1 b8a8 h1h8",
             "1k6/8/8/8/8/8/8/2K4R w H - 0 1",
@@ -425,8 +413,7 @@ fn after_a_malformed_fen_the_previous_position_and_history_are_intact() {
         "position fen 8/8/8/8/8/8/8/8 w - - 0 1",
         "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
         "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - x 1",
-        // A bad FEN followed by moves: the moves must not be applied to the
-        // position that was there before.
+        // The moves after a bad FEN must not be played on the position that was there before.
         "position fen not a fen moves b8c6 f1b5",
         "position fen 8/8/8/8/8/8/8/8 w - - 0 1 moves b8c6",
         "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1 moves b8c6",
@@ -438,7 +425,7 @@ fn after_a_malformed_fen_the_previous_position_and_history_are_intact() {
         assert_eq!(s.board().game_history().len(), 3, "{line}");
         assert_go_is_legal_here(&s, line);
     }
-    // And the session is still fully usable afterwards.
+    // A good line must still work after the bad ones.
     s.handle_line("position startpos moves d2d4");
     assert_same_position(
         s.board(),
@@ -447,7 +434,6 @@ fn after_a_malformed_fen_the_previous_position_and_history_are_intact() {
     );
 }
 
-/// The history the handler builds is what repetition detection reads.
 #[test]
 fn the_history_the_handler_builds_feeds_repetition_detection() {
     let loop_once = "g1f3 g8f6 f3g1 f6g8";
@@ -463,14 +449,14 @@ fn the_history_the_handler_builds_feeds_repetition_detection() {
         "the start position for the third time, all of it in the history"
     );
     assert_eq!(s.board().game_history().len(), 8);
-    // A failed move after the loop leaves the loop applied and nothing else.
+    // A bad move after the second loop leaves both loops played and nothing more.
     s.handle_line(&format!(
         "position startpos moves {loop_once} {loop_once} zzz e2e4"
     ));
     assert!(s.board().is_repetition());
     assert_eq!(s.board().game_history().len(), 8);
-    // And a failed move INSIDE the loop leaves only the prefix: no
-    // repetition, and no history entry for anything after the failure.
+    // A bad move inside the second loop leaves only the moves before it, so the start position has
+    // not come up a third time.
     s.handle_line(&format!(
         "position startpos moves {loop_once} g1f3 zzz g8f6 f3g1 f6g8"
     ));

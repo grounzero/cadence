@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The draws a position can claim by itself: repetition, an upcoming one, and too little material to mate.
+//! The draws that follow from the position and the moves before it: a repetition, one that a single
+//! move can reach, and too little material to mate.
 
 use super::Board;
 use crate::attacks;
@@ -9,28 +10,31 @@ use crate::cycles;
 use crate::types::PieceType;
 
 impl Board {
-    /// Twofold inside the search tree, threefold against the game history.
+    /// One earlier occurrence is enough when it lies inside the search. A position seen only in the
+    /// game itself must have occurred twice there, which makes three with this one.
     #[must_use]
     pub fn is_repetition(&self) -> bool {
         let cur = self.key();
         let root = self.history.len();
         let current = root + self.ply as usize;
 
-        // Nothing before an irreversible move recurs, and nothing across a null move counts.
+        // No position from before a capture or a pawn move can come back, and one from before a
+        // null move does not count.
         let bound = core::cmp::min(self.state().halfmove as usize, self.plies_from_null());
 
         let mut before_root = 0u32;
-        // The side to move is in the key, so odd distances never match.
+        // An odd number of plies back the other side was to move, so those positions can never
+        // match.
         let mut d = 2;
         while d <= bound && d <= current {
             let i = current - d;
             if self.key_at(i) == cur {
                 if i >= root {
-                    return true; // twofold inside the tree
+                    return true;
                 }
                 before_root += 1;
                 if before_root == 2 {
-                    return true; // this one and two before the root: threefold
+                    return true;
                 }
             }
             d += 2;
@@ -38,18 +42,19 @@ impl Board {
         false
     }
 
-    /// Whether one reversible move from here reaches a position [`Board::is_repetition`] would call
-    /// a draw: one earlier in the search, or one the game has already repeated before the root.
+    /// Whether one move from here can reach a position that [`Board::is_repetition`] would call a
+    /// draw: one from earlier in the search, or one that the game itself has already had twice.
     #[must_use]
     pub fn has_upcoming_repetition(&self) -> bool {
         let cur = self.key();
         let root = self.history.len();
         let current = root + self.ply as usize;
-        // The move adds a ply to both counts, so the scan from where it leads ends here too.
+        // The move that gets there adds one to both counts and one to every distance, so the limit
+        // falls on the same position.
         let bound = core::cmp::min(self.state().halfmove as usize, self.plies_from_null());
         let occupied = self.occupied();
-        // One ply back the other side moved, so the nearest position a move of ours returns to is
-        // three plies back.
+        // Only the opponent's move separates this position from the one before it, so the nearest
+        // that a move by this side can return to is three plies back.
         let mut d = 3;
         while d <= bound && d <= current {
             let i = current - d;
@@ -69,7 +74,8 @@ impl Board {
         false
     }
 
-    /// Whether the position at `i` occurred at an earlier index no lower than `floor`.
+    /// Looks no further back than `floor`, because no position from before it can count as a
+    /// repetition.
     fn occurs_before(&self, i: usize, floor: usize) -> bool {
         let key = self.key_at(i);
         let mut j = i;
@@ -82,7 +88,8 @@ impl Board {
         false
     }
 
-    /// KN v KN and KB v KN are not dead: a mate exists, though neither side can force it.
+    /// Knight against knight and bishop against knight are not draws here, because a mate is
+    /// possible even though neither side can force it.
     #[must_use]
     pub fn is_insufficient_material(&self) -> bool {
         const DARK: Bitboard = Bitboard(0xAA55_AA55_AA55_AA55);
@@ -95,7 +102,8 @@ impl Board {
         bishops == others && ((bishops & DARK).is_empty() || (bishops & !DARK).is_empty())
     }
 
-    /// The only code that knows the sequence is two containers.
+    /// The game's positions and then the search's, as one list with the oldest first. The search's
+    /// part begins at `history.len()`.
     #[inline]
     fn key_at(&self, i: usize) -> u64 {
         let h = self.history.len();

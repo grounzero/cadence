@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `check-headers`: the licence line every Rust file opens with and every script carries second.
+//! `check-headers`: every Rust file must open with the licence line, and every script must have it
+//! on line 2.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,13 +9,12 @@ use std::process::ExitCode;
 use crate::repo_root;
 use crate::tree::{SKIP_DIRS, working_paths};
 
-/// The copyright notice lives in `LICENSE`, so a name or year change is one edit.
+/// The copyright notice itself is in `LICENSE`, so that a change of name or year is one edit.
 const HEADER: &str = "// SPDX-License-Identifier: GPL-3.0-or-later";
 
-/// A shell script's tag, on line 2 because the interpreter line must be first.
+/// Goes on line 2 of a script, because the interpreter line must come first.
 const SCRIPT_HEADER: &str = "# SPDX-License-Identifier: GPL-3.0-or-later";
 
-/// What `check-headers` leaves unread, printed after its verdict whatever the verdict.
 pub(crate) const HEADERS_NOT_EXAMINED: &[&str] = &[
     "files other than Rust and those opening with an interpreter line or named `.sh`, which nothing reads for a licence line",
     "the directories in SKIP_DIRS",
@@ -28,7 +28,7 @@ pub(crate) fn check_headers() -> ExitCode {
         return ExitCode::FAILURE;
     }
     files.sort();
-    // As check-boundary refuses a whole-tree read of nothing: a pass over no file passes anything.
+    // Finding no file is an error, because a check of nothing would always pass.
     if files.is_empty() {
         eprintln!(
             "check-headers: DID NOT RUN: found no .rs file under {}",
@@ -56,7 +56,8 @@ pub(crate) fn check_headers() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The tree ships its hooks, so a read that finds no script looked in the wrong place.
+    // The tree always holds its hooks, so finding no script means that the search looked in the
+    // wrong place.
     if scripts.is_empty() {
         eprintln!(
             "check-headers: DID NOT RUN: found no script under {}",
@@ -91,15 +92,14 @@ pub(crate) fn check_headers() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// A script is marked by its interpreter line or by its `.sh` name, so none is listed by hand.
-/// A Rust file is never one: its inner attribute opens the same way.
+/// A script is known by its interpreter line or by its `.sh` name, so that none has to be listed by
+/// hand. A Rust file is never one, although `#![` opens with the same two characters.
 fn is_script(rel: &str, text: &[u8]) -> bool {
     let rust = Path::new(rel).extension().is_some_and(|e| e == "rs");
     let shell = Path::new(rel).extension().is_some_and(|e| e == "sh");
     !rust && (shell || (text.starts_with(b"#!") && !text.starts_with(b"#![")))
 }
 
-/// Every script among the files the boundary check reads, each with its bytes.
 fn scripts(root: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let mut found = Vec::new();
     for path in working_paths(root)? {
@@ -217,7 +217,7 @@ mod tests {
         }
     }
 
-    /// A scratch repository, since the list comes from git: no script is named anywhere.
+    /// The scripts are found through git, so this needs a repository of its own.
     #[test]
     fn every_script_git_shows_is_found_wherever_it_sits() {
         let root = std::env::temp_dir().join(format!("xtask-scripts-{}", std::process::id()));
@@ -240,7 +240,8 @@ mod tests {
         assert_eq!(found, ["ci/unmarked.sh", "hooks/check"]);
     }
 
-    /// The scripts the build and the hooks cannot do without, so a list that lost one fails here.
+    /// The build and the hooks cannot do without these scripts, so a search that loses one must
+    /// fail here.
     #[test]
     fn this_tree_s_own_scripts_are_among_those_found() {
         let root = repo_root();

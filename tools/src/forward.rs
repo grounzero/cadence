@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The engine's quantised forward pass against an f32 one written here from the net file alone,
-//! which decides the exit; `--raw` adds a training-time reading against the trainer's unquantised
-//! weights that decides nothing.
+//! Checks the engine's quantised evaluation of a net against a second one, written here in f32 from
+//! the net file alone. The trainer's unquantised weights, `--raw`, decide the exit only with
+//! `--unscaled`, and `--correct-bias` writes a copy of the net whose output bias cancels its mean
+//! offset from them.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,62 +12,73 @@ use cadence_core::chess960::dfrc_fen;
 use cadence_core::features::{bucketed_feature_index, feature_index, mirrored_feature_index};
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_nnue::net::{HEADER_LEN, QA, QB, SCALE};
-use cadence_nnue::{AnyNetwork, Inputs, Network};
+use cadence_nnue::{AnyNetwork, Inputs, Network, Outputs, output_bucket};
 
-/// The fewest positions a reading may rest on.
 pub const MIN_POSITIONS: usize = 1_000;
 /// The largest difference allowed at any position, in centipawns.
 pub const MAX_DELTA: f64 = 5.0;
 /// The largest mean difference allowed, in centipawns.
 pub const MEAN_DELTA: f64 = 1.0;
 const DEFAULT_SEED: u64 = 0x2026_1115_f0f0_0001;
-/// Random plies from each start, so the positions run from the opening into the middlegame.
+/// The longest random walk from a start, so that the positions run from the opening into the
+/// middlegame.
 const LONGEST_WALK: usize = 120;
 
 const USAGE: &str = "forward --net FILE [--raw FILE [--against FILE] [--scale-factor F [--unscaled \
                      FILE]] [--correct-bias OUT]] [--positions N] [--seed HEX] [--fens FILE]";
 
-/// Weights in the file's order, as numbers in the units the trained network used, `H` a perspective.
+/// A net's weights in the file's order, divided back into the units the network was trained in. `H`
+/// is the hidden size of one perspective.
 struct Reference<const H: usize> {
     columns: Vec<[f32; H]>,
     bias: [f32; H],
-    output: [[f32; H]; 2],
-    output_bias: f32,
-    /// The layout the net file's header names, which the reference indexes by as the engine does.
+    /// One layer for each output bucket the net has, the mover's weights first.
+    output: Vec<[[f32; H]; 2]>,
+    output_bias: Vec<f32>,
+    /// The input layout the net's header names, which must be indexed here as the engine indexes
+    /// it.
     inputs: Inputs,
 }
 
 impl<const H: usize> Reference<H> {
-    /// `words` in the file's order, each divided by the scale it was saved at. The first layer's
-    /// rows are what the words leave after its biases and the output layer.
-    fn from_words(words: &[f32], feature: f32, output: f32, output_bias: f32) -> Reference<H> {
+    /// Each word is divided by the scale it was saved at. The first layer's rows are whatever the
+    /// words leave after the biases and the output layers.
+    fn from_words(
+        words: &[f32],
+        (feature, output, output_bias): (f32, f32, f32),
+        outputs: Outputs,
+    ) -> Reference<H> {
+        let count = outputs.count();
         let mut at = words.iter().copied();
         let mut take = |scale: f32| at.next().unwrap_or(0.0) / scale;
-        let rows = words.len().saturating_sub(3 * H + 1) / H;
+        let rows = words.len().saturating_sub(H + count * (2 * H + 1)) / H;
         let columns = (0..rows)
             .map(|_| core::array::from_fn(|_| take(feature)))
             .collect();
         let bias = core::array::from_fn(|_| take(feature));
-        let output = core::array::from_fn(|_| core::array::from_fn(|_| take(output)));
+        let layers = (0..count)
+            .map(|_| core::array::from_fn(|_| core::array::from_fn(|_| take(output))))
+            .collect();
+        let biases = (0..count).map(|_| take(output_bias)).collect();
         Reference {
             columns,
             bias,
-            output,
-            output_bias: take(output_bias),
+            output: layers,
+            output_bias: biases,
             inputs: Inputs::Plain,
         }
     }
 
-    /// The same weights read under the layout a net's header names.
     fn laid_out(mut self, inputs: Inputs) -> Reference<H> {
         self.inputs = inputs;
         self
     }
 
-    /// The quantised file read as numbers: features at `QA`, outputs at `QB`, the output bias at both.
-    fn quantised(file: &[u8]) -> Reference<H> {
+    /// Feature weights are stored at a scale of `QA`, output weights at `QB`, and the output bias
+    /// at the product of both.
+    fn quantised(file: &[u8], outputs: Outputs) -> Reference<H> {
         let words: Vec<f32> = file[HEADER_LEN..]
             .as_chunks::<2>()
             .0
@@ -74,13 +86,13 @@ impl<const H: usize> Reference<H> {
             .map(|&w| f32::from(i16::from_le_bytes(w)))
             .collect();
         let (qa, qb) = (scale(QA), scale(QB));
-        Reference::from_words(&words, qa, qb, qa * qb)
+        Reference::from_words(&words, (qa, qb, qa * qb), outputs)
     }
 
-    /// The trainer's unquantised file, the same order in `f32` with no padding, at the length a net
-    /// of `inputs` has; a bucketed net's is the trainer's folded file, its shared columns added.
-    fn raw(bytes: &[u8], inputs: Inputs) -> Result<Reference<H>, String> {
-        let want = inputs.payload_len(H) * 2;
+    /// The trainer's unquantised file holds the same weights in the same order, as `f32` and with
+    /// no padding. For a bucketed net it must be the trainer's folded file.
+    fn raw(bytes: &[u8], inputs: Inputs, outputs: Outputs) -> Result<Reference<H>, String> {
+        let want = inputs.payload_len_with(outputs, H) * 2;
         if bytes.len() != want {
             return Err(format!("{} bytes where a raw file is {want}", bytes.len()));
         }
@@ -90,14 +102,20 @@ impl<const H: usize> Reference<H> {
             .iter()
             .map(|&w| f32::from_le_bytes(w))
             .collect();
-        Ok(Reference::from_words(&words, 1.0, 1.0, 1.0))
+        Ok(Reference::from_words(&words, (1.0, 1.0, 1.0), outputs))
     }
 
-    /// Centipawns from the mover's view: each sum clamped to [0, 1] and squared, then weighted.
+    /// Returns centipawns from the mover's view. The clamp and the square are the network's
+    /// activation, so they must be the ones the engine uses.
     fn evaluate(&self, board: &Board) -> f64 {
         let mover = board.side_to_move();
-        let mut out = self.output_bias;
-        for (persp, weights) in [mover, mover.flip()].into_iter().zip(&self.output) {
+        let bucket = if self.output.len() == 1 {
+            0
+        } else {
+            output_bucket(board.occupied().count())
+        };
+        let (layer, mut out) = (&self.output[bucket], self.output_bias[bucket]);
+        for (persp, weights) in [mover, mover.flip()].into_iter().zip(layer) {
             let mut sums = self.bias;
             let king = board.king_square(persp);
             for sq in board.occupied() {
@@ -122,11 +140,17 @@ impl<const H: usize> Reference<H> {
     }
 }
 
+fn engine_eval<const H: usize>(net: &Network<H>, board: &Board) -> i32 {
+    let bucket = output_bucket(board.occupied().count());
+    net.evaluate(&net.refresh(board), board.side_to_move(), bucket)
+}
+
 fn scale(q: i32) -> f32 {
     f32::from(i16::try_from(q).unwrap_or(i16::MAX))
 }
 
-/// Random legal positions, each the end of a random walk from a random DFRC start.
+/// Each position is the end of a random walk from a start where both sides have their own random
+/// Chess960 arrangement.
 #[must_use]
 pub fn positions(count: usize, seed: u64) -> Vec<Board> {
     let mut rng = Rng::new(seed);
@@ -151,7 +175,7 @@ pub fn positions(count: usize, seed: u64) -> Vec<Board> {
     out
 }
 
-/// The largest and the mean difference, in centipawns.
+/// Returns the largest and the mean difference, in centipawns.
 #[must_use]
 pub fn deltas<const H: usize>(
     net: &Network<H>,
@@ -161,7 +185,7 @@ pub fn deltas<const H: usize>(
     let mut largest = 0.0_f64;
     let mut total = 0.0;
     for board in boards {
-        let engine = net.evaluate(&net.refresh(board), board.side_to_move());
+        let engine = engine_eval(net, board);
         let delta = (f64::from(engine) - reference(board)).abs();
         largest = largest.max(delta);
         total += delta;
@@ -170,20 +194,20 @@ pub fn deltas<const H: usize>(
     (largest, total / f64::from(n.max(1)))
 }
 
-/// What a net's differences from a reference come to over a set of positions, in centipawns.
+/// How far a net's evaluations lie from a reference's over a set of positions, in centipawns.
 #[derive(Clone, Copy, Debug)]
 pub struct Spread {
-    /// The largest difference of either sign.
+    /// The largest difference, whatever its sign.
     pub largest: f64,
-    /// The mean size of a difference.
+    /// The mean size of a difference, whatever its sign.
     pub mean: f64,
-    /// The mean difference with its sign, the part common to every position.
+    /// The mean difference with its sign, which is the part common to every position.
     pub offset: f64,
-    /// The mean size of a difference once that common part is taken out.
+    /// The mean size of a difference once `offset` is taken out.
     pub about_offset: f64,
 }
 
-/// The engine's evaluation less the reference's at each position, summed up as a `Spread`.
+/// Each difference is the engine's evaluation less the reference's.
 #[must_use]
 pub fn spread<const H: usize>(
     net: &Network<H>,
@@ -192,7 +216,7 @@ pub fn spread<const H: usize>(
 ) -> Spread {
     let signed: Vec<f64> = boards
         .iter()
-        .map(|b| f64::from(net.evaluate(&net.refresh(b), b.side_to_move())) - reference(b))
+        .map(|b| f64::from(engine_eval(net, b)) - reference(b))
         .collect();
     let n = f64::from(u32::try_from(signed.len()).unwrap_or(u32::MAX).max(1));
     let offset = signed.iter().sum::<f64>() / n;
@@ -204,12 +228,11 @@ pub fn spread<const H: usize>(
     }
 }
 
-/// Positions read from a file, one a line: a FEN, or its first four fields as an opening book
-/// gives them.
+/// Each line is a FEN, or its first four fields as an opening book gives them.
 ///
 /// # Errors
 ///
-/// A line the board does not accept, named by its number.
+/// Fails on a line the board does not accept, and gives its number.
 pub fn listed(text: &str) -> Result<Vec<Board>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -227,12 +250,12 @@ pub fn listed(text: &str) -> Result<Vec<Board>, String> {
     Ok(out)
 }
 
-/// The trainer's own outputs, one `centipawns<TAB>FEN` a line, against the raw weights' reference
-/// and the net file's integer path at the same positions; a reading, which decides nothing.
+/// Each line of `text` is the trainer's evaluation in centipawns, a tab and a FEN. The result is
+/// for a person to read and decides nothing.
 ///
 /// # Errors
 ///
-/// A line that is not a number, a tab and a FEN the board accepts.
+/// Fails on a line of any other form, on a FEN the board does not accept, or if there is no line.
 fn against<const H: usize>(
     net: &Network<H>,
     raw: &Reference<H>,
@@ -255,7 +278,7 @@ fn against<const H: usize>(
             .map_err(|_| format!("line {}: `{cp}`", i + 1))?;
         let board = Board::from_fen(fen.trim()).map_err(|e| format!("line {}: {e:?}", i + 1))?;
         let reference = raw.evaluate(&board);
-        let engine = f64::from(net.evaluate(&net.refresh(&board), board.side_to_move()));
+        let engine = f64::from(engine_eval(net, &board));
         let (dr, dn) = ((trainer - reference).abs(), (trainer - engine).abs());
         if dr > worst.0 {
             worst = (
@@ -289,8 +312,8 @@ fn against<const H: usize>(
 
 /// # Errors
 ///
-/// A missing or unreadable file, one the engine refuses, fewer than [`MIN_POSITIONS`], or a flag
-/// it does not know.
+/// Fails if a file cannot be read, the engine refuses the net, there are fewer than
+/// [`MIN_POSITIONS`] positions or a flag is unknown.
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let (mut net_path, mut raw_path, mut count, mut seed) =
         (None, None, MIN_POSITIONS, DEFAULT_SEED);
@@ -393,30 +416,32 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     })
 }
 
-/// What one `forward` run reads, apart from the net, whose width decides the reference's.
+/// Everything a run reads except the net, which is passed apart because its width is a type
+/// parameter.
 struct Reading<'a> {
     file: &'a [u8],
     boards: &'a [Board],
     raw: Option<(&'a [u8], &'a str)>,
     against: Option<(&'a str, &'a str)>,
     seed: u64,
-    /// What the net's output layer was scaled by at export, the raw weights' evaluation times it
-    /// being what the net is then read against.
+    /// What the export multiplied the net's output layer by. The net is then compared with the raw
+    /// weights' evaluation times this.
     factor: Option<f64>,
-    /// The same checkpoint's export without the factor, which the scaled net's error is held to.
+    /// The same checkpoint exported without the factor. The scaled net's error may be this one's,
+    /// multiplied by a factor above 1, plus at most `MAX_DELTA` or, for the mean, `MEAN_DELTA`.
     unscaled: Option<(&'a [u8], &'a str)>,
-    /// The file the positions were read from, where they were not drawn from the seed.
+    /// The file the positions came from, if they were not drawn from `seed`.
     listed: Option<&'a str>,
-    /// Where to write the net with its output bias moved against the common offset.
+    /// Where to write a copy of the net whose output bias cancels the common offset.
     corrected: Option<&'a str>,
 }
 
 impl Reading<'_> {
-    /// Prints each comparison and answers whether the net file's agreement passed.
+    /// Returns whether every comparison that decides the exit passed.
     fn report<const H: usize>(&self, net: &Network<H>) -> Result<bool, String> {
         let raw = match self.raw {
             Some((bytes, p)) => Some(
-                Reference::<H>::raw(bytes, net.inputs())
+                Reference::<H>::raw(bytes, net.inputs(), net.outputs())
                     .map_err(|e| format!("{p}: {e}"))?
                     .laid_out(net.inputs()),
             ),
@@ -438,7 +463,8 @@ impl Reading<'_> {
             );
         }
         let within = |largest: f64, mean: f64| largest <= MAX_DELTA && mean <= MEAN_DELTA;
-        let quantised = Reference::<H>::quantised(self.file).laid_out(net.inputs());
+        let quantised = Reference::<H>::quantised(self.file, net.outputs());
+        let quantised = quantised.laid_out(net.inputs());
         let (largest, mean) = deltas(net, |b| quantised.evaluate(b), self.boards);
         let passed = within(largest, mean);
         let source = match self.listed {
@@ -480,8 +506,9 @@ impl Reading<'_> {
         };
         let before = Network::<H>::load(bytes).map_err(|e| format!("{path}: {e}"))?;
         let was = spread(&before, |b| raw.evaluate(b), self.boards);
-        // Scaling up multiplies the error the net had; scaling down may keep it and no more. The
-        // average is read about each net's own common offset, which rounding draws afresh.
+        // Scaling up multiplies the error the net already had, but scaling down may leave it as it
+        // was. The mean is taken about each net's own offset, because rounding gives each net a
+        // different one.
         let grown = factor.max(1.0);
         let kept = now.largest <= grown * was.largest + MAX_DELTA
             && now.about_offset <= grown * was.about_offset + MEAN_DELTA;
@@ -510,8 +537,8 @@ impl Reading<'_> {
         Ok(passed && kept)
     }
 
-    /// Writes the net with its output bias moved against `offset`, the mean of its evaluation
-    /// less the raw weights' times the factor, and prints the offset the written net has left.
+    /// `offset` is the net's mean evaluation less the raw weights' times `factor`, so the bias
+    /// moves the other way.
     fn correct<const H: usize>(
         &self,
         net: &Network<H>,
@@ -521,29 +548,43 @@ impl Reading<'_> {
         path: &str,
     ) -> Result<(), String> {
         let mut bytes = net.to_bytes();
-        let at = bytes.len() - 2;
-        let bias = i16::from_le_bytes([bytes[at], bytes[at + 1]]);
-        // One unit of the bias is SCALE / (QA x QB) of a centipawn.
+        // The file ends with one bias for each output layer, and all of them move by the same
+        // amount.
+        let count = net.outputs().count();
+        let first = bytes.len() - 2 * count;
+        // One unit of the bias is `SCALE / (QA * QB)` centipawns.
         let units = (-offset * f64::from(QA * QB) / f64::from(SCALE)).round();
-        let moved = f64::from(bias) + units;
-        if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&moved) {
-            return Err(format!(
-                "an offset of {offset:+.3} cp would take the output bias to {moved}, outside 16 bits"
-            ));
+        let mut moves = Vec::with_capacity(count);
+        for at in (first..bytes.len()).step_by(2) {
+            let bias = i16::from_le_bytes([bytes[at], bytes[at + 1]]);
+            let moved = f64::from(bias) + units;
+            if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&moved) {
+                return Err(format!(
+                    "an offset of {offset:+.3} cp would take an output bias to {moved}, outside 16 \
+                     bits"
+                ));
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "held inside i16 just above"
+            )]
+            let moved = moved as i16;
+            bytes[at..at + 2].copy_from_slice(&moved.to_le_bytes());
+            moves.push((bias, moved));
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "held inside i16 just above"
-        )]
-        let moved = moved as i16;
-        bytes[at..].copy_from_slice(&moved.to_le_bytes());
+        let (bias, moved) = moves[0];
+        let layers = if count > 1 {
+            format!(" in the first of {count} output layers, each moved as much")
+        } else {
+            String::new()
+        };
         let corrected = Network::<H>::load(&bytes).map_err(|e| format!("{path}: {e}"))?;
         let after = spread(&corrected, |b| factor * raw.evaluate(b), self.boards);
         std::fs::write(Path::new(path), &bytes).map_err(|e| format!("{path}: {e}"))?;
         println!(
-            "forward: output bias moved from {bias} to {moved}, {:+.3} cp, against a common offset \
-             of {offset:+.3} cp; the net written to {path} has an offset of {:+.3} cp, max |delta| \
-             {:.3} cp and mean {:.3} cp against the raw weights{}",
+            "forward: output bias moved from {bias} to {moved}{layers}, {:+.3} cp, against a common \
+             offset of {offset:+.3} cp; the net written to {path} has an offset of {:+.3} cp, max \
+             |delta| {:.3} cp and mean {:.3} cp against the raw weights{}",
             f64::from(moved - bias) * f64::from(SCALE) / f64::from(QA * QB),
             after.offset,
             after.largest,

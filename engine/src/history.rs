@@ -1,33 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A butterfly table: one signed score per side per `from`-`to` pair.
+//! The butterfly history: how well each side's quiet moves, those that are not captures or
+//! promotions, have done in the search so far. A move is known here only by its two squares,
+//! whatever the piece or the position.
 
 use cadence_core::{Colour, Move};
 
 use crate::tune::{Tunable, Tunables};
 
-/// The scale everything else here is expressed against.
+/// The largest size a score can have. The bonus scale and the reduction divisor are tuned against
+/// it, so it cannot be changed alone.
 pub const HISTORY_MAX: i32 = 16_384;
 
-/// [`Move::from_to`]'s range.
+/// One entry for each pair of squares, which is the range of [`Move::from_to`].
 pub const SPAN: usize = 1 << 12;
 
-/// Against a base reduction of one to six plies where the search visits.
+/// The most plies that history may change a late move's reduction by. That can cancel a reduction
+/// of one or two plies, which shallow nodes give, but only adjusts a larger one.
 pub const SHIFT_MAX: i32 = 2;
 
-/// Squared because a deeper cutoff stood up to more search. Held at [`HISTORY_MAX`], where a bonus
-/// moves an entry to the cap in one act, a killer slot with extra steps.
+/// Grows with the square of the depth, because a cutoff that a deeper search found is better
+/// evidence. It stops at [`HISTORY_MAX`], where one bonus already takes a score all the way to its
+/// limit.
 #[must_use]
 pub fn bonus(tunables: &Tunables, depth: u32) -> i32 {
     let scale = u64::from(tunables.unsigned(Tunable::HistoryBonusScale));
     let scaled = u64::from(depth)
         .saturating_mul(u64::from(depth))
         .saturating_mul(scale);
-    // The `min` holds the product at `HISTORY_MAX`, so the fallback is never taken.
+    // The `min` makes the value fit an `i32`, so the fallback is never used.
     i32::try_from(scaled.min(u64::from(HISTORY_MAX.unsigned_abs()))).unwrap_or(HISTORY_MAX)
 }
 
-/// The bonus less the share of the entry its size claims: an ageing update, not an accumulator.
+/// Adds the bonus, less a share of the old score that grows with the bonus's size, so old results
+/// fade and a score nears its limit without passing it.
 #[must_use]
 pub fn apply(entry: i32, bonus: i32) -> i32 {
     let e = entry.clamp(-HISTORY_MAX, HISTORY_MAX);
@@ -35,15 +41,15 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
     (e + b - e * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
 }
 
-/// Positive shortens the reduction; the caller subtracts. Total, so gateable without a search.
+/// The plies to take off a reduction: positive after a good history and negative after a bad one.
 #[must_use]
 pub fn shift(tunables: &Tunables, history: i32) -> i32 {
-    // At least one, so the division is total whatever a range admits.
+    // At least one, so that no tuned value can cause a division by zero.
     let ply = tunables.get(Tunable::LmrHistoryDivisor).max(1);
     (history / ply).clamp(-SHIFT_MAX, SHIFT_MAX)
 }
 
-/// Thirty-two kibibytes, on the heap: `Search` is returned by value.
+/// Kept on the heap because it is 32 KiB, and `Search`, which holds it, is returned by value.
 pub struct History {
     rows: Box<[i32]>,
 }
@@ -56,20 +62,19 @@ impl History {
         }
     }
 
-    /// Called with the other learned tables: at a run's start unless a game lent them, and by
-    /// `Learned::clear`.
+    /// Must be cleared together with the continuation and correction histories, so that all three
+    /// hold what the same searches learned.
     pub fn clear(&mut self) {
         self.rows.fill(0);
     }
 
-    /// For the gates: whether every entry reads as a new table's.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
         self.rows.iter().all(|&v| v == 0)
     }
 
-    /// A caller with no table passes an empty slice, and every move reads zero.
+    /// One side's scores, indexed by [`Move::from_to`].
     #[must_use]
     pub fn side(&self, side: Colour) -> &[i32] {
         let start = side.index() * SPAN;
@@ -105,7 +110,6 @@ mod proofs {
         }
     }
 
-    /// A bonus lies in `0..=HISTORY_MAX` and never falls as the depth rises.
     #[kani::proof]
     fn a_bonus_is_bounded_and_rises_with_depth() {
         let param = &crate::tune::PARAMS[Tunable::HistoryBonusScale as usize];
@@ -117,7 +121,6 @@ mod proofs {
         assert!(0 <= less && less <= more && more <= HISTORY_MAX);
     }
 
-    /// An update stays within `HISTORY_MAX` and never moves an entry against its bonus's sign.
     #[kani::proof]
     fn an_update_stays_in_range_and_moves_with_its_bonus() {
         let (entry, b): (i32, i32) = (kani::any(), kani::any());
@@ -128,7 +131,6 @@ mod proofs {
         assert!(b > 0 || next <= e);
     }
 
-    /// An update reads and writes inside the table for any side and move.
     #[kani::proof]
     fn an_update_stays_inside_the_table() {
         let mut history = History::new();

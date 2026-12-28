@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The iteration that is started and never finished.
+//! An iteration that the hard budget cuts off returns the move the last one already found, so its
+//! time is wasted. The search therefore predicts when the next iteration would end, and does not
+//! start one that cannot finish.
 
 use super::{ladder, limits};
 use cadence_core::Colour;
@@ -9,7 +11,8 @@ use cadence_engine::time::{
     Budget, MOVE_OVERHEAD_MS, another_iteration_fits, budget, soft_for_run, starts_another,
 };
 
-/// Sudden death: `budget` takes a twenty-fifth of what is left after the overhead.
+/// With no increment `budget` gives a move one twenty-fifth of what is left after the overhead, so
+/// this is the clock whose soft budget is `soft`.
 fn clock_for(soft: u64) -> Limits {
     let wtime = 25 * soft + MOVE_OVERHEAD_MS;
     Limits {
@@ -18,16 +21,16 @@ fn clock_for(soft: u64) -> Limits {
     }
 }
 
-/// Read off `budget`, not written as a multiple of `soft`: a copy of the allocation's choice would
-/// go on passing against a budget the search does not have.
+/// Read from `budget` and not written as a multiple of `soft`, because a copy of the rule would go
+/// on passing after the real one changed.
 fn hard_for(soft: u64) -> u64 {
     budget(&clock_for(soft), Colour::White)
         .expect("a clock gives a budget")
         .hard
 }
 
-/// Under a depth limit nothing is recorded and no clock read, which is the bench contract at the
-/// recording site.
+/// The bench runs under a depth limit, where the clock must decide nothing, so the times are not
+/// recorded there.
 #[test]
 fn the_ladder_is_recorded_under_a_clock_and_not_under_a_depth() {
     let (rungs, _) = ladder(Limits::depth(6));
@@ -43,35 +46,34 @@ fn the_ladder_is_recorded_under_a_clock_and_not_under_a_depth() {
     );
 }
 
-/// Below it the trial measures scheduling noise rather than the rule.
+/// Below this a time shows how the machine schedules work, and not what the rule does.
 const MEASURABLE_MS: u64 = 8;
 
-/// Integer division takes the quarter's margin to zero under four milliseconds; this floor keeps
-/// the slack whatever the rung.
+/// A quarter of anything under 4 ms rounds down to nothing, so this keeps some room for the
+/// shortest iterations.
 const MIN_HEADROOM_MS: u64 = 3;
 
 fn soft_for(cum: u64) -> u64 {
     cum + (cum / 4).max(MIN_HEADROOM_MS) + 1
 }
 
-/// An iteration predicted not to fit the hard budget must not be started: it runs to the limit and
-/// returns the move the last one already found. The clock is derived from this machine's ladder,
-/// and a closed window is verified over every rung rather than passed quietly.
+/// The clock is worked out from this machine's own times, so that one iteration could start by the
+/// soft budget but not finish by the hard one, and the search must not start it. Where no clock
+/// does that, every iteration is checked to be sure of it.
 #[test]
 #[ignore = "machine-dependent: whether an iteration that cannot finish lands in the window \
             turns on the runner's speed and one position's ladder; run with --ignored"]
 fn an_iteration_that_cannot_finish_is_not_started() {
-    // Enough depth to see the window and a movetime bounding the calibration on any machine.
-    // Twelve, not ten: under the fitted table depth ten finished in 28 ms with no earlier rung
-    // measurable.
+    // Depth 12, because at depth 10 the search ends in 28 ms with no earlier iteration long enough
+    // to measure. The `movetime` bounds the run on a slow machine.
     let mut free = Limits::depth(12);
     free.movetime = Some(3_000);
     let (rungs, _) = ladder(free);
     assert!(rungs.len() >= 3, "no ladder to read: {rungs:?}");
 
-    // The last completed iteration finished before `soft` and the next cannot finish before `hard`,
-    // three times `soft`. A quarter of headroom on `soft` survives run-to-run variation; the
-    // deepest such depth, capped near a second.
+    // Look for a depth that ends before `soft` while the next cannot end before `hard`, and keep
+    // the deepest whose `hard` is 1.5 seconds or less. The quarter that `soft_for` adds allows for
+    // one run being slower than another.
     let mut window = None;
     for d in 1..rungs.len() {
         let cum = rungs[d - 1];
@@ -83,8 +85,8 @@ fn an_iteration_that_cannot_finish_is_not_started() {
         }
     }
     let Some((depth, soft)) = window else {
-        // `MEASURABLE_MS` excuses a rung below it, so one rung must clear it or the closure was
-        // checked over nothing.
+        // Iterations too short to measure are excused below, so at least one must be long enough,
+        // or nothing was checked.
         let measurable = (1..rungs.len())
             .filter(|&d| rungs[d - 1] >= MEASURABLE_MS)
             .count();
@@ -94,7 +96,8 @@ fn an_iteration_that_cannot_finish_is_not_started() {
              nothing: {rungs:?}"
         );
 
-        // A rung the cost cap alone excluded is a trial this gate should have run, and fails.
+        // A depth ruled out only by the limit of 1.5 seconds is one this test should have run, so
+        // it fails.
         for d in 1..rungs.len() {
             let cum = rungs[d - 1];
             let next = rungs[d] - rungs[d - 1];
@@ -136,8 +139,8 @@ fn an_iteration_that_cannot_finish_is_not_started() {
     );
 }
 
-/// Pinned as numbers on the middlegame's ladder: at a hard budget of 576 ms, elapsed 153 with 9 two
-/// iterations back predicts 630 and is refused.
+/// Times measured on a middlegame position. With 153 ms gone and 9 ms gone two iterations before,
+/// the next is predicted to end at 630 ms, past a hard budget of 576.
 #[test]
 fn an_iteration_is_started_only_when_it_is_predicted_to_finish() {
     let clocked = |hard: u64| Budget {
@@ -147,9 +150,7 @@ fn an_iteration_is_started_only_when_it_is_predicted_to_finish() {
     let ladder = [0, 0, 0, 2, 9, 46, 153];
 
     assert!(!another_iteration_fits(&ladder, clocked(576)));
-    // The same ladder with room for the prediction starts it.
     assert!(another_iteration_fits(&ladder, clocked(700)));
-    // And a larger hard budget never refuses where a smaller one started.
     let mut started = false;
     for hard in (100..1200).step_by(10) {
         let fits = another_iteration_fits(&ladder, clocked(hard));
@@ -162,27 +163,26 @@ fn an_iteration_is_started_only_when_it_is_predicted_to_finish() {
     assert!(started, "no hard budget in the range started an iteration");
 }
 
-/// So the search always has a move and the early iterations are never refused.
+/// An iteration that cannot be predicted is started, so the search always has a move.
 #[test]
 fn the_rule_starts_an_iteration_whenever_it_cannot_predict() {
     let tight = Budget { soft: 1, hard: 3 };
     for rungs in [&[][..], &[0][..], &[0, 0][..], &[5, 400][..]] {
         assert!(another_iteration_fits(rungs, tight), "{rungs:?}");
     }
-    // Three rungs, but the one two back took under a millisecond, so there
-    // is no ratio to read.
+    // The iteration two back ended in under a millisecond, so there is no ratio to read.
     assert!(another_iteration_fits(&[0, 40, 900], tight));
 }
 
-/// Under `movetime` nothing later gets what this move does not spend, so refusing only gives up the
-/// chance the prediction was wrong.
+/// Time left over from a `movetime` is lost, so stopping early saves nothing and only gives up the
+/// chance that the prediction is wrong.
 #[test]
 fn the_rule_is_inert_where_nothing_is_saved_by_stopping() {
     let ladder = [0, 0, 0, 2, 9, 46, 153];
     let movetime = budget(&limits("movetime 200"), Colour::White).expect("budget");
     assert_eq!(movetime.soft, movetime.hard);
     assert!(another_iteration_fits(&ladder, movetime));
-    // The same numbers on a clock, where the time is transferable.
+    // On a clock the time saved goes to later moves, so the same numbers are refused.
     assert!(!another_iteration_fits(
         &ladder,
         Budget {
@@ -192,8 +192,8 @@ fn the_rule_is_inert_where_nothing_is_saved_by_stopping() {
     ));
 }
 
-/// A search that never pondered passes no offset, so it decides as the soft budget and the
-/// prediction did before a hit could move them; a hit's offset moves both deadlines and nothing else.
+/// The last argument is the time pondered before a hit, and zero for a search that never pondered.
+/// It must move both deadlines and change nothing else.
 #[test]
 fn a_search_without_a_hit_decides_as_before() {
     let ladders: [&[u64]; 5] = [

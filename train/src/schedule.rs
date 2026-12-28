@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The learning rate's two schedules over a run, the recipe's cosine and steps between the same two
-//! rates, and the result share's line from a run's first superbatch to its last.
+//! How the learning rate and the weight on game results change over a run. The rate falls along a
+//! cosine or in steps, between the same two values.
 
 use bullet_lib::trainer::schedule::lr::{CosineDecayLR, StepLR};
 use bullet_lib::trainer::schedule::wdl::LinearWDL;
 
 pub const INITIAL_LR: f32 = 0.001;
-/// Five falls of 0.3 below the first rate by the last superbatch.
+/// The first rate multiplied by 0.3 five times, which is where the steps also end in a run of 26
+/// superbatches or more.
 pub const FINAL_LR: f32 = INITIAL_LR * 0.3 * 0.3 * 0.3 * 0.3 * 0.3;
 const GAMMA: f32 = 0.3;
 const STEPS: usize = 5;
 
-/// The recipe's: from `INITIAL_LR` to `FINAL_LR` along a cosine.
 #[must_use]
 pub fn cosine(superbatches: usize) -> CosineDecayLR {
     cosine_from(INITIAL_LR, superbatches)
 }
 
-/// The cosine from another first rate to the same last one, for a run that continues a finished
-/// net at a rate near where its own run ended.
+/// For a run that continues a finished net, which should start near the rate that net's own run
+/// ended at.
 #[must_use]
 pub fn cosine_from(initial: f32, superbatches: usize) -> CosineDecayLR {
     CosineDecayLR {
@@ -29,15 +29,16 @@ pub fn cosine_from(initial: f32, superbatches: usize) -> CosineDecayLR {
     }
 }
 
-/// The weight on the game result, on a line from `start` in the first superbatch to `end` in the
-/// last; equal ends are the constant share, to the bit.
+/// The weight on the game result moves in a straight line from the first superbatch to the last.
+/// Two equal ends give a constant share, exact to the bit.
 #[must_use]
 pub fn share(start: f32, end: f32) -> LinearWDL {
     LinearWDL { start, end }
 }
 
-/// The same five falls of 0.3 taken as steps, the last in the run's final stretch, so it ends
-/// where the cosine does and differs only in the decay's shape.
+/// Takes the same five falls as steps, so a run of 26 superbatches or more ends at the same rate as
+/// the cosine and differs only in the shape of the fall. A shorter run may end after fewer falls,
+/// as one of 10, 20 or 25 does.
 #[must_use]
 pub fn stepped(superbatches: usize) -> StepLR {
     StepLR {

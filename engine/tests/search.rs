@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! No search gate can say a move is good; these pin what needs no opponent: deepening, determinism
-//! to the node, mate distances, draws, limits and the `info` lines. Mate keys are checked by a
-//! brute-force verifier here, so a wrong expected key fails this file rather than the engine.
+//! These tests cannot say that a move is good, only what needs no opponent to check: deepening,
+//! repeatable node counts, mate scores, draws, limits and the `info` lines. The mates searched for
+//! in `outcomes.rs` are proved by brute force, and those in `check_extension.rs` are written by
+//! hand.
 
 mod support;
 
@@ -21,7 +22,6 @@ mod check_extension;
 #[path = "search/window.rs"]
 mod window;
 
-/// The standard suite, four DFRC arrays and four castling-legality positions.
 fn sample() -> Vec<String> {
     let mut out = support::standard_fens();
     out.extend(
@@ -34,15 +34,13 @@ fn sample() -> Vec<String> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Limits
-// ---------------------------------------------------------------------------
-
-/// Stated here, not imported: a gate reading the constant it checks cannot see it change.
+/// Written out here and not imported, because a test that read the engine's own constant could not
+/// see it change.
 const EXTEND_WITHIN: usize = 2;
 
-/// No child past `EXTEND_WITHIN` times the root depth is extended, so the pv runs at most to this.
-/// Necessary, not sufficient: a line breaking the cap without becoming the pv is invisible here.
+/// No check past `EXTEND_WITHIN` times the root depth is extended, which limits how long the
+/// principal variation can be. A line that broke the cap without becoming the principal variation
+/// would not be seen.
 fn pv_bound(depth: u32) -> usize {
     (EXTEND_WITHIN + 1) * depth as usize - 1
 }

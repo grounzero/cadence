@@ -1,42 +1,73 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The values files beside a conversion: one a chunk, held to the chunk it names and to that
-//! chunk's games before a value is read, and how far a value's win chance lies from a score's.
+//! Reads the values files given beside a conversion. Each file holds one number for every move of
+//! one chunk, and is checked against that chunk before a number is used.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cadence_dataset::chunk::GameRecord;
+use cadence_dataset::constants::DECIDED_BOUND;
 use cadence_dataset::sha256::{Sha256, hex, sha256};
-use cadence_dataset::values::{HANDCRAFTED, Values, values_name};
+use cadence_dataset::values::{
+    DECIDED_LOSS, DECIDED_WIN, HANDCRAFTED, PROVEN, RESEARCHED, UNPROVEN, UNSEARCHED, Values,
+    values_name,
+};
 
 use super::filter::logistic;
 
-/// The slope, in centipawns, both win chances are read at.
+/// The slope, in centipawns, that turns a score or a value into a win chance.
 pub(super) const SLOPE: f64 = 400.0;
-/// A disagreement is counted in thousandths of a win chance, none to the whole of it.
+/// A gap between two win chances is counted in thousandths, so this is the largest there can be.
 pub(super) const TOP: usize = 1_000;
 
-/// A directory of values files and each one read from it, by chunk name.
 pub(super) struct Source {
     dir: PathBuf,
+    kind: u8,
     read: Vec<(String, [u8; 32])>,
 }
 
-impl Source {
-    pub(super) fn new(dir: PathBuf) -> Source {
-        Source {
-            dir,
-            read: Vec::new(),
+fn described(kind: u8) -> &'static str {
+    match kind {
+        HANDCRAFTED => "the handcrafted evaluation",
+        PROVEN => "the tables' proven results",
+        _ => "the re-searched scores",
+    }
+}
+
+/// Returns what `value` should have been, if it is one that no file of this `kind` may hold.
+fn odd(kind: u8, value: i16) -> Option<&'static str> {
+    let marker = matches!(value, UNSEARCHED | DECIDED_WIN | DECIDED_LOSS);
+    match kind {
+        PROVEN if !matches!(value, -1..=1 | UNPROVEN) => Some("a proven result"),
+        RESEARCHED if !marker && value.unsigned_abs() >= DECIDED_BOUND.unsigned_abs() => {
+            Some("a re-searched score")
         }
+        _ => None,
+    }
+}
+
+pub(super) struct Sources {
+    pub(super) values: Option<Source>,
+    pub(super) proven: Option<Source>,
+    pub(super) researched: Option<Source>,
+}
+
+impl Source {
+    pub(super) fn new(dir: Option<&Path>, kind: u8) -> Option<Source> {
+        Some(Source {
+            dir: dir?.to_path_buf(),
+            kind,
+            read: Vec::new(),
+        })
     }
 
-    /// A chunk's values, one list a game in the chunk's order.
+    /// Returns one list for each game, in the chunk's order.
     ///
     /// # Errors
     ///
-    /// A file that is missing, does not read, holds another kind of value, names another chunk, or
-    /// whose games or moves are not the chunk's.
+    /// Fails if the file cannot be read, holds another kind of value, was made from another chunk,
+    /// does not match the chunk's games and moves, or holds a value its kind cannot have.
     pub(super) fn of(
         &mut self,
         chunk: &str,
@@ -46,10 +77,11 @@ impl Source {
         let name = values_name(chunk);
         let bytes = fs::read(self.dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         let values = Values::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-        if values.what != HANDCRAFTED {
+        if values.what != self.kind {
             return Err(format!(
-                "{name}: values of kind {}, not the handcrafted evaluation",
-                values.what
+                "{name}: values of kind {}, not {}",
+                values.what,
+                described(self.kind)
             ));
         }
         let named = hex(&values.chunk);
@@ -75,11 +107,17 @@ impl Source {
                 ));
             }
         }
+        for &value in values.games.iter().flatten() {
+            if let Some(should) = odd(self.kind, value) {
+                return Err(format!("{name}: {value} is not {should}"));
+            }
+        }
         self.read.push((name, sha256(&bytes)));
         Ok(values.games)
     }
 
-    /// One SHA-256 over every file read, by name, whatever order they were read in.
+    /// Sorts the files by name first, so that the digest does not depend on the order they were
+    /// read in.
     pub(super) fn digest(&mut self) -> String {
         self.read.sort_unstable();
         let mut hash = Sha256::new();
@@ -91,8 +129,9 @@ impl Source {
     }
 }
 
-/// The distance between the win chance of a score and of a value scaled by `scale` per mille, in
-/// thousandths. Arithmetic alone, as the logistic is, so every host counts a position alike.
+/// Returns the gap between the two win chances, in thousandths, after scaling `value` by `scale`
+/// thousandths. It uses plain arithmetic, as `logistic` does, so that every host counts a position
+/// alike.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -104,20 +143,19 @@ pub(super) fn apart(score: i16, value: i16, scale: u16) -> u16 {
     (distance * 1_000.0 + 0.5) as u16
 }
 
-/// Whether a draw keeps a position `gap` thousandths apart: `floor` percent of those not apart at
-/// all, rising in a straight line to every one at `full` thousandths or more.
+/// Keeps `floor` percent of the positions with no gap, rising in a straight line to all of them at
+/// a gap of `full` thousandths.
 pub(super) fn kept_at(gap: u16, (floor, full): (u8, u16), draw: u64) -> bool {
     let (floor, full) = (u64::from(floor), u64::from(full));
     let risen = (100 - floor) * 1_000 * u64::from(gap).min(full) / full;
     draw % 100_000 < floor * 1_000 + risen
 }
 
-/// Whether a position this far apart trains twice, where a bar is set and it reaches it.
 pub(super) fn twice(gap: Option<u16>, bar: Option<u16>) -> bool {
     matches!((gap, bar), (Some(gap), Some(bar)) if gap >= bar)
 }
 
-/// The smallest disagreement that `percent` of the counted positions do not pass.
+/// Returns the smallest gap that `percent` of the positions do not pass.
 pub(super) fn percentile(counts: &[u64], percent: u64) -> usize {
     let total: u64 = counts.iter().sum();
     let wanted = (total * percent).div_ceil(100).max(1);
@@ -135,13 +173,10 @@ pub(super) fn percentile(counts: &[u64], percent: u64) -> usize {
 mod tests {
     use super::{TOP, apart, kept_at, percentile, twice};
 
-    /// Of a hundred thousand draws, those that keep a position this far apart.
     fn kept_of(gap: u16, rule: (u8, u16)) -> usize {
         (0..100_000).filter(|&d| kept_at(gap, rule, d)).count()
     }
 
-    /// Equal chances are no distance apart, a won score against a lost value the whole of it, and
-    /// the scale is applied to the value alone.
     #[test]
     fn a_gap_is_the_distance_between_two_win_chances() {
         assert_eq!(apart(0, 0, 1_000), 0);
@@ -153,8 +188,6 @@ mod tests {
         assert_eq!(apart(0, 200, 2_000), 231);
     }
 
-    /// At the floor a position not apart is kept in that share of draws, one at the full distance
-    /// or past it always, and one halfway at the share halfway between.
     #[test]
     fn the_share_kept_rises_in_a_straight_line_from_the_floor() {
         assert_eq!(kept_of(0, (25, 200)), 25_000);

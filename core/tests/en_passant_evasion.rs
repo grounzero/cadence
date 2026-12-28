@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! In check, an en passant capture is legal exactly when nothing attacks the king once both pawns
-//! have moved: it takes the checker, or it lands between a slider and the king, which only a FEN
-//! can set up.
+//! When in check, an en passant capture is legal only if it leaves the king safe: it takes the
+//! checking pawn, or it lands between the checking piece and the king. The second can only come
+//! from a FEN and never from a game, but `from_fen` accepts it.
 
 mod support;
 
@@ -10,11 +10,10 @@ use cadence_core::position::Board;
 use cadence_core::{FenStyle, Move, generate_legal};
 use support::naive;
 
-/// Black to move and in check, with the capture `e4d3` available and whether it is legal.
+/// In each position Black is in check. The other two fields say what gives the check and whether
+/// the en passant capture `e4d3` is legal.
 const CASES: [(&str, &str, bool); 5] = [
-    // The checker is the pawn the capture takes.
     ("8/8/8/4k3/3Pp3/8/8/4K3 b - d3 0 1", "the pushed pawn", true),
-    // The capture lands on d3, between the bishop and the king.
     (
         "8/8/k7/8/3Pp3/8/8/4KB2 b - d3 0 1",
         "a bishop through d3",

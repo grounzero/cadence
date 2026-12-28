@@ -1,56 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Each checkpoint the trainer saves, loaded as an export would load it while the run goes on, so
-//! a run stops at the first checkpoint the engine could not load.
+//! Loads each checkpoint soon after the trainer saves it, so that a run stops at the first one the
+//! engine could not load.
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use cadence_nnue::net::HEADER_LEN;
-use cadence_nnue::{HIDDEN, Inputs, Provenance};
+use cadence_nnue::{HIDDEN, Layout, Provenance};
 
 use crate::export::{PADDING, export, width_within};
 
-/// A trainer commit for a load that names none, since a checkpoint is not yet given one.
+/// Stands in for the trainer's commit, which a checkpoint does not name yet.
 const UNNAMED: &str = "0000000000000000000000000000000000000000";
 
-/// Beside the checkpoints, each one's name and the summed magnitude of its quantised output
-/// weights, one a line, in the order they were saved.
+/// A file beside the checkpoints with each one's name and its [`output_sum`], in the order they
+/// were saved.
 pub const OUTPUT_SUMS: &str = "output-sums";
 
-/// The summed magnitude of the quantised output weights, the figure the engine's loader bounds, at
-/// the width the payload's length names under `inputs`; the payload may carry the trainer's
-/// padding.
+/// Returns the summed size of the largest output layer's quantised weights, both perspectives
+/// together; `payload` may carry the trainer's padding. The engine's loader does not limit this
+/// figure: it limits each perspective on its own, in blocks of `OUTPUT_BLOCK` lanes.
 #[must_use]
-pub fn output_sum(payload: &[u8], inputs: Inputs) -> u64 {
-    let hidden = width_within(payload.len(), inputs).unwrap_or(HIDDEN);
-    payload
+pub fn output_sum(payload: &[u8], layout: impl Into<Layout>) -> u64 {
+    let layout = layout.into();
+    let hidden = width_within(payload.len(), layout).unwrap_or(HIDDEN);
+    let magnitudes: Vec<u64> = payload
         .as_chunks::<2>()
         .0
         .iter()
-        .skip(inputs.rows() * hidden + hidden)
-        .take(2 * hidden)
+        .skip(layout.inputs.rows() * hidden + hidden)
+        .take(layout.outputs.count() * 2 * hidden)
         .map(|&w| u64::from(i16::from_le_bytes(w).unsigned_abs()))
-        .sum()
+        .collect();
+    magnitudes
+        .chunks(2 * hidden)
+        .map(|layer| layer.iter().sum())
+        .max()
+        .unwrap_or(0)
 }
 
-/// The checkpoints of run `id` under `out` saved whole since the last scan, at the run's width
-/// `hidden` and layout `inputs`, each loaded and its output sum appended to `OUTPUT_SUMS`; a file
-/// still being written is left for the next scan.
+/// Loads each checkpoint of run `id` saved since the last call. A file still being written has the
+/// wrong length and is left for the next call.
 ///
 /// # Errors
 ///
-/// The first checkpoint the engine's loader refuses, by name, or a file that cannot be read or
+/// Fails at the first checkpoint the engine's loader refuses, or if a file cannot be read or
 /// written.
 pub fn check_saved(
     out: &Path,
     id: &str,
     hidden: usize,
-    inputs: Inputs,
+    layout: impl Into<Layout>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
-    let whole = inputs.payload_len(hidden).next_multiple_of(PADDING);
+    let layout = layout.into();
+    let whole = layout.payload_len(hidden).next_multiple_of(PADDING);
     let mut saved = Vec::new();
     for entry in std::fs::read_dir(out).map_err(|e| format!("{}: {e}", out.display()))? {
         let dir = entry.map_err(|e| format!("{}: {e}", out.display()))?.path();
@@ -73,12 +79,12 @@ pub fn check_saved(
         }
         let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let unnamed = Provenance::External("checkpoint".to_string());
-        let net = export(&bytes, inputs, unnamed, UNNAMED, b"")
+        let net = export(&bytes, layout, unnamed, UNNAMED, b"")
             .map_err(|e| format!("{}: {e}, so the run is stopped", dir.display()))?;
         let name = dir
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let sum = output_sum(&net.to_bytes()[HEADER_LEN..], inputs);
+        let sum = output_sum(&net.to_bytes()[HEADER_LEN..], layout);
         let line = format!("{name}\t{sum}\n");
         let sums = out.join(OUTPUT_SUMS);
         std::fs::OpenOptions::new()
@@ -92,21 +98,21 @@ pub fn check_saved(
     Ok(())
 }
 
-/// After training, every checkpoint the run was to save, each of which must have been loaded, so a
-/// file the scans never judged is refused rather than passed; the count is of those loaded.
+/// Runs after training. Every checkpoint the run was to save must have been loaded, so that one the
+/// scans never saw is refused and not passed over.
 ///
 /// # Errors
 ///
-/// As `check_saved`, or an expected checkpoint that was never loaded, by name.
+/// Fails as `check_saved` does, or if an expected checkpoint was never loaded.
 pub fn check_all(
     out: &Path,
     id: &str,
     hidden: usize,
-    inputs: Inputs,
+    layout: impl Into<Layout>,
     expected: &[PathBuf],
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<usize, String> {
-    check_saved(out, id, hidden, inputs, seen)?;
+    check_saved(out, id, hidden, layout, seen)?;
     if let Some(missing) = expected.iter().find(|c| !seen.contains(*c)) {
         return Err(format!(
             "{}: never loaded, its quantised.bin missing or not a whole checkpoint's length",

@@ -1,0 +1,53 @@
+name: Bug report
+description: Something Cadence did wrong, such as an illegal move, a crash, a hang or a time loss.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting this. The more exactly it can be reproduced, the sooner it can be fixed.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `uci` prints after `id name`, for example `Cadence 0.7.1`.
+    validations:
+      required: true
+  - type: input
+    id: binary
+    attributes:
+      label: Release file or commit
+      description: The release file you downloaded, or the commit you built from.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and processor
+      description: For example Windows 11 on a Ryzen 7 7700, or Linux on a Raspberry Pi 5.
+    validations:
+      required: true
+  - type: input
+    id: gui
+    attributes:
+      label: GUI or tool
+      description: The program that ran Cadence, with its version, or "command line".
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The UCI commands, the position (FEN) and the options set, or the game (PGN), if you have them.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I tried the newest release, or say below why I could not.

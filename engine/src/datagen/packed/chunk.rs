@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One chunk, from its `.tmp` through its records to its synced rename and sidecar.
+//! Writes one chunk under a `.tmp` name, and gives it its final name only once it is whole and
+//! synced.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -17,9 +18,9 @@ use super::settings::{Build, Settings};
 use crate::datagen::opening;
 use crate::datagen::pool::{self, Plan};
 use crate::datagen::{HASH_MB, MAX_THREADS, NODES};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
-/// One chunk, from its `.tmp` to its rename; the games written by kind.
+/// Returns how many games of each start kind were written.
 pub(super) fn write_chunk(
     settings: &Settings,
     build: &Build,
@@ -86,7 +87,8 @@ pub(super) fn write_chunk(
     Ok(kinds)
 }
 
-/// Each closed file whose durability is unconfirmed, logged and said on stderr.
+/// Each note names a file that is in place but whose directory could not be synced, so that a crash
+/// could still lose its name.
 fn unconfirmed(dir: &Path, notes: Vec<String>) -> Result<(), String> {
     for note in notes {
         log(dir, &note)?;
@@ -95,7 +97,6 @@ fn unconfirmed(dir: &Path, notes: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// The open `.tmp`, hashed as it is written.
 struct Sink {
     file: File,
     hasher: Sha256,
@@ -111,8 +112,8 @@ impl Sink {
     }
 }
 
-/// A chunk's records in index order; on a control file the handing out stops and every game
-/// already handed out is written, so the chunk closes short and whole.
+/// When a control file asks for a pause or a stop, every game already handed out is still written,
+/// so the chunk ends short but whole.
 struct Chunked<'a> {
     settings: &'a Settings,
     sink: &'a mut Sink,
@@ -137,8 +138,9 @@ impl pool::Writer<GameRecord, String> for Chunked<'_> {
     }
 }
 
-/// Synced, its sidecar published, then renamed into place, each rename followed by a sync of the
-/// directory.
+/// The checksum file is renamed and its directory synced before the chunk is renamed, so that a
+/// crash cannot leave a chunk without one. If that sync fails the chunk is still published, and the
+/// note returned says so.
 pub(super) fn close(
     steps: &mut dyn Steps,
     dir: &Path,
@@ -212,8 +214,6 @@ mod tests {
 
     use super::close;
 
-    /// A sync that fails after the sidecar's rename or the chunk's leaves both in place, and reports
-    /// the one whose durability is unconfirmed.
     #[test]
     fn a_failed_sync_after_either_rename_is_reported_and_leaves_the_chunk_closed() {
         for (n, unsynced) in [(0, "x.cdg.sha256"), (1, "x.cdg")] {
@@ -253,8 +253,9 @@ mod tests {
         }
     }
 
-    /// The sidecar and then the chunk are each published by a rename, and the directory is synced
-    /// after each, so a crash cannot keep a name without its entry or lose one already reported.
+    /// The first sync must come before the chunk's rename, or a crash could keep the chunk and lose
+    /// its checksum file. Without the second, a crash could lose a chunk already reported as
+    /// closed.
     #[test]
     fn a_closed_chunk_and_its_sidecar_each_have_their_directory_synced() {
         let dir = std::env::temp_dir().join(format!("cadence-close-{}", std::process::id()));

@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Positions made deterministically, for properties about every position rather than particular
-//! ones. The RNG exists so a failure is reproducible from a seed.
+//! Random but repeatable positions, for tests of what must hold in every position. Every run makes
+//! the same ones, so a failure can be reproduced.
 
 use cadence_core::position::Board;
 use cadence_core::types::{Colour, PieceType};
 use cadence_core::{FenStyle, Move, generate_legal};
 
-// ---------------------------------------------------------------------------
-// Determinism
-// ---------------------------------------------------------------------------
-
-/// splitmix64, not `HashMap`'s `RandomState`: a property test that cannot be re-run on the seed
-/// that failed finds a bug once.
+/// This is splitmix64 with a seed the test chooses. The standard library's `RandomState` differs in
+/// every run, so a failure found with it could not be run again.
 pub struct Rng(u64);
 
 impl Rng {
@@ -35,11 +31,7 @@ impl Rng {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The 960 back ranks
-// ---------------------------------------------------------------------------
-
-/// In the order Scharnagl's numbering uses.
+/// Must stay in this order, which Scharnagl's numbering of the 960 start arrays depends on.
 const KNIGHT_PLACEMENTS: [(usize, usize); 10] = [
     (0, 1),
     (0, 2),
@@ -53,8 +45,8 @@ const KNIGHT_PLACEMENTS: [(usize, usize); 10] = [
     (3, 4),
 ];
 
-/// Verified against every index in the corpus's DFRC block by `scharnagl_matches_the_corpus`. 518
-/// is the standard array.
+/// The back rank of start array `n` in Scharnagl's numbering, where 518 is the ordinary one.
+/// `scharnagl_matches_the_corpus` checks it against the perft corpus.
 #[must_use]
 pub fn scharnagl(n: u32) -> String {
     assert!(n < 960, "{n} is not a Chess960 start position");
@@ -73,8 +65,7 @@ pub fn scharnagl(n: u32) -> String {
     k1.clone_into_rank(&mut rank, 'n');
     k2.clone_into_rank(&mut rank, 'n');
 
-    // Rook, king, rook in that order, which puts the king strictly between its rooks in all 960
-    // arrays.
+    // Rook, king, rook from left to right, which puts the king between its rooks in every array.
     let free = free_squares(&rank);
     free[0].clone_into_rank(&mut rank, 'r');
     free[1].clone_into_rank(&mut rank, 'k');
@@ -103,7 +94,7 @@ fn free_squares(rank: &[Option<char>; 8]) -> Vec<FreeSquare> {
         .collect()
 }
 
-/// Castling rights in Shredder notation.
+/// The castling field names each rook by its file, as Shredder notation does.
 #[must_use]
 pub fn dfrc_start_fen(wid: u32, bid: u32) -> String {
     let white = scharnagl(wid);
@@ -120,7 +111,8 @@ pub fn dfrc_start_fen(wid: u32, bid: u32) -> String {
     assert_eq!(b.len(), 2, "array {bid} does not have two rooks");
 
     let file_char = |i: usize| (b'a' + u8::try_from(i).expect("file fits")) as char;
-    // King side, the higher file, first for each colour.
+    // The kingside rook comes first, as in the corpus and in `to_fen`, so that the text can be
+    // compared.
     let rights = format!(
         "{}{}{}{}",
         file_char(w[1]).to_ascii_uppercase(),
@@ -134,18 +126,14 @@ pub fn dfrc_start_fen(wid: u32, bid: u32) -> String {
     )
 }
 
-/// White and Black arrays equal.
+/// White and Black have the same array in each.
 #[must_use]
 pub fn all_960_start_fens() -> Vec<String> {
     (0..960).map(|n| dfrc_start_fen(n, n)).collect()
 }
 
-// ---------------------------------------------------------------------------
-// Board fingerprint
-// ---------------------------------------------------------------------------
-
-/// The mailbox and the piece bitboards are captured separately, because the failure hunted is the
-/// two disagreeing.
+/// The board keeps its pieces twice, by square and as bitboards. Both are copied here, because a
+/// fault can leave the two disagreeing.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Fingerprint {
     pub mailbox: Vec<Option<String>>,
@@ -186,13 +174,12 @@ pub fn fingerprint(board: &Board) -> Fingerprint {
     }
 }
 
-/// A `Vec`, so the list can outlive the borrow.
 #[must_use]
 pub fn legal(board: &Board) -> Vec<Move> {
     generate_legal(board).as_slice().to_vec()
 }
 
-/// Every full, ordinary corpus board, plus a spread of start arrays.
+/// Where the random games start. They are called walks in the tests.
 #[must_use]
 pub fn walk_seeds() -> Vec<String> {
     let mut out: Vec<String> = super::standard_positions()

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The binary as a user runs it.
-
-/// An output that cannot be written fails with 1 rather than aborting. Linux's `/dev/full` refuses
-/// every byte, as a full disk does.
+/// Linux's `/dev/full` refuses every byte, as a full disk does. The tool must then exit with 1 and
+/// not abort.
 #[cfg(target_os = "linux")]
 #[test]
 fn magics_that_cannot_be_written_exit_1() {

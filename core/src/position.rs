@@ -13,28 +13,30 @@ mod checks;
 mod draw;
 mod make;
 
-/// The irreversible state, one per ply, so `unmake_move` only decrements a cursor.
+/// What a move changes besides the pieces and the side to move, saved once for each ply.
+/// `unmake_move` gets it back by returning to the entry before, so it works nothing out again.
 #[derive(Clone, Copy)]
 pub struct StateInfo {
     pub key: u64,
     pub pawn_key: u64,
     pub rights: CastlingRights,
-    /// Set after every double push; the key mixes it in only when a capture is possible.
+    /// Set after every double push, but part of the key only when a pawn can legally capture there.
     pub ep: OptSquare,
     pub halfmove: u8,
-    /// The piece the move took, en passant or not, which unmake puts back.
+    /// The piece the last move took, by en passant or otherwise, for `unmake_move` to put back.
     pub captured: Option<Piece>,
-    /// Bounds the repetition scan: a position across a null move is not a repetition even when the
-    /// keys agree.
+    /// The search for a repetition stops at a null move, because a position from before one does
+    /// not count as repeated even if the keys agree.
     pub plies_from_null: u16,
     pub checkers: Bitboard,
-    /// Either colour: `c`'s own are pinned, the other side's are discovered-check candidates.
+    /// For each side's king, the pieces of either colour that alone shield it from an enemy rook,
+    /// bishop or queen. Its own are pinned, and the enemy's can give check by moving away.
     pub blockers: [Bitboard; 2],
     pub pinners: [Bitboard; 2],
 }
 
 impl StateInfo {
-    /// `OptSquare` has no `Default`, by design, so the stack starts from this.
+    /// Used in place of `Default`, which `OptSquare` leaves out on purpose.
     pub const EMPTY: StateInfo = StateInfo {
         key: 0,
         pawn_key: 0,
@@ -49,12 +51,12 @@ impl StateInfo {
     };
 }
 
-// --- layout guards --------------------------------------------------------
-// One 64-byte cache line: `state()` is on the hottest path.
+// The size of one 64-byte cache line, because `state()` is read more often than almost anything
+// else.
 const _: () = assert!(size_of::<StateInfo>() == 64);
 const _: () = assert!(align_of::<StateInfo>() == 8);
 
-// The stack stays L2-resident at 16 KiB.
+// 16 KiB, so that the whole stack fits in the processor's second-level cache.
 const _: () = assert!(size_of::<StateInfo>() * (crate::MAX_PLY + 1) == 16_448);
 
 pub(crate) struct Setup {
@@ -67,28 +69,25 @@ pub(crate) struct Setup {
     pub layout: CastlingLayout,
 }
 
-/// No `Clone`: the boxed state stack makes a copy quietly expensive.
+/// There is no `Clone`, because it would hide how much a copy costs: use [`Board::duplicate`].
 pub struct Board {
     by_type: [Bitboard; 6],
     by_colour: [Bitboard; 2],
     mailbox: [Option<Piece>; 64],
     stm: Colour,
-    /// At ply 0: made moves count from it, so unmaking one restores the number exactly even where
-    /// the count has saturated.
+    /// The number at ply 0, to which `fullmove_number` adds the moves made since. Counting it up
+    /// and down instead would lose the true number once it reached the largest a `u16` holds.
     fullmove: u16,
     ply: u16,
-    /// Fixed for the life of the position, so never in the undo record.
     layout: CastlingLayout,
     states: Box<[StateInfo; crate::MAX_PLY + 1]>,
-    /// Separate from `states` because a game can outgrow `MAX_PLY`.
+    /// Separate from `states`, because a game can be longer than `MAX_PLY`.
     history: Vec<u64>,
 }
 
 impl Board {
-    // --- construction -----------------------------------------------------
-
     pub(crate) fn from_setup(setup: &Setup) -> Board {
-        // Straight onto the heap, not a 16 KiB stack array moved there.
+        // Built on the heap from the start, because an array would first take 16 KiB of stack.
         let states: Box<[StateInfo; crate::MAX_PLY + 1]> =
             match alloc::vec![StateInfo::EMPTY; crate::MAX_PLY + 1]
                 .into_boxed_slice()
@@ -129,8 +128,6 @@ impl Board {
         board
     }
 
-    // --- accessors --------------------------------------------------------
-
     #[inline]
     #[must_use]
     pub fn state(&self) -> &StateInfo {
@@ -154,7 +151,8 @@ impl Board {
         self.state().pawn_key
     }
 
-    /// From scratch, for the fuzz test and `debug_assert`s.
+    /// Works the key out from the whole board, for tests to compare with the one `make_move` keeps
+    /// up to date.
     #[must_use]
     pub fn recompute_key(&self) -> u64 {
         let mut key = 0;
@@ -222,7 +220,7 @@ impl Board {
 
     /// # Panics
     ///
-    /// If `c` has no king, which `from_fen` and legal play rule out.
+    /// If `c` has no king, which neither `from_fen` nor a legal move can bring about.
     #[inline]
     #[must_use]
     pub fn king_square(&self, c: Colour) -> Square {
@@ -243,7 +241,8 @@ impl Board {
         self.state().checkers.any()
     }
 
-    /// Never true in a position legal play reaches.
+    /// Whether the side to move could take the king. No game reaches such a position, but a FEN can
+    /// set one up.
     #[must_use]
     pub fn opponent_in_check(&self) -> bool {
         let them = self.stm.flip();
@@ -301,7 +300,8 @@ impl Board {
         self.ply as usize
     }
 
-    /// Oldest first; empty after a FEN.
+    /// The keys of the positions before ply 0, oldest first. Empty for a board just read from a
+    /// FEN.
     #[inline]
     #[must_use]
     pub fn game_history(&self) -> &[u64] {
@@ -315,7 +315,7 @@ impl Board {
     }
 }
 
-/// Shredder FEN, the unambiguous spelling.
+/// Written as Shredder-FEN, which always names the rooks that can castle by their files.
 impl fmt::Debug for Board {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Board({})", self.to_fen(crate::fen::FenStyle::Shredder))

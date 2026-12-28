@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A divide says which root move a wrong count sits under. At depths 1 and 2 the value is the root
-//! move list, which localises a missing or spurious root move before any recursion.
+//! A divide gives the count under each first move, so it shows which first move a wrong total comes
+//! from. At depths 1 and 2 it is little more than the list of first moves, where a missing or extra
+//! one is easiest to see.
 
 mod support;
 

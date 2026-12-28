@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cache is exact by construction, so a seam that only moved code would pass every gate here;
-//! each was shown failing on a deliberate break instead. A debug build also checks every cached
-//! evaluation against the walk, which makes the searches below gates of every node.
+//! The pawn cache may save time but must never change a score. A debug build also checks every
+//! cached evaluation against a full one, so the searches below test each one they make.
 
 mod support;
 
@@ -20,7 +19,8 @@ use support::board;
 #[cfg(debug_assertions)]
 use support::table;
 
-/// A rook, a queen and a bishop pair with no pawn on the board.
+/// An empty cache entry reads as a position with no pawns, so these check that it gives such a
+/// position its true score.
 const PAWNLESS: [&str; 3] = [
     "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
     "8/8/3k4/8/8/2Q5/8/4K3 b - - 0 1",
@@ -34,8 +34,8 @@ fn pawns(board: &Board) -> (u64, u64) {
     )
 }
 
-/// The corpus, the bench positions and the pawnless set, each followed by its children, so a
-/// king move meets its parent's pawn structure in the cache.
+/// Each position is followed by those one move on from it, so that when a piece moves its pawns are
+/// already in the cache.
 fn positions() -> Vec<Board> {
     let mut fens = support::corpus_fens();
     fens.extend(bench::positions().into_iter().map(str::to_string));
@@ -54,8 +54,8 @@ fn positions() -> Vec<Board> {
     out
 }
 
-/// One cache across every position, so each lookup meets whatever the positions before it left.
-/// Each is read twice, and the second reading is a hit.
+/// One cache is used for every position, so each lookup can meet what an earlier one left. Each
+/// position is read twice so that the second read finds its entry.
 #[test]
 fn cached_and_walked_evaluations_agree_at_every_position() {
     let boards = positions();
@@ -86,8 +86,8 @@ fn cached_and_walked_evaluations_agree_at_every_position() {
     assert!(cache.hits() >= reads / 2, "{} hits", cache.hits());
 }
 
-/// Two real structures at one index, read in turn: each lookup misses and recomputes, so the
-/// earlier structure's sums never answer for the later one.
+/// Two pawn structures can share an entry, so each lookup must notice that the pawns there are not
+/// its own and work out the score again.
 #[test]
 fn two_structures_at_one_index_each_miss_the_other() {
     let boards = positions();
@@ -116,12 +116,12 @@ fn two_structures_at_one_index_each_miss_the_other() {
     assert_eq!((cache.probes(), cache.hits()), (4, 0));
 }
 
-/// Over a million evaluations across the bench positions, in about a second of a test build.
+/// Gives over a million evaluations across the bench positions.
 #[cfg(debug_assertions)]
 const DEPTH: u32 = 8;
 
-/// A fresh `Search` per bench position, as the bench builds one, and then one `Search` across them
-/// all, as a datagen game keeps one across its moves.
+/// First each position has a `Search` of its own, as in the bench, and then one `Search` is used
+/// for them all, as datagen uses one for a whole game.
 #[cfg(debug_assertions)]
 #[test]
 fn every_evaluation_of_a_search_agrees_with_the_walk() {
@@ -135,7 +135,8 @@ fn every_evaluation_of_a_search_agrees_with_the_walk() {
         assert!(s.pawn_cache_hits() > 0, "{fen}: no hits");
         (probes, hits) = (probes + s.pawn_cache_probes(), hits + s.pawn_cache_hits());
     }
-    // A pawnless position never misses: its empty entry is its value.
+    // A position with no pawns never misses, because an empty entry is already right for it, so the
+    // misses are counted over all the positions together.
     assert!(hits < probes, "{hits} hits of {probes} probes");
     let tt = table();
     let mut kept = support::search(Limits::depth(DEPTH), &stop, &tt);

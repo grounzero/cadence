@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A zero key is a piece that does not hash, and two equal keys collide by construction. Nothing
-//! downstream catches either: perft does not hash, and a table returns a wrong entry silently.
+//! A key of zero would leave its piece out of the position's key, and two equal keys would give
+//! different positions the same one. Ordinary perft would show neither, because it uses no keys,
+//! and the transposition table would return the wrong entry without any sign.
 
 use cadence_core::castling::CastlingRights;
 use cadence_core::types::{File, Piece, Square};
@@ -47,7 +48,6 @@ fn every_key_is_distinct() {
     assert_eq!(seen.len(), keys.len());
 }
 
-/// A function of the crate, not of the run.
 #[test]
 fn keys_are_stable_and_typed() {
     assert_eq!(
@@ -72,7 +72,8 @@ fn keys_are_stable_and_typed() {
         zobrist::castling(CastlingRights::ALL)
     );
     assert_ne!(zobrist::ep(File::A), zobrist::ep(File::H));
-    // A broken generator, all keys equal to the seed or a counter, fails here.
+    // A broken generator that only counted up would still give different keys, but their high
+    // halves would hardly vary.
     let keys = all_keys();
     let high_halves: std::collections::HashSet<u32> =
         keys.iter().map(|(_, k)| (*k >> 32) as u32).collect();
@@ -86,8 +87,9 @@ fn keys_are_stable_and_typed() {
     );
 }
 
-/// An edit to the generator changes it. Read off the tree before the generator moved into `rng`,
-/// which is what it guards.
+/// Any change to the random generator, its seed or the order in which these keys are drawn changes
+/// this number. The keys for Chess960 rooks are drawn last and are not counted here, so a change to
+/// those alone would not show.
 #[test]
 fn the_keys_are_the_ones_every_build_has_drawn() {
     let fold = all_keys()

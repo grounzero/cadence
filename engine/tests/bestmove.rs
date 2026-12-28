@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The one property every later search must keep, tested independently of how the move is found;
-//! the UCI plumbing is `tests/uci.rs`'s.
+//! However the search chooses a move, that move must be legal. These tests check it against the
+//! move generator, and `tests/uci.rs` tests how the move is printed.
 
 mod support;
 
@@ -40,7 +40,7 @@ fn the_search_returns_a_legal_move_from_every_corpus_position() {
         }
         let m = best(&mut board, Limits::depth(1));
         assert_legal(&fen, m);
-        // And the board comes back as it went in.
+        // The search makes and unmakes moves on this board, so it must leave it as it found it.
         assert_eq!(
             board.to_fen(cadence_core::FenStyle::Shredder),
             fen_normalised(&fen)
@@ -49,7 +49,8 @@ fn the_search_returns_a_legal_move_from_every_corpus_position() {
     }
 }
 
-/// The corpus writes some FENs with four fields; the board emits six.
+/// Some FENs in the corpus write castling as `KQkq`, but in this style the board names the rooks'
+/// files, as in `HAha`.
 fn fen_normalised(fen: &str) -> String {
     Board::from_fen(fen)
         .expect("fen parses")
@@ -72,8 +73,8 @@ fn the_search_returns_a_legal_move_along_random_games() {
             let m = best(&mut board, Limits::depth(1));
             assert!(legal.contains(m), "{m:?} is not legal in {board:?}");
             positions += 1;
-            // Walk on with a random move, not the chosen one, so the
-            // positions reached do not depend on the search.
+            // Plays a random move and not the one found, so the positions reached do not depend on
+            // the search.
             board.play(legal.as_slice()[rng.below(legal.len())]);
         }
     }
@@ -101,13 +102,11 @@ fn the_search_is_a_function_of_the_position() {
         let first = best(&mut a, Limits::depth(1));
         let second = best(&mut b, Limits::depth(1));
         assert_eq!(first, second, "{fen}");
-        // And again on the same board.
+        // The first search must leave nothing on the board that changes a second one.
         assert_eq!(best(&mut a, Limits::depth(1)), first, "{fen}");
     }
 }
 
-/// With the stop flag already raised, even `infinite` returns at once, and
-/// with a legal move.
 #[test]
 fn a_raised_stop_flag_returns_a_legal_move_at_once() {
     let fen = support::standard_fen("kiwipete");
@@ -161,17 +160,16 @@ fn limits_parse_every_go_token() {
     assert_eq!(l.nodes, Some(12345));
     let l = Limits::parse("infinite".split_whitespace());
     assert_eq!(l, Limits::infinite());
-    // Nothing at all: no limit applies.
     assert_eq!(Limits::parse("".split_whitespace()), Limits::default());
-    // wtime without binc: the increment defaults to zero in `clock`.
+    // `winc` is not given, so `clock` takes the increment as zero.
     let l = Limits::parse("wtime 500".split_whitespace());
     assert_eq!(l.clock(cadence_core::Colour::White), Some((500, 0)));
     assert_eq!(l.clock(cadence_core::Colour::Black), None);
-    // Unknown tokens, and `searchmoves`' moves, which `go` reads, do not disturb the rest.
+    // `go` reads the moves after `searchmoves` elsewhere, so here they are skipped like any unknown
+    // word.
     let l = Limits::parse("ponder searchmoves e2e4 d2d4 mate 3 depth 4 frob".split_whitespace());
     assert_eq!(l.depth, Some(4));
     assert_eq!(l.mate, Some(3));
-    // A token without its number, or with a non-number, is skipped.
     let l = Limits::parse("depth".split_whitespace());
     assert_eq!(l, Limits::default());
     let l = Limits::parse("depth x movetime 10".split_whitespace());
@@ -179,8 +177,8 @@ fn limits_parse_every_go_token() {
     assert_eq!(l.movetime, Some(10));
 }
 
-/// A value past `i64::MAX` fits the field and names a limit, so it reads as `i64::MAX` and never as
-/// none: a sole limit read as none would leave the search with no limit at all.
+/// A `go` that names only this limit would search without end if the value were read as no limit,
+/// so a value too large for an `i64` is read as the largest one.
 #[test]
 fn a_limit_past_i64_max_reads_as_i64_max() {
     let max = i64::MAX.unsigned_abs();
@@ -204,7 +202,8 @@ fn a_limit_past_i64_max_reads_as_i64_max() {
     }
 }
 
-/// A value below `i64::MIN` reads as 0, as every negative value does, and never as none.
+/// A negative value is read as 0, and one too small for an `i64` must be too: read as no limit, it
+/// would let the search run on.
 #[test]
 fn a_limit_below_i64_min_reads_as_zero() {
     let value = (i128::from(i64::MIN) - 1).to_string();

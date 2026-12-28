@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `is_legal(b, m)` is `generate_legal(b).contains(m)`: for every encoding at the fixtures, where
-//! the flags decide, and along walks for every move legal anywhere on them, as a table's move is.
+//! `is_legal` must agree with `generate_legal` about any move, because a move read from the
+//! transposition table may belong to some other position. The fixture's positions try every
+//! possible encoding of a move, and the walks try every move that was legal anywhere along them.
 
 mod support;
 
@@ -15,7 +16,7 @@ use support::generative as generate;
 const WALKS: usize = 40;
 const PLIES_PER_WALK: usize = 40;
 
-/// The count of `moves` the generator yields here.
+/// Returns how many of `moves` are legal here.
 fn assert_agrees(label: &str, board: &Board, moves: impl IntoIterator<Item = Move>) -> usize {
     let legal = generate_legal(board);
     let mut accepted = 0;

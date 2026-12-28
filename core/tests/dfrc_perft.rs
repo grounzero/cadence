@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! These numbers have one oracle and no cross-check: on a disagreement, check the corpus's castling
-//! convention before suspecting the magics. Depth 5 in the fast tier, because most arrays cannot
-//! castle before it and depth 4 passes with castling broken.
+//! In double Fischer random chess (DFRC) each side has its own Chess960 start array. Fewer
+//! independent programs have checked these counts than the standard ones, so if one differs, look
+//! at the castling rule in `docs/testing/perft.md` before suspecting the move generator.
 
 mod support;
 
@@ -43,13 +43,9 @@ dfrc_perft_tests! {
     perft_dfrc_365_365 => 365, 365;
 }
 
-// ---------------------------------------------------------------------------
-// The four arrays that can castle at move one
-// ---------------------------------------------------------------------------
-
-/// Most arrays cannot castle before depth 5, so the fast tier's DFRC castling coverage rests on
-/// these four. The Black rows are the position after `1. a3`, reachable rather than a flipped side
-/// to move.
+/// These four arrays can castle on the first move, so they test castling from the start position
+/// itself, where most arrays reach it only at depth 5 or deeper. The Black rows start after White
+/// plays a3, so that a game can reach them.
 macro_rules! immediate_castle_tests {
     ($( $name:ident => $wid:literal, $bid:literal, $stm:ident; )*) => { $(
         #[test]
