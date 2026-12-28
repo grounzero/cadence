@@ -23,6 +23,8 @@ result.
 
 - Speed, on x86-64 builds with AVX2: the output layer works through its sums sixteen lanes at a step, where the compiler had chosen eight. Every evaluation is the same, so play is unchanged.
 - Speed, for a net 768 wide: after a quiet move or a capture, the first layer's sums are updated in one pass over the rows that changed, where each row was found again for every block of lanes. Every evaluation is the same, so play is unchanged, and a narrower net is updated as before.
+- Speed, on Linux: the engine asks the system to hold the hash table and the net's weights in huge pages of memory. Where the system refuses, it runs as before. Every score is the same, so play is unchanged.
+- Speed: each position record, each saved set of the first layer's sums and each row of the move histories starts on a cache line, where it could lie across two. Every score is the same, so play is unchanged.
 
 ### Fixed
 

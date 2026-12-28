@@ -49,46 +49,56 @@ pub fn shift(tunables: &Tunables, history: i32) -> i32 {
     (history / ply).clamp(-SHIFT_MAX, SHIFT_MAX)
 }
 
-/// Kept on the heap because it is 32 KiB, and `Search`, which holds it, is returned by value.
+/// Kept on the heap because it is 16 KiB, and `Search`, which holds it, is returned by value.
 pub struct History {
-    rows: Box<[i32]>,
+    rows: Box<[Row<SPAN>]>,
 }
+
+/// Starts on a cache line, so that each run of 64 scores, one for every square, fills two lines and
+/// never touches a third.
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+pub(crate) struct Row<const N: usize>(pub(crate) [i16; N]);
+
+// No score passes `HISTORY_MAX`, so an update can store one as an `i16` without loss.
+const _: () = assert!(HISTORY_MAX <= i16::MAX as i32);
 
 impl History {
     #[must_use]
     pub fn new() -> History {
         History {
-            rows: vec![0; 2 * SPAN].into_boxed_slice(),
+            rows: vec![Row([0; SPAN]); 2].into_boxed_slice(),
         }
     }
 
     /// Must be cleared together with the continuation and correction histories, so that all three
     /// hold what the same searches learned.
     pub fn clear(&mut self) {
-        self.rows.fill(0);
+        for row in &mut self.rows {
+            row.0.fill(0);
+        }
     }
 
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
-        self.rows.iter().all(|&v| v == 0)
+        self.rows.iter().flat_map(|row| row.0).all(|v| v == 0)
     }
 
     /// One side's scores, indexed by [`Move::from_to`].
     #[must_use]
-    pub fn side(&self, side: Colour) -> &[i32] {
-        let start = side.index() * SPAN;
-        &self.rows[start..start + SPAN]
+    pub fn side(&self, side: Colour) -> &[i16] {
+        &self.rows[side.index()].0
     }
 
     #[must_use]
     pub fn get(&self, side: Colour, m: Move) -> i32 {
-        self.rows[side.index() * SPAN + m.from_to()]
+        i32::from(self.rows[side.index()].0[m.from_to()])
     }
 
     pub fn update(&mut self, side: Colour, m: Move, bonus: i32) {
-        let i = side.index() * SPAN + m.from_to();
-        self.rows[i] = apply(self.rows[i], bonus);
+        let entry = &mut self.rows[side.index()].0[m.from_to()];
+        *entry = apply(i32::from(*entry), bonus) as i16;
     }
 }
 

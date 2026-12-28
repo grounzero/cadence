@@ -16,6 +16,7 @@ mod make;
 /// What a move changes besides the pieces and the side to move, saved once for each ply.
 /// `unmake_move` gets it back by returning to the entry before, so it works nothing out again.
 #[derive(Clone, Copy)]
+#[repr(align(64))]
 pub struct StateInfo {
     pub key: u64,
     pub pawn_key: u64,
@@ -51,10 +52,10 @@ impl StateInfo {
     };
 }
 
-// The size of one 64-byte cache line, because `state()` is read more often than almost anything
-// else.
+// Exactly one 64-byte cache line, because `state()` is read more often than almost anything else
+// and an entry lying across two lines would take two fetches.
 const _: () = assert!(size_of::<StateInfo>() == 64);
-const _: () = assert!(align_of::<StateInfo>() == 8);
+const _: () = assert!(align_of::<StateInfo>() == 64);
 
 // 16 KiB, so that the whole stack fits in the processor's second-level cache.
 const _: () = assert!(size_of::<StateInfo>() * (crate::MAX_PLY + 1) == 16_448);

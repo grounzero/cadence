@@ -6,7 +6,7 @@
 use cadence_core::position::Board;
 use cadence_core::{Move, Piece, Square};
 
-use crate::history::{HISTORY_MAX, apply};
+use crate::history::{Row, apply};
 
 /// One index for each coloured piece and each square it can move to.
 pub const PIECE_TO: usize = 12 * 64;
@@ -63,43 +63,41 @@ pub fn context(frames: &[Frame], ply: usize, offset: usize) -> Frame {
 /// Kept on the heap because it is over a megabyte, and `Search`, which holds it, is returned by
 /// value.
 pub struct ContinuationHistory {
-    rows: Box<[i16]>,
+    rows: Box<[Row<PIECE_TO>]>,
 }
-
-// An entry never passes `HISTORY_MAX`, so `update` can store it as an `i16` without loss.
-const _: () = assert!(HISTORY_MAX <= i16::MAX as i32);
 
 impl ContinuationHistory {
     #[must_use]
     pub fn new() -> ContinuationHistory {
         ContinuationHistory {
-            rows: vec![0; PIECE_TO * PIECE_TO].into_boxed_slice(),
+            rows: vec![Row([0; PIECE_TO]); PIECE_TO].into_boxed_slice(),
         }
     }
 
     /// Must be cleared wherever the butterfly history is, so that both hold scores from the same
     /// searches.
     pub fn clear(&mut self) {
-        self.rows.fill(0);
+        for row in &mut self.rows {
+            row.0.fill(0);
+        }
     }
 
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn is_clear(&self) -> bool {
-        self.rows.iter().all(|&v| v == 0)
+        self.rows.iter().flat_map(|row| row.0).all(|v| v == 0)
     }
 
     /// The row is indexed by the later move's [`piece_to`].
     #[must_use]
     pub fn row(&self, context: u16) -> &[i16] {
-        let start = usize::from(context) * PIECE_TO;
-        &self.rows[start..start + PIECE_TO]
+        &self.rows[usize::from(context)].0
     }
 
     /// Uses the butterfly history's own update, which keeps both on one scale, so the move picker
     /// can add their scores.
     pub fn update(&mut self, context: u16, piece_to: usize, bonus: i32) {
-        let entry = &mut self.rows[usize::from(context) * PIECE_TO + piece_to];
+        let entry = &mut self.rows[usize::from(context)].0[piece_to];
         *entry = apply(i32::from(*entry), bonus) as i16;
     }
 }
@@ -117,11 +115,8 @@ mod proofs {
     #[kani::proof]
     fn an_update_narrows_without_loss() {
         let (entry, b): (i16, i32) = (kani::any(), kani::any());
-        let mut table = ContinuationHistory {
-            rows: vec![entry; 1].into_boxed_slice(),
-        };
-        table.update(0, 0, b);
-        assert!(i32::from(table.rows[0]) == apply(i32::from(entry), b));
+        let updated = apply(i32::from(entry), b);
+        assert!(i32::from(updated as i16) == updated);
     }
 
     /// A frame stores the index as a `u16`, so it must fit that as well.

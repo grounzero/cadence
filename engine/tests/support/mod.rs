@@ -723,7 +723,11 @@ pub fn sort_from(
                 .flatten()
                 .map(|row| i32::from(row[column]))
                 .sum();
-            QUIET * BAND + tables.butterfly.get(m.from_to()).copied().unwrap_or(0) + continuation
+            let butterfly = tables
+                .butterfly
+                .get(m.from_to())
+                .map_or(0, |&v| i32::from(v));
+            QUIET * BAND + butterfly + continuation
         }
     };
     let all = list.as_mut_slice();

@@ -39,7 +39,7 @@ fn corpus_and_children() -> Vec<String> {
 /// Each continuation row is the one that scores the most of that side's moves, so that it really
 /// changes the order.
 struct Searched {
-    butterfly: [Vec<i32>; 2],
+    butterfly: [Vec<i16>; 2],
     continuation: [[Vec<i16>; 2]; 2],
 }
 
@@ -77,18 +77,18 @@ fn searched() -> &'static Searched {
     })
 }
 
-fn searched_history() -> [Vec<i32>; 2] {
+fn searched_history() -> [Vec<i16>; 2] {
     searched().butterfly.clone()
 }
 
-fn butterfly(history: &[Vec<i32>; 2]) -> [Tables<'_>; 2] {
+fn butterfly(history: &[Vec<i16>; 2]) -> [Tables<'_>; 2] {
     [
         Tables::butterfly(&history[0]),
         Tables::butterfly(&history[1]),
     ]
 }
 
-fn in_context(side: Colour, history: &[i32]) -> Tables<'_> {
+fn in_context(side: Colour, history: &[i16]) -> Tables<'_> {
     let rows = &searched().continuation[side.index()];
     Tables {
         butterfly: history,
@@ -452,7 +452,7 @@ fn checked(
     list: &MoveList,
     start: usize,
     killers: [Move; 2],
-    history: &[i32],
+    history: &[i16],
     slots: &mut [Slot],
 ) -> Vec<Move> {
     let views = [

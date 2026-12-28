@@ -133,7 +133,7 @@ pub fn sort_from(
 /// zero, and a `continuation` row is `None` where there is no earlier move to look up.
 #[derive(Clone, Copy)]
 pub struct Tables<'a> {
-    pub butterfly: &'a [i32],
+    pub butterfly: &'a [i16],
     pub continuation: [Option<&'a [i16]>; OFFSETS.len()],
 }
 
@@ -148,7 +148,7 @@ impl<'a> Tables<'a> {
     }
 
     #[must_use]
-    pub const fn butterfly(row: &'a [i32]) -> Tables<'a> {
+    pub const fn butterfly(row: &'a [i16]) -> Tables<'a> {
         Tables {
             butterfly: row,
             continuation: [None; OFFSETS.len()],
@@ -157,7 +157,7 @@ impl<'a> Tables<'a> {
 
     /// The scores are added as they are, because every history uses the same range.
     fn quiet_key(&self, board: &Board, m: Move) -> i32 {
-        let butterfly = self.butterfly.get(m.from_to()).copied().unwrap_or(0);
+        let butterfly = self.butterfly.get(m.from_to()).map_or(0, |&v| i32::from(v));
         if self.continuation.iter().all(Option::is_none) {
             return butterfly;
         }

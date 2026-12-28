@@ -151,7 +151,7 @@ fn a_real_search_leaves_every_entry_inside_the_bound() {
         assert_eq!(row.len(), SPAN, "{side:?}: the row is not the whole span");
         for (i, &v) in row.iter().enumerate() {
             assert!(
-                v.abs() <= HISTORY_MAX,
+                i32::from(v).abs() <= HISTORY_MAX,
                 "{side:?} index {i}: {v} is outside the bound"
             );
         }
@@ -170,7 +170,7 @@ fn the_table_does_not_survive_a_second_search() {
 
     let _ = s.run(&mut b, &mut Vec::new());
     let nodes = s.nodes();
-    let first: Vec<i32> = Colour::ALL
+    let first: Vec<i16> = Colour::ALL
         .iter()
         .flat_map(|&c| s.history().side(c).to_vec())
         .collect();
@@ -186,7 +186,7 @@ fn the_table_does_not_survive_a_second_search() {
         nodes,
         "the second run of the same search searched a different tree"
     );
-    let second: Vec<i32> = Colour::ALL
+    let second: Vec<i16> = Colour::ALL
         .iter()
         .flat_map(|&c| s.history().side(c).to_vec())
         .collect();
