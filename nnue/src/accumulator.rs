@@ -74,8 +74,10 @@ const BLOCK: usize = 128;
 const MAX_PIECES: usize = 32;
 
 /// `sums` must always be the sums of the pieces in `placement`, because `refreshed` changes only
-/// what differs from them.
+/// what differs from them. It starts on a cache line, so that no wide read of `sums` has to fetch
+/// two.
 #[derive(Clone)]
+#[repr(C, align(64))]
 struct Saved<const H: usize> {
     sums: [i16; H],
     placement: [Bitboard; Piece::ALL.len()],
