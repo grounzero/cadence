@@ -162,6 +162,24 @@ fn the_null_moves_child_is_an_all_node() {
     assert_eq!(read, [(None, Expected::All)]);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn the_null_move_is_searched_shallower_the_further_ahead_the_side_is() {
+    let stop = AtomicBool::new(false);
+    for (lead, depth) in [(0, 4), (199, 4), (200, 3), (400, 2), (600, 1), (1_500, 1)] {
+        let tt = Table::new(1).expect("a one mebibyte table");
+        let mut search = searcher(&stop, &tt);
+        let mut board = Position::new(Board::from_fen(MIDDLEGAME).expect("the middlegame"));
+        let m = parse_uci(&generate_legal(&board), "h2h3").expect("a legal move");
+        search.root_depth = 12;
+        search.make(&mut board, 0, m);
+        search.heuristics.evals[1] = Some(score::raised_by(BETA, lead));
+        let _ = search.null_move(&mut board, 12, 1, score::below(BETA), BETA, false);
+        let read: Vec<_> = at(&search, 2).iter().map(|c| c.depth).collect();
+        assert_eq!(read, [depth], "a lead of {lead}");
+    }
+}
+
 /// A pawn can take a queen for nothing, so the capture beats any target and the reduced search must
 /// run.
 #[cfg(debug_assertions)]
@@ -215,7 +233,7 @@ fn a_null_move_hides_the_frame_below_it_and_not_the_one_above() {
     // can recognise it.
     let stale = 11 * 64;
     search.heuristics.frames[1] = Some(stale);
-    search.heuristics.evals[1] = Some(score::raised_by(BETA, 200));
+    search.heuristics.evals[1] = Some(score::raised_by(BETA, 100));
     let _ = search.null_move(&mut board, DEPTH, 1, score::below(BETA), BETA, false);
 
     // Nodes below try null moves of their own, but only once this one has been made.

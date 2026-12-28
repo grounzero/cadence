@@ -8,7 +8,7 @@ use cadence_core::Move;
 
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
-use crate::search::depth::null_reduction;
+use crate::search::depth::{null_reduction, null_surplus};
 use crate::search::pruning::has_non_pawn_material;
 use crate::search::{Expected, Search};
 
@@ -42,7 +42,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return None;
         }
         self.stats.null_attempts.add_one();
-        let r = null_reduction(&self.tunables, depth);
+        let surplus = self.heuristics.evals[ply].map_or(0, |eval| null_surplus(eval, beta));
+        let r = null_reduction(&self.tunables, depth).saturating_add(surplus);
         let reduced = depth.saturating_sub(r.saturating_add(1));
         // There is no move here for the child's histories to look back on, and none to extend.
         self.heuristics.frames[ply] = None;

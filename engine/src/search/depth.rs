@@ -191,6 +191,20 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
     u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
 }
 
+pub const NULL_SURPLUS: i32 = 200;
+
+/// Without a limit, a very large lead would leave no search at all, and a short threat would be
+/// missed.
+pub const NULL_SURPLUS_PLIES: u32 = 3;
+
+/// The further ahead a side is, the less a pass is likely to cost it, so a shallower search is
+/// enough to show that.
+#[must_use]
+pub fn null_surplus(eval: Score, beta: Score) -> u32 {
+    let plies = score::gap(eval, beta) / NULL_SURPLUS;
+    u32::try_from(plies).unwrap_or(0).min(NULL_SURPLUS_PLIES)
+}
+
 /// Late move pruning also starts no earlier than this: it cannot be undone, so it must not reach
 /// further than the reduction, which can.
 pub const REDUCTION_INDEX: usize = 3;
