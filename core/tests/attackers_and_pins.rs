@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Perft cannot say which of `attackers_to` and the blockers broke: a reversed pawn direction and a
-//! pin with the wrong slider type both read as a node count off by a little. Both are compared with
-//! brute-force oracles over corpus positions, random placements, which hold the pins a start array
-//! lacks, and walks.
+//! A mistake in attacks or in pins shows in perft only as a count that is slightly wrong, so both
+//! are compared here with the slow, simple versions in `support::naive`. Random positions are
+//! included because start arrays have no pins.
 
 mod support;
 
@@ -38,7 +37,8 @@ fn random_fens() -> Vec<String> {
         .collect()
 }
 
-/// The occupancy is the caller's, and every one of these is a caller.
+/// Callers of `attackers_to` pass their own occupancy, often with a piece lifted off the board, so
+/// several are tried here.
 fn occupancies(board: &Board, rng: &mut generate::Rng) -> Vec<(String, Bitboard)> {
     let occ = board.occupied();
     let mut out = vec![
@@ -75,8 +75,6 @@ fn assert_attackers(label: &str, board: &Board, rng: &mut generate::Rng) {
             );
         }
     }
-    // checkers is the side to move's king under the board occupancy, enemy
-    // pieces only.
     let us = board.side_to_move();
     let want = naive::attackers_to(board, board.king_square(us), board.occupied())
         & board.by_colour(us.flip());
@@ -101,8 +99,6 @@ fn assert_pins(label: &str, board: &Board) {
             board.to_fen(cadence_core::FenStyle::Shredder),
             board.pinners(c)
         );
-        // A pinner is an enemy slider, a blocker is not the king, and every blocker has exactly one
-        // pinner behind it.
         let them = c.flip();
         let sliders = board.pieces(them, PieceType::Bishop)
             | board.pieces(them, PieceType::Rook)
@@ -157,7 +153,7 @@ fn blockers_and_pinners_match_the_definition_over_random_placements() {
             enemy_blocker_seen += (board.blockers(c) & board.by_colour(c.flip())).count() as usize;
         }
     }
-    // Otherwise the test above compares empty sets.
+    // With too few pins, the comparisons above would mostly be between empty sets.
     assert!(
         pinned_seen > 200,
         "only {pinned_seen} pinned pieces seen; the generator is too tame"
@@ -168,7 +164,8 @@ fn blockers_and_pinners_match_the_definition_over_random_placements() {
     );
 }
 
-/// Including after castling, promotion and en passant.
+/// Random games, so that boards left by `make_move` are checked and not only boards read from a
+/// FEN.
 #[test]
 fn both_halves_hold_along_walks() {
     let seeds = generate::walk_seeds();
@@ -192,69 +189,65 @@ fn both_halves_hold_along_walks() {
     assert!(nodes > WALKS * 10, "walks ended early: {nodes} nodes");
 }
 
-/// The classic geometries by name, so a failure reads as chess.
+/// Known positions with their answers written out, so a failure is easy to read.
 #[test]
 fn pins_by_hand() {
-    // Bishop pins the knight to the king; queen behind the knight is not a
-    // pin (two pieces between).
+    // The bishop on b5 pins the knight on d3 to the king on f1.
     let b = Board::from_fen("4k3/8/8/1b6/8/3N4/8/5K2 w - - 0 1").expect("fen");
     assert_eq!(b.blockers(Colour::White), Square::D3.bb());
     assert_eq!(b.pinners(Colour::White), Square::B5.bb());
     assert_eq!(b.blockers(Colour::Black), Bitboard::EMPTY);
 
-    // Rook behind two white pieces: neither is a blocker.
+    // With two pieces between the rook and the king, neither is a blocker.
     let b = Board::from_fen("4k3/8/8/8/8/8/8/r1NBK3 w - - 0 1").expect("fen");
     assert_eq!(b.blockers(Colour::White), Bitboard::EMPTY);
     assert_eq!(b.pinners(Colour::White), Bitboard::EMPTY);
 
-    // An enemy piece between the slider and the king is a blocker for that
-    // king (a discovered-check candidate for its own side).
+    // A piece on the rook's own side counts as a blocker too, because moving it away would give
+    // check.
     let b = Board::from_fen("4k3/8/8/8/8/8/8/r1n1K3 w - - 0 1").expect("fen");
     assert_eq!(b.blockers(Colour::White), Square::C1.bb());
     assert_eq!(b.pinners(Colour::White), Square::A1.bb());
 
-    // The horizontal double-vacate en-passant position: neither pawn is a
-    // blocker, because removing one leaves the other blocking.
+    // Neither pawn is a blocker, because taking one away leaves the other in the rook's path. An en
+    // passant capture takes both away at once, so blockers alone cannot show that it is illegal.
     let b = Board::from_fen("8/8/8/K2pP2r/8/8/8/7k w - d6 0 1").expect("fen");
     assert_eq!(b.blockers(Colour::White), Bitboard::EMPTY);
     assert!(!b.in_check());
 
-    // A bishop pinning along a diagonal, while a rook that already gives
-    // check is a checker, not a pinner.
+    // The rook already gives check, so it is a checker and not a pinner. The bishop pins the pawn.
     let b = Board::from_fen("4k3/8/8/8/1b6/8/3P4/r3K3 w - - 0 1").expect("fen");
     assert_eq!(b.checkers(), Square::A1.bb());
     assert!(b.in_check());
     assert_eq!(b.blockers(Colour::White), Square::D2.bb());
     assert_eq!(b.pinners(Colour::White), Square::B4.bb());
-    // The same without the rook: the pin stands alone.
     let b = Board::from_fen("4k3/8/8/8/1b6/8/3P4/4K3 w - - 0 1").expect("fen");
     assert!(!b.in_check());
     assert_eq!(b.blockers(Colour::White), Square::D2.bb());
     assert_eq!(b.pinners(Colour::White), Square::B4.bb());
-    // A queen not on any line with the king pins nothing.
+    // The queen on b2 shares no line with the king on e1, so it pins nothing.
     let b = Board::from_fen("4k3/8/8/8/8/8/1q1P4/4K3 w - - 0 1").expect("fen");
     assert_eq!(b.blockers(Colour::White), Bitboard::EMPTY);
     assert_eq!(b.pinners(Colour::White), Bitboard::EMPTY);
 }
 
-/// Attackers by hand: the pawn direction is the classic reversal.
+/// The direction in which a pawn attacks is easy to get backwards, so the answers are written out.
 #[test]
 fn attackers_by_hand() {
     let b = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1").expect("fen");
     let occ = b.occupied();
-    // The black pawn on d5 attacks e4 and c4; the white pawn on e4 attacks
-    // d5 and f5. Neither attacks the square behind itself.
+    // Each pawn attacks the two squares diagonally ahead of it and not the one straight ahead.
     assert_eq!(b.attackers_to(Square::E4, occ), Square::D5.bb());
     assert_eq!(b.attackers_to(Square::D5, occ), Square::E4.bb());
     assert_eq!(b.attackers_to(Square::E5, occ), Bitboard::EMPTY);
     assert_eq!(b.attackers_to(Square::D4, occ), Bitboard::EMPTY);
     assert_eq!(b.attackers_to(Square::C4, occ), Square::D5.bb());
     assert_eq!(b.attackers_to(Square::F5, occ), Square::E4.bb());
-    // Kings attack their neighbours; both colours are reported.
+    // Attackers of both colours are returned, whichever side is to move.
     assert_eq!(b.attackers_to(Square::D1, occ), Square::E1.bb());
     assert_eq!(b.attackers_to(Square::D8, occ), Square::E8.bb());
 
-    // Slider blocking reads occ: lift the blocker and the rook sees through.
+    // With the knight on d1 lifted out of `occ`, the rook on a1 attacks e1.
     let b = Board::from_fen("4k3/8/8/8/8/8/8/R2nK3 w - - 0 1").expect("fen");
     let occ = b.occupied();
     assert_eq!(b.attackers_to(Square::E1, occ), Bitboard::EMPTY);

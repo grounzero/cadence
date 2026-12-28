@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Making and unmaking a move or a null move, and the piece and key updates they are made of.
+//! Making and unmaking moves. Once a board is set up, only `put_piece`, `remove_piece` and
+//! `move_piece` may change its pieces, because they keep the piece sets, the mailbox and the keys
+//! in step.
 
 use super::{Board, StateInfo};
 use crate::attacks;
 use crate::bitboard::Bitboard;
 use crate::castling::{CastlingRights, ci};
 use crate::dirty::{DirtyPiece, DirtyPieces};
-use crate::mv::Move;
+use crate::moves::Move;
 use crate::types::{Colour, OptSquare, Piece, PieceType, Square};
 use crate::zobrist;
 use alloc::boxed::Box;
 
 impl Board {
-    /// `m` must come from `generate_legal`.
+    /// `m` must be legal, as every move from `generate_legal` is, because nothing here checks it.
     ///
     /// # Panics
     ///
-    /// If `from` is empty or the stack is full.
+    /// If no piece stands on the start square, or if `MAX_PLY` moves are already made.
     pub fn make_move(&mut self, m: Move) -> DirtyPieces {
         let us = self.stm;
         let them = us.flip();
@@ -26,13 +28,15 @@ impl Board {
         let mover = self.mailbox[from.index()].expect("make_move: no piece on the from square");
         let old = *self.state();
 
-        // The old ep key comes out before the board changes.
+        // Must come before any piece moves: `ep_key` looks at the pieces, and has to give the same
+        // number as when it was put into the key.
         let mut key = old.key;
         if let Some(ep) = old.ep.get() {
             key ^= self.ep_key(ep, us);
         }
 
-        // From here the helpers XOR into the new slot.
+        // Must come before `put_piece` and the others are called, because they update the key of
+        // whatever ply this names.
         self.ply += 1;
         *self.state_mut() = StateInfo {
             key,
@@ -56,7 +60,8 @@ impl Board {
             let (kf, rf) = (from, to);
             let kt = self.layout.king_to[i].get().expect("castling: king_to");
             let rt = self.layout.rook_to[i].get().expect("castling: rook_to");
-            // Both origins cleared first: king and rook may land on each other's squares.
+            // Both pieces must leave before either lands, because in Chess960 one can land on the
+            // square the other started from.
             self.remove_piece(king, kf);
             self.remove_piece(rook, rf);
             self.put_piece(king, kt);
@@ -136,7 +141,7 @@ impl Board {
             let rook = Piece::new(us, PieceType::Rook);
             let kt = self.layout.king_to[i].get().expect("castling: king_to");
             let rt = self.layout.rook_to[i].get().expect("castling: rook_to");
-            // Destinations first, as make clears origins first.
+            // Both must leave before either goes back, for the same reason as in `make_move`.
             self.remove_piece(king, kt);
             self.remove_piece(rook, rt);
             self.put_piece(king, from);
@@ -163,23 +168,26 @@ impl Board {
         self.ply -= 1;
     }
 
-    /// A game move: the key joins the history and the result becomes the root.
+    /// Makes a move of the game itself, which cannot be unmade. The key from before it joins the
+    /// history, and the new position becomes ply 0.
     ///
     /// # Panics
     ///
-    /// In debug builds, if search moves are still made.
+    /// In debug builds, if a move made by a search has not been unmade.
     pub fn play(&mut self, m: Move) {
         debug_assert_eq!(self.ply, 0, "play with search moves on the stack");
         let key = self.key();
         self.make_move(m);
-        // The new position's snapshot is in slot 1; it becomes the root.
+        // The new position's state, saved at ply 1, moves to ply 0. `fullmove_number` depends on
+        // `ply`, so it must be called before that goes back to 0.
         self.states[0] = self.states[self.ply as usize];
         self.fullmove = self.fullmove_number();
         self.ply = 0;
         self.history.push(key);
     }
 
-    /// Named rather than `Clone`, because the copy is 16 KiB and the history.
+    /// Not `Clone`, so that nobody copies a board without noticing: it takes 16 KiB and the game's
+    /// history.
     #[must_use]
     pub fn duplicate(&self) -> Board {
         Board {
@@ -197,7 +205,7 @@ impl Board {
 
     /// # Panics
     ///
-    /// If the stack is full.
+    /// If `MAX_PLY` moves are already made.
     pub fn make_null_move(&mut self) {
         let us = self.stm;
         let old = *self.state();
@@ -231,8 +239,6 @@ impl Board {
         self.ply -= 1;
     }
 
-    // With `remove_piece` and `move_piece`, the only code that touches the piece sets, the
-    // mailbox and the running key.
     #[inline]
     pub(super) fn put_piece(&mut self, p: Piece, sq: Square) {
         debug_assert!(
@@ -290,19 +296,21 @@ impl Board {
         }
     }
 
-    /// Zero unless a pawn can take there legally, so positions the rules count as one share a key.
-    /// Read from the pieces alone, so every path that builds the key agrees; `recompute_key` too.
+    /// 0 unless a pawn can legally capture there, so that positions the rules treat as the same
+    /// have the same key. It looks only at where the pieces stand, so `make_move` and
+    /// `recompute_key` always agree.
     #[inline]
     pub(super) fn ep_key(&self, ep: Square, capturer: Colour) -> u64 {
-        // A `capturer` pawn attacks `ep` from the squares an opposing pawn on `ep` would
-        // attack.
+        // Pawns capture forward only, so this looks back from `ep` as a pawn of the other colour
+        // would.
         let mut takers =
             attacks::pawn_attacks(capturer.flip(), ep) & self.pieces(capturer, PieceType::Pawn);
         let victim = Square::new(ep.index() as u8 ^ 8);
         let king = self.king_square(capturer);
         let enemies = self.by_colour(capturer.flip()).without(victim);
         while let Some(from) = takers.pop_lsb() {
-            // The capture moves one pawn and removes another, which only the occupancy shows.
+            // Two pawns leave their squares at once, which can open a line to the king that no pin
+            // shows.
             let occ = self.occupied().without(from).without(victim).with(ep);
             if (self.attackers_to(king, occ) & enemies).is_empty() {
                 return zobrist::ep(ep.file());
@@ -311,8 +319,8 @@ impl Board {
         0
     }
 
-    /// The rights set and each right's rook, which tells two Chess960 layouts with the same pieces
-    /// and rights bits apart.
+    /// Each right's rook is part of the key, because two Chess960 positions can have the same
+    /// pieces and the same rights but castle with different rooks.
     pub(super) fn castling_key(&self, rights: CastlingRights) -> u64 {
         let mut key = zobrist::castling(rights);
         for (i, rook) in self.layout.rook_from.iter().enumerate() {

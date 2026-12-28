@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a conversion hashed as it wrote each file, with the file's size and modification time then,
-//! so a reader finding both unchanged takes the hash without reading the file again.
+//! A list of the position files a conversion wrote, each with its SHA-256, its size and its
+//! modification time. While the size and the time are unchanged, a reader can take the hash from
+//! here and need not read the file again.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-/// The stamp's name inside a unit.
 pub const FILE: &str = "verified.tsv";
 
-/// The stamp's first line.
 pub const HEADER: &str = "# cadence verified files, written by cadence-tools convert";
 
-/// A file's size and its modification time in nanoseconds since the epoch.
 fn seen(path: &Path) -> Option<(u64, u128)> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((meta.len(), modified.as_nanos()))
 }
 
-/// The stamp for files in `dir`, each named with the SHA-256 in lowercase hex its writer computed.
+/// `files` gives each file's name in `dir` and its SHA-256 in lower-case hexadecimal, as worked out
+/// while it was written.
 ///
 /// # Errors
 ///
@@ -37,8 +36,8 @@ pub fn text(dir: &Path, files: &[(&str, &str)]) -> Result<String, String> {
     Ok(text)
 }
 
-/// The SHA-256 the stamp in `dir` gives `path`, when `path` is that file and its size and
-/// modification time are the stamped ones. `None` leaves the caller to hash the file itself.
+/// Gives `None` if the list in `dir` does not name `path`, or if the file has changed since. The
+/// caller must then hash the file itself.
 #[must_use]
 pub fn sha256(dir: &Path, path: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join(FILE)).ok()?;

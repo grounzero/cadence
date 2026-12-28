@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bounded pool of open table files the tables read through, each file closed oldest-read first
-//! when the limit is reached.
+//! Opens the table files for `shakmaty-syzygy` and limits how many are open at once. At the limit,
+//! the file read longest ago is closed to make room.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -14,8 +14,9 @@ use crate::sync::lock;
 
 use shakmaty_syzygy::filesystem::{Filesystem, OsFilesystem, RandomAccessFile, ReadHint};
 
-/// The crate keeps every table it opens for as long as the set lives, so a second open of a path
-/// follows a failure: refused here, so a failed table costs one system call and not one per probe.
+/// The crate keeps every table it has opened, so it asks to open a path again only when the first
+/// try failed. The second try is refused here, because otherwise a bad table would cost a system
+/// call at every probe.
 pub(super) struct OpenOnce {
     os: OsFilesystem,
     opened: Mutex<BTreeSet<PathBuf>>,
@@ -50,7 +51,7 @@ impl Filesystem for OpenOnce {
         if !first {
             return Err(io::Error::other("failed before, so not opened again"));
         }
-        // Test builds only: a first open held this long stands in for a stalled drive.
+        // For tests only: waiting here imitates a drive that is slow to answer.
         #[cfg(feature = "counters")]
         if let Some(ms) = std::env::var("CADENCE_TABLE_OPEN_DELAY_MS")
             .ok()
@@ -61,7 +62,8 @@ impl Filesystem for OpenOnce {
         match Pool::add(&self.pool, path) {
             Ok(file) => Ok(Box::new(file)),
             Err(e) => {
-                // Too many files open says nothing about the table, so it is tried again.
+                // Having too many files open says nothing about this table, so it may be tried
+                // again.
                 if too_many_open(&e) {
                     lock(&self.opened).remove(path);
                 }
@@ -71,11 +73,11 @@ impl Filesystem for OpenOnce {
     }
 }
 
-/// Every table file a set has opened, at most `limit` of them held open at once; a thread
-/// mid-read keeps a closed file open until its read returns.
+/// Every table file opened so far, with at most `limit` of them open at once. A file closed while a
+/// thread is reading it stays open until that read returns.
 pub(super) struct Pool {
     limit: usize,
-    /// Counts reads, so the file read longest ago is the one closed.
+    /// Counts reads, so that the file read longest ago can be found and closed first.
     clock: AtomicU64,
     slots: Mutex<Vec<Arc<Slot>>>,
 }
@@ -86,7 +88,7 @@ struct Slot {
     read: AtomicU64,
 }
 
-/// A table file as the crate holds it, opened again when read after the pool closed it.
+/// The file as the crate holds it. If the pool has closed it, the next read opens it again.
 struct Pooled {
     slot: Arc<Slot>,
     pool: Arc<Pool>,
@@ -121,7 +123,8 @@ impl Pool {
         self.open_in(&slots, slot)
     }
 
-    /// Under the lock on `slots`, so two threads never open one file twice or close past the limit.
+    /// The caller must hold the lock on the pool's `slots`, so that two threads never open one file
+    /// twice or go past the limit.
     fn open_in(&self, slots: &[Arc<Slot>], slot: &Slot) -> io::Result<Arc<File>> {
         if let Some(file) = lock(&slot.file).clone() {
             return Ok(file);
@@ -147,8 +150,8 @@ impl Pool {
     }
 }
 
-/// Puts the open files read longest ago first, reading each one's last read once. Another thread
-/// stamps a read without the lock on `slots`, and a key that moves mid-sort breaks the total order.
+/// Each file's last read must be read only once here. Another thread can change it while the sort
+/// runs, and a sort whose keys change can panic.
 fn oldest_first<T>(open: &mut [T], last_read: impl FnMut(&T) -> u64) {
     open.sort_by_cached_key(last_read);
 }
@@ -170,7 +173,8 @@ fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
-/// The process's or the system's limit on open files, which closing a file can cure.
+/// Whether the error is a limit on open files, which closing a file can clear. On Unix, 23 is the
+/// whole system's limit and 24 the process's own.
 fn too_many_open(e: &io::Error) -> bool {
     let codes: &[i32] = if cfg!(windows) { &[4] } else { &[23, 24] };
     e.raw_os_error().is_some_and(|code| codes.contains(&code))
@@ -185,13 +189,14 @@ mod tests {
 
     use super::{Pool, Pooled, oldest_first};
 
-    /// A file read on another thread mid-sort changes its key, so each key is read once per sort
-    /// and the sort never sees two answers for one file.
+    /// Another thread may read a file while the sort runs, which changes the file's key, so the
+    /// sort must read each key only once.
     #[test]
     fn each_open_file_s_last_read_is_read_once_per_sort() {
         let mut open: Vec<u64> = (0..200).rev().collect();
         let mut reads = 0;
-        // Every read of a key moves it, as a read stamped meanwhile does.
+        // Every call gives a different answer, as it would if another thread had just read the
+        // file.
         oldest_first(&mut open, |&tick| {
             reads += 1;
             if reads % 2 == 0 {
@@ -206,8 +211,8 @@ mod tests {
         assert_eq!(still, (0..200).collect::<Vec<_>>());
     }
 
-    /// Eight threads read 96 files through a pool that holds 64, so files close and reopen while
-    /// other threads stamp their reads. A sort on keys read as it ran panicked here.
+    /// There are more files than the pool may hold open, so files are closed and opened again while
+    /// other threads read. A sort that reads its keys as it runs can panic here.
     #[test]
     fn threads_reading_past_the_pool_s_limit_read_every_file_and_never_panic() {
         const FILES: usize = 96;
@@ -231,7 +236,8 @@ mod tests {
                 let files = &files;
                 scope.spawn(move || {
                     let mut byte = [0; 1];
-                    // An odd stride per thread, so each thread cycles through every file.
+                    // Each thread steps through the files by a different stride, so that they read
+                    // them in different orders.
                     for n in 0..5_000 {
                         let i = (n * (2 * thread + 1) + thread) % FILES;
                         files[i].read_at(&mut byte, 0, ReadHint::Data).unwrap();
@@ -241,7 +247,7 @@ mod tests {
             }
         });
         assert!(pool.held() <= LIMIT, "{} held", pool.held());
-        // Closed first, since Windows deletes no file that is still open.
+        // The files are closed first, because Windows does not delete a file that is still open.
         drop(files);
         drop(pool);
         std::fs::remove_dir_all(&dir).unwrap();

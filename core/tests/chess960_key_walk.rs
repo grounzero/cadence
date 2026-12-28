@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Chess960 keys against their recomputation and a fresh parse of both FEN styles, over seeded
-//! random games that castle on both sides, take castling rooks and keep two rooks on one side.
-//! A hashed perft over the DFRC corpus shares one table across every array, so a key that names
-//! two positions changes a count or fails the identity check where its entry is read.
+//! Random Chess960 games check that the running key equals one worked out from the position and
+//! that no two positions share a key. A perft that looks counts up by key then runs over the
+//! corpus's Chess960 positions with one table, where reading an entry stored for another position
+//! fails.
 
 mod support;
 
@@ -22,8 +22,9 @@ const PLIES: usize = 160;
 const TWO_ROOK_WALKS: usize = 40;
 const SEED: u64 = 0x0960_0960_0960_0960;
 
-/// Two rooks on each side of each king, the extra two promoted from the missing pawns; the rights
-/// field picks which rook holds each right.
+/// Each king has two rooks on either side, so only the castling field says which of them may
+/// castle. Two pawns are missing on each side because `from_fen` refuses extra rooks that no
+/// promotion could explain.
 const TWO_ROOKS: &str = "rr1qk1rr/1pppppp1/8/8/8/8/1PPPPPP1/RR1QK1RR w";
 
 #[derive(Default)]
@@ -34,7 +35,6 @@ struct Coverage {
     two_rook_rights: usize,
 }
 
-/// Every choice of inner or outer rook for each of the four rights.
 fn two_rook_fens() -> Vec<String> {
     let mut out = Vec::new();
     for wk in ['G', 'H'] {
@@ -49,8 +49,9 @@ fn two_rook_fens() -> Vec<String> {
     out
 }
 
-/// The position a key stands for: the FEN without its clocks, and without an en passant square no
-/// pawn of the side to move attacks, which the key leaves out.
+/// What a key must tell apart: the FEN without its clocks, and without an en passant square that no
+/// pawn attacks, because the key leaves that out. The key also leaves the square out when the
+/// capture is illegal, which this does not copy.
 fn identity(b: &Board) -> String {
     let fen = b.to_fen(FenStyle::Shredder);
     let mut fields: Vec<&str> = fen.split(' ').take(4).collect();
@@ -78,7 +79,8 @@ fn takes_a_castling_rook(b: &Board, m: Move) -> bool {
     false
 }
 
-/// The rooks of colour `c` on the rank and the side of the king where right `s`'s rook stands.
+/// Counts `c`'s rooks on the same rank and the same side of the king as the rook that holds the
+/// right.
 fn rooks_beside(b: &Board, c: Colour, s: CastleSide) -> usize {
     let Some(from) = b.layout().rook_from[ci(c, s)].get() else {
         return 0;
@@ -254,8 +256,8 @@ fn chess960_keys_follow_every_move_of_random_games() {
 
 type Table = HashMap<(u64, u32), (u64, String)>;
 
-/// Perft through a table keyed by the position's key, stored from depth 2 with the position's
-/// identity, so a shared key either changes a count or fails where its entry is read.
+/// Each entry also keeps the position it was stored for, so two positions that share a key fail
+/// when the entry is read, even if their counts happen to agree.
 fn hashed(b: &mut Board, depth: u32, table: &mut Table) -> u64 {
     if depth == 0 {
         return 1;

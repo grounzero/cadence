@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `verify` against a chunk the writer made: it passes whole, and each planted fault is refused by
-//! the check that owns it, an edited label only by the regeneration.
+//! `verify` must pass a chunk the writer made and refuse each fault planted in one. Each fault is
+//! caught by the check it belongs to, and an edited label only by searching the game again.
 
 #![cfg(feature = "packed-datagen")]
 
@@ -11,37 +11,45 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use cadence_dataset::chunk::{Chunk, HEADER_LEN, Header, TRAILER_LEN, Trailer, chunk_name};
+use cadence_core::Colour;
+use cadence_core::chess960::dfrc_fen;
+use cadence_core::generate_legal;
+use cadence_core::position::Board;
+use cadence_dataset::chunk::{
+    Chunk, HEADER_LEN, Header, NO_SCORE, TRAILER_LEN, Trailer, chunk_name, decode_move,
+};
 use cadence_dataset::crc32::crc32;
 use cadence_dataset::sha256::{hex, sha256};
+use cadence_dataset::values::{UNSEARCHED, Values};
 use cadence_engine::datagen::game::Switches;
 use cadence_engine::datagen::packed::{self, Build, Settings};
-use cadence_engine::datagen::{HASH_MB, verify};
-use cadence_engine::tt::Table;
+use cadence_engine::datagen::values::{self, What};
+use cadence_engine::datagen::{HASH_MB, Played, played_by, verify};
+use cadence_engine::eval::phase;
+use cadence_engine::syzygy::{MAX_PROBE_LIMIT, Tables};
+use cadence_engine::transposition_table::Table;
 use cadence_engine::version::VERSION;
 use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0xc0de;
 
-/// One field of a header changed.
 type Edit = fn(&mut Header);
 
 fn scratch(name: &str) -> support::Scratch {
     support::Scratch::new(&format!("verify-{name}"))
 }
 
-/// Three real games in one chunk, written by the writer under a clean, known commit.
+/// Three games from a real run. The build names a known commit and no modified tree, because
+/// `verify` refuses anything else.
 fn written(dir: &Path, seed: u64) -> PathBuf {
-    written_by(dir, seed, None)
+    written_by(dir, seed, &Played::handcrafted())
 }
 
-/// As `written`, played by `net` where one is given and its header naming it.
-fn written_by(dir: &Path, seed: u64, net: Option<&AnyNetwork>) -> PathBuf {
-    written_with(dir, seed, net, Switches::default())
+fn written_by(dir: &Path, seed: u64, played: &Played) -> PathBuf {
+    written_with(dir, seed, played, Switches::default())
 }
 
-/// As `written_by`, its searches compiled for `switches`.
-fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, switches: Switches) -> PathBuf {
+fn written_with(dir: &Path, seed: u64, played: &Played, switches: Switches) -> PathBuf {
     let settings = Settings {
         dir: dir.to_path_buf(),
         run_seed: seed,
@@ -49,6 +57,7 @@ fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, switches: Switc
         chunk_games: 3,
         standard_share: 50,
         switches,
+        net: None,
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -61,8 +70,9 @@ fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, switches: Switc
         target: "test-target-triple".to_string(),
         features: "+test".to_string(),
         cfg_features: "test".to_string(),
-        net_sha256: net.map_or([0; 32], |_| packed::shipped_net_sha256()),
+        net_sha256: played.sha256,
     };
+    let net = played.net.as_ref();
     let stop = |s: u64, index: u32, share: u8, tt: &Table| {
         if index == 2 {
             std::fs::write(dir.join("STOP"), "").expect("writes");
@@ -74,7 +84,7 @@ fn written_with(dir: &Path, seed: u64, net: Option<&AnyNetwork>, switches: Switc
     dir.join(chunk_name(seed, 0))
 }
 
-/// The bytes written in place of the chunk's, with a sidecar to match.
+/// Writes a matching checksum file too, so that only the change itself can be refused.
 fn replace(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("writes");
     let name = path
@@ -86,7 +96,7 @@ fn replace(path: &Path, bytes: &[u8]) {
     std::fs::write(format!("{}.sha256", path.display()), side).expect("writes");
 }
 
-/// The header edited and its CRC in the trailer recomputed, so only the edit can be refused.
+/// Works out the header's CRC again, so that only the edit can be refused.
 fn with_header(bytes: &[u8], edit: impl Fn(&mut Header)) -> Vec<u8> {
     let head: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("a header");
     let mut header = Header::decode(&head).expect("decodes");
@@ -104,7 +114,15 @@ fn with_header(bytes: &[u8], edit: impl Fn(&mut Header)) -> Vec<u8> {
 }
 
 fn check(path: &Path, replay: Option<u32>) -> Result<verify::Summary, String> {
-    verify::chunk(path, replay, &Table::new(HASH_MB).expect("a table"), None)
+    let tt = Table::new(HASH_MB).expect("a table");
+    verify::chunk(path, replay, &tt, &Played::handcrafted())
+}
+
+/// Loaded as `--net` loads one, which takes only a net that says it was trained on self-play.
+fn named(file: &Path, seed: u64) -> Played {
+    let bytes = Network::seeded(seed, Provenance::SelfPlay).to_bytes();
+    std::fs::write(file, bytes).expect("writes");
+    played_by(Some(file)).expect("a self-play net may generate data")
 }
 
 #[test]
@@ -120,28 +138,60 @@ fn a_written_chunk_verifies_and_regenerates_byte_for_byte() {
     assert_eq!(replayed.expect("regenerates").replayed, 3);
 }
 
-/// A run playing the build's net names it in the header and regenerates byte for byte with it, and
-/// its games are not the handcrafted evaluation's.
+/// The random opening plies are not counted, so the first position of each game is the one after
+/// them. The games are played again here by hand, so the check's own replay is compared with
+/// another.
 #[test]
-fn a_chunk_played_by_the_shipped_net_names_it_and_regenerates_with_it() {
-    let net = packed::shipped_net()
-        .expect("the shipped net loads")
-        .expect("the build ships a net");
-    let dir = scratch("net");
-    let path = written_by(&dir, SEED, Some(&net));
+fn the_summary_counts_each_game_s_positions_after_its_random_plies() {
+    let dir = scratch("start");
+    let path = written(&dir, SEED);
+    let summary = check(&path, None);
+    let bytes = std::fs::read(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    let summary = summary.expect("verifies");
+    let chunk = Chunk::read(&bytes.expect("the chunk")).expect("reads");
+    let mut phases = vec![0u64; summary.phase.len()];
+    for record in &chunk.records {
+        assert!(!record.plies.is_empty(), "a game with no random ply");
+        let fen = dfrc_fen(u32::from(record.white), u32::from(record.black));
+        let mut board = Board::from_fen(&fen).expect("a start");
+        for &bits in &record.plies {
+            let m = decode_move(&generate_legal(&board), bits).expect("a legal ply");
+            board.play(m);
+        }
+        for &(bits, _) in &record.moves {
+            phases[usize::try_from(phase(&board)).expect("a phase")] += 1;
+            let m = decode_move(&generate_legal(&board), bits).expect("a legal move");
+            board.play(m);
+        }
+    }
+    assert_eq!(summary.phase, phases);
+}
+
+/// The header names the net by the SHA-256 of its file, and only that net can regenerate the games.
+/// They must also differ from the handcrafted evaluation's, or the net was never used.
+#[test]
+fn a_chunk_played_by_a_named_net_names_it_and_regenerates_only_with_it() {
+    let (dir, nets) = (scratch("net"), scratch("net-files"));
+    let file = nets.join("a.cdnn");
+    let played = named(&file, 5);
+    let other = named(&nets.join("b.cdnn"), 6);
+    let net_bytes = std::fs::read(&file).expect("the net file");
+    let path = written_by(&dir, SEED, &played);
     let bytes = std::fs::read(&path).expect("the chunk");
     let read = Chunk::read(&bytes).expect("reads");
     let tt = Table::new(HASH_MB).expect("a table");
-    let replayed = verify::chunk(&path, Some(1), &tt, Some(&net));
-    let unloaded = verify::chunk(&path, Some(1), &tt, None);
+    let replayed = verify::chunk(&path, Some(1), &tt, &played);
+    let another = verify::chunk(&path, Some(1), &tt, &other);
+    let unloaded = verify::chunk(&path, Some(1), &tt, &Played::handcrafted());
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(read.header.net_sha256, packed::shipped_net_sha256());
+    let _ = std::fs::remove_dir_all(&nets);
+    assert_eq!(read.header.net_sha256, sha256(&net_bytes));
     assert_eq!(replayed.expect("regenerates with the net").replayed, 3);
-    assert!(
-        unloaded
-            .expect_err("regenerated with no net")
-            .contains("none was loaded")
-    );
+    for refused in [another, unloaded] {
+        let error = refused.expect_err("regenerated with another net");
+        assert!(error.contains("the header names network"), "{error}");
+    }
     let first = &read.records[0];
     let seed = packed::chunk_seed(SEED, 0);
     let handcrafted = packed::play(
@@ -159,17 +209,21 @@ fn a_chunk_played_by_the_shipped_net_names_it_and_regenerates_with_it() {
     );
 }
 
-/// A 512-wide self-play net passes the loader runs use and regenerates its run byte for byte, so a
-/// build that ships one still generates.
+/// A net 512 wide must pass the loader and regenerate its games, so that a build which ships one
+/// can still generate data.
 #[test]
 fn a_chunk_played_by_a_wide_net_regenerates_with_it() {
     let bytes = Network::<WIDE>::generate(13, Provenance::SelfPlay).to_bytes();
     let net = AnyNetwork::for_datagen(&bytes).expect("a wide self-play net may generate data");
     assert!(matches!(net, AnyNetwork::Wide(_)));
+    let played = Played {
+        net: Some(net),
+        sha256: sha256(&bytes),
+    };
     let dir = scratch("wide");
-    let path = written_by(&dir, SEED, Some(&net));
+    let path = written_by(&dir, SEED, &played);
     let tt = Table::new(HASH_MB).expect("a table");
-    let replayed = verify::chunk(&path, Some(1), &tt, Some(&net));
+    let replayed = verify::chunk(&path, Some(1), &tt, &played);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(replayed.expect("regenerates with the wide net").replayed, 3);
 }
@@ -201,8 +255,8 @@ fn a_missing_or_wrong_sidecar_is_refused() {
     );
 }
 
-/// Each setting edited in turn, the header's CRC recomputed, is refused naming the field; edited
-/// without the CRC recomputed, it is refused for the CRC.
+/// The CRC is recomputed for each of these edits, so each must be refused by the field's name. The
+/// last edit leaves the CRC as it was, and that is what refuses it.
 #[test]
 fn each_header_field_is_held_to_this_build() {
     let dir = scratch("header");
@@ -235,7 +289,8 @@ fn each_header_field_is_held_to_this_build() {
     assert!(crc.expect_err("a flipped header passed").contains("CRC"));
 }
 
-/// A game copied from another run's chunk is found by its seed.
+/// A game copied from another run is given away by its seed, which depends on its chunk and its
+/// index.
 #[test]
 fn a_game_whose_seed_is_not_its_chunks_is_refused() {
     let (dir, other) = (scratch("seed"), scratch("seed-other"));
@@ -258,8 +313,8 @@ fn a_game_whose_seed_is_not_its_chunks_is_refused() {
     );
 }
 
-/// A label edited with every CRC recomputed is legal and seeded right, so only the regeneration
-/// finds it.
+/// The edited label is legal and every checksum is right, so only searching the game again can find
+/// it.
 #[test]
 fn an_edited_label_is_found_only_by_the_regeneration() {
     let dir = scratch("label");
@@ -280,6 +335,55 @@ fn an_edited_label_is_found_only_by_the_regeneration() {
         error.contains("game 1: does not regenerate as written"),
         "{error}"
     );
+}
+
+/// Every label gives White the smallest lead that counts as won. One game then lacks every eighth
+/// score and another is one label short of a run, so only the third counts.
+#[test]
+fn games_holding_a_won_run_among_their_last_labels_are_counted_by_their_ending() {
+    let dir = scratch("won-run");
+    let path = written(&dir, SEED);
+    let mut chunk = Chunk::read(&std::fs::read(&path).expect("reads")).expect("reads");
+    let lead = verify::RUN_WIN_CP;
+    for record in &mut chunk.records {
+        assert!(
+            record.moves.len() >= verify::RUN_LABELS,
+            "a game too short for a run"
+        );
+        let white_first = record.start().expect("a start").side_to_move() == Colour::White;
+        for (ply, (_, score)) in record.moves.iter_mut().enumerate() {
+            let white = (ply % 2 == 0) == white_first;
+            *score = if white { lead } else { -lead };
+        }
+    }
+    for (ply, (_, score)) in chunk.records[0].moves.iter_mut().enumerate() {
+        if ply % verify::RUN_LABELS == verify::RUN_LABELS - 1 {
+            *score = NO_SCORE;
+        }
+    }
+    let n = chunk.records[1].moves.len();
+    for (_, score) in &mut chunk.records[1].moves[..=n - verify::RUN_LABELS] {
+        *score = 0;
+    }
+    replace(
+        &path,
+        &Chunk::bytes(&chunk.header, &chunk.records).expect("a chunk"),
+    );
+    let summary = check(&path, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    let summary = summary.expect("verifies");
+    let ending = |i: usize| usize::from(chunk.records[i].ending);
+    let mut won = [0_u64; 5];
+    won[ending(2)] += 1;
+    assert_eq!(summary.won_runs, won);
+    let report = verify::report(std::slice::from_ref(&summary));
+    let line = format!(
+        "won runs of {} labels at {} cp in the last {}",
+        verify::RUN_LABELS,
+        verify::RUN_WIN_CP,
+        verify::RUN_WINDOW
+    );
+    assert!(report.contains(&line), "{report}");
 }
 
 #[test]
@@ -326,26 +430,32 @@ fn verify_cli(args: &[&str]) -> (bool, String) {
     )
 }
 
-/// The manifest lists exactly the directory's chunks, and is written only when every chunk in it
-/// passed and no `.tmp` waits beside them.
+/// The manifest is written last, and only when every chunk has passed and no unfinished `.tmp` file
+/// is beside them. A net is named so that the checks run whatever net the build ships.
 #[test]
 fn the_manifest_is_written_last_and_only_whole() {
-    let dir = scratch("manifest");
+    let (dir, nets) = (scratch("manifest"), scratch("manifest-net"));
     let path = written(&dir, SEED);
-    let d = dir.to_str().expect("a path");
-    let (ok, stdout) = verify_cli(&[d, "--manifest"]);
+    let file = nets.join("net.cdnn");
+    let _ = named(&file, 5);
+    let (d, n) = (
+        dir.to_str().expect("a path"),
+        file.to_str().expect("a path"),
+    );
+    let (ok, stdout) = verify_cli(&[d, "--manifest", "--net", n]);
     let manifest = std::fs::read_to_string(dir.join("MANIFEST.tsv"));
-    std::fs::remove_file(dir.join("MANIFEST.tsv")).expect("removes");
+    let _ = std::fs::remove_file(dir.join("MANIFEST.tsv"));
     std::fs::write(dir.join("x.cdg.tmp"), "").expect("writes");
-    let (beside_tmp, _) = verify_cli(&[d, "--manifest"]);
+    let (beside_tmp, _) = verify_cli(&[d, "--manifest", "--net", n]);
     let tmp_left = dir.join("MANIFEST.tsv").exists();
     std::fs::remove_file(dir.join("x.cdg.tmp")).expect("removes");
     let mut bytes = std::fs::read(&path).expect("reads");
     bytes[HEADER_LEN + 4] ^= 1;
     std::fs::write(&path, &bytes).expect("writes");
-    let (failed, _) = verify_cli(&[d, "--manifest"]);
+    let (failed, _) = verify_cli(&[d, "--manifest", "--net", n]);
     let failed_left = dir.join("MANIFEST.tsv").exists();
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nets);
     assert!(ok, "{stdout}");
     assert_eq!(
         stdout.contains("  not examined: each published name's durability"),
@@ -378,8 +488,72 @@ fn the_manifest_is_written_last_and_only_whole() {
     );
 }
 
-/// Chunks of one commit and settings built for another target, with other target features or under
-/// another configuration are not one dataset, so the manifest refuses the mix.
+/// A build may ship a net of its own, so with no net named the chunk must be refused too.
+#[test]
+fn verify_regenerates_with_the_named_net_and_refuses_another() {
+    let (dir, nets) = (scratch("cli-net"), scratch("cli-net-files"));
+    let (a, b) = (nets.join("a.cdnn"), nets.join("b.cdnn"));
+    let played = named(&a, 5);
+    let _ = named(&b, 6);
+    written_by(&dir, SEED, &played);
+    let d = dir.to_str().expect("a path");
+    let (a, b) = (a.to_str().expect("a path"), b.to_str().expect("a path"));
+    let (taken, stdout) = verify_cli(&[d, "--replay", "1/1", "--net", a]);
+    let (other, _) = verify_cli(&[d, "--net", b]);
+    let (none, _) = verify_cli(&[d]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nets);
+    assert!(taken, "{stdout}");
+    assert!(!other, "verified with another file's net");
+    assert!(!none, "verified with no net named");
+}
+
+#[test]
+fn a_re_search_takes_only_the_chunk_s_own_net() {
+    let (dir, nets) = (scratch("research"), scratch("research-net"));
+    let played = named(&nets.join("a.cdnn"), 5);
+    let other = named(&nets.join("b.cdnn"), 6);
+    let path = written_by(&dir, SEED, &played);
+    let bytes = std::fs::read(&path).expect("the chunk");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nets);
+    let (tables, _) = Tables::load("", MAX_PROBE_LIMIT);
+    let tt = Table::new(HASH_MB).expect("a table");
+    let research = |p: &Played| {
+        let what = What::Researched(&tables, p, None);
+        values::encoded(&bytes, what, Some(&tt))
+    };
+    research(&played).expect("re-searched with the chunk's own net");
+    for refused in [research(&other), research(&Played::handcrafted())] {
+        let error = refused.expect_err("re-searched with another net");
+        assert!(error.contains("the header names network"), "{error}");
+    }
+}
+
+/// A label from another node count is new wherever the filter keeps a position, so the piece
+/// limits of a re-search with the tables do not hold for it.
+#[test]
+fn a_re_search_at_a_named_count_scores_every_kept_position() {
+    let (dir, nets) = (scratch("research-count"), scratch("research-count-net"));
+    let played = named(&nets.join("a.cdnn"), 5);
+    let path = written_by(&dir, SEED, &played);
+    let bytes = std::fs::read(&path).expect("the chunk");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nets);
+    let (tables, _) = Tables::load("", MAX_PROBE_LIMIT);
+    let tt = Table::new(HASH_MB).expect("a table");
+    let scored = |count: Option<u64>| {
+        let what = What::Researched(&tables, &played, count);
+        let out = values::encoded(&bytes, what, Some(&tt)).expect("re-searched");
+        let read = Values::read(&out).expect("a values file");
+        let all = read.games.iter().flatten();
+        all.filter(|&&v| v != UNSEARCHED).count()
+    };
+    let (few, every) = (scored(None), scored(Some(200)));
+    assert!(every > few, "{every} positions against {few}");
+}
+
+/// Chunks from builds for another target, or with other features or settings, are not one dataset.
 #[test]
 fn the_manifest_refuses_chunks_of_different_builds() {
     let dir = scratch("builds");
@@ -408,8 +582,9 @@ fn the_manifest_refuses_chunks_of_different_builds() {
     one_build.expect("one build's chunks are listed");
 }
 
-/// A run whose stand pat fails soft names it in its header and its manifest, plays other games than
-/// one that fails hard, and regenerates only as it was played.
+/// A stand pat is quiescence stopping at the static evaluation, and one that fails soft returns
+/// that evaluation and not beta. A run with this switch plays other games, so its header and
+/// manifest must name it.
 #[test]
 fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     let (soft_dir, hard_dir) = (scratch("stand-pat-soft"), scratch("stand-pat-hard"));
@@ -417,7 +592,7 @@ fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
         stand_pat_fail_soft: true,
         ..Switches::default()
     };
-    let soft = written_with(&soft_dir, SEED, None, fail_soft);
+    let soft = written_with(&soft_dir, SEED, &Played::handcrafted(), fail_soft);
     let hard = written(&hard_dir, SEED);
     let (soft_sum, hard_sum) = (check(&soft, Some(1)), check(&hard, None));
     let soft_bytes = std::fs::read(&soft).expect("the chunk");
@@ -455,8 +630,8 @@ fn a_fail_soft_run_names_its_stand_pat_and_regenerates_only_with_it() {
     );
 }
 
-/// A run whose margins read the table names it in its header and its manifest, plays other games
-/// than one whose margins are static, and regenerates only as it was played.
+/// With this switch the pruning margins read the table's score in place of the static evaluation.
+/// The run plays other games, so its header and manifest must name it.
 #[test]
 fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
     let (table_dir, fixed_dir) = (scratch("margins-table"), scratch("margins-static"));
@@ -464,7 +639,7 @@ fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
         table_margins: true,
         ..Switches::default()
     };
-    let table = written_with(&table_dir, SEED, None, switches);
+    let table = written_with(&table_dir, SEED, &Played::handcrafted(), switches);
     let fixed = written(&fixed_dir, SEED);
     let (table_sum, fixed_sum) = (check(&table, Some(1)), check(&fixed, None));
     let table_bytes = std::fs::read(&table).expect("the chunk");
@@ -502,8 +677,8 @@ fn a_run_whose_margins_read_the_table_names_it_and_regenerates_only_with_it() {
     );
 }
 
-/// The manifest names the run's chunk size, which numbers each game in its run, and refuses chunks
-/// planned at another size.
+/// A game's number in its run depends on how many games each chunk holds, so the manifest must name
+/// that size and refuse chunks of two sizes.
 #[test]
 fn the_manifest_names_the_chunk_size_and_refuses_a_mix() {
     let dir = scratch("chunk-games");

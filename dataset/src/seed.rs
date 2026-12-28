@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The run and shuffle seeds a data command takes, in one syntax.
+//! Reads the seeds that the data commands take, so that they are written alike in every command.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process; `None`
-/// for neither.
+/// Takes a hexadecimal number, or `fresh` for a new seed made from the random keys of the standard
+/// library's hasher, the time and the process number. Gives `None` for anything else.
 #[must_use]
 pub fn parse_seed(value: &str) -> Option<u64> {
     if value == "fresh" {

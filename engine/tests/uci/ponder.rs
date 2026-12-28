@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Ponder.
+//! Pondering is thinking on the opponent's time, about the reply the engine expects.
 
 use cadence_core::position::Board;
 use cadence_core::{START_FEN, generate_legal, parse_uci};
@@ -8,8 +8,8 @@ use cadence_core::{START_FEN, generate_legal, parse_uci};
 use super::iteration_lines;
 use crate::support::{Engine, talk};
 
-/// The declaration makes `go ponder` reachable. Off by default, as every rating list and SPRT
-/// plays.
+/// A GUI sends `go ponder` only to an engine that declares this option. It is off by default, as it
+/// is in rating lists and test matches.
 #[test]
 fn uci_advertises_ponder() {
     let out = talk("uci\nquit\n");
@@ -26,7 +26,7 @@ fn uci_advertises_ponder() {
     assert!(at < uciok, "the Ponder option is declared after uciok");
 }
 
-/// The ponder token must not reach the wire under the default every rating list and SPRT plays.
+/// With the option off, no move to ponder on may appear on the `bestmove` line.
 #[test]
 fn ponder_off_emits_exactly_what_the_option_never_set_emits() {
     let untouched = Engine::go(&["position startpos"], "go depth 10");
@@ -49,8 +49,8 @@ fn ponder_off_emits_exactly_what_the_option_never_set_emits() {
     }
 }
 
-/// The move the engine expects the opponent to play, the one position worth thinking about on their
-/// clock.
+/// That move is the reply the engine expects, so the position after it is the one worth thinking
+/// about on the opponent's time.
 #[test]
 fn the_ponder_move_is_the_second_move_of_the_principal_variation() {
     let lines = Engine::go(
@@ -71,7 +71,7 @@ fn the_ponder_move_is_the_second_move_of_the_principal_variation() {
         "the bestmove line does not carry the pv's second move"
     );
 
-    // The root's move list cannot spell it.
+    // It is the opponent's move, so the root's move list cannot spell it.
     let mut board = Board::from_fen(START_FEN).expect("the start position");
     board.play(parse_uci(&generate_legal(&board), &pv[0]).expect("the best move is legal"));
     assert!(

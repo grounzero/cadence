@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The overfit test's pieces that need no device: the synthetic set, and each bar passing and
-//! failing on planted outputs and losses.
+//! Tests the parts of the overfit test that need no GPU, on outputs and losses made up here.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +13,7 @@ use cadence_train::validate::{Example, example};
 const SHARE: f32 = 0.75;
 const SCALE: f32 = 400.0;
 
-/// The target at `share`, written out here so the bars are checked against an oracle of their own.
+/// Written out again here, so that the bars are not checked against the code under test.
 fn blended(e: &Example, share: f64) -> f64 {
     let sigmoid = 1.0 / (1.0 + (-f64::from(e.score) / f64::from(SCALE)).exp());
     share * f64::from(e.result) / 2.0 + (1.0 - share) * sigmoid
@@ -42,8 +41,8 @@ fn the_synthetic_set_is_distinct_inputs_drawn_the_same_each_time() {
     assert_eq!(results.len(), 3, "a result never drawn");
 }
 
-/// Memorised within `MEMORISED`, outputs at the stated share sit farther than `BLEND_GAP` from the
-/// swapped reading on average, so the gap tells the two meanings apart.
+/// Outputs within `MEMORISED` of their targets must still be more than `BLEND_GAP` from the swapped
+/// ones, or the gap could not tell the two meanings apart.
 #[test]
 fn the_two_readings_are_far_enough_apart_to_tell_apart() {
     let set = examples();
@@ -70,8 +69,6 @@ fn outputs_at_the_stated_reading_pass_and_at_the_swapped_reading_fail() {
     assert!(refused.is_err(), "the swapped reading passed");
 }
 
-/// The real part is a reading and not a bar: the trained loss, the best constant guess's and
-/// their ratio, said to be a reading.
 #[test]
 fn the_real_part_reads_the_trained_loss_against_the_constant_guess() {
     let reading = real_reading(0.06, 0.1);
@@ -81,8 +78,7 @@ fn the_real_part_reads_the_trained_loss_against_the_constant_guess() {
     assert!(reading.contains("a reading, not a bar"), "{reading}");
 }
 
-/// With the result alone, three results' targets are 0, 1/2 and 1, whose mean squared deviation
-/// is 1/6.
+/// With the result alone, the three targets are 0, 1/2 and 1, and their variance is 1/6.
 #[test]
 fn the_constant_guess_loses_its_targets_variance() {
     let at = |result: u8| Example {

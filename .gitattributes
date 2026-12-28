@@ -1,6 +1,7 @@
 # Checked out as LF on every platform: the hooks fail on a CR after their shebang.
 * text=auto eol=lf
-# The embedded net is weights, never text, so no platform rewrites a byte of it.
+# The engine's net is weights and not text, so no platform may change a byte of it.
 nnue/net.cdnn -text
-# Filled with the commit by `git archive`, so a build from an export names what it was built from.
+# `git archive` fills this file with the commit, so that a build from an export can name what it was
+# built from.
 export-commit export-subst

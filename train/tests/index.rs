@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The engine's feature index against the trainer's, for every perspective, colour, piece and
-//! square, compared as integers: a permutation trains a net that loads and plays badly.
+//! Compares the engine's feature index with the trainer's for every perspective, colour, piece and
+//! square. If the two disagreed, a trained net would still load, but it would play badly.
 
 use bullet_lib::game::inputs::{Chess768, ChessBucketsMirrored, SparseInputType};
 use bulletformat::{BulletFormat, ChessBoard};
@@ -14,7 +14,7 @@ use cadence_core::position::Board;
 use cadence_core::{Colour, Piece, PieceType, Square};
 use cadence_dataset::trainer::{DRAW, encode};
 
-/// The one piece, stored as the trainer stores a position: from the side to move's view.
+/// Stored as the trainer stores a position, from the side to move's view.
 fn record(piece: Piece, sq: Square, mover: Colour) -> ChessBoard {
     let mut bitboards = [0_u64; 8];
     let bit = 1_u64 << sq.index();
@@ -23,8 +23,8 @@ fn record(piece: Piece, sq: Square, mover: Colour) -> ChessBoard {
     ChessBoard::from_raw(bitboards, mover.index(), 0, 0.5).expect("a one-piece record")
 }
 
-/// Each record gives the trainer's index from the mover's view and the other side's, which are
-/// the engine's two perspectives.
+/// The trainer gives one index from the mover's view and one from the other side's, which are the
+/// engine's two perspectives.
 #[test]
 fn every_feature_index_is_the_trainers() {
     assert_eq!(Chess768.num_inputs(), NUM_INPUTS);
@@ -51,7 +51,6 @@ fn every_feature_index_is_the_trainers() {
     assert_eq!(compared, 2 * 2 * 6 * 2 * 64);
 }
 
-/// Both kings and one more piece, stored as the trainer stores a position.
 fn with_kings(pieces: [(Piece, Square); 3], mover: Colour) -> ChessBoard {
     let mut bitboards = [0_u64; 8];
     for (piece, sq) in pieces {
@@ -62,9 +61,9 @@ fn with_kings(pieces: [(Piece, Square); 3], mover: Colour) -> ChessBoard {
     ChessBoard::from_raw(bitboards, mover.index(), 0, 0.5).expect("a three-piece record")
 }
 
-/// Every pair of king squares with every other piece on every other square, so each perspective
-/// is read with its own king on each half while the other's stands on each. The trainer lists a
-/// record's features in its own order, so the two lists are sorted before they are compared.
+/// Every pair of king squares is tried, because the index depends on where a perspective's own king
+/// stands. The trainer lists a position's features in its own order, so both lists are sorted
+/// before they are compared.
 #[test]
 fn every_mirrored_feature_index_is_the_trainers() {
     let inputs = ChessBucketsMirrored::default();
@@ -110,8 +109,8 @@ fn every_mirrored_feature_index_is_the_trainers() {
     assert_eq!(compared, 2 * 64 * 63 * 2 * 5 * 62);
 }
 
-/// The same walk with the trainer given the engine's bucket table: each perspective's own king
-/// stands in every bucket and on each half while the other's stands in every bucket too.
+/// The trainer is given the engine's own bucket table, and each king stands in every bucket on each
+/// half.
 #[test]
 fn every_bucketed_feature_index_is_the_trainers() {
     let inputs = ChessBucketsMirrored::new(KING_BUCKET);
@@ -157,9 +156,9 @@ fn every_bucketed_feature_index_is_the_trainers() {
     assert_eq!(compared, 2 * 64 * 63 * 2 * 5 * 62);
 }
 
-/// Castling positions, Chess960's among them, each with the file White's king and then Black's
-/// lands on. Between them a king crosses the middle either way, stays on its half, stays on its
-/// square, trades squares with its rook, and changes bucket with and without changing half.
+/// Each position comes with the files that White's king and then Black's land on. Between them a
+/// king crosses the middle either way, stays on its half, stays on its square, trades squares with
+/// its rook, and changes bucket with and without changing half.
 const CASTLES: [(&str, [u8; 2]); 10] = [
     (
         "r3k2r/pppppppp/2n5/8/8/5N2/PPPPPPPP/R3K2R w KQkq - 0 1",
@@ -179,8 +178,8 @@ const CASTLES: [(&str, [u8; 2]); 10] = [
     ("rk6/pppppppp/8/8/8/8/PPPPPPPP/RK6 w Aa - 0 1", *b"cc"),
 ];
 
-/// One real board: the trainer's record of it must be the bytes the converter writes, king
-/// squares included, and its mirrored and its bucketed features the engine's index for every piece.
+/// The trainer's record of the board must also be the bytes the converter writes, the king squares
+/// included.
 fn board_agrees(board: &Board) {
     let mut bitboards = [0_u64; 8];
     for sq in board.occupied() {
@@ -243,7 +242,7 @@ fn board_agrees(board: &Board) {
     );
 }
 
-/// The side to move castles so that its king lands on `file`, and whether the king changed half.
+/// Castles so that the king lands on `file`, and returns whether the king changed half.
 fn castle(board: &mut Board, file: u8) -> bool {
     let us = board.side_to_move();
     let before = board.king_square(us).file().index() > 3;
@@ -268,8 +267,8 @@ fn castle(board: &mut Board, file: u8) -> bool {
     before != (board.king_square(us).file().index() > 3)
 }
 
-/// Each castling position is compared before any castle, after White's and after Black's, so both
-/// perspectives are read on either side of a king's crossing and of its change of bucket.
+/// Each position is compared before any castle, after White's and after Black's, so that both
+/// perspectives are read on either side of a king's change of half or bucket.
 #[test]
 fn castling_positions_mirror_and_bucket_as_the_trainer_does() {
     let (mut crossings, mut buckets, mut bucket_alone) = (0, 0, 0);

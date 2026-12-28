@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The README against the binary it describes, so an option or a subcommand added to one is in the
-//! other.
+//! The README must name every option and every subcommand that the program has.
 
 mod support;
 
@@ -11,9 +10,9 @@ use cadence_engine::tune::PARAMS;
 
 const README: &str = include_str!("../../README.md");
 
-/// Every option `uci` declares is named in the first column of the README's table, bar the search's
-/// constants, and none of those is. A build for tuning adds them, and the README covers them in a
-/// section of their own without naming any.
+/// The search's constants are options only in a build for tuning, and the README describes them in
+/// a section of its own without naming any. So they are not asked for in the table, and none may be
+/// there.
 #[test]
 fn the_readme_documents_every_uci_option() {
     let named: Vec<&str> = README
@@ -48,7 +47,6 @@ fn the_readme_documents_every_uci_option() {
     );
 }
 
-/// Every subcommand the binary lists is named in the README as `cadence <name>`.
 #[test]
 fn the_readme_documents_every_subcommand() {
     let out = Command::new(support::binary())

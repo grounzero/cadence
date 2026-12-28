@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The usage, as a user asks for it.
-
-/// `--help` is asked for, so its text is the output and goes to stdout, where a pager or a grep reads
-/// it; only a usage error goes to stderr.
+/// Help that was asked for goes to stdout, where a pager or `grep` can read it. Only a usage error
+/// goes to stderr.
 #[test]
 fn help_is_printed_to_stdout() {
     for flag in ["--help", "-h"] {

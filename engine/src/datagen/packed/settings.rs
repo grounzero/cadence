@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a run writes and how, read from its command line, and the builds that may write one.
+//! A run's settings, read from its command line, and which builds may write a dataset at all.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::shipped_net_sha256;
 use crate::datagen::game::Switches;
 use crate::datagen::{AHEAD, number, split};
 use crate::version;
 
-/// What a run writes and how.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub dir: PathBuf,
@@ -18,17 +16,20 @@ pub struct Settings {
     pub threads: usize,
     pub chunk_games: u32,
     pub standard_share: u8,
-    /// `--stand-pat fail-soft` and `--margins table`, each recorded in every chunk's header.
+    /// Recorded in every chunk's header, because they change the games.
     pub switches: Switches,
+    /// Played in place of the net the build ships.
+    pub net: Option<PathBuf>,
     pub host: String,
-    /// Games handed out past the next to be written, at least the thread count.
+    /// As [`AHEAD`], and never below the thread count, so that every thread can hold a game.
     pub ahead: u32,
-    /// How often the control files are read and how often `STATUS` is rewritten.
+    /// How often the control files are read.
     pub poll: Duration,
     pub status_every: Duration,
 }
 
-/// What the binary was built from, passed in so a test's modified tree is not refused.
+/// Passed in and not read from the binary, so that a test built from a modified tree is not
+/// refused.
 #[derive(Clone, Debug)]
 pub struct Build {
     pub commit_full: String,
@@ -37,13 +38,13 @@ pub struct Build {
     pub target: String,
     pub features: String,
     pub cfg_features: String,
-    /// The played net's SHA-256, zero for the handcrafted evaluation.
+    /// All zeros for the handcrafted evaluation.
     pub net_sha256: [u8; 32],
 }
 
 impl Build {
     #[must_use]
-    pub fn this() -> Build {
+    pub fn this(net_sha256: [u8; 32]) -> Build {
         Build {
             commit_full: version::COMMIT_FULL.to_string(),
             modified: version::MODIFIED,
@@ -51,16 +52,16 @@ impl Build {
             target: version::TARGET.to_string(),
             features: version::TARGET_FEATURES.to_string(),
             cfg_features: version::CFG_FEATURES.to_string(),
-            net_sha256: shipped_net_sha256(),
+            net_sha256,
         }
     }
 }
 
-/// A run's settings from its command line, the host from `hostname` unless `--host` names it.
+/// The host's name comes from the `hostname` command unless `--host` gives one.
 ///
 /// # Errors
 ///
-/// A flag missing, unknown or malformed.
+/// A flag missing, unknown or malformed, or a host with no name.
 pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     let (flags, rest) = split(args)?;
     if let Some(extra) = rest.first() {
@@ -68,7 +69,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     }
     let (mut dir, mut run_seed, mut threads, mut chunk_games, mut share, mut host) =
         (None, None, 1, 1_000, 50, None);
-    let mut switches = Switches::default();
+    let (mut switches, mut net) = (Switches::default(), None);
     for (name, value) in &flags {
         match name.as_str() {
             "--out" => dir = Some(PathBuf::from(value)),
@@ -84,20 +85,8 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
                 share = u8::try_from(number(name, value)?).map_err(|_| "bad --standard-share")?;
             }
             "--host" => host = Some(value.clone()),
-            "--stand-pat" => {
-                switches.stand_pat_fail_soft = match value.as_str() {
-                    "fail-hard" => false,
-                    "fail-soft" => true,
-                    _ => return Err(format!("bad --stand-pat `{value}`: fail-hard or fail-soft")),
-                };
-            }
-            "--margins" => {
-                switches.table_margins = match value.as_str() {
-                    "static" => false,
-                    "table" => true,
-                    _ => return Err(format!("bad --margins `{value}`: static or table")),
-                };
-            }
+            "--net" => net = Some(PathBuf::from(value)),
+            flag @ ("--stand-pat" | "--margins") => switches.set(flag, Some(value.as_str()))?,
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -115,6 +104,7 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
         chunk_games,
         standard_share: share,
         switches,
+        net,
         host,
         ahead,
         poll: Duration::from_secs(1),
@@ -122,17 +112,17 @@ pub fn settings_from_args(args: &[String]) -> Result<Settings, String> {
     })
 }
 
-/// Hex, or `fresh` for one drawn from the per-process hasher keys, the time and the process.
+/// A seed in hexadecimal, or `fresh` to draw a new one.
 ///
 /// # Errors
 ///
-/// Neither.
+/// Anything else.
 pub fn parse_seed(value: &str) -> Result<u64, String> {
     cadence_dataset::seed::parse_seed(value)
         .ok_or_else(|| format!("bad --run-seed `{value}`: hex, or fresh"))
 }
 
-/// The standard library has no call for it, so the command is asked.
+/// The standard library cannot name the host, so the `hostname` command is asked.
 fn hostname() -> Result<String, String> {
     let out = std::process::Command::new("hostname")
         .output()
@@ -144,7 +134,8 @@ fn hostname() -> Result<String, String> {
     Ok(name)
 }
 
-/// Why this build may not write a dataset, or `None`.
+/// A chunk's header names the commit that made its games, so only a clean build of a known commit
+/// may write one.
 #[must_use]
 pub fn build_refusal(commit_full: &str, modified: bool) -> Option<&'static str> {
     if commit_full.len() != 40 || !commit_full.bytes().all(|b| b.is_ascii_hexdigit()) {

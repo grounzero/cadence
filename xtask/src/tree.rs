@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Which files are the tree: what git lists for the working tree, the index and a commit, and
-//! the walk used where git cannot answer.
+//! Decides which files the checks read. Git lists them, or a walk of the directories does where git
+//! cannot answer.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `__pycache__` embeds the compiling machine's absolute paths.
+/// The files in `__pycache__` hold absolute paths from the machine that compiled them.
 pub(crate) const SKIP_DIRS: &[&str] = &[".git", "target", "__pycache__"];
 
-/// The embedded net's one path: its weights read as stray characters, and its loader checks its
-/// header.
+/// The net's weights are not text, so they would read as stray characters. The engine's loader
+/// checks the file instead.
 pub(crate) const NET_FILE: &str = "nnue/net.cdnn";
 
-/// Reading the tree while the index differs would pass an unstaged fix and fail a line not in
-/// the commit.
+/// A commit is checked from the index, because the working tree may hold a fix that was never
+/// staged, or a fault that the commit does not carry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     WorkingTree,
@@ -38,7 +38,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `-z`, because `core.quotePath` mangles non-ASCII paths.
+/// The bytes must come from `-z`, because git otherwise quotes and escapes non-ASCII paths.
 fn nul_separated(bytes: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(bytes)
         .split('\0')
@@ -51,10 +51,11 @@ pub(crate) fn index_paths(root: &Path) -> Result<Vec<String>, String> {
     Ok(nul_separated(&git(root, &["ls-files", "--cached", "-z"])?))
 }
 
-/// Only what this commit introduces; CI reads the whole tree.
+/// Lists only what this commit adds or changes, because continuous integration reads the whole
+/// tree.
 pub(crate) fn staged_changes(root: &Path) -> Result<Vec<String>, String> {
     if git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
-        // The first commit has nothing to diff against.
+        // The first commit has nothing to compare with.
         return index_paths(root);
     }
     let args = [
@@ -68,7 +69,7 @@ pub(crate) fn staged_changes(root: &Path) -> Result<Vec<String>, String> {
     Ok(nul_separated(&git(root, &args)?))
 }
 
-/// The net by its exact path only, so a copy anywhere else is read as text and refused.
+/// The net is skipped at its exact path only, so a copy anywhere else is read as text and refused.
 pub(crate) fn not_source(rel: &str) -> bool {
     rel == NET_FILE
         || rel
@@ -76,8 +77,9 @@ pub(crate) fn not_source(rel: &str) -> bool {
             .any(|p| SKIP_DIRS.contains(&p) || p == ".DS_Store")
 }
 
-/// The files git would show as the tree: tracked or untracked but never ignored, so a table
-/// fetched into the tree or a build's output is not read as source. Walked where git cannot answer.
+/// Leaves out the files git ignores, such as an `OpenBench` worker's `worker.json`, because they
+/// are not source. Where git cannot answer, a walk leaves out only what `not_source` names, so it
+/// reads that file too.
 pub(crate) fn working_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let args = [
         "ls-files",
@@ -97,7 +99,8 @@ pub(crate) fn working_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-/// The tree where git cannot answer, less what is not source, as the listed routes leave it out.
+/// Used where git cannot answer. It leaves out what `not_source` names, as the listing does, but it
+/// knows no ignore rules, so it reads ignored files too.
 fn walked_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     collect_all(root, &mut paths).map_err(|e| e.to_string())?;
@@ -108,7 +111,8 @@ fn walked_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-/// `.git` is skipped as a file too: in a worktree it holds an absolute path.
+/// In a linked worktree `.git` is a file that holds an absolute path, so it is skipped as a file
+/// too.
 fn collect_all(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -127,7 +131,6 @@ fn collect_all(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A path as the checks name it, for the tests here and in the modules beside this one.
 #[cfg(test)]
 pub(crate) fn rel_of(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).expect("a path under the root");
@@ -160,7 +163,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a directory to walk");
         std::fs::write(
             dir.join(".git"),
-            // Spelt in two, since the check that reads this file refuses a home directory's path.
+            // Written in two parts, because this file is checked too and may not hold a home
+            // directory's path.
             ["gitdir: /", "Users/someone/git/clone/.git/worktrees/w\n"].concat(),
         )
         .expect("the worktree marker");
@@ -185,7 +189,6 @@ mod tests {
         );
     }
 
-    /// Where git cannot answer, the walk reads what the listed routes read and no more.
     #[test]
     fn the_walk_leaves_out_what_is_not_source() {
         let root = std::env::temp_dir().join(format!("xtask-walk-{}", std::process::id()));

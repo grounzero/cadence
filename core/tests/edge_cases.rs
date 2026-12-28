@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Each position gets a node count and an exact depth-1 move list, because a count can be right by
-//! cancellation. The checking moves come from the annotation, and every other move in the list must
-//! not give check.
+//! Each position has a node count and an exact list of its moves, because a count can be right by
+//! accident when one move is missing and another is extra.
 
 mod support;
-
-// ---------------------------------------------------------------------------
-// Node counts
-// ---------------------------------------------------------------------------
 
 macro_rules! edge_perft_tests {
     ($( $name:ident => $selector:literal; )*) => {
@@ -37,10 +32,6 @@ edge_perft_tests! {
     perft_two_pawns_capturing_the_same_ep_square      => "TWO PAWNS CAPTURING";
 }
 
-// ---------------------------------------------------------------------------
-// Full depth-1 move lists
-// ---------------------------------------------------------------------------
-
 macro_rules! edge_move_list_tests {
     ($( $name:ident => $selector:literal; )*) => {
         const MOVE_LIST_SELECTORS: &[&str] = &[$($selector),*];
@@ -51,8 +42,7 @@ macro_rules! edge_move_list_tests {
             let expected = support::expected_moves(&c.fen);
             let label = concat!("edge moves [", $selector, "]");
 
-            // The `d1` column and the parenthesised count are checked against each other in the
-            // integrity tests.
+            // The count written beside the list is checked in `corpus_integrity.rs`.
             let mut want = expected.moves.clone();
             want.sort();
             support::assert_move_list(label, &want, &support::legal_uci(label, &c.fen));
@@ -75,12 +65,8 @@ edge_move_list_tests! {
     moves_two_pawns_capturing_the_same_ep_square      => "TWO PAWNS CAPTURING";
 }
 
-// ---------------------------------------------------------------------------
-// The named properties
-// ---------------------------------------------------------------------------
-
-/// The corpus's only double-check position. The checker count must reach two, asserted directly
-/// rather than inferred from the move list.
+/// Black has only a king here, so the move list would be right even if one of the two checking
+/// pieces were missed.
 #[test]
 fn double_check_position_has_exactly_two_checkers() {
     let c = support::edge_case("DOUBLE CHECK");
@@ -96,7 +82,8 @@ fn double_check_position_has_exactly_two_checkers() {
     );
 }
 
-/// A generator emitting only queen promotions in check returns four moves here instead of seven.
+/// A generator that promoted only to a queen when in check would find four moves here instead of
+/// seven.
 #[test]
 fn underpromotion_evasion_generates_all_four_pieces() {
     let c = support::edge_case("UNDERPROMOTION RESOLVING CHECK");
@@ -119,8 +106,7 @@ fn underpromotion_evasion_generates_all_four_pieces() {
 
 macro_rules! check_claim_tests {
     ($( $name:ident => $selector:literal; )*) => { $(
-        /// The negative half is computed from the parsed list, so every unnamed promotion must not
-        /// give check, stricter than the prose.
+        /// A promotion that the fixture's note does not name as giving check must not give it.
         #[test]
         fn $name() {
             let c = support::edge_case($selector);
@@ -162,8 +148,9 @@ check_claim_tests! {
     promotion_capture_check_claims_hold => "PROMOTION-CAPTURE GIVING CHECK";
 }
 
-/// The checker has just double-pushed and the capture lands behind it: neither taking on the
-/// checker's square nor interposing. The corpus supplies the mask, so the claim is checked.
+/// The checking pawn has just moved two squares and the capture lands behind it. That is neither on
+/// its square nor between it and the king, the only places where any other answer can land unless
+/// the king moves.
 #[test]
 fn en_passant_capture_is_a_legal_check_evasion() {
     let cases = support::ep_evasions();
@@ -200,8 +187,8 @@ fn en_passant_capture_is_a_legal_check_evasion() {
     }
 }
 
-/// At most one ep capture per position is false; an implementation written against it generates one
-/// of the two.
+/// Two pawns may be able to take on the same en passant square, so a generator that expects at most
+/// one such capture would miss a move here.
 #[test]
 fn both_pawns_may_capture_the_same_ep_square() {
     let c = support::edge_case("TWO PAWNS CAPTURING");
@@ -209,7 +196,6 @@ fn both_pawns_may_capture_the_same_ep_square() {
     let expected = support::expected_moves(&c.fen);
     let moves = support::legal_uci(label, &c.fen);
 
-    // Whichever two the corpus lists as landing on the ep square.
     let ep_square = c
         .fen
         .split_whitespace()
@@ -236,8 +222,6 @@ fn both_pawns_may_capture_the_same_ep_square() {
     }
 }
 
-/// A position with a node-count test and no move-list test is the gap the move-list tests exist to
-/// close.
 #[test]
 fn selectors_partition_the_edge_case_block() {
     let reasons: Vec<String> = support::edge_cases()

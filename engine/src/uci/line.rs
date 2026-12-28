@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reading one input line, with a line too long to hold discarded unread past its start.
+//! Reads one line of input. A line too long to hold is thrown away as it is read, all but its
+//! start.
 
 use std::io::BufRead;
 
-/// Longer lines are discarded unread, so a sender cannot grow the engine's memory without bound.
+/// A longer line is thrown away, so that a sender cannot make the engine's memory grow without end.
 /// The newline is not counted.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 
-/// What a discarded line keeps of its start, enough for a byte-order mark and the command's name.
+/// How much of a line that is thrown away is kept, enough to hold the command's name.
 pub const DISCARDED_HEAD_BYTES: usize = 32;
 
-/// What [`read_line`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    /// In the buffer, with its newline where it had one.
+    /// The line is in the buffer, with its newline where it had one.
     Read,
-    /// Past the cap, and read to its newline or the end of input with only its first
-    /// `DISCARDED_HEAD_BYTES` after any leading blanks, or the cap where that is fewer, kept.
+    /// The line was longer than the cap and has been read to its end. The buffer holds its first
+    /// `DISCARDED_HEAD_BYTES` after any leading blanks, or as many as the cap where that is fewer.
     TooLong,
     End,
 }
 
-/// One line into `line`, of which no more than `cap` bytes are ever kept.
+/// `line` never holds more than `cap` bytes and a newline.
 ///
 /// # Errors
 ///
-/// A read that fails, other than one interrupted, which is retried.
+/// A read that fails, other than one interrupted, which is tried again.
 pub fn read_line(
     input: &mut impl BufRead,
     line: &mut Vec<u8>,
@@ -74,8 +74,8 @@ pub fn read_line(
     }
 }
 
-/// The byte-order mark and blanks a line starts with, which a discarded line's head skips, so
-/// however many there are the head still holds the command's name.
+/// Counts the byte-order mark and the blanks a line starts with. The start kept of a long line
+/// leaves them out, so that it holds the command's name however many there are.
 fn blank_prefix(bytes: &[u8]) -> usize {
     let mark = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3

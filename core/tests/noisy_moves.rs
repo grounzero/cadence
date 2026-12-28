@@ -1,38 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `generate_noisy(b)` is `generate_legal(b)` filtered by `Move::is_noisy`, in `generate_legal`'s
-//! order: a sequence, because a filtered list in that order leaves the bench count unchanged. The
-//! walks favour the rare kinds and count them, so the branches are asserted reached.
+//! `generate_noisy` must give exactly the captures and promotions of `generate_legal`, and
+//! `append_quiet` all the others, each in the same order, because another order would change the
+//! search and with it the bench node count. The walks choose rare kinds of move often and count
+//! them, so the test can tell that each kind was reached.
 
 mod support;
 
 use cadence_core::position::Board;
-use cadence_core::{FenStyle, Move, generate_legal, generate_noisy};
+use cadence_core::{FenStyle, Move, append_quiet, generate_legal, generate_noisy};
 use support::generative as generate;
 
 const WALKS: usize = 200;
 const PLIES_PER_WALK: usize = 60;
 
-/// So the coverage of the rare branches is a number and not a hope.
+/// Counts how often each kind of position and move came up, so that a test fails if one was missed.
 #[derive(Default, Debug)]
 struct Seen {
     nodes: usize,
-    /// The list must be empty there.
+    /// Positions with no capture or promotion, where the list must be empty.
     quiet: usize,
     captures: usize,
     en_passant: usize,
     promotions: usize,
     promotion_captures: usize,
     king_captures: usize,
-    /// The in-check subset is its own branch.
+    /// Counted apart, because in check the generator makes only moves that answer it.
     in_check: usize,
     double_check: usize,
     noisy_evasions: usize,
-    /// Never in the noisy list.
+    /// A castle is never noisy. Counting them shows that there were some to leave out.
     castles: usize,
 }
 
-fn assert_noisy_subsequence(label: &str, board: &Board, seen: &mut Seen) {
+fn assert_noisy_then_quiet(label: &str, board: &Board, seen: &mut Seen) {
     let legal = generate_legal(board);
     let noisy = generate_noisy(board);
     let expected: Vec<Move> = legal.iter().filter(|m| m.is_noisy()).collect();
@@ -44,6 +45,16 @@ fn assert_noisy_subsequence(label: &str, board: &Board, seen: &mut Seen) {
         noisy.len(),
         noisy.as_slice(),
         expected.len(),
+    );
+    let mut both = noisy.clone();
+    append_quiet(board, &mut both);
+    let quiet = legal.iter().filter(|m| !m.is_noisy());
+    let expected_both: Vec<Move> = expected.iter().copied().chain(quiet).collect();
+    assert_eq!(
+        both.as_slice(),
+        expected_both.as_slice(),
+        "{label}\n  {}\n  append_quiet after the noisy moves",
+        board.to_fen(FenStyle::Shredder),
     );
 
     seen.nodes += 1;
@@ -98,14 +109,14 @@ fn corpus_fens() -> Vec<String> {
 }
 
 #[test]
-fn generate_noisy_is_the_noisy_subsequence_in_every_corpus_position() {
+fn noisy_then_quiet_moves_are_the_legal_moves_in_every_corpus_position() {
     let mut seen = Seen::default();
     for fen in corpus_fens() {
         let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        assert_noisy_subsequence(&fen, &board, &mut seen);
+        assert_noisy_then_quiet(&fen, &board, &mut seen);
     }
     eprintln!("corpus: {seen:?}");
-    // The corpus is built to reach the rare branches; say that it did.
+    // The corpus is built to hold all of these, so each must have come up.
     assert!(seen.captures > 0, "{seen:?}");
     assert!(seen.en_passant > 0, "{seen:?}");
     assert!(seen.promotions > 0, "{seen:?}");
@@ -117,10 +128,10 @@ fn generate_noisy_is_the_noisy_subsequence_in_every_corpus_position() {
     assert!(seen.quiet > 0, "{seen:?}");
 }
 
-/// Preferring the rare kinds when on offer, so en passant, promotion and castling are compared
-/// often rather than by luck.
+/// Rare kinds of move are chosen half the time there is one, because purely random games seldom
+/// reach them.
 #[test]
-fn generate_noisy_is_the_noisy_subsequence_along_walks() {
+fn noisy_then_quiet_moves_are_the_legal_moves_along_walks() {
     let seeds = generate::walk_seeds();
     let mut rng = generate::Rng::new(0x0151_0000_0000_0003);
     let mut seen = Seen::default();
@@ -128,7 +139,7 @@ fn generate_noisy_is_the_noisy_subsequence_along_walks() {
         let fen = &seeds[walk % seeds.len()];
         let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
         for ply in 0..PLIES_PER_WALK {
-            assert_noisy_subsequence(
+            assert_noisy_then_quiet(
                 &format!("walk {walk} ply {ply} from {fen}"),
                 &board,
                 &mut seen,
@@ -151,7 +162,7 @@ fn generate_noisy_is_the_noisy_subsequence_along_walks() {
     }
     eprintln!("walks: {seen:?}");
     assert!(seen.nodes >= WALKS * 20, "walks ended early: {seen:?}");
-    // Each floor names a branch this test exists to have compared.
+    // Below these counts the walks would say little about that kind of move.
     assert!(seen.quiet >= 200, "{seen:?}");
     assert!(seen.captures >= 5_000, "{seen:?}");
     assert!(seen.king_captures >= 50, "{seen:?}");
@@ -159,8 +170,8 @@ fn generate_noisy_is_the_noisy_subsequence_along_walks() {
     assert!(seen.promotions >= 100, "{seen:?}");
     assert!(seen.promotion_captures >= 20, "{seen:?}");
     assert!(seen.in_check >= 200, "{seen:?}");
-    // Not asserted: random play reaches double check rarely, none in 11,809 nodes at calibration,
-    // and the corpus test asserts its double-check position.
+    // `double_check` has no minimum, because random games hardly ever reach one: there were none in
+    // 11,809 positions. The corpus test covers it.
     assert!(seen.noisy_evasions >= 50, "{seen:?}");
     assert!(seen.castles >= 100, "{seen:?}");
 }

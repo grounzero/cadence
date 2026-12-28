@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The capture sort, the losing captures, and what the search does with the sort.
+//! How captures are ordered, where the losing ones go, and how many nodes that saves a search.
 
 use cadence_core::{Move, generate_legal, generate_noisy};
 use cadence_engine::picker::{Tables, noisy_key, sort_from, sort_noisy};
 use cadence_engine::search::order_first;
-use cadence_engine::see::see;
-use cadence_engine::tt::Table;
+use cadence_engine::static_exchange::see;
+use cadence_engine::transposition_table::Table;
 
 use super::{
     NO_KILLERS, corpus_and_children, deep_fens, dense_fens, late_killers, losing_and_rest,
@@ -14,12 +14,8 @@ use super::{
 };
 use crate::support::{self, board};
 
-// ---------------------------------------------------------------------------
-// The capture sort, on its own
-// ---------------------------------------------------------------------------
-
-/// A losing noisy move, a keeping one, and three quiet moves so a killer is not the only quiet
-/// move.
+/// Each has a noisy move that loses material, one that does not, and three quiet moves, so that one
+/// is left besides the two killers.
 fn losing_capture_fens() -> Vec<String> {
     corpus_and_children()
         .into_iter()
@@ -73,8 +69,8 @@ fn the_list_comes_out_in_descending_rank_order() {
     assert!(positions > 30, "only {positions} positions had two moves");
 }
 
-/// Counted from the generated list, so a sort that dropped a move could not pass by having fewer in
-/// a block. The corpus's children are read, since the corpus alone holds few losing captures.
+/// The size of each group is counted before the sort, so a sort that lost a move cannot pass by
+/// having a smaller group.
 #[test]
 fn every_quiet_move_is_tried_between_the_other_noisy_moves_and_the_losing_captures() {
     let (mut mixed, mut losing_behind) = (0, 0);
@@ -119,8 +115,9 @@ fn every_quiet_move_is_tried_between_the_other_noisy_moves_and_the_losing_captur
     );
 }
 
-/// As subsequence equality per rank, covering the quiet moves and the captures sharing a victim and
-/// attacker.
+/// Quiet moves tie, and so do two captures with the same kind of attacker and of victim if both
+/// lose material or neither does. Promotions tie in the same way, where a knight, a bishop and a
+/// rook count as one kind.
 #[test]
 fn moves_of_equal_rank_keep_the_order_they_were_generated_in() {
     let mut ranks = 0;
@@ -147,7 +144,6 @@ fn moves_of_equal_rank_keep_the_order_they_were_generated_in() {
     assert!(ranks > 60, "only {ranks} rank classes");
 }
 
-/// Everything behind `start` is sorted as if the list began there.
 #[test]
 fn the_sort_leaves_the_head_of_the_list_alone() {
     let mut checked = 0;
@@ -176,8 +172,8 @@ fn the_sort_leaves_the_head_of_the_list_alone() {
     assert!(checked > 100, "{checked}");
 }
 
-/// The table's move stays at the head whatever it ranks: a quiet move in front of a queen capture
-/// is the point of the stage order.
+/// The table's move must stay first whatever it is, even a quiet move ahead of the capture of a
+/// queen.
 #[test]
 fn the_tables_move_stays_in_front_of_the_sort() {
     let mut quiet_in_front = 0;
@@ -208,15 +204,10 @@ fn the_tables_move_stays_in_front_of_the_sort() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The losing captures, on their own
-// ---------------------------------------------------------------------------
+// A losing capture is tried after every quiet move, and a losing promotion right after the killers.
+// Where the losing captures go, which captures count as losing, and their order among themselves
+// are each tested below.
 
-// A losing capture is tried after every quiet move, and a losing promotion in a band below both
-// killers. Its position, its membership by exchange rather than capture, and its internal order are
-// separate claims.
-
-/// The stage order, stated as indices into the sorted list.
 #[test]
 fn a_losing_capture_is_tried_after_every_quiet_move() {
     let fens = losing_capture_fens();
@@ -272,8 +263,9 @@ fn a_losing_capture_is_tried_after_every_quiet_move() {
     );
 }
 
-/// Where the losing capture takes the more valuable piece, a rule reading the victim puts them the
-/// wrong way round; the count of those cases is the coverage.
+/// A losing capture may have the better victim or the cheaper attacker, and an order that looked
+/// only at those would then try it first. `inverted` counts those pairs, because only they can tell
+/// the two rules apart.
 #[test]
 fn the_band_is_decided_by_the_exchange_and_not_by_the_victim() {
     let mut inverted = 0;
@@ -303,7 +295,8 @@ fn the_band_is_decided_by_the_exchange_and_not_by_the_victim() {
     );
 }
 
-/// A flat band would also discard their MVV-LVA order, a second claim with a second number.
+/// Giving every losing capture the same rank would lose the order among them: the most valuable
+/// victim first, and then the least valuable attacker.
 #[test]
 fn the_losing_captures_keep_their_order_among_themselves() {
     let mut checked = 0;
@@ -328,7 +321,6 @@ fn the_losing_captures_keep_their_order_among_themselves() {
     assert!(checked > 40, "only {checked} positions could tell");
 }
 
-/// `sort_noisy` is the one sort that does not demote.
 #[test]
 fn the_quiescence_searchs_noisy_sort_does_not_demote() {
     let mut mixed = 0;
@@ -354,8 +346,9 @@ fn the_quiescence_searchs_noisy_sort_does_not_demote() {
     assert!(mixed > 50, "only {mixed} positions could tell");
 }
 
-/// `quiesce` refuses every losing noisy move, so the moves it searches come out in the same order
-/// either way, which is why `sort_noisy` pays for no `see` call.
+/// With the handcrafted evaluation's margin of 0 the quiescence search skips every noisy move that
+/// loses material, so the moves it does search come in the same order either way. That is why
+/// `sort_noisy` works out no exchanges.
 #[test]
 fn demoting_the_moves_the_quiescence_search_refuses_would_reorder_nothing() {
     let mut compared = 0;
@@ -384,17 +377,12 @@ fn demoting_the_moves_the_quiescence_search_refuses_would_reorder_nothing() {
     assert!(compared > 50, "only {compared} positions could tell");
 }
 
-// ---------------------------------------------------------------------------
-// The seam: what the search does with the sort
-// ---------------------------------------------------------------------------
-
-/// Six dominates seven for both gates below: a 0.71% window against 0.023% for the demotion, at a
-/// fifth of the nodes.
+/// Depth 6 is deep enough to show the saving.
 const SORT_DEPTH: u32 = 6;
 
-/// With no table, `order_first` never fires and the sort is the only ordering, so the saving is
-/// attributable to it. The counterfactual is re-measured at every pruning change, which can cut it
-/// faster than the shipped tree.
+/// With no table there is no table move to put first, so any saving comes from the captures' order,
+/// the killers and the histories together. The count it is compared with was measured with no
+/// ordering at all, and must be measured again when pruning changes, which can lower it too.
 #[test]
 fn the_capture_sort_saves_nodes() {
     let fens = deep_fens();

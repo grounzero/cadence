@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Each saved checkpoint is loaded as an export would load it: one the engine's loader refuses
-//! stops the run, and one still being written waits for the next scan.
+//! Tests the scan that loads each saved checkpoint as an export would load it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,7 +21,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A payload padded as the pinned trainer pads a saved file.
+/// The pinned trainer pads a saved file this way.
 fn padded(payload: &[u8]) -> Vec<u8> {
     let mut bytes = payload.to_vec();
     for i in 0..payload.len().next_multiple_of(PADDING) - payload.len() {
@@ -31,12 +30,11 @@ fn padded(payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Every output weight `w` and every other weight and bias zero.
+/// Every other weight and every bias is zero.
 fn outputs_at(w: i16) -> Vec<u8> {
     outputs_of_width(HIDDEN, w)
 }
 
-/// `outputs_at` for a net of `hidden` units a perspective.
 fn outputs_of_width(hidden: usize, w: i16) -> Vec<u8> {
     let words: Vec<i16> = std::iter::repeat_n(0, NUM_INPUTS * hidden + hidden)
         .chain(std::iter::repeat_n(w, 2 * hidden))
@@ -56,8 +54,8 @@ fn save(out: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(out.join(name).join("quantised.bin"), bytes).expect("writes");
 }
 
-/// An output weight of 128 is outside the loader's range for one, so the scan refuses that
-/// checkpoint by name after recording the one before it.
+/// An output weight of 128 is more than the loader allows for one weight. The checkpoint before it
+/// must still be recorded.
 #[test]
 fn a_checkpoint_the_loader_refuses_stops_the_run() {
     let out = scratch("refused");
@@ -76,8 +74,7 @@ fn a_checkpoint_the_loader_refuses_stops_the_run() {
     assert_eq!(sums.expect("the sums file"), want);
 }
 
-/// A quantised file shorter than a whole one is still being written, so one scan leaves it and
-/// the next judges it.
+/// A file shorter than a whole checkpoint is taken to be one that is still being written.
 #[test]
 fn a_checkpoint_still_being_written_is_left_for_the_next_scan() {
     let out = scratch("partial");
@@ -99,8 +96,7 @@ fn a_checkpoint_still_being_written_is_left_for_the_next_scan() {
     );
 }
 
-/// After training, a checkpoint the run was to save that no scan could load, here one byte short,
-/// is refused by name, and once it is whole the count is of every checkpoint expected.
+/// `net-20` is one byte short, so no scan could have loaded it.
 #[test]
 fn an_expected_checkpoint_never_loaded_is_refused_after_training() {
     let out = scratch("expected");
@@ -117,8 +113,8 @@ fn an_expected_checkpoint_never_loaded_is_refused_after_training() {
     assert_eq!(checked.expect("both load"), 2);
 }
 
-/// A wide run's checkpoints are judged at its width: a whole wide file loads and its output sum is
-/// read over its 1,024 output weights, and one whose sum could leave `i32` stops the run by name.
+/// An output weight of 65 is small enough on its own, but 512 of them at the activation's ceiling
+/// could overflow an `i32`.
 #[test]
 fn a_wide_runs_checkpoints_are_judged_at_its_width() {
     let out = scratch("wide");
@@ -137,8 +133,8 @@ fn a_wide_runs_checkpoints_are_judged_at_its_width() {
     assert_eq!(sums.expect("the sums file"), want);
 }
 
-/// A bucketed run's checkpoint holds four times the rows: it loads at its own length with its
-/// output sum read past them, and a plain run is never handed it as one of its own.
+/// A bucketed net has four times the input rows, so its file is longer and its output weights come
+/// later in it. A plain run must not take such a file for one of its own.
 #[test]
 fn a_bucketed_runs_checkpoints_are_judged_by_its_layout() {
     let bucketed = Inputs::Bucketed;
@@ -163,8 +159,6 @@ fn a_bucketed_runs_checkpoints_are_judged_by_its_layout() {
     assert!(why.contains("net-10"), "{why}");
 }
 
-/// A run of the third width is judged at it: a whole file of that width loads, and its output sum
-/// is read over its 1,536 output weights.
 #[test]
 fn a_third_width_runs_checkpoints_are_judged_at_its_width() {
     let out = scratch("wider");

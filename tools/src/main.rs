@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nothing here ships. Dispatch is a `match` on the first argument, so a subcommand is a row in
-//! [`SUBCOMMANDS`] and an arm beside it.
+//! Tools for work on the engine, none of which a release holds. A new subcommand needs a row in
+//! [`SUBCOMMANDS`], an arm in `main` and its text in `help`.
 
 #![forbid(unsafe_code)]
 
@@ -53,7 +53,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// To stdout where `--help` asked for it, and to stderr after a usage error.
 fn usage() -> String {
     use std::fmt::Write;
     let mut text = String::from("\nusage: cadence-tools <subcommand> [args]\n\nsubcommands:\n");

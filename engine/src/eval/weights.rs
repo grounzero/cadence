@@ -1,41 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The handcrafted evaluation's weight table: where each term's weights sit in it, their values and their names.
+//! The handcrafted evaluation's weights, all in one table. The constants say where each term's
+//! weights start in it.
 
 use cadence_core::Square;
 
-/// The unit every weight is stored in.
+/// One weight, as its middlegame and its endgame value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pair {
     pub mg: i32,
     pub eg: i32,
 }
 
-/// One per piece type, by `PieceType::index`.
+/// One weight for each piece type, in the order of `PieceType::index`.
 pub const MATERIAL: usize = 0;
 
-/// `64 * piece type + square`, from White's side.
+/// One weight for each piece type on each square, at `64 * piece type + square`, from White's side.
 pub const PST: usize = MATERIAL + 6;
 
-/// One per rank from its own side, second to seventh.
+/// One weight for each rank a passed pawn can stand on, from its own side's second to seventh.
 pub const PASSED: usize = PST + 6 * 64;
 
-/// A pawn with no friendly pawn on an adjacent file.
+/// A pawn with no friendly pawn on either file beside it.
 pub const ISOLATED: usize = PASSED + 6;
 
-/// Each pawn beyond the first of its colour on a file.
+/// Counted once for each pawn beyond the first of its colour on a file.
 pub const DOUBLED: usize = ISOLATED + 1;
 
-/// A pawn defended by a friendly pawn, or beside one on its rank.
+/// A pawn that a friendly pawn defends or stands beside on the same rank.
 pub const CONNECTED: usize = DOUBLED + 1;
 
-/// One per count of usable squares: knight, bishop, rook, queen in turn.
+/// One weight for each number of squares a piece can usefully go to: the knight's weights, then the
+/// bishop's, the rook's and the queen's.
 pub const MOBILITY: usize = CONNECTED + 1;
 
-/// By `PieceType::index`.
+/// Indexed by `PieceType::index`. A knight can have 0 to 8 squares, so it has nine weights.
 pub const MOBILITY_LEN: [usize; 6] = [0, 9, 14, 15, 28, 0];
 
-/// From [`MOBILITY`]; the last entry is the total.
+/// Where each piece type's weights start, counted from [`MOBILITY`]. The king has none, so its
+/// entry is the total.
 pub const MOBILITY_OFFSET: [usize; 6] = {
     let mut out = [0; 6];
     let mut i = 1;
@@ -46,27 +49,30 @@ pub const MOBILITY_OFFSET: [usize; 6] = {
     out
 };
 
-/// One per count of a side's knights, bishops, rooks and queens attacking the enemy king's zone.
+/// One weight for each number of knights, bishops, rooks and queens that attack the squares near
+/// the enemy king.
 pub const ATTACKERS: usize = MOBILITY + MOBILITY_OFFSET[5] + MOBILITY_LEN[5];
 
-/// Four or more share the last: the training data thins below the tuner's floor there, so a rarer
-/// count takes the last fitted entry rather than an average one.
+/// Four or more attackers share the last weight, because the training data holds too few positions
+/// with more to fit a weight of their own.
 pub const ATTACKERS_LEN: usize = 5;
 
-/// One per count of a king's own pawns ahead of it on its file and the two beside it.
+/// One weight for each number of a king's own pawns ahead of it, on its file and the files beside
+/// it.
 pub const SHIELD: usize = ATTACKERS + ATTACKERS_LEN;
 
-/// Four or more share the last, for `ATTACKERS_LEN`'s reason.
+/// Four or more pawns share the last weight, for the reason given at [`ATTACKERS_LEN`].
 pub const SHIELD_LEN: usize = 5;
 
 pub const WEIGHT_COUNT: usize = SHIELD + SHIELD_LEN;
 
-/// Fitted to self-play results; a weight carries no reason beyond the data.
+/// Fitted to the results of self-play games, so the only reason for a value that looks odd is the
+/// data.
 #[rustfmt::skip]
 pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
-    // material, fitted: pawn, knight, bishop, rook, queen, king
+    // Material: pawn, knight, bishop, rook, queen, king.
     p(  64,   71), p( 321,  252), p( 368,  279), p( 479,  502), p(1008,  940), p(   0,    0),
-    // pawn, fitted, rank 1 to rank 8, a-file first
+    // Pawn squares: rank 1 to rank 8, the a-file first.
     p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0),
     p( -15,   17), p(  -3,    0), p(  -9,   15), p(  -6,   14), p(  -2,   12), p(   2,   10), p(  -4,   12), p( -19,   21),
     p( -15,   11), p(  -1,    5), p(  -6,   -1), p(   2,    1), p(   5,  -10), p(  -3,   -6), p(  -1,    8), p( -19,   10),
@@ -75,7 +81,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(  12,   46), p(  14,   41), p(  22,   31), p(  33,   23), p(  28,   23), p(  38,   30), p(  21,   54), p(   6,   53),
     p(  28,   82), p(  40,   84), p(  30,   76), p(  36,   70), p(  39,   60), p(  44,   73), p(  43,   90), p(  35,   96),
     p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0), p(   0,    0),
-    // knight, fitted, rank 1 to rank 8, a-file first
+    // Knight squares: rank 1 to rank 8, the a-file first.
     p( -34,  -30), p( -20,  -21), p( -19,  -10), p(  -2,   -6), p(  -1,   -2), p( -12,  -10), p( -15,  -19), p( -40,  -37),
     p( -24,  -12), p(  -1,  -10), p(  10,  -11), p(  21,   -8), p(  15,    3), p(  -6,  -12), p(   1,  -30), p( -25,  -16),
     p( -17,  -22), p(  -3,  -13), p(   4,   12), p(  12,   15), p(  10,   18), p(   1,   13), p(  -5,    1), p( -25,  -14),
@@ -84,7 +90,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(  -8,   -6), p(  10,    6), p(  46,   29), p(  30,   12), p(  40,   29), p(  24,   17), p(  15,   -6), p(  -7,   -7),
     p( -39,  -23), p(  -9,   -9), p(  13,    3), p(  32,    1), p(  10,    7), p(   5,   -2), p(  -6,   -6), p( -17,  -20),
     p( -34,  -29), p( -25,  -16), p( -17,   -8), p( -19,  -12), p(  -9,   -6), p( -20,  -14), p( -29,  -19), p( -50,  -36),
-    // bishop, fitted, rank 1 to rank 8, a-file first
+    // Bishop squares: rank 1 to rank 8, the a-file first.
     p(  -2,  -26), p(   0,  -11), p(  16,   -5), p(  24,   -8), p(  13,   -3), p(  15,   -8), p(  -1,   -5), p(   2,  -20),
     p(   1,  -19), p(   8,  -17), p(  10,    4), p(  13,   -1), p(  16,   -7), p(  14,   -7), p(   8,  -15), p(   7,  -11),
     p(  -3,   -5), p(  -1,    1), p(  -2,   17), p(   9,    5), p(  11,    3), p(   4,   10), p(   3,   -2), p(   7,  -15),
@@ -93,7 +99,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p( -11,   -8), p(  20,    1), p(  29,   11), p(  10,   -1), p(  25,    4), p(  22,    5), p(   9,    2), p(  -3,   -2),
     p( -15,  -10), p(   7,    7), p( -10,   -4), p(  -3,    8), p( -11,   -8), p(  -6,    4), p(  -3,   10), p( -13,  -10),
     p( -11,   -6), p(  -8,   -3), p( -10,   -5), p( -25,  -20), p( -13,   -2), p( -23,   -7), p( -12,   -8), p( -13,   -8),
-    // rook, fitted, rank 1 to rank 8, a-file first
+    // Rook squares: rank 1 to rank 8, the a-file first.
     p( -40,   -3), p( -10,  -15), p(  15,  -19), p(  21,  -12), p(  22,  -12), p(  19,  -14), p(   2,   -7), p( -31,   -1),
     p( -37,   -6), p(  -1,  -24), p(  10,  -11), p(   7,  -10), p(   8,  -13), p(   0,  -13), p(   2,  -16), p( -32,   -4),
     p( -25,   -8), p(  -3,   -8), p(  -9,    3), p( -13,    3), p(  -1,   -4), p(  -7,    1), p( -17,   -3), p( -32,   -5),
@@ -102,7 +108,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(   2,    6), p(   8,    6), p(  21,   17), p(  25,    9), p(  22,    9), p(  29,    7), p(   3,    5), p(   8,   10),
     p(  17,   -7), p(  30,   -7), p(  37,   -5), p(  34,   -7), p(  32,   -8), p(  44,   -5), p(  29,   -1), p(  28,    2),
     p(   3,   17), p(   8,   12), p(   8,   13), p(  12,   16), p(   7,    7), p(  10,   18), p(  13,   20), p(  11,   29),
-    // queen, fitted, rank 1 to rank 8, a-file first
+    // Queen squares: rank 1 to rank 8, the a-file first.
     p( -21,  -44), p( -19,  -28), p(   9,  -45), p(   7,  -43), p(   9,  -33), p(   3,  -41), p(  -9,  -35), p( -20,  -32),
     p( -26,  -16), p(  -3,  -14), p(  -7,   -4), p(   6,  -25), p(   5,  -10), p(   7,  -24), p(  -9,   -7), p( -14,   -8),
     p( -14,    1), p( -18,    1), p(  -5,   12), p( -14,    5), p( -13,    9), p(  -7,   11), p(  -6,    6), p( -15,   -7),
@@ -111,7 +117,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(  10,    3), p(   7,   11), p(  24,   19), p(  24,   35), p(  21,   20), p(  13,   15), p(   2,    9), p(   5,   11),
     p(  -7,    3), p(   8,    4), p(  -1,   13), p(  16,   19), p(  -9,   15), p(  11,   12), p(  -3,    0), p(  -3,    2),
     p(  -7,   -9), p(   0,   -1), p(   9,    4), p(   3,    7), p(   7,   10), p(  -2,    3), p(  -1,   -3), p(  -6,   -7),
-    // king, fitted, rank 1 to rank 8, a-file first
+    // King squares: rank 1 to rank 8, the a-file first.
     p(  -7,  -33), p(  -3,  -21), p( -15,  -13), p( -30,  -15), p( -25,  -13), p( -23,  -23), p(  15,  -32), p(  17,  -48),
     p( -13,  -16), p( -14,   -5), p( -32,    1), p( -30,   -4), p( -41,    1), p( -35,    4), p( -29,   -5), p(  -9,  -19),
     p( -68,   -7), p( -54,    9), p( -64,   12), p( -83,    7), p( -64,    4), p( -69,   14), p( -57,    3), p( -66,   -5),
@@ -120,11 +126,10 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(-137,   -2), p(-133,   26), p(-134,   35), p(-136,   28), p(-133,   32), p(-136,   33), p(-132,   31), p(-137,    6),
     p(-163,   -5), p(-163,    6), p(-163,   12), p(-163,   20), p(-163,   17), p(-163,   10), p(-163,    8), p(-163,   -7),
     p(-188,  -16), p(-188,  -10), p(-188,    0), p(-188,    2), p(-188,    3), p(-188,   -4), p(-188,  -11), p(-188,  -16),
-    // pawn structure, fitted: passed on ranks 2 to 7, isolated, doubled, connected
+    // Pawn structure: passed on ranks 2 to 7, isolated, doubled, connected.
     p(   3,    9), p(  -1,   23), p(  -6,   47), p(  15,   61), p(  40,   62), p(  48,   60),
     p(  -6,   -5), p(  -4,  -15), p(   6,    6),
-    // mobility by count of usable squares, fitted: knight 0 to 8, bishop 0 to 13, rook 0 to 14,
-    // queen 0 to 27
+    // Mobility, by number of squares: knight 0 to 8, bishop 0 to 13, rook 0 to 14, queen 0 to 27.
     p( -39,  -34), p( -17,   -9), p(  -8,   -6), p(  -3,   10), p(   2,   15), p(   5,   22), p(  14,   21), p(  22,    2),
     p(  22,  -23),
     p( -56,  -82), p( -28,  -39), p( -12,  -15), p(  -5,    2), p(   0,    6), p(   4,   15), p(   7,   19), p(  16,   17),
@@ -135,8 +140,7 @@ pub static WEIGHTS: [Pair; WEIGHT_COUNT] = [
     p(  -4,   13), p(   1,   20), p(   3,   20), p(   6,   31), p(  14,   35), p(  14,   36), p(  23,   30), p(  29,   34),
     p(  28,   31), p(  33,   29), p(  28,   22), p(  30,   17), p(  21,    8), p(  12,  -11), p(   2,  -10), p(  -5,  -24),
     p(  -9,  -24), p( -11,  -28), p(   0,   -9), p(   0,  -13),
-    // king safety, fitted: attackers on the enemy king's zone 0 to 4, then pawns shielding the king
-    // 0 to 4, four or more sharing the last of each
+    // King safety: 0 to 4 attackers near the enemy king, then 0 to 4 pawns in front of the king.
     p( -49,   -4), p( -45,    5), p( -10,  -21), p(  38,    4), p(  66,   16),
     p( -67,   41), p( -24,   13), p(   9,  -12), p(  42,  -33), p(  40,   -9),
 ];

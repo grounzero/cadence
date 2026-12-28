@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Perft ignores `DirtyPieces`, so it can be unwritten or wrong with every node count still green.
-//! Checked in feature space, where a per-piece replay onto a square another entry vacates gives a 2
-//! or a -1: 28.7% of DFRC castles move only one piece.
+//! `make_move` returns what it changed as `DirtyPieces`, which perft never looks at, so it could be
+//! wrong with every count right. Here the changes are applied to the network's inputs, where taking
+//! off a piece that is not there shows as a -1 and putting on one that is there already shows as a
+//! 2.
 
 mod support;
 
@@ -13,7 +14,7 @@ use support::generative as generate;
 const WALKS: usize = 400;
 const PLIES_PER_WALK: usize = 40;
 
-/// The 768-wide occupancy vector of a position, from one perspective.
+/// How many pieces stand behind each of the network's inputs, which must always be 0 or 1.
 fn occupancy(board: &cadence_core::Board, persp: Colour) -> Vec<i32> {
     let mut v = vec![0i32; NUM_INPUTS];
     for i in 0..64u8 {
@@ -67,7 +68,9 @@ fn dirty_pieces_reproduce_the_feature_space_delta() {
                 let ctx = format!("walk {walk} ply {ply} {uci} {persp:?}\n  from {fen}");
                 let mut v = before.clone();
 
-                // First pass: every subtraction.
+                // `DirtyPieces` asks for every removal before any addition. The order cannot matter
+                // for these inputs, because no move takes off and puts on the same piece on the
+                // same square, so `make_unmake_walk.rs` tests it on the board's squares.
                 for e in entries {
                     if let Some(from) = e.from.get() {
                         let i = feature_index(persp, e.piece, from);
@@ -79,8 +82,6 @@ fn dirty_pieces_reproduce_the_feature_space_delta() {
                         );
                     }
                 }
-                // Second pass: every addition. Never interleaved with the
-                // first: that is the whole ordering contract.
                 for e in entries {
                     if let Some(to) = e.to.get() {
                         let i = feature_index(persp, e.piece, to);
@@ -94,7 +95,6 @@ fn dirty_pieces_reproduce_the_feature_space_delta() {
                 }
                 assert_eq!(v, after, "{ctx}: delta does not reach the post-move vector");
 
-                // And back again.
                 for e in entries {
                     if let Some(to) = e.to.get() {
                         v[feature_index(persp, e.piece, to)] -= 1;
@@ -116,7 +116,8 @@ fn dirty_pieces_reproduce_the_feature_space_delta() {
     }
 }
 
-/// Castling where neither piece moves is unreachable, proved over all 960 arrays.
+/// No castle leaves both pieces where they were, which `castling_layout.rs` checks for all 960
+/// start arrays.
 #[test]
 fn only_a_null_move_produces_an_empty_delta() {
     let seeds = generate::walk_seeds();

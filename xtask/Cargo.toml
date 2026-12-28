@@ -19,7 +19,8 @@ path = "src/main.rs"
 [lints.rust]
 unsafe_code = "forbid"
 
-# A dependency no target uses fails the build. Cargo checks only the normal and build tables.
+# A dependency that no target uses fails the build. Cargo checks only the normal and the build
+# dependencies, not the dev ones.
 [lints.cargo]
 unused_dependencies = "deny"
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One value a stored move, written beside a chunk by a later pass and read by the converter. A
-//! file names the chunk it was made from by that chunk's SHA-256, so it is never laid over another.
+//! A file that adds one value to every move in a chunk, written afterwards into a directory of the
+//! caller's choice and read by the converter. It holds that chunk's SHA-256, so that it can never
+//! be used with a different one.
 
 use crate::crc32::crc32;
 
@@ -11,16 +12,36 @@ pub const FORMAT_VERSION: u16 = 1;
 /// The magic, the version, what the values are, a zero byte and the chunk's SHA-256.
 pub const HEADER_LEN: usize = 40;
 
-/// The handcrafted evaluation of the position a move was played from, from the mover's side.
+/// The handcrafted evaluation of the position before each move, as the mover sees it.
 pub const HANDCRAFTED: u8 = 0;
 
-/// The values file of a chunk file, by name.
+/// The result that the endgame tablebases prove for the mover, with the fifty-move count taken into
+/// account: 1 for a win, 0 for a draw, -1 for a loss, or [`UNPROVEN`].
+pub const PROVEN: u8 = 1;
+
+/// In a [`PROVEN`] file, a position whose result the tablebases do not settle.
+pub const UNPROVEN: i16 = i16::MIN;
+
+/// The score, as the mover sees it, of a second search at positions that training keeps: with the
+/// tablebases at 6 to 9 pieces, or at every such position where a node count was named. A mate or
+/// tablebase result is stored as [`DECIDED_WIN`] or [`DECIDED_LOSS`], and [`UNSEARCHED`] means that
+/// there is no score.
+pub const RESEARCHED: u8 = 2;
+
+/// In a [`RESEARCHED`] file, a position that was not searched again, or whose search did not finish
+/// depth 1.
+pub const UNSEARCHED: i16 = i16::MIN;
+
+/// In a [`RESEARCHED`] file, a mate or tablebase win for the mover, and below it one against.
+pub const DECIDED_WIN: i16 = i16::MAX;
+pub const DECIDED_LOSS: i16 = -i16::MAX;
+
 #[must_use]
 pub fn values_name(chunk: &str) -> String {
     format!("{chunk}.cdv")
 }
 
-/// A chunk's values: one list a game, in the chunk's order, each as long as the game's moves.
+/// There is one list for each game, in the chunk's order, and each is as long as that game's moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     pub what: u8,
@@ -29,8 +50,6 @@ pub struct Values {
 }
 
 impl Values {
-    /// The header, each game's count and values, and a CRC of all before it.
-    ///
     /// # Errors
     ///
     /// A game of more moves than a `u32` counts.
@@ -55,8 +74,8 @@ impl Values {
 
     /// # Errors
     ///
-    /// A file that is short, whose CRC does not hold, of another format or version, or cut inside
-    /// a game.
+    /// A file that is too short, whose CRC does not match, that is of another format or version, or
+    /// that ends inside a game.
     pub fn read(b: &[u8]) -> Result<Values, String> {
         if b.len() < HEADER_LEN + 4 {
             return Err("shorter than a header and a CRC".to_string());

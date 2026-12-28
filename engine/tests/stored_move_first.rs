@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A legal stored move is searched before the node's list is generated, and a cut on it leaves the
-//! list unmade. A warm table, which holds such moves, still finds the mate a cold one finds.
+//! A legal move kept in the table is searched before the node's other moves are generated. Where it
+//! is enough to cut the node off, they never are.
 
 mod support;
 

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The board holds `MAX_PLY` plies of state, so a deeper perft is refused before it makes a move.
-//! Mated roots end at once at any depth, so the refusal is all a test here can wait on.
+//! The board keeps `MAX_PLY` plies of state, so perft must refuse a greater depth before it makes a
+//! move. These tests start from checkmate, where perft ends at once at any depth, so a missing
+//! refusal shows as a failed test and not as a very long run.
 
 use cadence_core::{Board, MAX_PLY, generate_legal, parse_uci, perft, perft_divide};
 
-/// Black to move and mated.
 const MATED: &str = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1";
 
 fn mated() -> Board {
@@ -34,7 +34,7 @@ fn perft_divide_refuses_a_depth_past_max_ply() {
     let _ = perft_divide(&mut mated(), deepest() + 1);
 }
 
-/// White mates in one, so after it the root is mated one ply in.
+/// The board is already one ply in when perft is asked for `MAX_PLY` more, which is one too many.
 #[test]
 #[should_panic(expected = "deeper than the board holds")]
 fn the_limit_counts_the_plies_already_made() {

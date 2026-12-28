@@ -15,34 +15,33 @@ pub enum LoadError {
     },
     Magic,
     Format(u16),
-    /// A hidden width that is none of those this build reads.
     Width(u16),
-    /// A constant of the file's architecture that is not the one this build compiles.
     Architecture {
         field: &'static str,
         file: u16,
         build: u16,
     },
-    /// An input layout byte that names no layout this build reads.
     Inputs(u8),
+    Outputs(u8),
     Reserved,
     Trainer,
     Provenance,
-    /// A net that loads but may not generate data, named by its provenance.
     NotSelfPlay(String),
-    /// A canary net, which loads but may not generate data.
+    NotShipped(String),
     Canary,
-    /// A lane whose bias and 32 largest weights could leave `i16`.
+    /// The bias and the 32 largest weights, one for each piece a board can hold, could together
+    /// leave `i16`.
     Lane {
         lane: usize,
         bound: i64,
     },
-    /// An output weight outside [-127, 127], where the activation times it could leave `i16`.
+    /// Outside -127 to 127, within which the activation's ceiling times the weight always fits
+    /// `i16`.
     OutputWeight {
         index: usize,
         weight: i16,
     },
-    /// A block of the output layer whose worst-case sum could leave `i32`.
+    /// The evaluation adds up a block in `i32`, and this one's largest possible sum does not fit.
     OutputSum {
         bound: i64,
     },
@@ -70,6 +69,7 @@ impl fmt::Display for LoadError {
             LoadError::Trainer => write!(f, "the trainer commit is not 40 lowercase hex digits"),
             LoadError::Provenance => write!(f, "the provenance is not 1 to 32 ASCII characters"),
             LoadError::Canary => write!(f, "a canary net, which may not generate data"),
+            LoadError::NotShipped(name) => write!(f, "trained on {name}, which no build ships"),
             LoadError::NotSelfPlay(name) => {
                 write!(
                     f,
@@ -80,6 +80,12 @@ impl fmt::Display for LoadError {
                 write!(
                     f,
                     "input layout {v}, where this build reads 0 plain, 1 mirrored or 2 king buckets"
+                )
+            }
+            LoadError::Outputs(v) => {
+                write!(
+                    f,
+                    "output layers {v}, where this build reads 0 for one or 8 by piece count"
                 )
             }
             LoadError::Lane { lane, bound } => {

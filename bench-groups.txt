@@ -1,0 +1,9 @@
+# Node counts by group of the bench positions: the bench's, the handcrafted search's, the group.
+# A change that moves a count changes that group's line and leaves every other line as it is.
+   2579326    4365096  standard suite
+   3016144    6663651  openings
+   1050384    1622749  middlegames
+    157432     151267  in check
+    517768    1463358  endings
+    605737    2126886  DFRC start arrays
+   1444373    2227874  DFRC middlegames, reached by play from the arrays

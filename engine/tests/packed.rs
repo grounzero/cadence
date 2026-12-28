@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The packed writer: what a run refuses, how a chunk closes, pauses and stops, what a kill leaves
-//! for `repair`, and that a chunk's records do not depend on the thread count.
+//! The packed writer stores datagen's games in chunks, files whose games can be played again and
+//! checked. These tests cover how a run is refused, paused, stopped or cut off, and what `repair`
+//! can save afterwards.
 
 #![cfg(feature = "packed-datagen")]
 
@@ -12,7 +13,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::chunk::{
     Chunk, GameRecord, HEADER_LEN, KIND_STANDARD, KIND_UNIFORM, TRAILER_LEN, chunk_name,
 };
@@ -25,12 +26,16 @@ use cadence_engine::datagen::packed::{
     self, Build, Settings, build_refusal, chunk_seed, parse_seed, repair, start_kind, utc,
 };
 use cadence_engine::datagen::{HASH_MB, game};
-use cadence_engine::tt::Table;
-use cadence_engine::version::VERSION;
+use cadence_engine::score;
+use cadence_engine::transposition_table::Table;
+use cadence_engine::version::{COMMIT_FULL, MODIFIED, VERSION};
+use cadence_nnue::net::LEELA_MIX;
+use cadence_nnue::{AnyNetwork, Network, Provenance, WIDE};
 
 const SEED: u64 = 0x5eed;
 
-/// A fake game's length once a control file is down, so the writer's poll lands inside the chunk.
+/// How long a fake game takes once a test has written `STOP` or `PAUSE`, so that the writer sees
+/// the file before the chunk is full.
 const GAME: Duration = Duration::from_millis(2);
 
 fn scratch(name: &str) -> support::Scratch {
@@ -45,6 +50,7 @@ fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
         chunk_games,
         standard_share: 50,
         switches: Switches::default(),
+        net: None,
         host: "test".to_string(),
         ahead: 1_024,
         poll: Duration::from_millis(10),
@@ -52,7 +58,7 @@ fn settings(dir: &Path, chunk_games: u32, threads: usize) -> Settings {
     }
 }
 
-/// A clean, known commit, so a test's own working tree is never refused.
+/// Claims a clean, known commit, because a run from a modified tree would be refused.
 fn build() -> Build {
     Build {
         commit_full: "0123456789abcdef0123456789abcdef01234567".to_string(),
@@ -65,7 +71,7 @@ fn build() -> Build {
     }
 }
 
-/// A record the format accepts, played by nothing.
+/// Not a real game, but a record that the format accepts.
 fn fake(index: u32, share: u8) -> GameRecord {
     GameRecord {
         index,
@@ -122,7 +128,8 @@ fn a_run_writes_only_from_a_known_clean_commit() {
     assert!(build_refusal("unknown", true).is_some());
 }
 
-/// The kind is the first draw of the game's stream, so the share decides it and nothing else.
+/// The games are drawn from a fixed seed, so the count is the same every time, and the range only
+/// asks that a share of 50 gives about half.
 #[test]
 fn the_start_kind_follows_the_share() {
     let kinds = |share: u8, games: u64| -> Vec<u8> {
@@ -140,8 +147,8 @@ fn the_start_kind_follows_the_share() {
     assert!((160..=240).contains(&standard), "{standard} of 400");
 }
 
-/// A standard start is the orthodox array for both sides, and a start the screen refuses is drawn
-/// again under the same kind and counted.
+/// A refused start is drawn again as the same kind, so that refusals do not change the share of
+/// standard starts. Array 518 is the standard one.
 #[test]
 fn a_refused_start_is_drawn_again_under_its_kind() {
     let tt = Table::new(HASH_MB).expect("a table");
@@ -169,7 +176,8 @@ fn a_refused_start_is_drawn_again_under_its_kind() {
     assert_eq!(record.refused, 3);
 }
 
-/// Workers finish in any order, and the chunk's records are the same at one thread and at three.
+/// With several threads the games finish in any order, so this shows that they are still written in
+/// the order of their numbers.
 #[test]
 fn a_chunk_holds_the_same_records_at_any_thread_count() {
     let records = |threads: usize| {
@@ -191,8 +199,8 @@ fn a_chunk_holds_the_same_records_at_any_thread_count() {
     assert_eq!(records(3), one);
 }
 
-/// `STOP` stops the handing out, the games handed out finish, and the chunk closes short with its
-/// trailer counting what it holds and its sidecar hashing it.
+/// A stopped run must leave a whole chunk that can be read, and no `.tmp`, however few games it
+/// holds.
 #[test]
 fn stop_closes_a_short_chunk_whole() {
     let dir = scratch("stop");
@@ -226,8 +234,7 @@ fn stop_closes_a_short_chunk_whole() {
     assert!(left.contains(&"STATUS".to_string()) && left.contains(&"datagen.log".to_string()));
 }
 
-/// A pause closes the chunk short, and the run goes on in the next chunk under the same run seed
-/// once the pause is lifted.
+/// The next chunk must go on with the same run, under the same run seed.
 #[test]
 fn a_pause_closes_the_chunk_and_the_run_goes_on_in_the_next() {
     let dir = scratch("pause");
@@ -270,7 +277,8 @@ fn a_pause_closes_the_chunk_and_the_run_goes_on_in_the_next() {
     assert!(log.contains(" paused") && log.contains(" resumed"), "{log}");
 }
 
-/// A `.tmp` waits for `repair`, and a run seed already present would repeat its games.
+/// A `.tmp` holds games that `repair` can still save, and a run with a seed already used in the
+/// directory would play the same games again.
 #[test]
 fn a_run_is_refused_beside_a_tmp_or_its_own_seed() {
     for (name, file, want) in [
@@ -288,7 +296,8 @@ fn a_run_is_refused_beside_a_tmp_or_its_own_seed() {
     }
 }
 
-/// Cut at every byte of its records, a `.tmp` repairs to exactly the records whole before the cut.
+/// A run can be cut off while it writes any byte of its records, so every cut from the end of the
+/// header to the end of the last record is tried.
 #[test]
 fn repair_keeps_exactly_the_whole_records_at_every_cut() {
     let dir = scratch("repair-source");
@@ -316,8 +325,9 @@ fn repair_keeps_exactly_the_whole_records_at_every_cut() {
     }
 }
 
-/// A repair whose first rename fails leaves the `.tmp` as it found it, so a second repair still
-/// keeps every whole record in it.
+/// The `.tmp` may hold the only copy of its games, so a repair whose first rename fails must leave
+/// it as it was. A later failure leaves it cut to its complete records, which can still be
+/// repaired.
 #[test]
 fn a_failed_repair_leaves_the_tmp_as_it_was() {
     let dir = scratch("repair-failed-source");
@@ -347,8 +357,8 @@ fn a_failed_repair_leaves_the_tmp_as_it_was() {
     assert_eq!(chunk.records.len(), 1);
 }
 
-/// `repair` from the command line closes a `.tmp` and says what it did not examine, the skipped
-/// directory sync among it where a directory cannot be synced.
+/// The report must say what `repair` did not check. Where a directory cannot be synced to disk it
+/// must say that too, because the new file name might then not survive a crash.
 #[test]
 fn repair_says_what_it_did_not_examine() {
     let dir = scratch("repair-cli");
@@ -383,8 +393,7 @@ fn repair_says_what_it_did_not_examine() {
     );
 }
 
-/// A game that panics ends the run naming it and leaves its chunk's `.tmp`, holding every record
-/// before it, for `repair`.
+/// The games before the one that panicked must be kept, in a `.tmp` that `repair` can save.
 #[test]
 fn a_panicking_game_leaves_its_chunk_for_repair() {
     let dir = scratch("panic");
@@ -403,8 +412,8 @@ fn a_panicking_game_leaves_its_chunk_for_repair() {
     assert_eq!(chunk.records.len(), 3);
 }
 
-/// Game 0 is held until the others have started every game the window allows, and a while longer,
-/// so a game handed out past the window shows in what had started.
+/// Game 0 is held back until the others have started every game they are allowed to, and for a
+/// while longer, so that a game started too early would be seen.
 #[test]
 fn no_game_is_handed_out_further_ahead_than_the_window() {
     const AHEAD: u32 = 8;
@@ -443,7 +452,6 @@ fn no_game_is_handed_out_further_ahead_than_the_window() {
     assert_eq!(chunk.records.len(), 64);
 }
 
-/// `STATUS` counts what was written, by kind, and the header carries the share asked for.
 #[test]
 fn the_status_counts_what_was_written_and_the_header_carries_the_share() {
     let dir = scratch("status");
@@ -484,8 +492,8 @@ fn utc_names_the_civil_date_and_time() {
     assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
 }
 
-/// A run with no seed would repeat another's games, so the command line is refused and nothing is
-/// written.
+/// Two runs with one seed play the same games, so there is no default. The user must give a seed or
+/// ask for a new one with `fresh`.
 #[test]
 fn the_command_line_needs_a_run_seed() {
     let dir = scratch("cli");
@@ -503,11 +511,70 @@ fn the_command_line_needs_a_run_seed() {
     assert_eq!(left, [] as [&str; 0], "written without a seed");
 }
 
-// ---------------------------------------------------------------------------
-// The walk: datagen's own search along a recorded game
-// ---------------------------------------------------------------------------
+/// Each command must refuse before it writes anything. `run` refuses a build from a modified tree
+/// or an unknown commit first, so that reason is expected of it instead.
+#[test]
+fn each_command_refuses_a_named_net_not_trained_on_self_play() {
+    let dir = scratch("named-net");
+    let file = dir.join("mix.cdnn");
+    let mix = Provenance::External(LEELA_MIX.to_string());
+    std::fs::write(&file, Network::seeded(3, mix).to_bytes()).expect("writes");
+    let out = dir.join("out");
+    let (net, out_text) = (file.display().to_string(), out.display().to_string());
+    let (net, o) = (net.as_str(), out_text.as_str());
+    let commands = [
+        &[
+            "run",
+            "--out",
+            o,
+            "--run-seed",
+            "1",
+            "--host",
+            "test",
+            "--net",
+            net,
+        ][..],
+        &["verify", o, "--net", net][..],
+        &[
+            "values",
+            o,
+            "--what",
+            "researched",
+            "--syzygy",
+            o,
+            "--out",
+            o,
+            "--net",
+            net,
+        ][..],
+        &["walk", "--net", net][..],
+    ];
+    let mut refused = Vec::new();
+    for args in commands {
+        let ran = Command::new(support::binary())
+            .arg("datagen")
+            .args(args)
+            .output()
+            .expect("runs");
+        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
+        refused.push((args[0], ran.status.code(), err));
+    }
+    let left = out.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    let want = format!("--net {net}: trained on {LEELA_MIX}, not self-play");
+    let build = build_refusal(COMMIT_FULL, MODIFIED);
+    for (command, code, err) in refused {
+        let said = match (command, build) {
+            ("run", Some(why)) => why.to_string(),
+            _ => want.clone(),
+        };
+        assert_eq!(code, Some(2), "{command}: {err}");
+        assert!(err.contains(&said), "{command}: {err}");
+    }
+    assert!(!left, "written under a refused net");
+}
 
-/// A recorded game's start, its random plies played, and its moves, decoded along the way.
+/// Returns the position after the game's random opening moves, and the moves played from there.
 fn start_and_moves(
     record: &GameRecord,
 ) -> (cadence_core::position::Board, Vec<cadence_core::Move>) {
@@ -530,13 +597,15 @@ fn start_and_moves(
     (board, moves)
 }
 
-/// Walked from its start at datagen's node count, a recorded game gives exactly the move and score
-/// the record holds at every position, under each setting of datagen's switches.
+/// A walk searches every position of the game again, so it must find exactly the moves and scores
+/// that were recorded. The net is made up here, because the one the build ships may not be allowed
+/// to generate data.
 #[test]
 fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
     use cadence_dataset::chunk::{NO_SCORE, encode_move};
     use cadence_engine::position::Position;
-    let net = packed::shipped_net().expect("the shipped net may generate");
+    let bytes = Network::<WIDE>::generate(13, Provenance::SelfPlay).to_bytes();
+    let net = AnyNetwork::for_datagen(&bytes).expect("a self-play net may generate data");
     let tt = Table::new(HASH_MB).expect("a datagen table");
     for (index, stand_pat_fail_soft, table_margins) in [
         (0, false, false),
@@ -548,12 +617,9 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             stand_pat_fail_soft,
             table_margins,
         };
-        let record = packed::play(SEED, index, 50, switches, &tt, net.as_ref());
+        let record = packed::play(SEED, index, 50, switches, &tt, Some(&net));
         let (board, moves) = start_and_moves(&record);
-        let mut position = match &net {
-            Some(net) => Position::with_net(board, net.clone()),
-            None => Position::new(board),
-        };
+        let mut position = Position::with_net(board, net.clone());
         let walked = game::walk(
             &mut position,
             &moves,
@@ -567,7 +633,9 @@ fn a_walk_along_a_recorded_game_finds_the_record_s_moves_and_scores() {
             "game {index}: one search a move"
         );
         for (ply, (&(bits, score), &(m, s))) in record.moves.iter().zip(&walked).enumerate() {
-            let s = s.map_or(NO_SCORE, |s| i16::try_from(s).expect("a recorded score"));
+            let s = s.map_or(NO_SCORE, |l| {
+                i16::try_from(score::value(l.score())).expect("a recorded score")
+            });
             assert_eq!(
                 (encode_move(m), s),
                 (bits, score),

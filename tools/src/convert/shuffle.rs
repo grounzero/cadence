@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two-pass shuffle on disk: records dealt to bucket files, each shuffled whole and appended.
+//! Shuffles more records than memory can hold. Each record is dealt at random to one of many bucket
+//! files, and each file is later shuffled in memory and appended to the output.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
-use cadence_core::rng::Rng;
+use cadence_core::random::Rng;
 use cadence_dataset::sha256::Sha256;
 use cadence_dataset::trainer::RECORD_LEN;
 
-/// Files each split's records are dealt to as they are kept, each read whole later: about 0.5 GB
-/// a training bucket at two billion positions, and 144 files open, inside a default limit of 256.
+/// The bucket files of each split. At two billion positions a training bucket is about 0.5 GB, and
+/// 144 open files stay under a default limit of 256.
 pub(super) const TRAIN_BUCKETS: usize = 128;
 pub(super) const HOLDOUT_BUCKETS: usize = 16;
 
-/// A two-pass shuffle: each record dealt to a bucket by a seeded draw, then each bucket shuffled
-/// whole and appended in turn, a uniform permutation when the deal and each shuffle are.
+/// The result is as random as one shuffle of everything, because the deal and the shuffle of each
+/// bucket are both uniform.
 pub(super) struct Buckets {
     pub(super) dir: PathBuf,
     pub(super) files: Vec<BufWriter<File>>,
@@ -53,8 +54,7 @@ impl Buckets {
         self.counts.iter().sum()
     }
 
-    /// Each bucket shuffled with `rng` and appended to `out` in turn, then removed; the file is
-    /// synced and its SHA-256 returned.
+    /// Returns the SHA-256 of what it wrote, once the file is synced.
     pub(super) fn drain(self, out: &Path, rng: &mut Rng) -> Result<[u8; 32], String> {
         let failed = |e: io::Error| format!("{}: {e}", out.display());
         let n = self.files.len();
@@ -83,7 +83,7 @@ impl Buckets {
     }
 }
 
-/// Fisher-Yates from the recorded seed, so the same seed gives the same bytes.
+/// The same seed must give the same bytes, so every draw comes from `rng`.
 pub(super) fn shuffle<T>(items: &mut [T], rng: &mut Rng) {
     for i in (1..items.len()).rev() {
         let j = rng.below(i + 1);
@@ -93,14 +93,12 @@ pub(super) fn shuffle<T>(items: &mut [T], rng: &mut Rng) {
 
 #[cfg(test)]
 mod tests {
-    use cadence_core::rng::Rng;
+    use cadence_core::random::Rng;
     use cadence_dataset::sha256::sha256;
     use cadence_dataset::trainer::RECORD_LEN;
 
     use super::Buckets;
 
-    /// Every record dealt and drained comes out once, in an order its two seeds fix, and the digest
-    /// returned is the file's.
     #[test]
     fn buckets_return_every_record_once_in_an_order_the_seeds_fix() {
         let dir =
@@ -149,7 +147,6 @@ mod tests {
         }
     }
 
-    /// Three records through four buckets come out in each of their six orders about as often.
     #[test]
     fn the_two_pass_shuffle_is_uniform_over_three_records() {
         let dir =
@@ -171,7 +168,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(seen.len(), 6, "{seen:?}");
-        // 200 each is expected, its standard deviation about 13.
+        // Each order is expected 200 times, with a standard deviation of about 13.
         for (order, n) in &seen {
             assert!((140..=260).contains(n), "{order:?} came {n} times in 1,200");
         }

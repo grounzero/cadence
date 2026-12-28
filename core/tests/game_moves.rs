@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `play` is the only way a key reaches `game_history()`, which no `MAX_PLY` bounds. `duplicate`
-//! must carry the placement, the state stack at its ply, and the history.
+//! `play` makes a move of the game and `make_move` a move of the search, and only `play` adds to
+//! `game_history()`, which can grow longer than `MAX_PLY`. `duplicate` must copy the pieces, the
+//! search's moves so far and that history.
 
 mod support;
 
@@ -10,7 +11,6 @@ use cadence_core::position::Board;
 use cadence_core::{FenStyle, MAX_PLY, Move, generate_legal};
 use support::generative::{Rng, fingerprint, legal};
 
-/// A random legal move, or `None` at a terminal position.
 fn random_move(board: &Board, rng: &mut Rng) -> Option<Move> {
     let moves = legal(board);
     if moves.is_empty() {
@@ -20,8 +20,9 @@ fn random_move(board: &Board, rng: &mut Rng) -> Option<Move> {
     }
 }
 
-/// The played board must stay at ply zero with a history of exactly the keys it left, oldest first.
-/// Past `MAX_PLY` it is checked against a key recomputed from the placement instead.
+/// Plays the same moves with `play` and with `make_move` and compares the two boards. `make_move`
+/// can only go to `MAX_PLY`, so after that only the played board's own keys, history and ply are
+/// checked.
 fn walk_and_check(fen: &str, seed: u64, plies: usize) -> usize {
     let mut played = Board::from_fen(fen).expect("fen parses");
     let mut made = Board::from_fen(fen).expect("fen parses");
@@ -67,7 +68,8 @@ fn play_advances_the_game_history_and_keeps_the_root_at_ply_zero() {
     }
 }
 
-/// A history bounded by the stack is the bug the two-sequence split exists to prevent.
+/// A game can be longer than the search's stack of positions, which is why the history is kept
+/// apart from it.
 #[test]
 fn game_history_is_not_bounded_by_max_ply() {
     let target = MAX_PLY + 60;
@@ -86,8 +88,7 @@ fn game_history_is_not_bounded_by_max_ply() {
 
 #[test]
 fn play_in_a_dfrc_game_records_castles_like_any_other_move() {
-    // The corpus's arrays that can castle at their first move: the castle
-    // is played as a game move, then the walk goes on from there.
+    // These arrays can castle on the first move, so a castle is certain to be played.
     for case in support::immediate_castles() {
         let mut board = Board::from_fen(&case.fen).expect("dfrc fen parses");
         let castle = support::legal_move_named(&case.fen, &case.fen, &case.castling);
@@ -127,7 +128,6 @@ fn duplicate_is_equal_and_independent() {
     assert_eq!(copy.halfmove_clock(), original.halfmove_clock());
     assert_eq!(copy.fullmove_number(), original.fullmove_number());
 
-    // Mutating the copy leaves the original alone, in both directions.
     let before = fingerprint(&original);
     let m = random_move(&copy, &mut rng).expect("not terminal");
     copy.make_move(m);
@@ -143,7 +143,7 @@ fn duplicate_is_equal_and_independent() {
     assert_eq!(fingerprint(&copy), before);
 }
 
-/// So a duplicate taken mid-line can unmake back to the root.
+/// A copy made in the middle of a search must be able to take its moves back to the root.
 #[test]
 fn duplicate_carries_the_search_stack() {
     let mut board = Board::from_fen(START_FEN).expect("startpos parses");
@@ -163,7 +163,6 @@ fn duplicate_carries_the_search_stack() {
     }
     assert_eq!(copy.ply(), 0);
     assert_eq!(fingerprint(&copy), root);
-    // And the original is still at the end of the line.
     assert_eq!(board.ply(), 6);
 }
 
@@ -186,8 +185,7 @@ fn by_uci(board: &Board, uci: &str) -> Move {
         .unwrap_or_else(|| panic!("{uci} is not legal in {}", board.to_fen(FenStyle::XFen)))
 }
 
-/// The move number stops at the most it holds, and every move unmade from there restores the number
-/// it was made at, null moves and game moves included.
+/// The move number stops at 65535, so taking a move back cannot simply subtract one.
 #[test]
 fn the_move_number_saturates_and_unmakes_exactly() {
     let mut board = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 65534").expect("fen parses");

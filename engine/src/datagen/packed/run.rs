@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The run: chunk after chunk until `STOP`, paused by files, with its log and `STATUS` line.
+//! Writes one chunk after another until a `STOP` file appears in the directory, waits while a
+//! `PAUSE` file is there, and keeps a log and a one-line `STATUS` file.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -13,25 +14,26 @@ use cadence_dataset::chunk::GameRecord;
 
 use super::chunk::write_chunk;
 use super::settings::{Build, Settings, build_refusal};
-use crate::tt::Table;
+use crate::transposition_table::Table;
 
-/// What plays one game, so a test can play a cheap one or make one panic.
+/// Plays one game from its chunk's seed, its index and the share of standard starts. It is passed
+/// in so that a test can play a cheap game or make one panic.
 pub type Player<'a> = dyn Fn(u64, u32, u8, &Table) -> GameRecord + Sync + 'a;
 
-/// Chunks written and games in them, by start kind.
+/// `games` counts the uniform starts first and then the standard ones.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
     pub chunks: u32,
     pub games: [u64; 2],
 }
 
-/// Until `STOP`: a chunk is closed at its planned count or short on a control file, and the run
-/// sleeps through a pause and goes on in the next chunk.
+/// A pause or a stop closes the chunk in hand short, and after a pause the run goes on in the next
+/// chunk.
 ///
 /// # Errors
 ///
-/// A refused build, a directory holding a `.tmp` or this run seed's files, a file that cannot be
-/// written, or a game that panicked, whose chunk is left as a `.tmp` for `repair`.
+/// A refused build or setting, a directory holding a `.tmp` or this run seed's files, a file that
+/// cannot be written, or a game that panicked, whose chunk is left as a `.tmp` for `repair`.
 pub fn run(settings: &Settings, build: &Build, player: &Player<'_>) -> Result<Written, String> {
     if let Some(why) = build_refusal(&build.commit_full, build.modified) {
         return Err(why.to_string());
@@ -86,7 +88,8 @@ fn check_settings(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// No `.tmp` waits for `repair`, and no file already carries this run seed.
+/// A `.tmp` must be repaired before a run starts beside it. A run seed used twice would give chunks
+/// of the same names, and the same games if nothing else changed.
 fn check_dir(dir: &Path, run_seed: u64) -> Result<(), String> {
     let prefix = format!("{run_seed:016x}-");
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
@@ -115,7 +118,8 @@ pub(super) enum Control {
     Stop,
 }
 
-/// `STOP` first, then any `PAUSE*`, each writer of a pause owning its own file.
+/// `STOP` is checked first, because it must end a paused run too. Any name that starts with `PAUSE`
+/// counts, so that everything that wants a pause can hold it with a file of its own.
 pub(super) fn control(dir: &Path) -> Result<Control, String> {
     if dir.join("STOP").exists() {
         return Ok(Control::Stop);
@@ -135,7 +139,8 @@ pub(super) fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// `YYYY-MM-DDThh:mm:ssZ` from Unix seconds, by the civil calendar's day count.
+/// `YYYY-MM-DDThh:mm:ssZ` from Unix seconds. The arithmetic counts days in years that begin in
+/// March, so that a leap day is the last day of its year.
 #[must_use]
 pub fn utc(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
@@ -157,7 +162,6 @@ pub fn utc(secs: u64) -> String {
     )
 }
 
-/// One timestamped line per chunk closed and per pause and resume.
 pub(super) fn log(dir: &Path, line: &str) -> Result<(), String> {
     let path = dir.join("datagen.log");
     let mut file = File::options()
@@ -168,7 +172,7 @@ pub(super) fn log(dir: &Path, line: &str) -> Result<(), String> {
     writeln!(file, "{} {line}", utc(unix_now())).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The `STATUS` line, rewritten whole so a reader never sees half of one.
+/// Written to another file and renamed to `STATUS`, so that a reader never sees half a line.
 pub(super) struct Status {
     run_seed: u64,
     start: Instant,

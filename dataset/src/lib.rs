@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One definition of how the writer, the checks and the converter hash and frame training data.
+//! How training data is stored and checked, in one place so that every program that writes or reads
+//! it does so in the same way.
 
 #![forbid(unsafe_code)]
 

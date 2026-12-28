@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Two Chess960 positions with the same pieces and rights bits can castle with different rooks, so
-//! the key names the rook; a standard layout's rooks add nothing, which keeps every standard key.
+//! Two Chess960 positions can have the same pieces and the same rights and still castle with
+//! different rooks, so the key must say which rook. A rook on its standard file adds nothing to the
+//! key, so positions from ordinary chess need only the rights.
 
 mod support;
 
@@ -9,7 +10,7 @@ use cadence_core::types::File;
 use cadence_core::{CastlingRights, START_FEN, Square, zobrist};
 use support::board;
 
-/// White may castle queenside, with the rook on a1 in the first and the rook on b1 in the second.
+/// White may castle queenside with the a1 rook here, and with the b1 rook in `WITH_B`.
 const WITH_A: &str = "4k3/8/8/8/8/8/8/RR2K3 w A - 0 1";
 const WITH_B: &str = "4k3/8/8/8/8/8/8/RR2K3 w B - 0 1";
 
@@ -21,7 +22,6 @@ fn rights_held_by_different_rooks_are_different_keys() {
     assert_ne!(a.key(), b.key());
 }
 
-/// Each right's rook off its standard file is a key of its own, and on it adds nothing.
 #[test]
 fn a_rook_key_is_zero_on_the_standard_file_alone() {
     let mut seen = Vec::new();
@@ -41,7 +41,6 @@ fn a_rook_key_is_zero_on_the_standard_file_alone() {
     assert_eq!(seen.len(), count, "two rook keys are equal");
 }
 
-/// The pieces and the rights set alone, as every key was before the rooks were named.
 #[test]
 fn a_standard_layout_keys_its_rights_alone() {
     let b = board(START_FEN);

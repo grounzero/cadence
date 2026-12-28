@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The options a binary lists in answer to `uci`, in order: the fourteen a release lists, then for a
-# tune's build the parameters its `cadence spsa` prints. Usage: check-uci-options.sh BINARY [tune]
+# Checks the options a binary lists in answer to `uci`, and their order: the fourteen a release has,
+# then in a tune's build the parameters that its `cadence spsa` prints. Usage: check-uci-options.sh
+# BINARY [tune]
 set -eu
 bin=$1
 want='UCI_Chess960
