@@ -63,20 +63,18 @@ It asks before building from source, installing Rust, changing your PATH or down
 #### Windows (PowerShell)
 
 ```powershell
-Invoke-WebRequest https://github.com/grounzero/cadence/releases/latest/download/install.ps1 -OutFile install.ps1 -UseBasicParsing
-powershell -ExecutionPolicy Bypass -File install.ps1
+irm https://github.com/grounzero/cadence/releases/latest/download/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 #### Linux, macOS, or Windows with Git Bash or WSL
 
 ```sh
-curl -fsSLO https://github.com/grounzero/cadence/releases/latest/download/install.sh
-bash install.sh
+curl -fsSL https://github.com/grounzero/cadence/releases/latest/download/install.sh | bash
 ```
 
 #### Install script options
 
-Both scripts take the same flags.
+Both scripts take the same flags, added at the end: `| bash -s -- --tables`, or `install.ps1 --tables`.
 
 | Flag | What it does |
 |---|---|
