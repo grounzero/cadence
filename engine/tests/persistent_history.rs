@@ -8,7 +8,7 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_engine::search::{Learned, Limits};
+use cadence_engine::search::{Learned, Limits, Search};
 use support::table;
 
 /// Deep enough that every history table is written and that a different move order changes the node
@@ -47,6 +47,29 @@ fn nodes_with(fen: &str, learned: &mut Learned) -> u64 {
     search.swap_learned(learned);
     assert_eq!(search.completed_depth(), DEPTH, "{fen}: depth not reached");
     search.nodes()
+}
+
+/// A game gives its tables to each search and takes them back, where the other tests lend them. The
+/// second search shows that they came back, because it plays differently from the first.
+#[test]
+fn a_search_given_the_learned_tables_plays_as_one_that_is_lent_them() {
+    let fen = support::standard_fen("kiwipete");
+    let mut lent = Learned::new();
+    let wanted = [nodes_with(&fen, &mut lent), nodes_with(&fen, &mut lent)];
+    assert_ne!(
+        wanted[0], wanted[1],
+        "{fen}: the learned tables change nothing"
+    );
+    let mut given = Learned::new();
+    for nodes in wanted {
+        let stop = AtomicBool::new(false);
+        let tt = table();
+        let mut search = Search::with_learned(&stop, &tt, given);
+        search.set_limits(Limits::depth(DEPTH));
+        search.run(&mut support::position(&fen), &mut Vec::new());
+        assert_eq!(search.nodes(), nodes, "{fen}");
+        given = search.into_learned();
+    }
 }
 
 /// `swap_learned` exchanges the two sets, so after the second call the search has its own empty

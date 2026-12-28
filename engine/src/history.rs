@@ -51,14 +51,14 @@ pub fn shift(tunables: &Tunables, history: i32) -> i32 {
 
 /// Kept on the heap because it is 16 KiB, and `Search`, which holds it, is returned by value.
 pub struct History {
-    rows: Box<[Row<SPAN>]>,
+    rows: Box<[Row]>,
 }
 
 /// Starts on a cache line, so that each run of 64 scores, one for every square, fills two lines and
 /// never touches a third.
 #[derive(Clone, Copy)]
 #[repr(align(64))]
-pub(crate) struct Row<const N: usize>(pub(crate) [i16; N]);
+struct Row([i16; SPAN]);
 
 // No score passes `HISTORY_MAX`, so an update can store one as an `i16` without loss.
 const _: () = assert!(HISTORY_MAX <= i16::MAX as i32);

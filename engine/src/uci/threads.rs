@@ -115,7 +115,7 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
     let mut helpers = Vec::with_capacity(threads.saturating_sub(1));
     // Draining moves the sets out and leaves the vector its memory, so that pushing them back
     // allocates nothing.
-    for (worker_index, mut helper_learned) in (1..threads).zip(go.learned.drain(1..)) {
+    for (worker_index, helper_learned) in (1..threads).zip(go.learned.drain(1..)) {
         let mut helper_board = go.board.fork();
         let helper_stop = Arc::clone(go.stop);
         let helper_ponder_hit = Arc::clone(go.ponder_hit);
@@ -127,8 +127,7 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
             .name(format!("search-helper-{worker_index}"))
             .spawn(move || {
                 let mut sink = std::io::sink();
-                let mut search = Search::new(&helper_stop, &helper_tt);
-                search.swap_learned(&mut helper_learned);
+                let mut search = Search::with_learned(&helper_stop, &helper_tt, helper_learned);
                 given.apply(
                     &mut search,
                     &helper_ponder_hit,
@@ -139,8 +138,7 @@ pub(super) fn parallel_search(mut go: ParallelGo<'_>) -> (Move, Vec<Move>) {
                 #[cfg(feature = "counters")]
                 report_given(worker_index, &search);
                 search.run_in_current_generation(&mut helper_board, &mut sink);
-                search.swap_learned(&mut helper_learned);
-                helper_learned
+                search.into_learned()
             });
         match result {
             Ok(helper) => helpers.push(helper),
@@ -171,9 +169,8 @@ fn primary_search(go: &mut ParallelGo<'_>, nodes: Option<&[AtomicU64]>) -> (Move
         answer: go.answer,
         out: std::io::stdout(),
     };
-    let mut search = Search::new(go.stop, go.tt);
+    let mut search = Search::with_learned(go.stop, go.tt, go.learned.remove(0));
     search.set_standing(&go.answer.standing);
-    search.swap_learned(&mut go.learned[0]);
     let tables = go.tables.map(|t| &**t);
     Given::of(go).apply(&mut search, go.ponder_hit, go.root_filter, tables);
     if let Some(nodes) = nodes {
@@ -187,7 +184,7 @@ fn primary_search(go: &mut ParallelGo<'_>, nodes: Option<&[AtomicU64]>) -> (Move
         best = search.sample(policy, go.board, &mut out);
     }
     let pv = search.pv().to_vec();
-    search.swap_learned(&mut go.learned[0]);
+    go.learned.insert(0, search.into_learned());
     (best, pv)
 }
 

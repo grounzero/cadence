@@ -313,19 +313,19 @@ struct Heuristics {
     corrhist: CorrectionHistory,
     /// `None` in check, where a static evaluation is not worth comparing with.
     evals: [Option<Score>; MAX_PLY],
-    /// True while a caller's tables are on loan through [`Search::swap_learned`], so `clear` must
-    /// leave them alone.
+    /// True while the learned tables are a game's own, through [`Search::with_learned`] or
+    /// [`Search::swap_learned`], so `clear` must leave them alone.
     kept: bool,
 }
 
 impl Heuristics {
-    fn new() -> Self {
+    fn new(learned: Learned) -> Self {
         Heuristics {
             killers: [[Move::NULL; 2]; MAX_PLY],
-            history: History::new(),
-            conthist: ContinuationHistory::new(),
+            history: learned.history,
+            conthist: learned.conthist,
             frames: [None; MAX_PLY],
-            corrhist: CorrectionHistory::new(),
+            corrhist: learned.corrhist,
             evals: [None; MAX_PLY],
             kept: false,
         }
@@ -501,11 +501,24 @@ impl<'a> Search<'a> {
     pub fn new(stop: &'a AtomicBool, tt: &'a Table) -> Search<'a> {
         Search::with_settings(stop, tt, Play)
     }
+
+    /// Starts from a game's learned tables, so that no move pays for making empty ones that are
+    /// thrown away. [`Search::into_learned`] gives them back.
+    #[must_use]
+    pub fn with_learned(stop: &'a AtomicBool, tt: &'a Table, learned: Learned) -> Search<'a> {
+        let mut search = Search::build(stop, tt, learned);
+        search.heuristics.kept = true;
+        search
+    }
 }
 
 impl<'a, S: Settings> Search<'a, S> {
     #[must_use]
     pub fn with_settings(stop: &'a AtomicBool, tt: &'a Table, _settings: S) -> Self {
+        Search::build(stop, tt, Learned::new())
+    }
+
+    fn build(stop: &'a AtomicBool, tt: &'a Table, learned: Learned) -> Self {
         Search {
             limits: Limits::default(),
             stop,
@@ -524,7 +537,7 @@ impl<'a, S: Settings> Search<'a, S> {
             clock: Clock::new(),
             run: Run::new(),
             table: PvTable::new(),
-            heuristics: Heuristics::new(),
+            heuristics: Heuristics::new(learned),
             slots: vec![[Slot::default(); MAX_MOVES]; MAX_PLY].into_boxed_slice(),
             pawns: PawnCache::new(),
             root_depth: 0,
@@ -643,6 +656,17 @@ impl<'a, S: Settings> Search<'a, S> {
         std::mem::swap(&mut self.heuristics.conthist, &mut learned.conthist);
         std::mem::swap(&mut self.heuristics.corrhist, &mut learned.corrhist);
         self.heuristics.kept = !self.heuristics.kept;
+    }
+
+    /// Gives the learned tables back to the game, so that its next move starts from what this
+    /// search has learned.
+    #[must_use]
+    pub fn into_learned(self) -> Learned {
+        Learned {
+            history: self.heuristics.history,
+            conthist: self.heuristics.conthist,
+            corrhist: self.heuristics.corrhist,
+        }
     }
 
     /// Anything added to `Search` must be reset here or written before it is read, or one search
