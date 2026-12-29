@@ -35,6 +35,11 @@ $TablesBytes = 983957920
 # The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
 # version must be changed here too.
 $InstallerVersion = '0.7.2'
+# What a run returns when something does not match the release, when a download failed, and when
+# Cadence cannot run here. A wrong option returns 2, and any other stop returns 1.
+$NotTheRelease = 3
+$NotDownloaded = 4
+$CannotRun = 5
 
 $script:Yes = $false
 $script:KeepLog = $false
@@ -49,6 +54,7 @@ $script:Tables = $false
 $script:TestUrls = $false
 $script:Stopped = $false
 $script:Failed = $false
+$script:StopCode = 1
 $script:Why = ''
 $script:Built = ''
 $script:Id = ''
@@ -150,7 +156,7 @@ if ($env:PROCESSOR_ARCHITEW6432) { $machine = $env:PROCESSOR_ARCHITEW6432 }
 switch ($machine) {
     'AMD64' { $Arch = 'x86_64' }
     'ARM64' { $Arch = 'aarch64' }
-    default { Write-Host "This processor, $machine, is not one Cadence is built for."; exit 1 }
+    default { Write-Host "This processor, $machine, is not one Cadence is built for."; exit $CannotRun }
 }
 if (-not $env:LOCALAPPDATA) { Write-Host 'LOCALAPPDATA is not set, so give --dir.'; exit 1 }
 $AppDir = Join-Path $env:LOCALAPPDATA 'Cadence'
@@ -216,15 +222,17 @@ function Write-Log([string]$Text) { Add-Content -Path $Log -Value (Hide-Home $Te
 function Say([string]$Text) { Write-Host $Text; Write-Log $Text }
 function Step([string]$Text) { Say ''; Say "== $Text" }
 
-function Fail([string]$Text) {
+function Fail([string]$Text, [int]$Code = 1) {
     Say "Error: $Text"
     $script:Failed = $true
+    $script:StopCode = $Code
     throw 'cadence-install-stopped'
 }
 
-function Stop-Install([string]$Text) {
+function Stop-Install([string]$Text, [int]$Code = 1) {
     Say $Text
     $script:Stopped = $true
+    $script:StopCode = $Code
     throw 'cadence-install-stopped'
 }
 
@@ -341,7 +349,7 @@ function Invoke-Limited([string]$Binary, [string]$Arguments, [string]$Feed, [int
         if ($number -in @(5, 225, 1260, 4551)) {
             $script:KeepLog = $true
             Say "Windows blocked $name from running. This is most likely application control or antivirus software, which managed machines often have."
-            Stop-Install "Installing Cadence here needs this machine's administrator, or a machine without that policy."
+            Stop-Install "Installing Cadence here needs this machine's administrator, or a machine without that policy." $CannotRun
         }
         # These mean a file that is not a program, or a program for another processor.
         if ($number -in @(193, 216)) { return @{ Code = -1; Out = ''; Failed = 'which does not take it for a program' } }
@@ -505,9 +513,9 @@ function Confirm-System {
         if (-not $avx512f) { $missing += 'AVX-512F' }
         if ($avx512bw -eq $false) { $missing += 'AVX-512BW' }
         $missing += $lacks
-        Fail "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $($missing -join ', ')"
+        Fail "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $($missing -join ', ')" $CannotRun
     } elseif ($script:Build -eq 'avx2' -and $lacks.Count -gt 0) {
-        Fail "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $($lacks -join ', ')"
+        Fail "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $($lacks -join ', ')" $CannotRun
     } elseif ($script:Build) {
         Say "The $script:Build build, as asked."
     } elseif ($avx512) {
@@ -679,7 +687,7 @@ function Invoke-RetryOnce([string]$What, [scriptblock]$Attempt) {
 # Stops the run when a download has failed four times, for the network or for an error at the
 # server. The tablebases' downloads use it too, after Cadence is installed.
 function Stop-Offline([string]$What, [string]$Trouble) {
-    Fail "could not download $What$Trouble, after trying four times. $NetworkHint"
+    Fail "could not download $What$Trouble, after trying four times. $NetworkHint" $NotDownloaded
 }
 
 $NetworkHint = 'Check the network connection, or a proxy or firewall in the way, then run this again'
@@ -690,7 +698,7 @@ function Stop-Tampered([string]$Detail) {
     Say "$Detail."
     Say 'The file may be corrupt, or tampered with on its way here, so it is not installed, and Cadence is not built from source in its place.'
     Say "Run this again to download it afresh. If the same happens, report it: $IssuesUrl"
-    Fail 'the download does not match the release, so nothing was installed'
+    Fail 'the download does not match the release, so nothing was installed' $NotTheRelease
 }
 
 # Fetches a release file into the work folder, and returns what Invoke-Fetch does.
@@ -712,7 +720,7 @@ function Get-ReleaseSums([switch]$Tolerant) {
         return $false
     }
     if ($fetched.Rc -eq 2) { Stop-Offline "release $($script:Version)'s SHA256SUMS" $fetched.Trouble }
-    Fail "release $($script:Version) publishes no checksum file$($fetched.Trouble), so none of its binaries can be checked; if the release exists, --source builds it from source at its tag"
+    Fail "release $($script:Version) publishes no checksum file$($fetched.Trouble), so none of its binaries can be checked; if the release exists, --source builds it from source at its tag" $NotTheRelease
 }
 
 # Returns the file that has this SHA-256 in SHA256SUMS, or an empty string.
@@ -873,7 +881,7 @@ function Test-Binary {
     if ($script:Build -ne 'generic' -and -not $script:Asked) { Say '--generic takes the generic build instead, for any x86-64 with POPCNT.' }
     # A user would report this case, so the log is kept, as it is for a binary that Windows refused.
     $script:KeepLog = $true
-    Stop-Install "Nothing was installed. --source builds Cadence $($script:Version) from source here instead."
+    Stop-Install "Nothing was installed. --source builds Cadence $($script:Version) from source here instead." $CannotRun
 }
 
 # Checks a release binary against SHA256SUMS, its attestation and its bench, and leaves it in Built
@@ -979,7 +987,7 @@ function Install-Rustup {
     $init = Join-Path $Work 'rustup-init.exe'
     $fetched = Invoke-Fetch "https://win.rustup.rs/$rustupArch" $init
     if ($fetched.Rc -eq 2) { Stop-Offline 'rustup-init.exe' $fetched.Trouble }
-    if ($fetched.Rc -ne 0) { Fail "could not download rustup-init.exe$($fetched.Trouble)" }
+    if ($fetched.Rc -ne 0) { Fail "could not download rustup-init.exe$($fetched.Trouble)" $NotDownloaded }
     if ((Invoke-Logged $init @('-y', '--default-toolchain', 'none')) -ne 0) { Fail "rustup's install failed" }
     $env:Path = "$CargoBin;$env:Path"
     if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) { Fail 'rustup is still not found after its install' }
@@ -1024,7 +1032,7 @@ function Resolve-Tag {
         foreach ($line in $listing) { Write-Log "$line" }
         return @{ Rc = 2; Lines = @() }
     }
-    if ($listed.Rc -ne 0) { Fail "could not list the releases at $RepoUrl, after trying four times. $NetworkHint" }
+    if ($listed.Rc -ne 0) { Fail "could not list the releases at $RepoUrl, after trying four times. $NetworkHint" $NotDownloaded }
     $tags = @($listed.Lines | ForEach-Object { "$_" -replace '^.*refs/tags/', '' })
     if ($tags -notcontains $script:Version) {
         if ($script:Version.Contains('+')) { Fail "there is no test base $script:Version at $RepoUrl" }
@@ -1038,7 +1046,7 @@ function Resolve-Tag {
     }
     if ($script:Version.Contains('+')) { return }
     if ($script:Tagged -cnotmatch '^[0-9a-f]{40}$') {
-        Fail "the tag $($script:Version) at $RepoUrl is not an annotated tag naming a commit, as a release's is, so it is not built"
+        Fail "the tag $($script:Version) at $RepoUrl is not an annotated tag naming a commit, as a release's is, so it is not built" $NotTheRelease
     }
 }
 
@@ -1056,7 +1064,7 @@ function Get-Source {
             "+refs/tags/$($script:Version):refs/tags/$($script:Version)")
         return @{ Rc = $(if ($code -eq 0) { 0 } else { 2 }) }
     }
-    if ($fetched.Rc -ne 0) { Fail "could not fetch Cadence $script:Version, after trying four times. $NetworkHint" }
+    if ($fetched.Rc -ne 0) { Fail "could not fetch Cadence $script:Version, after trying four times. $NetworkHint" $NotDownloaded }
     $code = Invoke-Logged 'git' @('-C', $script:Src, '-c', 'advice.detachedHead=false', 'checkout', '--quiet',
         '--detach', "refs/tags/$($script:Version)")
     if ($code -ne 0) { Fail "could not check out Cadence $script:Version" }
@@ -1073,7 +1081,7 @@ function Test-Commit {
         return
     }
     if ($got -ne $script:Tagged) {
-        Fail "the tag $($script:Version) names commit $($script:Tagged), and the source fetched at it is commit $got, so it is not built"
+        Fail "the tag $($script:Version) names commit $($script:Tagged), and the source fetched at it is commit $got, so it is not built" $NotTheRelease
     }
     Say "The tag $($script:Version) names commit $got, the one fetched."
     Test-Released $got
@@ -1107,7 +1115,7 @@ function Test-Released([string]$Got) {
     $ownPath = Join-Path $script:Src 'bench.txt'
     if (Test-Path -LiteralPath $ownPath) { $own = "$(Get-Content -Raw -Path $ownPath)".Trim() }
     if ($released -cne $own) {
-        Fail "release $($script:Version)'s bench.txt says $(if ($released) { $released } else { 'nothing' }) and the source at its tag says $(if ($own) { $own } else { 'nothing' }), so it is not built"
+        Fail "release $($script:Version)'s bench.txt says $(if ($released) { $released } else { 'nothing' }) and the source at its tag says $(if ($own) { $own } else { 'nothing' }), so it is not built" $NotTheRelease
     }
     Say "The source's bench.txt says $own, as the release's does."
     if (-not (Get-Listed 'SOURCE')) {
@@ -1120,7 +1128,7 @@ function Test-Released([string]$Got) {
     $named = "$(Get-Content -Raw -Path (Join-Path $Work 'SOURCE'))".Trim()
     if ($named -cnotmatch '^[0-9a-f]{40}$') { Stop-Tampered "Release $($script:Version)'s SOURCE names no commit" }
     if ($named -ne $Got) {
-        Fail "release $($script:Version)'s SOURCE names commit $named, and its tag names $Got, so it is not built"
+        Fail "release $($script:Version)'s SOURCE names commit $named, and its tag names $Got, so it is not built" $NotTheRelease
     }
     Say "Release $($script:Version)'s SOURCE names commit $Got, the one fetched."
 }
@@ -1355,7 +1363,10 @@ function Test-Build {
         $name = 'Cadence ' + $script:Version.Split('+')[0] + '-dev-' + $commit.Substring(0, 7)
     }
     $want = (Get-Content -Raw -Path (Join-Path $script:Src 'bench.txt')).Trim()
-    if (-not (Test-BenchAndName $script:Built $want $name)) { Fail "$script:Why, so it is not installed" }
+    if (-not (Test-BenchAndName $script:Built $want $name)) {
+        $code = if ($script:Fault -eq 'mismatch') { $NotTheRelease } else { $CannotRun }
+        Fail "$script:Why, so it is not installed" $code
+    }
 }
 
 # --- The install -------------------------------------------------------------------------------
@@ -1542,7 +1553,7 @@ function Install-Binary {
         } catch {
             Fail "could not write $($script:Target)"
         }
-        if ((Get-Sha256 $script:Target) -ne $want) { Fail "the binary at $($script:Target) does not match the one checked" }
+        if ((Get-Sha256 $script:Target) -ne $want) { Fail "the binary at $($script:Target) does not match the one checked" $NotTheRelease }
     }
     Set-StateValue 'binary' $script:Target
     Clear-KeptAt $script:Target
@@ -1768,7 +1779,7 @@ function Get-Tables {
     $sums = Join-Path $Work 'sha256'
     $listing = Invoke-Fetch "$TablesUrl/sha256" $sums
     if ($listing.Rc -eq 2) { Stop-Offline "the tables' published checksums" $listing.Trouble }
-    if ($listing.Rc -ne 0) { Fail "could not download the tables' published checksums$($listing.Trouble)" }
+    if ($listing.Rc -ne 0) { Fail "could not download the tables' published checksums$($listing.Trouble)" $NotDownloaded }
     # Every name becomes a path below, so each must be a table's file name and each sum a SHA-256.
     $wanted = @(Get-Content -Path $sums | ForEach-Object {
         $parts = @("$_".Trim() -split '\s+')
@@ -1777,10 +1788,10 @@ function Get-Tables {
             if ($pieces.Length -le 5) { [pscustomobject]@{ Sum = $parts[0].ToLower(); File = $parts[1]; Fields = $parts.Count } }
         }
     })
-    if ($wanted.Count -ne 290) { Fail "the published checksums list $($wanted.Count) tables of five pieces or fewer, not 290" }
+    if ($wanted.Count -ne 290) { Fail "the published checksums list $($wanted.Count) tables of five pieces or fewer, not 290" $NotTheRelease }
     foreach ($table in $wanted) {
         if ($table.Fields -ne 2 -or $table.Sum -cnotmatch '^[0-9a-f]{64}$' -or $table.File -cnotmatch '^K[QRBNP]*vK[QRBNP]*\.rtb[wz]$') {
-            Fail "the published checksums name '$($table.File)', which is not a table's file name, so nothing was downloaded"
+            Fail "the published checksums name '$($table.File)', which is not a table's file name, so nothing was downloaded" $NotTheRelease
         }
     }
     $checked = 0
@@ -1796,10 +1807,10 @@ function Get-Tables {
             $part = "$path.part"
             $download = Invoke-Fetch "$TablesUrl/$group/$($table.File)" $part
             if ($download.Rc -eq 2) { Stop-Offline $table.File $download.Trouble }
-            if ($download.Rc -ne 0) { Fail "could not download $($table.File)$($download.Trouble)" }
+            if ($download.Rc -ne 0) { Fail "could not download $($table.File)$($download.Trouble)" $NotDownloaded }
             if ((Get-FileHash -Algorithm SHA256 -Path $part).Hash.ToLower() -ne $table.Sum) {
                 Remove-Item -Force $part
-                Fail "$($table.File) does not match its published checksum"
+                Fail "$($table.File) does not match its published checksum" $NotTheRelease
             }
             Move-Item -Force -Path $part -Destination $path
         }
@@ -1965,8 +1976,9 @@ try {
     if ("$_" -ne 'cadence-install-stopped') {
         Say "Error: $_"
         $script:Failed = $true
+        $script:StopCode = 1
     }
-    $code = 1
+    $code = $script:StopCode
 } finally {
     if (Test-Path $Work) { Remove-Item -Recurse -Force -Path $Work -ErrorAction SilentlyContinue }
     if ($script:Failed) {

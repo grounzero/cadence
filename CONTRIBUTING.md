@@ -35,7 +35,8 @@ cargo xtask check-boundary
 cargo xtask check-changelog
 ```
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) has the full set.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) has the full set, and
+[installers.yml](.github/workflows/installers.yml) beside it tests the install scripts.
 
 ## Style
 

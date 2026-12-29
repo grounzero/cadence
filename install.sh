@@ -9,6 +9,15 @@
 # downloading tablebases, unless --yes is given. --tables downloads them without asking, and
 # --build, --generic or --source replaces another build of the same version without asking.
 
+# Another shell may stop part way with an error that does not say what is wrong.
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "The Cadence installer needs bash, so run it with bash in place of sh." >&2
+    exit 1
+fi
+
+# Bash reads to the closing brace before it runs anything, so that a download cut short does nothing
+# and no program started here can take the rest of a piped script as its input.
+{
 set -u
 
 REPO=grounzero/cadence
@@ -32,6 +41,11 @@ MARK="# Added by the Cadence installer"
 # The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
 # version must be changed here too.
 INSTALLER_VERSION="0.7.2"
+# What a run returns when something does not match the release, when a download failed, and when
+# Cadence cannot run here. A wrong option returns 2, and any other stop returns 1.
+NOT_THE_RELEASE=3
+NOT_DOWNLOADED=4
+CANNOT_RUN=5
 
 YES=0
 KEEP_LOG=0
@@ -103,7 +117,7 @@ compiler or Rust, replacing an install, changing your PATH or downloading tableb
 EOF
 }
 
-# Printed before anything else on every run, so that any output says which installer wrote it.
+# Printed before anything else under bash, so that any output says which installer wrote it.
 echo "Cadence installer $INSTALLER_VERSION"
 
 while [ $# -gt 0 ]; do
@@ -153,13 +167,13 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) OS=windows; EXE=.exe ;;
     *)
         echo "This system, $(uname -s), is not one this script knows; the README says how to build by hand." >&2
-        exit 1
+        exit "$CANNOT_RUN"
         ;;
 esac
 case "$(uname -m)" in
     x86_64 | amd64) ARCH=x86_64 ;;
     aarch64 | arm64) ARCH=aarch64 ;;
-    *) echo "This processor, $(uname -m), is not one Cadence is built for." >&2; exit 1 ;;
+    *) echo "This processor, $(uname -m), is not one Cadence is built for." >&2; exit "$CANNOT_RUN" ;;
 esac
 # Under Rosetta, a shell on Apple silicon reports x86_64, but the processor runs the arm64 build
 # natively.
@@ -247,7 +261,13 @@ redact() {
 log() { printf '%s\n' "$*" | redact >> "$LOG"; }
 say() { printf '%s\n' "$*"; log "$*"; }
 step() { say ""; say "== $*"; }
-fail() { say "Error: $*"; exit 1; }
+fail() { fail_as 1 "$*"; }
+fail_as() {
+    local code=$1
+    shift
+    say "Error: $*"
+    exit "$code"
+}
 
 # Shows a command's output as it runs, and writes it to the log with the exit status.
 run() {
@@ -326,10 +346,13 @@ finish() {
 }
 trap finish EXIT
 
-stop() {
+stop() { stop_as 1 "$*"; }
+stop_as() {
+    local code=$1
+    shift
     say "$*"
     STOPPED=1
-    exit 1
+    exit "$code"
 }
 
 # Asks a yes or no question, with the default in capitals. --yes takes the default.
@@ -480,7 +503,7 @@ download() {
         esac
         return "$rc"
     else
-        fail "neither curl nor wget is installed, so nothing can be downloaded"
+        fail_as "$NOT_DOWNLOADED" "neither curl nor wget is installed, so nothing can be downloaded"
     fi
 }
 
@@ -557,7 +580,7 @@ fetch() {
 # Stops the run when a download has failed four times, for the network or for an error at the
 # server. The tablebases' downloads use it too, after Cadence is installed.
 offline() {
-    fail "could not download $1$TROUBLE, after trying four times. $NETWORK_HINT"
+    fail_as "$NOT_DOWNLOADED" "could not download $1$TROUBLE, after trying four times. $NETWORK_HINT"
 }
 
 NETWORK_HINT="Check the network connection, or a proxy or firewall in the way, then run this again"
@@ -568,7 +591,7 @@ tampered() {
     say "$1."
     say "The file may be corrupt, or tampered with on its way here, so it is not installed, and Cadence is not built from source in its place."
     say "Run this again to download it afresh. If the same happens, report it: $ISSUES_URL"
-    fail "the download does not match the release, so nothing was installed"
+    fail_as "$NOT_THE_RELEASE" "the download does not match the release, so nothing was installed"
 }
 
 system_report() {
@@ -711,17 +734,17 @@ confirm_system() {
         unread) say "$(describe_system), whose processor features could not be read: the generic build, which needs POPCNT, is tried." ;;
         none)
             say "$(describe_system), without POPCNT, which every one of Cadence's x86-64 builds needs."
-            fail "this processor cannot run Cadence"
+            fail_as "$CANNOT_RUN" "this processor cannot run Cadence"
             ;;
     esac
     if [ "$BUILD" = avx512 ] && [ "$OS" = macos ]; then
-        fail "--build avx512 is a build for Linux and Windows, and Cadence has none for macOS"
+        fail_as "$CANNOT_RUN" "--build avx512 is a build for Linux and Windows, and Cadence has none for macOS"
     elif [ "$BUILD" = avx512 ] && [ "$LEVEL" != avx512 ]; then
-        [ "$LEVEL" != unread ] || fail "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor's features could not be read"
-        fail "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $(printf '%s, %s' "$LACKS512" "$LACKS" | sed 's/^, //; s/, $//')"
+        [ "$LEVEL" != unread ] || fail_as "$CANNOT_RUN" "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor's features could not be read"
+        fail_as "$CANNOT_RUN" "--build avx512 needs AVX-512F, AVX-512BW, AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $(printf '%s, %s' "$LACKS512" "$LACKS" | sed 's/^, //; s/, $//')"
     elif [ "$BUILD" = avx2 ] && [ "$LEVEL" != avx2 ] && [ "$LEVEL" != avx512 ]; then
-        [ -n "$LACKS" ] || fail "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor's features could not be read"
-        fail "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $LACKS"
+        [ -n "$LACKS" ] || fail_as "$CANNOT_RUN" "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor's features could not be read"
+        fail_as "$CANNOT_RUN" "--build avx2 needs AVX2, BMI1, LZCNT and POPCNT, and this processor lacks $LACKS"
     elif [ -n "$BUILD" ]; then
         say "The $BUILD build, as asked."
     elif [ "$LEVEL" = avx512 ]; then
@@ -768,7 +791,7 @@ latest_once() {
         answer="$(grep -oE 'HTTP/[0-9.]+ [0-9]{3}' "$OUT" | tail -n 1 | grep -oE '[0-9]{3}$') $(tr -d '\r' < "$OUT" \
             | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1)"
     else
-        fail "neither curl nor wget is installed, so nothing can be downloaded"
+        fail_as "$NOT_DOWNLOADED" "neither curl nor wget is installed, so nothing can be downloaded"
     fi
     redact < "$OUT" >> "$LOG"
     log "answer: $answer"
@@ -820,7 +843,7 @@ release_sums() {
     if [ "$rc" != 0 ]; then
         rm -f "$WORK/SHA256SUMS"
         [ "${1:-}" != tolerant ] || return 1
-        fail "release $VERSION publishes no checksum file$TROUBLE, so none of its binaries can be checked; if the release exists, --source builds it from source at its tag"
+        fail_as "$NOT_THE_RELEASE" "release $VERSION publishes no checksum file$TROUBLE, so none of its binaries can be checked; if the release exists, --source builds it from source at its tag"
     fi
 }
 
@@ -940,7 +963,7 @@ try_binary() {
             KEEP_LOG=1
             [ "$ARCH" != x86_64 ] || [ "$BUILD" = generic ] || [ -n "$ASKED" ] || [ "$OS" = macos ] \
                 || say "--generic takes the generic build instead, for any x86-64 with POPCNT."
-            stop "Nothing was installed. --source builds Cadence $VERSION from source here instead."
+            stop_as "$CANNOT_RUN" "Nothing was installed. --source builds Cadence $VERSION from source here instead."
         fi
         BUILD=$next
         name=$(release_name)
@@ -1102,14 +1125,14 @@ install_rustup() {
         local rc=0
         fetch "https://win.rustup.rs/$arch" "$WORK/rustup-init.exe" || rc=$?
         [ "$rc" != 2 ] || offline "rustup-init.exe"
-        [ "$rc" = 0 ] || fail "could not download rustup-init.exe$TROUBLE"
+        [ "$rc" = 0 ] || fail_as "$NOT_DOWNLOADED" "could not download rustup-init.exe$TROUBLE"
         run "$WORK/rustup-init.exe" -y --default-toolchain none || fail "rustup's install failed"
     else
         command -v curl > /dev/null 2>&1 || fail "curl is needed to install rustup; install curl, or Rust from https://rustup.rs"
         local rc=0
         fetch "https://sh.rustup.rs" "$WORK/rustup-init.sh" || rc=$?
         [ "$rc" != 2 ] || offline "rustup's installer"
-        [ "$rc" = 0 ] || fail "could not download rustup's installer$TROUBLE"
+        [ "$rc" = 0 ] || fail_as "$NOT_DOWNLOADED" "could not download rustup's installer$TROUBLE"
         run sh "$WORK/rustup-init.sh" -y --default-toolchain none || fail "rustup's install failed"
     fi
     PATH="$CARGO_BIN:$PATH"
@@ -1154,7 +1177,7 @@ check_rust() {
 resolve_tag() {
     local tags
     retry_once "Listing the releases at $REPO_URL" list_tags \
-        || fail "could not list the releases at $REPO_URL, after trying four times. $NETWORK_HINT"
+        || fail_as "$NOT_DOWNLOADED" "could not list the releases at $REPO_URL, after trying four times. $NETWORK_HINT"
     tags=$(sed -n 's#.*refs/tags/##p' "$WORK/tags")
     if ! printf '%s\n' "$tags" | grep -Fqx -- "$VERSION"; then
         case "$VERSION" in
@@ -1166,7 +1189,7 @@ resolve_tag() {
     TAGGED=$(awk -v r="refs/tags/$VERSION^{}" '$2 == r {print $1; exit}' "$WORK/tags")
     case "$VERSION" in *+*) return 0 ;; esac
     printf '%s' "$TAGGED" | grep -Eqx '[0-9a-f]{40}' \
-        || fail "the tag $VERSION at $REPO_URL is not an annotated tag naming a commit, as a release's is, so it is not built"
+        || fail_as "$NOT_THE_RELEASE" "the tag $VERSION at $REPO_URL is not an annotated tag naming a commit, as a release's is, so it is not built"
 }
 
 # Writes the repository's tags, and the commit of each annotated one, into the work folder. A
@@ -1192,7 +1215,7 @@ fetch_source() {
     run git -C "$SRC" remote add origin "$REPO_URL" || fail "could not name the repository in $SRC"
     # The build names itself from the release's annotated tag, so the tag is fetched as itself.
     retry_once "Fetching Cadence $VERSION" fetch_tag \
-        || fail "could not fetch Cadence $VERSION, after trying four times. $NETWORK_HINT"
+        || fail_as "$NOT_DOWNLOADED" "could not fetch Cadence $VERSION, after trying four times. $NETWORK_HINT"
     run git -C "$SRC" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$VERSION" \
         || fail "could not check out Cadence $VERSION"
 }
@@ -1210,7 +1233,7 @@ check_commit() {
             ;;
     esac
     [ "$got" = "$TAGGED" ] \
-        || fail "the tag $VERSION names commit $TAGGED, and the source fetched at it is commit $got, so it is not built"
+        || fail_as "$NOT_THE_RELEASE" "the tag $VERSION names commit $TAGGED, and the source fetched at it is commit $got, so it is not built"
     say "The tag $VERSION names commit $got, the one fetched."
     check_released "$got"
 }
@@ -1243,7 +1266,7 @@ check_released() {
     released=$(tr -d '[:space:]' < "$WORK/bench.txt")
     own=$(tr -d '[:space:]' 2> /dev/null < "$SRC/bench.txt")
     [ "$released" = "$own" ] \
-        || fail "release $VERSION's bench.txt says ${released:-nothing} and the source at its tag says ${own:-nothing}, so it is not built"
+        || fail_as "$NOT_THE_RELEASE" "release $VERSION's bench.txt says ${released:-nothing} and the source at its tag says ${own:-nothing}, so it is not built"
     say "The source's bench.txt says $own, as the release's does."
     if [ -z "$(listed SOURCE)" ]; then
         say "Release $VERSION lists no SOURCE in its SHA256SUMS, so it predates the file naming a release's commit, and its tag and bench.txt are the checks."
@@ -1255,7 +1278,7 @@ check_released() {
     named=$(tr -d '\r\n' < "$WORK/SOURCE")
     printf '%s' "$named" | grep -Eqx '[0-9a-f]{40}' || tampered "Release $VERSION's SOURCE names no commit"
     [ "$named" = "$got" ] \
-        || fail "release $VERSION's SOURCE names commit $named, and its tag names $got, so it is not built"
+        || fail_as "$NOT_THE_RELEASE" "release $VERSION's SOURCE names commit $named, and its tag names $got, so it is not built"
     say "Release $VERSION's SOURCE names commit $got, the one fetched."
 }
 
@@ -1394,7 +1417,7 @@ refused() {
     else
         say "This system refused to run $name. A security policy, or a folder where programs may not run, most likely stops it."
     fi
-    stop "Installing Cadence here needs this machine's administrator, or a machine without that policy."
+    stop_as "$CANNOT_RUN" "Installing Cadence here needs this machine's administrator, or a machine without that policy."
 }
 
 # Runs a binary's bench and asks for its name, and leaves the reason in WHY if either is not the one
@@ -1480,8 +1503,10 @@ verify() {
     case "$VERSION" in
         *+*) name="Cadence ${VERSION%%+*}-dev-$(git -C "$SRC" rev-parse HEAD | cut -c1-7)" ;;
     esac
-    bench_and_name "$BUILT" "$(tr -d '[:space:]' < "$SRC/bench.txt")" "$name" \
-        || fail "$WHY, so it is not installed"
+    local code=$CANNOT_RUN
+    bench_and_name "$BUILT" "$(tr -d '[:space:]' < "$SRC/bench.txt")" "$name" && return
+    [ "$FAULT" != mismatch ] || code=$NOT_THE_RELEASE
+    fail_as "$code" "$WHY, so it is not installed"
 }
 
 # --- The install -------------------------------------------------------------------------------
@@ -1682,7 +1707,7 @@ install_binary() {
         say "The binary at $(shown "$TARGET") was missing or changed after the install, so it is copied again."
         { cp "$BUILT" "$TARGET.new" && chmod 755 "$TARGET.new" && mv -f "$TARGET.new" "$TARGET"; } \
             || { rm -f "$TARGET.new"; fail "could not write $TARGET"; }
-        [ "$(checksum "$TARGET")" = "$want" ] || fail "the binary at $TARGET does not match the one checked"
+        [ "$(checksum "$TARGET")" = "$want" ] || fail_as "$NOT_THE_RELEASE" "the binary at $TARGET does not match the one checked"
     fi
     state_set binary "$(shown "$TARGET")"
     forget_kept "$TARGET"
@@ -2016,15 +2041,15 @@ offer_tables() {
     local rc=0
     fetch "$TABLES_URL/sha256" "$WORK/sha256" || rc=$?
     [ "$rc" != 2 ] || offline "the tables' published checksums"
-    [ "$rc" = 0 ] || fail "could not download the tables' published checksums$TROUBLE"
+    [ "$rc" = 0 ] || fail_as "$NOT_DOWNLOADED" "could not download the tables' published checksums$TROUBLE"
     # Every name becomes a path below, so each must be a table's file name and each sum a SHA-256.
     awk '{n = $2; sub(/\.rtb[wz]$/, "", n); gsub(/v/, "", n); if (length(n) <= 5) print}' \
         "$WORK/sha256" > "$WORK/3-4-5.sha256"
     count=$(wc -l < "$WORK/3-4-5.sha256" | tr -d ' ')
-    [ "$count" = 290 ] || fail "the published checksums list $count tables of five pieces or fewer, not 290"
+    [ "$count" = 290 ] || fail_as "$NOT_THE_RELEASE" "the published checksums list $count tables of five pieces or fewer, not 290"
     file=$(awk 'NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || $2 !~ /^K[QRBNP]*vK[QRBNP]*\.rtb[wz]$/ {
         print $2; exit}' "$WORK/3-4-5.sha256")
-    [ -z "$file" ] || fail "the published checksums name '$file', which is not a table's file name, so nothing was downloaded"
+    [ -z "$file" ] || fail_as "$NOT_THE_RELEASE" "the published checksums name '$file', which is not a table's file name, so nothing was downloaded"
     while read -r sum file; do
         case "$file" in
             *.rtbw) group=3-4-5-wdl ;;
@@ -2035,9 +2060,9 @@ offer_tables() {
             rc=0
             fetch "$TABLES_URL/$group/$file" "$dir/$file.part" || rc=$?
             [ "$rc" != 2 ] || offline "$file"
-            [ "$rc" = 0 ] || fail "could not download $file$TROUBLE"
+            [ "$rc" = 0 ] || fail_as "$NOT_DOWNLOADED" "could not download $file$TROUBLE"
             [ "$(checksum "$dir/$file.part")" = "$sum" ] \
-                || { rm -f "$dir/$file.part"; fail "$file does not match its published checksum"; }
+                || { rm -f "$dir/$file.part"; fail_as "$NOT_THE_RELEASE" "$file does not match its published checksum"; }
             mv -f "$dir/$file.part" "$dir/$file" || fail "could not write $dir/$file"
             fetched=$((fetched + 1))
         fi
@@ -2206,3 +2231,4 @@ install_binary
 offer_path
 offer_tables
 afterwards
+}

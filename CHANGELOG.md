@@ -26,6 +26,8 @@ result.
 - Speed, on Linux: the engine asks the system to hold the hash table and the net's weights in huge pages of memory. Where the system refuses, it runs as before. Every score is the same, so play is unchanged.
 - Speed: each position record, each saved set of the first layer's sums and each row of the move histories starts on a cache line, where it could lie across two. Every score is the same, so play is unchanged.
 - Speed, on Linux: each search thread keeps its largest table of move scores in one huge page of memory where the system gives one, where it lay across nearly three hundred ordinary pages. Every score is the same, so play is unchanged. Each thread takes about 1 MB more memory.
+- Install scripts: each kind of failure has its own exit code: 2 for a wrong option, 3 for a file that doesn't match the release, 4 for a failed download, 5 for a machine Cadence can't run on, and 1 for anything else.
+- `install.sh` needs bash, and a download that breaks off part way does nothing.
 
 ### Fixed
 

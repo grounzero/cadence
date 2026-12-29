@@ -153,7 +153,7 @@ cargo test --workspace --release -- --ignored
 ```
 
 The second line runs the slow tests, the deep perft runs among them.
-[.github/workflows/ci.yml](.github/workflows/ci.yml) has CI's full set of checks.
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run before a pull request.
 
 ### Benchmark and perft
 
