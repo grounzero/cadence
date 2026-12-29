@@ -7,9 +7,11 @@ use cadence_core::{MAX_PLY, Move, generate_legal, parse_uci};
 
 use super::lookup::mate_window;
 use crate::continuation_history;
+use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in, points};
+use crate::search::pruning::shifted;
 use crate::search::{Play, Search, Settings, StoredInLoop};
 // Calls are recorded only in debug builds, so the tests that read them exist only there too.
 #[cfg(debug_assertions)]
@@ -197,6 +199,43 @@ fn probcuts_child_flips_the_parent() {
 /// history rows this test reads.
 const DEPTH: u32 = 9;
 const BETA: Score = points(300);
+
+/// A verification searches the node's own position again, so it must doubt the evaluation as much
+/// as the node did.
+#[test]
+fn a_node_with_a_move_left_out_has_the_same_doubt() {
+    let stop = AtomicBool::new(false);
+    let tt = Table::new(1).expect("a one mebibyte table");
+    let mut search: Search<'_> = Search::new(&stop, &tt);
+    let root = Board::from_fen(MIDDLEGAME).expect("the middlegame");
+    let (keys, us) = (CorrectionKeys::of(&root), root.side_to_move());
+    let any = generate_legal(&root).as_slice()[0];
+    let board = Position::new(root);
+    for _ in 0..100 {
+        let tunables = search.tunables;
+        search
+            .heuristics
+            .corrhist
+            .update(&tunables, &keys, us, 100, 64);
+    }
+    let half = search.heuristics.corrhist.correction(&keys, us) / 2;
+    assert!(half > 0, "nothing was learned");
+    let raw = search.corrected_eval(&board, 1, false, &keys, us, None);
+    assert_eq!(search.doubt(1, &keys, us, raw), half);
+    search.excluded[1] = any;
+    let raw = search.corrected_eval(&board, 1, false, &keys, us, None);
+    assert_eq!(raw, None);
+    assert_eq!(search.doubt(1, &keys, us, raw), half);
+}
+
+#[test]
+fn a_score_beside_a_tablebase_win_is_not_shifted_into_one() {
+    let near = score::below(score::TB_WIN_IN_MAX_PLY);
+    for (eval, by) in [(near, 128), (-near, -128)] {
+        let moved = shifted(Some(eval), by).expect("an evaluation");
+        assert!(!score::is_decisive(moved), "{eval} moved by {by}");
+    }
+}
 
 /// An earlier node left a move recorded at ply 1. The null move there must hide it, while the
 /// root's move two plies up stays visible.

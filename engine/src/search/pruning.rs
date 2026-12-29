@@ -120,6 +120,12 @@ pub fn margin_eval(eval: Option<Score>, stored: Option<(Score, Bound)>) -> Optio
     Some(if agrees { value } else { eval })
 }
 
+/// Clamped, because a stored score can be so near a tablebase win that raising it would pass one.
+#[must_use]
+pub(super) fn shifted(eval: Option<Score>, by: i32) -> Option<Score> {
+    eval.map(|e| score::evaluation(score::value(e).saturating_add(by)))
+}
+
 /// The check exemption is the caller's.
 #[must_use]
 pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {

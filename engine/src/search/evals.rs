@@ -43,6 +43,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
         Some(raw)
     }
 
+    /// The margins widen by this, because the evaluation is often wrong where the correction is
+    /// large.
+    pub(super) fn doubt(
+        &self,
+        ply: usize,
+        keys: &CorrectionKeys,
+        side: Colour,
+        raw: Option<Score>,
+    ) -> i32 {
+        let correction = match (self.heuristics.evals[ply], raw) {
+            (None, _) => 0,
+            (Some(corrected), Some(raw)) => score::gap(corrected, raw),
+            // With a move left out there is no raw evaluation to compare with.
+            (Some(_), None) => self.heuristics.corrhist.correction(keys, side),
+        };
+        correction.abs() / 2
+    }
+
     /// Debug builds evaluate the board again, to catch a stored evaluation that does not belong to
     /// it.
     pub(super) fn table_eval(&mut self, board: &Position, eval: Score) -> Score {

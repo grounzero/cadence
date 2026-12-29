@@ -15,7 +15,7 @@ use super::depth::{
     asks_singular, child_depth, counted, extension, granted, iir_reduction, line_plies,
     losing_capture, move_history, reduction, within_reach,
 };
-use super::pruning::{SkipGate, futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{SkipGate, futile_node, lmp_index, margin_eval, pass_refused, shifted};
 use super::{
     Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
     remember_killer,
@@ -151,12 +151,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // from it.
         let margins = found.stored.filter(|_| S::TABLE_MARGINS);
         let eval = margin_eval(self.heuristics.evals[ply], margins);
+        let doubt = self.doubt(ply, &keys, us, raw_eval);
 
         // Must come before the null move, because after it this rule could only act where the null
         // move had just failed, which is where it is most likely to be wrong. With a move left out
         // the node must be searched, because no margin can say whether another move is as good.
         if self.excluded[ply].is_null()
-            && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
+            && let Some(bound) =
+                self.reverse_futility(board, depth, shifted(eval, -doubt), alpha, beta)
         {
             return unless_stalemate(board, bound);
         }
@@ -223,7 +225,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let clock_open = board.halfmove_clock() < 99;
         // Must come after `iir_depth`, because the margin depends on the shortened depth. Like the
         // other margins, it is refused with an open window.
-        let futile = !pv && futile_node(&self.tunables, eval, depth, alpha);
+        let futile = !pv && futile_node(&self.tunables, shifted(eval, doubt), depth, alpha);
         self.stats.futility_nodes.add_if(clock_open && futile);
 
         let original_alpha = alpha;

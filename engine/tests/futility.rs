@@ -11,7 +11,10 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, START_FEN, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::score::{self, MATE_IN_MAX_PLY, Score, is_decisive, mate_in, mated_in, points};
-use cadence_engine::search::{Limits, futile_node, futility_margin, futility_skips, margin_eval};
+use cadence_engine::search::{
+    Learned, Limits, futile_node, futility_margin, futility_skips, margin_eval,
+    reverse_futility_margin,
+};
 use cadence_engine::transposition_table::Bound;
 use cadence_engine::tune::Tunables;
 use support::{board, table};
@@ -70,6 +73,51 @@ fn the_margin_is_what_skips_the_move() {
         skipped_below, 0,
         "one centipawn below the margin {skipped_below} moves were skipped"
     );
+}
+
+/// One centipawn decides each rule, so a margin widened the wrong way or by another amount fails.
+#[test]
+fn a_correction_of_either_sign_widens_both_margins_by_half_its_size() {
+    let b = board(MIDDLEGAME);
+    for toward in [100, -100] {
+        // Learned afresh for each search, because a search changes what was learned.
+        let learn = || {
+            let mut learned = Learned::new();
+            for _ in 0..1_000 {
+                let left = toward - learned.corrhist_mut().correction_at(&b);
+                learned.corrhist_mut().update_at(HCE, &b, left, 64);
+            }
+            learned
+        };
+        let correction = learn().corrhist_mut().correction_at(&b);
+        assert!(correction.abs() >= 20, "only {correction} was learned");
+        let counts = |alpha: Score| {
+            let stop = AtomicBool::new(false);
+            let tt = table();
+            let mut s = support::search(Limits::depth(1), &stop, &tt);
+            s.swap_learned(&mut learn());
+            let _ = s.node_window(
+                &mut support::position(MIDDLEGAME),
+                1,
+                0,
+                alpha,
+                score::above(alpha),
+            );
+            (s.reverse_futility_cutoffs(), s.futility_nodes())
+        };
+        let corrected = score::raised_by(eval::evaluate(&b), correction);
+        let doubt = correction.abs() / 2;
+        let cuts = score::lowered_by(corrected, reverse_futility_margin(HCE, 1) + doubt);
+        assert_eq!(counts(score::below(cuts)).0, 1, "corrected by {correction}");
+        assert_eq!(counts(cuts).0, 0, "corrected by {correction}");
+        let skips = score::raised_by(corrected, futility_margin(HCE, 1) + doubt);
+        assert_eq!(counts(skips).1, 1, "corrected by {correction}");
+        assert_eq!(
+            counts(score::below(skips)).1,
+            0,
+            "corrected by {correction}"
+        );
+    }
 }
 
 /// An open window means that the node is on the line the search will report, so no margin rule may
