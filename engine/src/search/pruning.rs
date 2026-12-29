@@ -57,6 +57,16 @@ pub fn lmp_index(
     (!in_check && !pv && !lost && depth <= deepest && moves > count).then_some(count)
 }
 
+/// Worked out once for the node, because each of its moves asks for it.
+pub(super) struct SkipGate {
+    /// False one half-move before the fifty-move draw. Every quiet move but a pawn's then draws, so
+    /// a rule that goes by a static score would be judging the wrong thing.
+    pub(super) clock_open: bool,
+    pub(super) futile: bool,
+    pub(super) late_from: Option<usize>,
+    pub(super) killers: [Move; 2],
+}
+
 /// The check exemption is the caller's.
 #[must_use]
 pub fn lmp_skips(from: Option<usize>, m: Move, killers: [Move; 2], index: usize) -> bool {
@@ -162,9 +172,30 @@ pub fn probcut_depth(tunables: &Tunables, depth: u32) -> u32 {
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
+    /// Every rule that skips a move must be asked here and nowhere else, so that none can miss the
+    /// two checks that come first.
+    pub(super) fn skips(
+        &mut self,
+        board: &Board,
+        gate: &SkipGate,
+        best: Score,
+        m: Move,
+        index: usize,
+        quiet_index: usize,
+    ) -> bool {
+        // While every move so far loses by force, nothing is skipped. The node would otherwise
+        // return that loss without having tried the moves that might avoid it.
+        if !gate.clock_open || best <= -score::TB_WIN_IN_MAX_PLY {
+            return false;
+        }
+        // Two rules can skip the same move, and their order changes only which counter goes up.
+        self.futile(board, gate.futile, m, index)
+            || self.given_up(board, gate.late_from, m, gate.killers, quiet_index)
+    }
+
     /// Whether the move gives check is asked last: it is slow to work out, and only a move about to
     /// be skipped needs it.
-    pub(super) fn futile(&mut self, board: &Board, futile: bool, m: Move, index: usize) -> bool {
+    fn futile(&mut self, board: &Board, futile: bool, m: Move, index: usize) -> bool {
         if !futility_skips(futile, m, index) {
             return false;
         }
@@ -177,7 +208,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     }
 
     /// Whether the move gives check is asked last, as in [`Search::futile`].
-    pub(super) fn given_up(
+    fn given_up(
         &mut self,
         board: &Board,
         from: Option<usize>,

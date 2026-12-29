@@ -15,7 +15,7 @@ use super::depth::{
     asks_singular, child_depth, counted, extension, granted, iir_reduction, line_plies,
     losing_capture, move_history, reduction, within_reach,
 };
-use super::pruning::{futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{SkipGate, futile_node, lmp_index, margin_eval, pass_refused};
 use super::{
     Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
     remember_killer,
@@ -220,13 +220,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Err(score) => return score,
         };
 
-        // One half-move before the draw, every quiet move but a pawn's draws. The rules that skip
-        // quiet moves on a static score would be judging the wrong thing.
         let clock_open = board.halfmove_clock() < 99;
         // Must come after `iir_depth`, because the margin depends on the shortened depth. Like the
         // other margins, it is refused with an open window.
-        let futile = !pv && clock_open && futile_node(&self.tunables, eval, depth, alpha);
-        self.stats.futility_nodes.add_if(futile);
+        let futile = !pv && futile_node(&self.tunables, eval, depth, alpha);
+        self.stats.futility_nodes.add_if(clock_open && futile);
 
         let original_alpha = alpha;
         // Raise alpha to what the tablebases guarantee, but only if the window stays open, because
@@ -286,11 +284,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
             // The number of moves is not known until the quiet ones are made. Assuming the most is
             // safe, because the rule skips a quiet move only once enough others have come first.
             let count = if quiets_due { usize::MAX } else { legal.len() };
-            // This rule and the futility margin can skip the same move; asking one before the other
-            // changes only which counter goes up.
-            let give_up =
-                lmp_index(&self.tunables, in_check, pv, depth, count, alpha).filter(|_| clock_open);
-            self.stats.lmp_nodes.add_if(give_up.is_some());
+            let late_from = lmp_index(&self.tunables, in_check, pv, depth, count, alpha);
+            self.stats
+                .lmp_nodes
+                .add_if(clock_open && late_from.is_some());
+            let gate = SkipGate {
+                clock_open,
+                futile,
+                late_from,
+                killers,
+            };
+            let mut skipped = false;
 
             while let Some((m, i, quiet_index)) = picker.next_with(
                 board,
@@ -310,16 +314,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 if i == 0 && !stored.is_null() {
                     continue;
                 }
-                // Skip nothing while every move so far loses by force. The node would otherwise
-                // return that loss without having tried the moves that might avoid it.
-                let lost = best <= -TB_WIN_IN_MAX_PLY;
+                // Not one of the rules that skip a move: the move left out for a singular search is
+                // passed over even when every move so far loses.
+                if m == self.excluded[ply] {
+                    continue;
+                }
                 // Asked before the move is made, because not making it is what these rules save.
-                // The move left out is skipped even when every move so far loses.
-                if m == self.excluded[ply]
-                    || (!lost
-                        && (self.futile(board, futile, m, i)
-                            || self.given_up(board, give_up, m, killers, quiet_index)))
-                {
+                if self.skips(board, &gate, best, m, i, quiet_index) {
+                    skipped = true;
                     continue;
                 }
                 searched.set(i);
@@ -385,6 +387,10 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     }
                 }
             }
+            debug_assert!(
+                !skipped || best > -TB_WIN_IN_MAX_PLY,
+                "a forced loss from a node that skipped a move"
+            );
         }
         // A score outside the tablebases' limits is replaced by the nearer limit before it is
         // stored. `TABLE_DEPTH` lets it be used only while the fifty-move count is zero, because at
