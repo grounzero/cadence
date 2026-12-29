@@ -1,0 +1,157 @@
+# Tests install.sh and install.ps1 when a change touches them, on Sundays, and before a release. The
+# seven tests keep the names that a merge into main requires, and a skipped one counts as passed.
+
+name: installers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 2 * * 0'
+
+permissions:
+  contents: read
+
+# A newer push cancels an older run, except one already going on main, because the release reads
+# each commit's own run.
+concurrency:
+  group: installers-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # Finds out whether the installers are to be tested here. If this job fails, they are.
+  changes:
+    name: whether to test the installers
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.decide.outputs.test }}
+      intel: ${{ steps.decide.outputs.intel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - id: decide
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          installers='^(install\.sh|install\.ps1|tests/installers/.+|\.github/workflows/installers\.yml)$'
+          test=true
+          intel=true
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              # The merge commit's first parent is the base, so this lists what the pull request
+              # brings.
+              files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+              intel=false
+              grep -qE "$installers" <<< "$files" || test=false
+              ;;
+            push)
+              # A version with no tag is about to be released, so its merges always run every test.
+              version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' Cargo.toml)
+              if git ls-remote --exit-code origin "refs/tags/$version"; then
+                intel=false
+                # Skips the tests only when the change can be read and names none of these files.
+                if git fetch --quiet --depth 1 origin "$BEFORE" \
+                  && files=$(git diff --name-only --no-renames "$BEFORE" HEAD) \
+                  && [ -n "$files" ] && ! grep -qE "$installers" <<< "$files"; then
+                  test=false
+                fi
+              fi
+              ;;
+          esac
+          printf 'test=%s\nintel=%s\n' "$test" "$intel" | tee -a "$GITHUB_OUTPUT"
+
+  # Each test is a job with its own name and no matrix, because a skipped matrix job loses its name
+  # and the merge would wait for it.
+  linux:
+    name: install.sh, Linux x86-64
+    needs: changes
+    if: &when ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # gh checks the real release's attestation only when it is signed in.
+      GH_TOKEN: ${{ github.token }}
+      TESTS: sh full
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint install.sh
+        if: github.job == 'linux'
+        run: shellcheck -S warning install.sh
+
+      - name: The tests
+        shell: bash
+        run: |
+          python=python3
+          [ "$RUNNER_OS" != Windows ] || python=python
+          $python tests/installers/check.py $TESTS
+
+  powershell:
+    name: install.ps1, Windows PowerShell
+    needs: changes
+    if: *when
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS: ps1 full
+    steps: *steps
+
+  linux-arm:
+    name: install.sh, Linux aarch64
+    needs: changes
+    if: *when
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS: sh light
+    steps: *steps
+
+  macos-arm:
+    name: install.sh, macOS arm64
+    needs: changes
+    if: *when
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS: sh light
+    steps: *steps
+
+  # Its machines are slow and few, so it runs only on Sundays, by hand and before a release.
+  macos-intel:
+    name: install.sh, macOS x86-64
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.intel == 'true') }}
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS: sh light
+    steps: *steps
+
+  git-bash:
+    name: install.sh, Windows Git Bash
+    needs: changes
+    if: *when
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTS: sh light
+    steps: *steps
+
+  source:
+    name: install.sh --source, Linux x86-64
+    needs: changes
+    if: *when
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TESTS: sh source
+    steps: *steps

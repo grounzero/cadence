@@ -465,18 +465,22 @@ jobs:
             --jq '.total_count')
           [ "$passed" -gt 0 ] \
             || { echo "::error::no push run of CI has passed at $COMMIT, so nothing is drafted from it"; exit 1; }
-          # CI can pass on main without running the seven installer tests. So they must have passed
-          # at this commit, in one run.
+          # A merge counts a skipped installer test as passed, and a release must not. So each of these
+          # seven, and any other installer test, must have run and passed at this commit, in one run.
+          seven='["install.sh, Linux x86-64", "install.sh, Linux aarch64", "install.sh, macOS arm64",
+            "install.sh, macOS x86-64", "install.sh, Windows Git Bash", "install.ps1, Windows PowerShell",
+            "install.sh --source, Linux x86-64"]'
+          wanted='[.jobs[] | select(.name | startswith("install."))]
+            | all(.conclusion == "success") and ('"$seven"' - map(.name) == [])'
           tested=false
-          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&per_page=100" \
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/installers.yml/runs?head_sha=$COMMIT&per_page=100" \
             --jq '.workflow_runs[] | select(.event != "pull_request") | .id'); do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-              --jq '[.jobs[] | select((.name | startswith("install.")) and .conclusion == "success")] | length')
-            echo "CI run $run passed $n of the seven installer tests"
-            [ "$n" -ne 7 ] || tested=true
+            all=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq "$wanted")
+            echo "run $run ran and passed all seven installer tests: $all"
+            [ "$all" != true ] || tested=true
           done
           [ "$tested" = true ] \
-            || { echo "::error::no run of CI has passed all seven installer tests at $COMMIT: run ci.yml by hand at the tag, then run this job again"; exit 1; }
+            || { echo "::error::no run of installers.yml has passed all seven installer tests at $COMMIT: run it by hand at the tag, then run this job again"; exit 1; }
           echo "$COMMIT is on main, and CI and the installer tests passed there"
 
       # A published version is never attested again, so that a second run cannot vouch for a rebuild
