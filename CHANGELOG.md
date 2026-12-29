@@ -31,6 +31,7 @@ result.
 
 - No `info` line can follow a `bestmove`. Very rarely one could, when a search was held up and another thread answered for it.
 - With `UCI_LimitStrength` on, `info currmove` names moves only for the line the GUI is shown. It named them for all eight lines the search works through, which a slow GUI could not always read in time.
+- With `Ponder` on, the engine kept back too little time for the delay to a server, and could lose a long game without increment on time. It now measures that delay correctly.
 
 ## [0.7.2] - 2026-12-20
 

@@ -167,6 +167,7 @@ impl Session {
             if let Some(thinking) = &mut running.thinking {
                 thinking.from = read;
                 thinking.pondering = false;
+                thinking.hit = true;
             }
             if let Some(hard) = running.hit_hard.take() {
                 let deadline = read + hard + DEADLINE_GRACE;
@@ -204,14 +205,19 @@ impl Session {
                 inc,
                 from: received,
                 pondering: limits.ponder,
+                hit: false,
             })
         };
         (limits, thinking)
     }
 
-    /// What the last move lost is the clock it should have left, less the clock that this `go`
-    /// gives. That holds only for the same side's clock in the same game.
+    /// What the moves since the last plain `go` lost is the clock they should have left, less the
+    /// clock that this `go` gives, shared among them. A `go ponder` is not read, because a GUI
+    /// playing on a server works out that clock itself, before the server has charged the move.
     fn read_lag(&mut self, limits: &Limits, us: Colour) {
+        if limits.ponder {
+            return;
+        }
         let (Some(played), Some((clock, _))) = (self.played.take(), limits.clock(us)) else {
             return;
         };
@@ -220,8 +226,30 @@ impl Session {
                 .clock
                 .saturating_add(played.inc)
                 .saturating_sub(played.spent);
-            self.lag = Some(time::fold_lag(self.lag, left.saturating_sub(clock)));
+            let lost = left.saturating_sub(clock) / played.moves.max(1);
+            self.lag = Some(time::fold_lag(self.lag, lost));
         }
+    }
+
+    /// A move made after a `ponderhit` is added to the moves before it, because the server has not
+    /// given a clock since. With no move before it there is nothing to count from, so it is `None`.
+    fn with_move(&self, thinking: Thinking, spent: u64) -> Option<Played> {
+        if !thinking.hit {
+            return Some(Played {
+                side: thinking.side,
+                clock: thinking.clock,
+                inc: thinking.inc,
+                spent,
+                moves: 1,
+            });
+        }
+        let before = self.played.filter(|p| p.side == thinking.side)?;
+        Some(Played {
+            inc: before.inc.saturating_add(thinking.inc),
+            spent: before.spent.saturating_add(spent),
+            moves: before.moves.saturating_add(1),
+            ..before
+        })
     }
 
     /// The search thread prints its `bestmove` as it ends and returns the histories it was lent. If
@@ -243,14 +271,19 @@ impl Session {
                 // Where the session answered for a thread that was held up, the clock stopped at
                 // that answer.
                 let answered = running.answer.given_at().unwrap_or(printed);
-                // A ponder that was never hit did not play a move.
-                self.played = running.thinking.filter(|t| !t.pondering).map(|t| Played {
-                    side: t.side,
-                    clock: t.clock,
-                    inc: t.inc,
-                    spent: u64::try_from(answered.saturating_duration_since(t.from).as_millis())
-                        .unwrap_or(u64::MAX),
-                });
+                match running.thinking {
+                    // A ponder that was never hit did not play a move, so the moves before it still
+                    // wait for the clock that measures them.
+                    Some(thinking) if thinking.pondering => {}
+                    Some(thinking) => {
+                        let spent = answered
+                            .saturating_duration_since(thinking.from)
+                            .as_millis();
+                        let spent = u64::try_from(spent).unwrap_or(u64::MAX);
+                        self.played = self.with_move(thinking, spent);
+                    }
+                    None => self.played = None,
+                }
             }
         }
     }

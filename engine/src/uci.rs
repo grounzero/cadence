@@ -86,19 +86,20 @@ pub struct Session {
     /// How many milliseconds of clock a move of this game loses beyond the engine's own thinking,
     /// worked out from the clocks that `go` gives. `ucinewgame` forgets it.
     lag: Option<u64>,
-    /// The last move answered on the engine's own clock, from which the next `go` works out the
-    /// lag.
+    /// The moves answered on the engine's own clock since the server last gave that clock, from
+    /// which the next plain `go` works out the lag.
     played: Option<Played>,
 }
 
-/// `clock` and `inc` are what the side that moved had when its clock started, and `spent` is how
-/// long the engine took, all in milliseconds.
+/// Holds sums over `moves` moves, in milliseconds, because a move made after a `ponderhit` comes
+/// with no clock from the server to measure it alone. `clock` is what the side had before the first.
 #[derive(Clone, Copy)]
 struct Played {
     side: Colour,
     clock: u64,
     inc: u64,
     spent: u64,
+    moves: u64,
 }
 
 /// A search on a clock that has not answered yet. `from` is when that clock started: at the `go`,
@@ -110,6 +111,9 @@ struct Thinking {
     inc: u64,
     from: Instant,
     pondering: bool,
+    /// A move made after a `ponderhit` has only the clock of its `go ponder`, which a GUI playing
+    /// on a server works out itself before the server has charged the move before it.
+    hit: bool,
 }
 
 /// `on` is the option `Use NNUE` and `file` is the option `EvalFile`.
