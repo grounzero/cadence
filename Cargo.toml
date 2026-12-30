@@ -10,7 +10,7 @@ resolver = "3"
 #
 # The minor version marks a milestone and goes up when work on it starts. The patch version counts
 # the changes that passed a test, and the fixes to how the engine plays.
-version      = "0.7.2"
+version      = "0.7.3-rc.1"
 edition      = "2024"
 rust-version = "1.100"
 license      = "GPL-3.0-or-later"
