@@ -40,7 +40,9 @@ const SINGULAR_NET_DEPTH: u32 = 9;
 
 fn net_depth(p: &Param) -> u32 {
     match p.tunable {
-        Tunable::SingularDepth | Tunable::SingularMargin => SINGULAR_NET_DEPTH,
+        Tunable::SingularDepth | Tunable::SingularMargin | Tunable::NullDepthFactor => {
+            SINGULAR_NET_DEPTH
+        }
         _ => NET_DEPTH,
     }
 }
