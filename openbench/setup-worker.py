@@ -713,7 +713,8 @@ def install_macos_service(
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 15,
-        "ProcessType": "Standard",
+        # launchd holds back the CPU use of a "Standard" job, and its games run slower.
+        "ProcessType": "Interactive",
         "StandardOutPath": str(log_path),
         "StandardErrorPath": str(log_path),
     }
@@ -1053,9 +1054,7 @@ goto restart
         newline="\r\n",
     )
     if start:
-        # The official client takes this file as a request to stop gracefully, so a running worker
-        # restarts with the new configuration. The next line starts a stopped one, and the named
-        # mutex keeps it from running a second client beside the first.
+        # This file asks the client to stop, so a running worker restarts with the new settings.
         (Path(str(config["client"])) / "openbench.exit").touch()
         os.startfile(entry)  # type: ignore[attr-defined]
     return entry, f"Get-Content -Wait {windows_command(log_path)}"
