@@ -40,7 +40,7 @@ TABLES_BYTES=983957920
 MARK="# Added by the Cadence installer"
 # The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
 # version must be changed here too.
-INSTALLER_VERSION="0.7.2"
+INSTALLER_VERSION="0.7.3-rc.1"
 # What a run returns when something does not match the release, when a download failed, and when
 # Cadence cannot run here. A wrong option returns 2, and any other stop returns 1.
 NOT_THE_RELEASE=3

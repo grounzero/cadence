@@ -19,21 +19,32 @@ result.
 
 ## [Unreleased]
 
+## [0.7.3-rc.1] - 2026-12-30
+
+### Added
+
+- Search: singular extensions. A move that stands out from the rest is searched deeper (+10.7 Elo).
+- Datagen and tools: kept positions can be searched again at a chosen number of nodes, games can be printed as text, and binpack files of Chess960 games can be read.
+
 ### Changed
 
-- Speed, on x86-64 builds with AVX2: the output layer works through its sums sixteen lanes at a step, where the compiler had chosen eight. Every evaluation is the same, so play is unchanged.
-- Speed, for a net 768 wide: after a quiet move or a capture, the first layer's sums are updated in one pass over the rows that changed, where each row was found again for every block of lanes. Every evaluation is the same, so play is unchanged, and a narrower net is updated as before.
-- Speed, on Linux: the engine asks the system to hold the hash table and the net's weights in huge pages of memory. Where the system refuses, it runs as before. Every score is the same, so play is unchanged.
-- Speed: each position record, each saved set of the first layer's sums and each row of the move histories starts on a cache line, where it could lie across two. Every score is the same, so play is unchanged.
-- Speed, on Linux: each search thread keeps its largest table of move scores in one huge page of memory where the system gives one, where it lay across nearly three hundred ordinary pages. Every score is the same, so play is unchanged. Each thread takes about 1 MB more memory.
-- Install scripts: each kind of failure has its own exit code: 2 for a wrong option, 3 for a file that doesn't match the release, 4 for a failed download, 5 for a machine Cadence can't run on, and 1 for anything else.
-- `install.sh` needs bash, and a download that breaks off part way does nothing.
+- Evaluation: a new network (+13.1 Elo), trained on twice as many positions from [test80-bt4-relabel](https://huggingface.co/datasets/xushawn/test80-bt4-relabel), Leela Chess Zero's training data scored by its BT4 network, under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/).
+- Search: the table's move is searched less deeply when another move comes close to it (+7.2 Elo).
+- Search: late quiet moves are given up at winning mate and tablebase scores too.
+- Speed: quiet moves are made only when needed, and the network is worked out faster.
+- Speed, on Linux: huge pages of memory are used where the system gives them.
+- Installers: each kind of failure has its own exit code, and `install.sh` needs bash.
+- Tools: Mac OpenBench workers now run at full speed.
 
 ### Fixed
 
-- No `info` line can follow a `bestmove`. Very rarely one could, when a search was held up and another thread answered for it.
-- With `UCI_LimitStrength` on, `info currmove` names moves only for the line the GUI is shown. It named them for all eight lines the search works through, which a slow GUI could not always read in time.
-- With `Ponder` on, the engine kept back too little time for the delay to a server, and could lose a long game without increment on time. It now measures that delay correctly.
+- Time: with `Ponder` on, the engine could lose a long game without increment on time.
+- Search: a stored mate score is not used where the fifty-move rule could end the game first.
+- UCI: no `info` line can follow a `bestmove`.
+- UCI: with `UCI_LimitStrength` on, `info currmove` names moves only for the line the GUI is shown.
+- Tools: `cadence-tools convert --dedup` prints the right count of repeated positions with `--report-sample`.
+
+Elo is from self-play at 40+0.4 and leans high (tests 170, 174 and 180).
 
 ## [0.7.2] - 2026-12-20
 
@@ -689,7 +700,8 @@ These changes were tested and thrown away.
   +2.81 (give or take 3.64). The result never became clear, so it was not
   kept.
 
-[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.2...main
+[Unreleased]: https://github.com/grounzero/cadence/compare/0.7.3-rc.1...main
+[0.7.3-rc.1]: https://github.com/grounzero/cadence/compare/0.7.2...0.7.3-rc.1
 [0.7.2]: https://github.com/grounzero/cadence/compare/0.7.1...0.7.2
 [0.7.1]: https://github.com/grounzero/cadence/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/grounzero/cadence/compare/0.6.0...0.7.0

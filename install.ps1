@@ -34,7 +34,7 @@ $UciSeconds = 30
 $TablesBytes = 983957920
 # The workspace version that these scripts come with. CI checks it against Cargo.toml, so a new
 # version must be changed here too.
-$InstallerVersion = '0.7.2'
+$InstallerVersion = '0.7.3-rc.1'
 # What a run returns when something does not match the release, when a download failed, and when
 # Cadence cannot run here. A wrong option returns 2, and any other stop returns 1.
 $NotTheRelease = 3
