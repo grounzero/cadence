@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::generate_legal;
 use cadence_core::position::Board;
 use cadence_engine::position::Position;
-use cadence_engine::score::{mate_in, mated_in};
-use cadence_engine::search::Limits;
+use cadence_engine::score::{INFINITE, Score, mate_in, mated_in, points};
+use cadence_engine::search::{Limits, Search};
 use cadence_engine::transposition_table::{self, Bound, Table};
 
 use super::{no_table, search_with, table};
@@ -192,6 +192,46 @@ fn mate_distances_survive_a_warm_table() {
     for depth in [3, 4, 5, 6, 5, 4, 3] {
         let (_, score, _) = search_with(&mut support::position(fen), depth, &tt);
         assert_eq!(score, mated_in(2), "depth {depth}: scored {score}");
+    }
+}
+
+#[test]
+fn an_entry_with_only_a_move_does_not_answer_the_main_search() {
+    let stop = AtomicBool::new(false);
+    let move_only = -32_001;
+    for bound in [Bound::Lower, Bound::Upper, Bound::Exact] {
+        let searched = |stored_depth| {
+            let tt = table(1);
+            let mut board = support::position(&support::standard_fen("kiwipete"));
+            let first = generate_legal(&board).as_slice()[0];
+            tt.store(board.key(), first, move_only, stored_depth, bound);
+            let mut search = Search::new(&stop, &tt);
+            let value = search.node_window(&mut board, 3, 1, points(99), points(100));
+            (value, search.nodes())
+        };
+        let (value, nodes) = searched(9);
+        assert!(nodes > 1, "{bound:?}");
+        assert_eq!((value, nodes), searched(0), "{bound:?}");
+    }
+}
+
+#[test]
+fn a_mate_stored_at_one_ply_is_right_at_another() {
+    let stop = AtomicBool::new(false);
+    let mating: fn(usize) -> Score = |ply| mate_in(ply + 3);
+    let mated: fn(usize) -> Score = |ply| mated_in(ply + 2);
+    for (fen, expected) in [
+        ("7k/8/5K2/8/8/8/8/Q7 w - - 0 1", mating),
+        ("7k/8/6K1/8/8/8/8/1R6 b - - 0 1", mated),
+    ] {
+        let tt = table(1);
+        for (ply, stored) in [(5, false), (1, true), (9, true)] {
+            let mut search = Search::new(&stop, &tt);
+            let mut board = support::position(fen);
+            let value = search.node_window(&mut board, 4, ply, -INFINITE, INFINITE);
+            assert_eq!(value, expected(ply), "{fen} at ply {ply}");
+            assert_eq!(search.nodes() == 1, stored, "{fen} at ply {ply}");
+        }
     }
 }
 

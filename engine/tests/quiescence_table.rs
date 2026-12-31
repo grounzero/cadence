@@ -84,6 +84,19 @@ fn a_clock_of_ninety_takes_no_cutoff_from_the_table() {
     assert_eq!(cutoffs, 0);
 }
 
+#[test]
+fn a_late_quiescence_result_gives_an_earlier_visit_no_cutoff() {
+    let late = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 90 60";
+    assert_eq!(key(late), key(MIDDLEGAME));
+    for (first, expected) in [(late, 0), (MIDDLEGAME, 1)] {
+        let tt = table();
+        let _ = quiesce(&tt, first, points(-1_000), points(-999));
+        assert!(tt.probe(key(first)).is_some(), "{first}");
+        let (_, cutoffs) = quiesce(&tt, MIDDLEGAME, points(-1_000), points(-999));
+        assert_eq!(cutoffs, expected, "{first}");
+    }
+}
+
 /// Even a score inside the window must be stored as a bound. The evaluation is stored with it, so
 /// that it need not be worked out again.
 #[test]
