@@ -58,7 +58,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         // Another move comes close, so if the node is likely to cut whichever is tried first, the
         // table's move needs less depth.
-        Ok(-i32::from(cut || score::from_tt(hit.score, ply) >= beta))
+        let holds = hit.score.read(ply).is_some_and(|stored| stored >= beta);
+        Ok(-i32::from(cut || holds))
     }
 
     /// The move's slot is cleared before the stop is checked, so that a stopped search does not

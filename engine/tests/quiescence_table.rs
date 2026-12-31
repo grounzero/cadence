@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::score::Score;
 use cadence_engine::search::{Limits, Search};
-use cadence_engine::transposition_table::{Bound, MOVE_ONLY, Table};
+use cadence_engine::transposition_table::{Bound, StoredScore, Table};
 use support::table;
 
 // Both sides can capture here, neither is in check, and no mate is near.
@@ -66,7 +66,7 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
 fn an_entry_that_keeps_only_its_move_gives_no_cutoff() {
     let (empty, _) = quiesce(&table(), MIDDLEGAME, points(99), points(100));
     for bound in [Bound::Lower, Bound::Upper, Bound::Exact] {
-        let tt = planted(MIDDLEGAME, MOVE_ONLY, bound);
+        let tt = planted(MIDDLEGAME, StoredScore::MOVE_ONLY.to_bits(), bound);
         assert_eq!(
             quiesce(&tt, MIDDLEGAME, points(99), points(100)),
             (empty, 0),
@@ -114,7 +114,7 @@ fn quiescence_stores_a_bound_by_beta_at_depth_0_with_its_evaluation() {
         assert_eq!(hit.depth, 0, "({alpha}, {beta})");
         assert_ne!(hit.bound, Bound::Exact, "({alpha}, {beta})");
         if let Some(bound) = bound {
-            assert_eq!((hit.bound, points(i32::from(hit.score))), (bound, value));
+            assert_eq!((hit.bound, hit.score.read(1)), (bound, Some(value)));
         }
         assert!(
             hit.eval.is_some(),
@@ -156,7 +156,8 @@ fn a_result_that_reaches_the_fifty_move_draw_keeps_only_its_move() {
     for m in generate_legal(&b).iter() {
         b.make_move(m);
         if let Some(hit) = tt.probe(b.key()) {
-            assert_eq!((hit.depth, hit.score), (0, MOVE_ONLY), "after {m:?}");
+            let stored = (hit.depth, hit.score);
+            assert_eq!(stored, (0, StoredScore::MOVE_ONLY), "after {m:?}");
             seen += 1;
         }
         b.unmake_move(m);

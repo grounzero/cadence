@@ -11,7 +11,7 @@ use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
 use crate::syzygy::Wdl;
-use crate::transposition_table::{Bound, Hit, MOVE_ONLY};
+use crate::transposition_table::{Bound, Hit, StoredScore};
 
 /// The table does not know the fifty-move count. From this count on, a stored score may rest on a
 /// line that the draw now cuts short, so only the stored move is used.
@@ -24,8 +24,8 @@ const _: () = assert!(line_plies(TABLE_DEPTH) == 99);
 
 /// `None` when the score is not a mate. Values past the mates, which a node that searched no move
 /// can store, count as not a mate.
-fn plies_to_mate(written: i16) -> Option<u32> {
-    let magnitude = i32::from(written).abs();
+fn plies_to_mate(written: Score) -> Option<u32> {
+    let magnitude = score::value(written).abs();
     let mate = score::value(score::MATE);
     (score::value(score::MATE_IN_MAX_PLY)..=mate)
         .contains(&magnitude)
@@ -56,18 +56,17 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let eval = hit.eval.map(score::eval_from_table);
         // The stored search may have looked past the point where the fifty-move draw now comes.
         let clock = board.halfmove_clock();
-        if hit.score == MOVE_ONLY
-            || clock >= CUTOFF_CLOCK
-            || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100
-        {
+        if clock >= CUTOFF_CLOCK || u32::from(clock) + line_plies(u32::from(hit.depth)) >= 100 {
             return (hit.mv, None, eval, None);
         }
+        let (Some(score), Some(written)) = (hit.score.read(ply), hit.score.read(0)) else {
+            return (hit.mv, None, eval, None);
+        };
         // A mate that needs more half-moves than are left before the draw may be a draw by now,
         // however deep the search that found it. Only its move is used.
-        if plies_to_mate(hit.score).is_some_and(|plies| u32::from(clock) + plies >= 100) {
+        if plies_to_mate(written).is_some_and(|plies| u32::from(clock) + plies >= 100) {
             return (hit.mv, None, eval, None);
         }
-        let score = score::from_tt(hit.score, ply);
         let stored = Some(((score, hit.bound), hit));
         if u32::from(hit.depth) < depth {
             return (hit.mv, None, eval, stored);
@@ -108,9 +107,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let stored_depth = depth.min(u32::from(u8::MAX)) as u8;
         // At depth 0 only the move is kept, with a score that no probe will use.
         let (score, stored_bound) = if stored_depth == 0 {
-            (MOVE_ONLY, Bound::Lower)
+            (StoredScore::MOVE_ONLY, Bound::Lower)
         } else {
-            (score::to_tt(best, ply), bound)
+            (StoredScore::at(best, ply), bound)
         };
         self.tt.store_with_eval(
             key,
@@ -147,9 +146,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
             Bound::Upper
         };
         let score = if board.halfmove_clock() >= CUTOFF_CLOCK {
-            MOVE_ONLY
+            StoredScore::MOVE_ONLY
         } else {
-            score::to_tt(best, ply)
+            StoredScore::at(best, ply)
         };
         self.tt
             .store_with_eval(key, mv, score, 0, bound, eval.map(score::value));
