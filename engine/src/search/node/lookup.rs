@@ -6,6 +6,7 @@
 use cadence_core::Move;
 use cadence_core::position::Board;
 
+use super::exit::{Exit, NoMoveLeftOut};
 use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
@@ -156,8 +157,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 }
 
 pub(super) enum Lookup {
-    /// The node's value; no search is needed.
-    Cutoff(Score),
+    Cutoff(Exit),
     Search(Found),
 }
 
@@ -168,7 +168,7 @@ pub(super) struct Found {
     pub(super) bounds: (Score, Score),
     pub(super) eval: Option<Score>,
     pub(super) stored: Option<Stored>,
-    pub(super) hit: Option<Hit>,
+    pub(super) hit: Option<(Hit, NoMoveLeftOut)>,
 }
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -185,7 +185,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) -> Lookup {
         // With a move left out, the answer in the table, in the tablebases or from a repetition may
         // depend on that very move, so none of them is asked.
-        if !self.excluded[ply].is_null() {
+        let Some(complete) = self.no_move_left_out(ply) else {
             return Lookup::Search(Found {
                 tt_move: Move::NULL,
                 bounds: (-INFINITE, INFINITE),
@@ -193,24 +193,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 stored: None,
                 hit: None,
             });
-        }
+        };
         // The side to move can force a repetition, so the node is worth at least a draw. A stored
         // score may come from a game where it could not, so it must not end the node.
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
         if repeats {
             if DRAW >= *beta {
-                return Lookup::Cutoff(DRAW);
+                return Lookup::Cutoff(complete.exit(DRAW));
             }
             (*alpha, *beta) = narrowed(*alpha, *beta, DRAW, INFINITE);
         }
         (*alpha, *beta) = match mate_window(ply, *alpha, *beta) {
             Ok(window) => window,
-            Err(score) => return Lookup::Cutoff(score),
+            Err(score) => return Lookup::Cutoff(complete.exit(score)),
         };
         let (alpha, beta) = (*alpha, *beta);
         let (tt_move, cutoff, eval, stored) = self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
-            return Lookup::Cutoff(score);
+            return Lookup::Cutoff(complete.exit(score));
         }
         // After the transposition table, so that a hit there saves the slower probe, and before the
         // static evaluation, which means nothing once the tablebases have answered.
@@ -220,9 +220,9 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 bounds,
                 eval,
                 stored: stored.filter(|_| !repeats).map(|(stored, _)| stored),
-                hit: stored.filter(|_| !repeats).map(|(_, hit)| hit),
+                hit: stored.filter(|_| !repeats).map(|(_, hit)| (hit, complete)),
             }),
-            Err(score) => Lookup::Cutoff(score),
+            Err(score) => Lookup::Cutoff(complete.exit(score)),
         }
     }
 }
@@ -360,7 +360,7 @@ mod tests {
             let (mut low, mut high) = (-INFINITE, beta);
             match search.lookup(&board, board.key(), 1, ply, &mut low, &mut high) {
                 Lookup::Search(_) => Ok((low, high)),
-                Lookup::Cutoff(score) => Err(score),
+                Lookup::Cutoff(answer) => Err(answer.score()),
             }
         };
         let (mated, mating) = (mated_in(ply), score::mate_in(ply + 1));

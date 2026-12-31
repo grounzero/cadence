@@ -24,10 +24,12 @@ use crate::continuation_history::{self, Frame, OFFSETS};
 use crate::correction_history::CorrectionKeys;
 use crate::picker::{Picker, Tables};
 use crate::position::Position;
-use crate::score::{self, ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
+use crate::score::{self, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
 use crate::transposition_table::Bound;
+use exit::Exit;
 use lookup::{Lookup, narrowed};
 
+mod exit;
 mod late_move;
 mod lookup;
 mod null_move;
@@ -93,11 +95,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
     /// The score may lie outside the window. Once the search has been stopped it means nothing, and
     /// the caller must throw it away.
+    #[inline(always)]
+    pub(super) fn negamax(
+        &mut self,
+        board: &mut Position,
+        depth: u32,
+        ply: usize,
+        alpha: Score,
+        beta: Score,
+        kind: Expected,
+    ) -> Score {
+        self.main_node(board, depth, ply, alpha, beta, kind).score()
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the move loop needs about a dozen values worked out above it, and grouping them in a shared type to split the function measured slower"
     )]
-    pub(super) fn negamax(
+    fn main_node(
         &mut self,
         board: &mut Position,
         depth: u32,
@@ -105,29 +120,33 @@ impl<S: crate::search::Settings> Search<'_, S> {
         mut alpha: Score,
         mut beta: Score,
         kind: Expected,
-    ) -> Score {
+    ) -> Exit {
         // Must come first, so that calls that return early are checked too.
         self.expect(ply, depth, kind, alpha, beta);
         // Must come before `visit`: the quiescence search counts this node itself, so counting it
         // here too would count it twice.
         if depth == 0 {
-            return self.quiesce(board, ply, alpha, beta);
+            debug_assert!(
+                self.excluded.get(ply).is_none_or(|m| m.is_null()),
+                "ply {ply}: a move left out of a quiescence search"
+            );
+            return Exit::even_with_a_move_left_out(self.quiesce(board, ply, alpha, beta));
         }
         self.visit(ply);
         self.table.clear(ply);
         // Checked at every node, so that `go nodes N` stops at N and not a whole subtree later.
         if self.out_of_time() {
-            return ABORTED;
+            return Exit::STOPPED;
         }
 
         if board.is_repetition() || board.is_insufficient_material() {
-            return DRAW;
+            return Exit::even_with_a_move_left_out(DRAW);
         }
 
         // Extensions can take a line to `MAX_PLY`, where the arrays kept for each ply end, so this
         // must come before anything below reads them.
         if ply >= MAX_PLY {
-            return self.last_ply(board, ply);
+            return Exit::even_with_a_move_left_out(self.last_ply(board, ply));
         }
         // Must come before the first child, which may be the null move's or ProbCut's.
         self.reach[ply] = self.reach_at(ply, depth);
@@ -135,7 +154,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let key = board.key();
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
-            Lookup::Cutoff(score) => return score,
+            Lookup::Cutoff(exit) => return exit,
         };
 
         // The null move, ProbCut and the correction history read this node's evaluation later, from
@@ -155,20 +174,20 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Must come before the null move, because after it this rule could only act where the null
         // move had just failed, which is where it is most likely to be wrong. With a move left out
         // the node must be searched, because no margin can say whether another move is as good.
-        if self.excluded[ply].is_null()
+        if let Some(complete) = self.no_move_left_out(ply)
             && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
         {
-            return unless_stalemate(board, bound);
+            return unless_stalemate(board, complete.exit(bound));
         }
 
         let refused = pass_refused(found.stored, beta);
-        if let Some(score) = self.null_move(board, depth, ply, alpha, beta, refused) {
-            return unless_stalemate(board, score);
+        if let Some(exit) = self.null_move(board, depth, ply, alpha, beta, refused) {
+            return unless_stalemate(board, exit);
         }
 
         // Must come after the exits above: they are cheaper, and this one searches real moves.
-        if let Some(score) = self.probcut(board, depth, ply, alpha, beta, kind) {
-            return score;
+        if let Some(exit) = self.probcut(board, depth, ply, alpha, beta, kind) {
+            return exit;
         }
 
         // Must be read before the loop raises `alpha`.
@@ -202,12 +221,13 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 quiets_due = false;
             }
             if legal.is_empty() {
-                return if in_check { mated_in(ply) } else { DRAW };
+                let score = if in_check { mated_in(ply) } else { DRAW };
+                return Exit::even_with_a_move_left_out(score);
             }
         }
         // Must come after the mate check: checkmate on the hundredth half-move is still checkmate.
         if board.halfmove_clock() >= 100 {
-            return DRAW;
+            return Exit::even_with_a_move_left_out(DRAW);
         }
         // `singular_verdict` must come before the stored move is searched, because it decides
         // whether that move is extended. It must also come before the moves are sorted, because its
@@ -217,7 +237,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let window = (beta, found.bounds.1);
         let verdict = match self.singular_verdict(board, hit, depth, ply, kind, window) {
             Ok(verdict) => verdict,
-            Err(score) => return score,
+            Err(exit) => return exit,
         };
 
         let clock_open = board.halfmove_clock() < 99;
@@ -242,7 +262,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
             let Some(score) = score else {
-                return ABORTED;
+                return Exit::STOPPED;
             };
             best = score;
             best_move = stored;
@@ -355,7 +375,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 board.unmake_move(m);
                 let Some(score) = score else {
-                    return ABORTED;
+                    return Exit::STOPPED;
                 };
                 if score > best {
                     best = score;
@@ -403,7 +423,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
-        best
+        Exit::even_with_a_move_left_out(best)
     }
 
     fn order(
@@ -638,11 +658,11 @@ fn within(best: Score, original_alpha: Score, beta: Score, tb: (Score, Score)) -
 /// miss a stalemate. That matters only when they claim more than a draw, so the check is made only
 /// then.
 #[inline]
-fn unless_stalemate(board: &Board, value: Score) -> Score {
-    if value <= DRAW || has_legal_move(board) {
-        value
+fn unless_stalemate(board: &Board, exit: Exit) -> Exit {
+    if exit.score() <= DRAW || has_legal_move(board) {
+        exit
     } else {
-        DRAW
+        Exit::even_with_a_move_left_out(DRAW)
     }
 }
 
