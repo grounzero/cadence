@@ -202,7 +202,7 @@ fn a_depth_zero_store_keeps_a_deeper_result_for_the_same_position() {
     t.store(key, Move::NULL, 300, 0, Bound::Exact);
     let hit = t.probe(key).expect("still there");
     assert_eq!(
-        (hit.depth, hit.score),
+        (hit.depth, hit.score.to_bits()),
         (8, 100),
         "the depth-0 store replaced depth 8"
     );

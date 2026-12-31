@@ -98,11 +98,11 @@ fn a_deeper_result_for_the_same_position_is_kept() {
     // A shallow bound tells the next probe less than the deeper result it would replace.
     t.store(key, Move::NULL, 200, 3, Bound::Lower);
     assert_eq!(t.probe(key).expect("still there").depth, 8);
-    assert_eq!(t.probe(key).expect("still there").score, 100);
+    assert_eq!(t.probe(key).expect("still there").score.to_bits(), 100);
     // A shallow exact score does replace it, because it is a value and not only a bound.
     t.store(key, Move::NULL, 300, 3, Bound::Exact);
     assert_eq!(t.probe(key).expect("still there").depth, 3);
-    assert_eq!(t.probe(key).expect("still there").score, 300);
+    assert_eq!(t.probe(key).expect("still there").score.to_bits(), 300);
     t.store(key, Move::NULL, 400, 12, Bound::Upper);
     assert_eq!(t.probe(key).expect("still there").depth, 12);
     // One position takes one slot, however many times it is stored.

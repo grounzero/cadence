@@ -149,11 +149,11 @@ pub fn singular_admission(
     {
         return None;
     }
-    let tt_score = score::from_tt(hit.score, ply);
+    let tt_score = hit.score.read(ply)?;
     let s_beta = singular_beta(tt_score, depth, tunables.get(Tunable::SingularMargin));
     // Checked as it was written too, because adjusting a mate or tablebase score for a deep ply can
     // make it look like an ordinary one.
-    let written = score::from_tt(hit.score, 0);
+    let written = hit.score.read(0)?;
     if score::is_decisive(written) || score::is_decisive(tt_score) || score::is_decisive(s_beta) {
         return None;
     }

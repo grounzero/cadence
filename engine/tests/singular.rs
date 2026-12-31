@@ -13,7 +13,7 @@ use cadence_engine::score;
 use cadence_engine::search::{
     Limits, child_depth, singular_admission, singular_beta, verification_depth,
 };
-use cadence_engine::transposition_table::{Bound, Hit};
+use cadence_engine::transposition_table::{Bound, Hit, StoredScore};
 use cadence_engine::tune::{Tunable, Tunables};
 use support::table;
 
@@ -22,7 +22,7 @@ const DEFAULT: Tunables = Tunables::DEFAULT;
 fn hit(mv: Move, score: i16, depth: u8, bound: Bound) -> Hit {
     Hit {
         mv,
-        score,
+        score: StoredScore::from_bits(score),
         depth,
         bound,
         eval: None,

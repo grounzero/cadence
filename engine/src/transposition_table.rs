@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use cadence_core::Move;
 
+use crate::score::{self, Score};
+
 /// The `Hash` size when the GUI sets none, which is also the size used in tests at the short time
 /// control.
 pub const DEFAULT_HASH_MB: usize = 16;
@@ -50,14 +52,49 @@ pub enum Bound {
     Exact = 3,
 }
 
+/// The number must stay private, because it is counted from the node that stored it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct StoredScore(i16);
+
+impl StoredScore {
+    /// Must stay below every score a search returns, so that no real score is taken for it.
+    pub const MOVE_ONLY: StoredScore = StoredScore(-32_001);
+
+    #[inline]
+    #[must_use]
+    pub const fn at(score: Score, ply: usize) -> StoredScore {
+        StoredScore(score::to_tt(score, ply))
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn read(self, ply: usize) -> Option<Score> {
+        if self.0 == StoredScore::MOVE_ONLY.0 {
+            return None;
+        }
+        Some(score::from_tt(self.0, ply))
+    }
+
+    #[cfg(any(test, feature = "counters"))]
+    #[must_use]
+    pub const fn from_bits(bits: i16) -> StoredScore {
+        StoredScore(bits)
+    }
+
+    #[cfg(any(test, feature = "counters"))]
+    #[must_use]
+    pub const fn to_bits(self) -> i16 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hit {
     /// Worth trying first even when `depth` is too small for the score to be used, because it was
     /// the best move found before.
     pub mv: Move,
-    /// A mate or a tablebase result is counted from the node that stored it and not from the root,
-    /// so this must be read with `score::from_tt`.
-    pub score: i16,
+    pub score: StoredScore,
     pub depth: u8,
     pub bound: Bound,
     /// The node's static evaluation before any correction, or `None` where it had none or one too
@@ -85,20 +122,16 @@ const EVAL_OFFSET: i32 = 1 << 14;
 /// worked out again from the board.
 pub const MAX_STORED_EVAL: i32 = EVAL_OFFSET - 1;
 
-/// Takes the place of the score in an entry that keeps only its move. It is below every score a
-/// search returns, and a probe must never use it, whatever the entry's depth or bound.
-pub const MOVE_ONLY: i16 = -32_001;
-
 impl Entry {
     /// It has no bound, so [`Entry::decode`] gives `None`.
     pub const EMPTY: Entry = Entry(0);
 
     /// Only the lowest six bits of `age` are kept.
     #[must_use]
-    pub const fn new(mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Entry {
+    pub const fn new(mv: Move, score: StoredScore, depth: u8, bound: Bound, age: u8) -> Entry {
         Entry(
             ((mv.to_bits() as u64) << MOVE_SHIFT)
-                | ((score as u16 as u64) << SCORE_SHIFT)
+                | ((score.0 as u16 as u64) << SCORE_SHIFT)
                 | ((depth as u64) << DEPTH_SHIFT)
                 | ((bound as u64) << BOUND_SHIFT)
                 | (((age & AGE_MASK) as u64) << AGE_SHIFT),
@@ -142,7 +175,7 @@ impl Entry {
         };
         Some(Hit {
             mv: Move::from_bits((self.0 >> MOVE_SHIFT) as u16),
-            score: ((self.0 >> SCORE_SHIFT) as u16).cast_signed(),
+            score: StoredScore(((self.0 >> SCORE_SHIFT) as u16).cast_signed()),
             depth: (self.0 >> DEPTH_SHIFT) as u8,
             bound,
             eval: match ((self.0 >> EVAL_SHIFT) & EVAL_MASK) as i32 {
@@ -334,16 +367,16 @@ impl Table {
         None
     }
 
+    #[cfg(any(test, feature = "counters"))]
     pub fn store(&self, key: u64, mv: Move, score: i16, depth: u8, bound: Bound) {
-        self.store_with_eval(key, mv, score, depth, bound, None);
+        self.store_with_eval(key, mv, StoredScore(score), depth, bound, None);
     }
 
-    /// As [`Table::store`], and also keeps the node's static evaluation if it has one.
     pub fn store_with_eval(
         &self,
         key: u64,
         mv: Move,
-        score: i16,
+        score: StoredScore,
         depth: u8,
         bound: Bound,
         eval: Option<i32>,
@@ -443,7 +476,8 @@ mod proofs {
     #[kani::proof]
     fn an_entry_decodes_to_what_built_it() {
         let mv = Move::from_bits(kani::any());
-        let (score, depth, age) = (kani::any(), kani::any(), kani::any());
+        let score = StoredScore(kani::any());
+        let (depth, age) = (kani::any(), kani::any());
         let eval: i32 = kani::any();
         let bound = bound();
         let plain = Entry::new(mv, score, depth, bound, age);

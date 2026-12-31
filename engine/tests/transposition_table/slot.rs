@@ -11,13 +11,13 @@ use cadence_core::{Move, Square};
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, MAX_EVAL, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
-use cadence_engine::transposition_table::{self, Bound, Entry};
+use cadence_engine::transposition_table::{self, Bound, Entry, StoredScore};
 
 use super::{bench_position, table};
 use crate::support::{self, Rng};
 
 /// Both ends of every field, with a promotion, the null move, and bits that are no move at all.
-fn packable() -> Vec<(Move, i16, u8, Bound)> {
+fn packable() -> Vec<(Move, StoredScore, u8, Bound)> {
     let moves = [
         Move::NULL,
         Move::new_quiet(Square::E2, Square::E4),
@@ -26,7 +26,8 @@ fn packable() -> Vec<(Move, i16, u8, Bound)> {
         Move::new_castle(Square::E1, Square::H1),
         Move::from_bits(u16::MAX),
     ];
-    let scores = [0i16, 1, -1, 694, -694, i16::MAX, i16::MIN, 31_744, -31_744];
+    let scores =
+        [0i16, 1, -1, 694, -694, i16::MAX, i16::MIN, 31_744, -31_744].map(StoredScore::from_bits);
     let depths = [0u8, 1, 5, 127, 255];
     let bounds = [Bound::Lower, Bound::Upper, Bound::Exact];
     let mut out = Vec::new();
@@ -53,7 +54,7 @@ fn an_entry_round_trips_through_the_two_words() {
             let word1 = entry.to_bits();
             let word0 = key ^ word1;
             let hit = transposition_table::verify(word0, word1, key)
-                .unwrap_or_else(|| panic!("{mv:?} {score} {depth} {bound:?} did not verify"));
+                .unwrap_or_else(|| panic!("{mv:?} {score:?} {depth} {bound:?} did not verify"));
             assert_eq!(hit.mv, mv);
             assert_eq!(hit.score, score);
             assert_eq!(hit.depth, depth);
@@ -72,7 +73,11 @@ fn the_unused_bits_of_a_slot_are_zero() {
     for (mv, score, depth, bound) in packable() {
         for age in 0..64u8 {
             let bits = Entry::new(mv, score, depth, bound, age).to_bits();
-            assert_eq!(bits >> 48, 0, "{mv:?} {score} {depth} {bound:?} age {age}");
+            assert_eq!(
+                bits >> 48,
+                0,
+                "{mv:?} {score:?} {depth} {bound:?} age {age}"
+            );
         }
     }
 }
@@ -97,7 +102,8 @@ fn a_static_evaluation_round_trips_and_one_out_of_reach_reads_as_none() {
     }
     let t = table(1);
     let key = 0x2545_F491_4F6C_DD1D;
-    t.store_with_eval(key, Move::NULL, 10, 4, Bound::Exact, Some(-123));
+    let score = StoredScore::at(points(10), 0);
+    t.store_with_eval(key, Move::NULL, score, 4, Bound::Exact, Some(-123));
     assert_eq!(t.probe(key).and_then(|h| h.eval), Some(-123));
     t.store(key, Move::NULL, 10, 5, Bound::Exact);
     assert_eq!(t.probe(key).and_then(|h| h.eval), None);
