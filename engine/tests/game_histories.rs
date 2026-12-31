@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use cadence_engine::search::{Learned, Limits};
 
 const DEPTH: u32 = 7;
+const SECOND_DEPTH_IN_ONE_GAME: u32 = 12;
 
 /// This position has many moves of every kind, so every history table is well filled in before
 /// depth 7.
@@ -20,6 +21,9 @@ const FIRST: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w K
 /// pawn cannot go back. So nothing that its search stored in the transposition table is found here,
 /// and only the histories can carry over.
 const SECOND: &str = "r1b2rk1/1p2p1pp/p1n2n2/8/8/2N2N2/P2PP1PP/R1B2RK1 w - - 0 1";
+
+const AFTER_FIRST: [(&str, u32); 2] = [(FIRST, DEPTH), (SECOND, SECOND_DEPTH_IN_ONE_GAME)];
+const FRESH: [(&str, u32); 1] = [(SECOND, SECOND_DEPTH_IN_ONE_GAME)];
 
 /// Searches as a UCI session does, with a new `Search` for each `go` and one set of histories lent
 /// to them all, but with a new transposition table each time. A session never empties its table
@@ -41,25 +45,27 @@ fn nodes_in_process(fens: &[&str]) -> Vec<u64> {
 }
 
 /// `between` is a line sent to the engine before every search but the first.
-fn nodes_in_one_game(fens: &[&str], between: Option<&str>) -> Vec<u64> {
-    let go = format!("go depth {DEPTH}");
+fn nodes_in_one_game(searches: &[(&str, u32)], between: Option<&str>) -> Vec<Vec<u64>> {
     let mut engine = support::Engine::spawn();
     engine.sync();
     let mut counts = Vec::new();
-    for (i, fen) in fens.iter().enumerate() {
+    for (i, (fen, depth)) in searches.iter().enumerate() {
         if let Some(line) = between.filter(|_| i > 0) {
             engine.send(line);
         }
         engine.send(&format!("position fen {fen}"));
-        engine.send(&go);
+        engine.send(&format!("go depth {depth}"));
         let lines = engine.read_until("bestmove ");
-        let info = lines
-            .iter()
-            .rfind(|l| l.starts_with(&format!("info depth {DEPTH} ")))
-            .unwrap_or_else(|| panic!("{fen}: no completed iteration in {lines:?}"));
-        let toks: Vec<&str> = info.split_whitespace().collect();
-        let at = toks.iter().position(|t| *t == "nodes").expect("nodes");
-        counts.push(toks[at + 1].parse().expect("a node count"));
+        let by_iteration = (1..=*depth).map(|iteration| {
+            let info = lines
+                .iter()
+                .rfind(|l| l.starts_with(&format!("info depth {iteration} ")))
+                .unwrap_or_else(|| panic!("{fen}: no iteration {iteration} in {lines:?}"));
+            let toks: Vec<&str> = info.split_whitespace().collect();
+            let at = toks.iter().position(|t| *t == "nodes").expect("nodes");
+            toks[at + 1].parse::<u64>().expect("a node count")
+        });
+        counts.push(by_iteration.collect());
     }
     engine.quit();
     counts
@@ -79,8 +85,8 @@ fn a_later_search_in_a_game_starts_from_what_earlier_ones_learned() {
 /// `SECOND`, so only the histories can make the difference.
 #[test]
 fn the_session_keeps_the_histories_from_one_go_to_the_next() {
-    let after = nodes_in_one_game(&[FIRST, SECOND], None)[1];
-    let fresh = nodes_in_one_game(&[SECOND], None)[0];
+    let after = &nodes_in_one_game(&AFTER_FIRST, None)[1];
+    let fresh = &nodes_in_one_game(&FRESH, None)[0];
     assert_ne!(
         after, fresh,
         "the search after another spent what a fresh engine does, so nothing carried over"
@@ -91,8 +97,8 @@ fn the_session_keeps_the_histories_from_one_go_to_the_next() {
 /// `ucinewgame` emptied them.
 #[test]
 fn ucinewgame_empties_the_histories_of_the_game_before() {
-    let after = nodes_in_one_game(&[FIRST, SECOND], Some("ucinewgame"))[1];
-    let fresh = nodes_in_one_game(&[SECOND], None)[0];
+    let after = &nodes_in_one_game(&AFTER_FIRST, Some("ucinewgame"))[1];
+    let fresh = &nodes_in_one_game(&FRESH, None)[0];
     assert_eq!(
         after, fresh,
         "the search after ucinewgame did not spend what a fresh engine does"
