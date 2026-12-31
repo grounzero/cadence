@@ -6,8 +6,9 @@
 #[cfg(debug_assertions)]
 use cadence_core::Move;
 
+use super::exit::Exit;
 use crate::position::Position;
-use crate::score::{self, ABORTED, Score};
+use crate::score::{self, Score};
 use crate::search::depth::null_reduction;
 use crate::search::pruning::has_non_pawn_material;
 use crate::search::{Expected, Search};
@@ -21,11 +22,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
         refused: bool,
-    ) -> Option<Score> {
+    ) -> Option<Exit> {
         // With a move left out, the question is whether another move is good enough, and passing
         // cannot answer it.
-        let admitted = self.excluded[ply].is_null()
-            && self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
+        let complete = self.no_move_left_out(ply)?;
+        let admitted = self.heuristics.evals[ply].is_some_and(|eval| eval >= beta)
             && score::is_null_window(alpha, beta)
             && !score::is_decisive(beta)
             && board.plies_from_null() != 0
@@ -57,15 +58,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let score = self.child(board, reduced, ply, score::below(beta), beta, Expected::All);
         board.unmake_null_move();
         let Some(score) = score else {
-            return Some(ABORTED);
+            return Some(Exit::STOPPED);
         };
         if score >= beta {
             self.stats.null_cutoffs.add_one();
-            return Some(if score::is_decisive(score) {
+            return Some(complete.exit(if score::is_decisive(score) {
                 beta
             } else {
                 score
-            });
+            }));
         }
         None
     }

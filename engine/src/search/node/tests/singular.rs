@@ -12,6 +12,7 @@ use crate::correction_history::CorrectionKeys;
 use crate::eval;
 use crate::position::Position;
 use crate::score::{self, ABORTED, INFINITE, Score};
+use crate::search::node::exit::Exit;
 use crate::search::{Call, Expected, Limits, Search, singular_beta, verification_depth};
 use crate::transposition_table::{Bound, Table};
 use crate::tune::{PARAMS, Tunable, Tunables};
@@ -552,11 +553,11 @@ fn a_stop_inside_the_verification_aborts_the_node() {
         ..Limits::default()
     });
     search.root_depth = 9;
-    let hit = tt.probe(key);
+    let hit = tt.probe(key).zip(search.no_move_left_out(1));
     let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, (HIGH, INFINITE));
     assert!(search.run.aborted, "the stop was not reached");
     assert_eq!(
-        verdict,
+        verdict.map_err(Exit::score),
         Err(ABORTED),
         "an aborted verification read as a verdict"
     );
@@ -683,11 +684,11 @@ fn a_stop_under_a_negative_singular_beta_is_not_read_as_a_cut() {
         ..Limits::default()
     });
     search.root_depth = 9;
-    let hit = tt.probe(key);
+    let hit = tt.probe(key).zip(search.no_move_left_out(1));
     let beta = score::points(-600);
     let verdict = search.singular_verdict(&mut board, hit, 9, 1, Expected::Cut, (beta, INFINITE));
     assert!(search.run.aborted, "the stop was not reached");
-    assert_eq!(verdict, Err(ABORTED));
+    assert_eq!(verdict.map_err(Exit::score), Err(ABORTED));
 }
 
 /// The same result is tried at a plain node and then with a move left out. The verifications at the
@@ -788,11 +789,12 @@ fn verdict_on_two_captures(
     let key = board.key();
     tt.store(key, capture, 100, 3, Bound::Lower);
     search.root_depth = 4;
-    let hit = tt.probe(key);
+    let hit = tt.probe(key).zip(search.no_move_left_out(1));
     let verdict = search.singular_verdict(&mut board, hit, 4, 1, kind, (beta, ceiling));
     let margin = Tunables::HCE.get(Tunable::SingularMargin);
     let s_beta = singular_beta(score::from_tt(100, 1), 4, margin);
-    (verdict, search.stats.multicut_cutoffs.get(), s_beta)
+    let multicuts = search.stats.multicut_cutoffs.get();
+    (verdict.map_err(Exit::score), multicuts, s_beta)
 }
 
 /// `-TB_WIN_IN_MAX_PLY` is the highest score that counts as a decided loss. One point above it is

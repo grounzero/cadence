@@ -6,10 +6,12 @@
 
 mod support;
 
+use std::sync::atomic::AtomicBool;
+
 use cadence_core::generate_legal;
-use cadence_engine::score::points;
+use cadence_engine::score::{ABORTED, points};
 use cadence_engine::search::Limits;
-use support::searched;
+use support::{MIDDLEGAME, searched, table};
 
 /// A stop is aimed inside the iteration after each depth up to this one.
 const DEPTH: u32 = 4;
@@ -40,6 +42,18 @@ fn a_stop_inside_an_iteration_reports_the_last_finished_one() {
                 "{fen}: depth {depth}, stopped at {nodes} nodes"
             );
         }
+    }
+}
+
+#[test]
+fn a_stopped_node_returns_the_marker() {
+    let stop = AtomicBool::new(false);
+    for nodes in [1, 2, 50] {
+        let tt = table();
+        let mut search = support::search(limited(nodes), &stop, &tt);
+        let mut board = support::position(MIDDLEGAME);
+        let value = search.node_window(&mut board, DEPTH, 1, points(-50), points(50));
+        assert_eq!(value, ABORTED, "stopped at {nodes} nodes");
     }
 }
 

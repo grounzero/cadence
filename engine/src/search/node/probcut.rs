@@ -5,9 +5,10 @@
 
 use cadence_core::generate_noisy;
 
+use super::exit::Exit;
 use crate::picker;
 use crate::position::Position;
-use crate::score::{self, ABORTED, Score};
+use crate::score::{self, Score};
 use crate::search::pruning::{probcut_bound, probcut_depth};
 use crate::search::{Expected, Search, Via};
 use crate::static_exchange;
@@ -23,11 +24,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
         kind: Expected,
-    ) -> Option<Score> {
-        // The capture tried here could be the very move that is left out.
-        if !self.excluded[ply].is_null() {
-            return None;
-        }
+    ) -> Option<Exit> {
+        let complete = self.no_move_left_out(ply)?;
         let eval = self.heuristics.evals[ply];
         let Some(raised) = probcut_bound(&self.tunables, eval, depth, alpha, beta) else {
             // Asked again as if the window were null, so that this counts only the nodes refused
@@ -64,15 +62,15 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             board.unmake_move(m);
             let Some(score) = score else {
-                return Some(ABORTED);
+                return Some(Exit::STOPPED);
             };
             if score >= raised {
                 self.stats.probcut_cutoffs.add_one();
-                return Some(if score::is_decisive(score) {
+                return Some(complete.exit(if score::is_decisive(score) {
                     raised
                 } else {
                     score
-                });
+                }));
             }
         }
         None

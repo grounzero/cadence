@@ -6,6 +6,7 @@
 
 use cadence_core::Move;
 
+use super::exit::{Exit, NoMoveLeftOut};
 use crate::position::Position;
 use crate::score::{self, ABORTED, Score};
 use crate::search::depth::{singular_admission, verification_depth};
@@ -20,14 +21,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
     pub(super) fn singular_verdict(
         &mut self,
         board: &mut Position,
-        listed: Option<Hit>,
+        listed: Option<(Hit, NoMoveLeftOut)>,
         depth: u32,
         ply: usize,
         kind: Expected,
         (beta, ceiling): (Score, Score),
-    ) -> Result<i32, Score> {
-        let admitted = singular_admission(listed, depth, ply, &self.tunables);
-        let (Some(hit), Some(s_beta)) = (listed, admitted) else {
+    ) -> Result<i32, Exit> {
+        let admitted = singular_admission(listed.map(|(hit, _)| hit), depth, ply, &self.tunables);
+        let (Some((hit, complete)), Some(s_beta)) = (listed, admitted) else {
             return Ok(0);
         };
         let cut = kind == Expected::Cut;
@@ -41,7 +42,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         };
         let v = self.singular(board, depth, ply, hit.mv, s_beta, kind);
         if self.run.aborted {
-            return Err(ABORTED);
+            return Err(Exit::STOPPED);
         }
         if v < s_beta {
             return Ok(1);
@@ -53,7 +54,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         }
         if s_beta >= beta {
             self.stats.multicut_cutoffs.add_one();
-            return Err(s_beta);
+            return Err(complete.exit(s_beta));
         }
         // Another move comes close, so if the node is likely to cut whichever is tried first, the
         // table's move needs less depth.
