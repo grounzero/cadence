@@ -243,6 +243,48 @@ fn multicut_returns_nothing_past_a_table_loss() {
     let _ = std::fs::remove_dir_all(only);
 }
 
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_score_equal_to_the_table_win_is_stored_as_exact() {
+    let only = fixture_set("floor-exact");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(1), &stop, &tt);
+    search.set_tables(&tables, false);
+    let (alpha, beta) = (-score::INFINITE, score::INFINITE);
+    let value = search.node_window(&mut support::position(fen), 1, 1, alpha, beta);
+    assert_eq!(value, tb_win_in(1));
+    let hit = tt.probe(board(fen).key()).expect("the node was stored");
+    assert_eq!((hit.bound, hit.depth), (Bound::Exact, 1));
+    let _ = std::fs::remove_dir_all(only);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_table_loss_leaves_every_move_to_be_searched() {
+    let only = fixture_set("ceiling");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/8/8/8/1K2R3/6k1 b - - 0 1";
+    let legal = generate_legal(&board(fen));
+    assert!(legal.len() > 1, "one move cannot show that all are tried");
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    let mut search = support::search(Limits::depth(1), &stop, &tt);
+    search.set_tables(&tables, false);
+    search.trace_calls();
+    let (alpha, beta) = (-score::INFINITE, score::INFINITE);
+    let value = search.node_window(&mut support::position(fen), 1, 1, alpha, beta);
+    assert_eq!(value, score::tb_loss_in(1));
+    for m in legal.iter() {
+        let tried = search.calls().iter().any(|c| c.ply == 2 && c.moved == m);
+        assert!(tried, "{} was not searched", m.to_uci_chess960());
+    }
+    let _ = std::fs::remove_dir_all(only);
+}
+
 /// The tablebases say that White wins, but the window reaches above every such score, so they do
 /// not end the node. The verification must search the other moves and not take that answer.
 #[test]
