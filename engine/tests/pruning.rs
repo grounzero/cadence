@@ -8,12 +8,12 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use cadence_core::{START_FEN, generate_legal};
+use cadence_core::{START_FEN, generate_legal, parse_uci};
 use cadence_engine::position::Position;
-use cadence_engine::score::points;
+use cadence_engine::score::{self, Score, points};
 use cadence_engine::search::{Limits, pass_refused};
 use cadence_engine::transposition_table::Bound;
-use support::{PAWN_ENDGAMES, board, table};
+use support::{MIDDLEGAME, PAWN_ENDGAMES, board, table};
 
 /// Deep enough for many nodes where the rule applies, and shallow enough that no pawn of the
 /// endgames promotes inside the main search.
@@ -115,6 +115,22 @@ fn an_upper_bound_below_beta_refuses_the_null_move() {
         s.null_refused_by_table() > 0,
         "kiwipete at depth {GATE_DEPTH} presented no node the table refuses"
     );
+}
+
+#[test]
+fn no_null_move_is_tried_where_beta_is_a_forced_loss() {
+    let attempts = |beta: Score| {
+        let stop = AtomicBool::new(false);
+        let tt = table();
+        let mut b = support::position(MIDDLEGAME);
+        let m = parse_uci(&generate_legal(&b), "h2h3").expect("a legal move");
+        b.make_move(m);
+        let mut s = support::search(Limits::depth(GATE_DEPTH), &stop, &tt);
+        let _ = s.node_window(&mut b, GATE_DEPTH, 1, score::below(beta), beta);
+        s.null_attempts()
+    };
+    assert!(attempts(points(-300)) > 0, "the control tried none");
+    assert_eq!(attempts(score::mated_in(100)), 0);
 }
 
 /// Whoever is to move here must leave its own pawn and lose it, so a pass would be better than any
