@@ -7,11 +7,13 @@ use cadence_core::position::Board;
 use cadence_core::{MAX_PLY, Move, PieceType, generate_legal, generate_noisy, has_legal_move};
 
 use super::Search;
+use super::pruning::margin_eval;
 use crate::correction_history::CorrectionKeys;
 use crate::picker;
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, mated_in};
 use crate::static_exchange;
+use crate::transposition_table::Bound;
 use crate::tune::Tunable;
 
 impl<S: crate::search::Settings> Search<'_, S> {
@@ -74,7 +76,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // never returns the stored score here, although it may in the main search.
         let key = board.key();
         let pv = beta > score::above(alpha);
-        let (tt_move, cutoff, stored, _) = self.probe(board, key, 0, ply, alpha, beta);
+        let (tt_move, cutoff, stored, read) = self.probe(board, key, 0, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !pv) {
             self.stats.quiescence_table_cutoffs.add_one();
             return score;
@@ -117,7 +119,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 Some(eval) => self.table_eval(board, eval),
                 None => self.static_eval(board),
             };
-            let stand_pat = stand_pat_at(board, score::corrected_by(raw, correction));
+            let corrected = score::corrected_by(raw, correction);
+            let stand_pat = stand_pat_from(board, corrected, read.map(|(found, _)| found));
             if stand_pat >= beta {
                 // Without this check a stalemate would be scored as if the game went on.
                 if !has_legal_move(board) {
@@ -174,6 +177,11 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.store_quiescence(board, key, ply, best, mv, beta, eval);
         best
     }
+}
+
+fn stand_pat_from(board: &Board, corrected: Score, found: Option<(Score, Bound)>) -> Score {
+    let better = margin_eval(Some(corrected), found);
+    stand_pat_at(board, better.unwrap_or(corrected))
 }
 
 /// One half-move before the fifty-move draw, any quiet move but a pawn's ends the game as a draw.

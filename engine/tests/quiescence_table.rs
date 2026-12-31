@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The quiescence search reads the transposition table before it evaluates, but takes no score from
+//! The quiescence search reads the transposition table before evaluating, but takes no cutoff from
 //! it on the principal variation. It stores its own result as a bound at depth 0, and never as an
 //! exact score.
 
@@ -9,7 +9,8 @@ mod support;
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Move, generate_legal};
-use cadence_engine::score::Score;
+use cadence_engine::eval;
+use cadence_engine::score::{self, Score, mate_in};
 use cadence_engine::search::{Limits, Search};
 use cadence_engine::transposition_table::{Bound, MOVE_ONLY, Table};
 use support::table;
@@ -52,7 +53,7 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
         quiesce(&upper, MIDDLEGAME, points(-100), points(-99)),
         (-points(i32::from(PLANTED)), 1)
     );
-    // The stored bound is above this beta too, so only the open window can keep it from being used.
+    // The stored bound is above this beta too, so only the open window can keep it from a cutoff.
     let (value, cutoffs) = quiesce(&lower, MIDDLEGAME, points(-1_000), points(500));
     assert_ne!(
         value,
@@ -60,6 +61,24 @@ fn a_null_window_takes_a_planted_bound_and_a_full_window_does_not() {
         "a full window took the table's bound"
     );
     assert_eq!(cutoffs, 0);
+}
+
+#[test]
+fn the_stand_pat_takes_the_tables_score_only_where_its_bound_says_more() {
+    const QUIET: &str = "4k3/pp3ppp/8/8/8/8/PP2PPPP/4K3 w - - 0 1";
+    let own = eval::evaluate(&support::board(QUIET));
+    let (above, below) = (score::raised_by(own, 50), score::lowered_by(own, 50));
+    for (stored, bound, want) in [
+        (above, Bound::Lower, above),
+        (below, Bound::Lower, own),
+        (below, Bound::Upper, below),
+        (above, Bound::Upper, own),
+        (mate_in(9), Bound::Lower, own),
+    ] {
+        let tt = planted(QUIET, score::to_tt(stored, 1), bound);
+        let (value, cutoffs) = quiesce(&tt, QUIET, points(-2_000), points(2_000));
+        assert_eq!((value, cutoffs), (want, 0), "{stored:?} {bound:?}");
+    }
 }
 
 #[test]
