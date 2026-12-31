@@ -201,11 +201,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if DRAW >= *beta {
                 return Lookup::Cutoff(DRAW);
             }
-            // Not if that would leave an open window one point wide: a node's kind is read from its
-            // width.
-            if *beta > score::above(DRAW) {
-                *alpha = DRAW;
-            }
+            (*alpha, *beta) = narrowed(*alpha, *beta, DRAW, INFINITE);
         }
         (*alpha, *beta) = match mate_window(ply, *alpha, *beta) {
             Ok(window) => window,
@@ -301,11 +297,77 @@ pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Scor
     if best <= alpha {
         return Err(best);
     }
+    Ok(narrowed(alpha, beta, worst, best))
+}
+
+/// An open window must never be left one point wide, because a node's kind is read from its width.
+pub(super) fn narrowed(alpha: Score, beta: Score, worst: Score, best: Score) -> (Score, Score) {
     let (low, high) = (alpha.max(worst), beta.min(best));
-    // Not if that would leave an open window one point wide: a node's kind is read from its width.
-    Ok(if high > score::above(low) || beta <= score::above(alpha) {
+    if high > score::above(low) || beta <= score::above(alpha) {
         (low, high)
     } else {
         (alpha, beta)
-    })
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn narrowing_keeps_an_open_window_open_and_widens_none() {
+        let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
+        let (worst, best): (Score, Score) = (kani::any(), kani::any());
+        let scores = -INFINITE..=INFINITE;
+        kani::assume(scores.contains(&alpha) && scores.contains(&beta) && alpha < beta);
+        kani::assume(scores.contains(&worst) && scores.contains(&best) && worst < best);
+        let unanswered = worst < beta && alpha < best;
+        kani::assume(unanswered);
+        let (low, high) = narrowed(alpha, beta, worst, best);
+        assert!(alpha <= low && low < high && high <= beta);
+        let open = beta > score::above(alpha);
+        assert!(open == (high > score::above(low)));
+        let limits = (alpha.max(worst), beta.min(best));
+        assert!((low, high) == limits || (low, high) == (alpha, beta));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use cadence_core::{generate_legal, parse_uci};
+
+    use super::*;
+    use crate::position::Position;
+    use crate::transposition_table::Table;
+
+    #[test]
+    fn a_draw_that_cannot_raise_alpha_leaves_the_mate_limits_in_force() {
+        let fen = "7k/8/8/8/8/3Q4/8/K7 w - - 0 60";
+        let mut board = Position::new(Board::from_fen(fen).expect("a legal FEN"));
+        let line = ["a1a2", "h8g8", "a2a1"];
+        for uci in line {
+            let m = parse_uci(&generate_legal(&board), uci).expect("a legal move");
+            board.make_move(m);
+        }
+        assert!(board.has_upcoming_repetition(), "nothing to repeat");
+        let ply = line.len();
+        let ask = |beta: Score| {
+            let stop = AtomicBool::new(false);
+            let tt = Table::new(1).expect("a one mebibyte table");
+            let mut search = Search::new(&stop, &tt);
+            let (mut low, mut high) = (-INFINITE, beta);
+            match search.lookup(&board, board.key(), 1, ply, &mut low, &mut high) {
+                Lookup::Search(_) => Ok((low, high)),
+                Lookup::Cutoff(score) => Err(score),
+            }
+        };
+        let (mated, mating) = (mated_in(ply), score::mate_in(ply + 1));
+        let (one, two) = (score::points(1), score::points(2));
+        assert_eq!(ask(INFINITE), Ok((DRAW, mating)));
+        assert_eq!(ask(two), Ok((DRAW, two)));
+        assert_eq!(ask(one), Ok((mated, one)));
+        assert_eq!(ask(mated), Err(DRAW));
+    }
 }
