@@ -26,7 +26,7 @@ use crate::picker::{Picker, Tables};
 use crate::position::Position;
 use crate::score::{self, ABORTED, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
 use crate::transposition_table::Bound;
-use lookup::Lookup;
+use lookup::{Lookup, narrowed};
 
 mod late_move;
 mod lookup;
@@ -227,11 +227,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         self.stats.futility_nodes.add_if(clock_open && futile);
 
         let original_alpha = alpha;
-        // Raise alpha to what the tablebases guarantee, but only if the window stays open, because
-        // a node's kind is read from its width. `within` still holds the final value to that floor.
-        if found.bounds.0 < score::below(beta) {
-            alpha = alpha.max(found.bounds.0);
-        }
+        // Must come after `original_alpha` is read, because that decides the stored bound.
+        (alpha, _) = narrowed(alpha, beta, found.bounds.0, INFINITE);
         let mut best = -INFINITE;
         let mut best_move = Move::NULL;
         // Marked in one place, just before the move is made, so that every rule that skips a move
@@ -523,6 +520,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
     ) {
+        debug_assert!(alpha < beta, "ply {ply} depth {depth}: {alpha} to {beta}");
         debug_assert_eq!(
             kind == Expected::Pv,
             beta > score::above(alpha),

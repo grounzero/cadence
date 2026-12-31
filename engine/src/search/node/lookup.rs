@@ -201,11 +201,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             if DRAW >= *beta {
                 return Lookup::Cutoff(DRAW);
             }
-            // Not if that would leave an open window one point wide: a node's kind is read from its
-            // width.
-            if *beta > score::above(DRAW) {
-                *alpha = DRAW;
-            }
+            (*alpha, *beta) = narrowed(*alpha, *beta, DRAW, INFINITE);
         }
         (*alpha, *beta) = match mate_window(ply, *alpha, *beta) {
             Ok(window) => window,
@@ -301,13 +297,39 @@ pub(super) fn mate_window(ply: usize, alpha: Score, beta: Score) -> Result<(Scor
     if best <= alpha {
         return Err(best);
     }
+    Ok(narrowed(alpha, beta, worst, best))
+}
+
+/// An open window must never be left one point wide, because a node's kind is read from its width.
+pub(super) fn narrowed(alpha: Score, beta: Score, worst: Score, best: Score) -> (Score, Score) {
     let (low, high) = (alpha.max(worst), beta.min(best));
-    // Not if that would leave an open window one point wide: a node's kind is read from its width.
-    Ok(if high > score::above(low) || beta <= score::above(alpha) {
+    if high > score::above(low) || beta <= score::above(alpha) {
         (low, high)
     } else {
         (alpha, beta)
-    })
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn narrowing_keeps_an_open_window_open_and_widens_none() {
+        let (alpha, beta): (Score, Score) = (kani::any(), kani::any());
+        let (worst, best): (Score, Score) = (kani::any(), kani::any());
+        let scores = -INFINITE..=INFINITE;
+        kani::assume(scores.contains(&alpha) && scores.contains(&beta) && alpha < beta);
+        kani::assume(scores.contains(&worst) && scores.contains(&best) && worst < best);
+        let unanswered = worst < beta && alpha < best;
+        kani::assume(unanswered);
+        let (low, high) = narrowed(alpha, beta, worst, best);
+        assert!(alpha <= low && low < high && high <= beta);
+        let open = beta > score::above(alpha);
+        assert!(open == (high > score::above(low)));
+        let limits = (alpha.max(worst), beta.min(best));
+        assert!((low, high) == limits || (low, high) == (alpha, beta));
+    }
 }
 
 #[cfg(test)]
