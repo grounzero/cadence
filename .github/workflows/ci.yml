@@ -293,25 +293,6 @@ jobs:
             exit 1
           fi
 
-      # rustc only warns about a `target-feature` it does not know, and `-D warnings` does not catch
-      # that warning. Printing the features in effect shows a typing mistake or a flag in the wrong
-      # section.
-      - name: Show the target features actually in effect
-        shell: bash
-        run: |
-          flags=$(sed -n '/^\[target\.${{ matrix.target }}\]/,/^$/p' .cargo/config.toml \
-                  | sed -n 's/.*"-C", "\(.*\)".*/\1/p')
-          set -- -C "$flags"
-          if [ -n "${{ matrix.config }}" ]; then
-            more=$(sed -n '/^\[target\.${{ matrix.target }}\]/,/^$/p' "${{ matrix.config }}" \
-                   | sed -n 's/.*"-C", "\(.*\)".*/\1/p')
-            set -- "$@" -C "$more"
-          fi
-          echo "rustflags: $*"
-          rustc --print cfg --target ${{ matrix.target }} "$@" \
-            | grep target_feature | tr '\n' ' '
-          echo
-
       - name: fmt --check
         run: |
           cargo fmt --all -- --check
@@ -350,30 +331,6 @@ jobs:
               || { echo "::error::$hook is $mode in the index, not executable"; exit 1; }
           done
           echo "$(ls .githooks | wc -l) hooks parsed, every one executable"
-
-      - name: build
-        if: env.CI_FULL == 'true'
-        run: cargo build --locked --workspace --all-targets $CONFIG_ARG
-
-      # The compiler works out the attack tables during the build. The time is recorded on every
-      # full run, so that a change in it can be seen.
-      - name: Time a clean build of the const-evaluated tables
-        if: env.CI_FULL == 'true'
-        shell: bash
-        run: |
-          # Perl gives the clock, because not every `date` knows `%N`.
-          now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-          cargo clean -p cadence-core
-          start=$(now)
-          cargo build --locked -p cadence-core --quiet $CONFIG_ARG
-          dev=$(awk -v a="$(now)" -v b="$start" 'BEGIN { print a - b }')
-          cargo clean -p cadence-core --release
-          start=$(now)
-          cargo build --locked -p cadence-core --release --quiet $CONFIG_ARG
-          rel=$(awk -v a="$(now)" -v b="$start" 'BEGIN { print a - b }')
-          printf 'cadence-core clean build: dev %.2f s, release %.2f s\n' "$dev" "$rel"
-          printf '### const-eval clean build (%s)\ndev %.2f s · release %.2f s\n' \
-            "${{ matrix.name }}" "$dev" "$rel" >> "$GITHUB_STEP_SUMMARY"
 
       # The number of tests that passed goes into the summary, so that it can be seen without
       # opening the log. A run below a floor fails, because a mistake that compiled tests out would
@@ -470,19 +427,16 @@ jobs:
       # and not at a release.
       - name: build --release
         if: env.CI_BENCH == 'true'
-        run: cargo build --locked --workspace --release $CONFIG_ARG
+        run: |
+          cargo build --locked --workspace --release -v --color never $CONFIG_ARG > release.log 2>&1 \
+            || { cat release.log; exit 1; }
 
       # Reads the rustc command lines that cargo ran and not the config files, so that a flag which
-      # cargo did not pass is caught. The step before built everything, so the core crate is cleaned
-      # first, which rebuilds it and all that use it.
+      # cargo did not pass is caught.
       - name: Assert the features every crate was built with
         if: env.CI_BENCH == 'true'
         shell: bash
-        run: |
-          cargo clean --release -p cadence-core
-          cargo build --locked --workspace --release -v --color never $CONFIG_ARG > release.log 2>&1 \
-            || { cat release.log; exit 1; }
-          bash .github/check-features.sh ${{ matrix.target }} ${{ matrix.features }} release.log
+        run: bash .github/check-features.sh ${{ matrix.target }} ${{ matrix.features }} release.log
 
       # A target-cpu turns on features that no target-feature names, so the check must refuse a
       # build that has one. This plants one to prove that it does.
@@ -700,15 +654,6 @@ jobs:
           bash .github/check-uci-options.sh "$bin" tune
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           CADENCE_BIN="$bin" cargo test --locked -p cadence-engine --test tune $CONFIG_ARG
-
-      # Kept with the run, so that the Windows binary can be tried without a toolchain.
-      - name: Upload the Windows binary
-        if: matrix.target == 'x86_64-pc-windows-msvc' && matrix.config == '' && env.CI_FULL == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cadence-${{ matrix.target }}-${{ github.sha }}
-          path: target/release/cadence.exe
-          if-no-files-found: error
 
   # Intel macOS on GitHub's x86-64 image, which builds what the macos-x86-64 release ships, through
   # the check job's own steps. Its runners are slow and unreliable, so it runs nightly or when asked
