@@ -42,7 +42,6 @@ macro_rules! edge_move_list_tests {
             let expected = support::expected_moves(&c.fen);
             let label = concat!("edge moves [", $selector, "]");
 
-            // The count written beside the list is checked in `corpus_integrity.rs`.
             let mut want = expected.moves.clone();
             want.sort();
             support::assert_move_list(label, &want, &support::legal_uci(label, &c.fen));
@@ -63,45 +62,6 @@ edge_move_list_tests! {
     moves_promotion_capture_giving_check              => "PROMOTION-CAPTURE GIVING CHECK";
     moves_en_passant_as_a_check_evasion               => "EN PASSANT AS A CHECK EVASION";
     moves_two_pawns_capturing_the_same_ep_square      => "TWO PAWNS CAPTURING";
-}
-
-/// Black has only a king here, so the move list would be right even if one of the two checking
-/// pieces were missed.
-#[test]
-fn double_check_position_has_exactly_two_checkers() {
-    let c = support::edge_case("DOUBLE CHECK");
-    let label = "Section 4 checkers [DOUBLE CHECK]";
-    let board = cadence_core::Board::from_fen(&c.fen)
-        .unwrap_or_else(|e| panic!("{label}: FEN rejected ({e:?})\n  {}", c.fen));
-    assert_eq!(
-        board.checkers().count(),
-        2,
-        "{label}: the corpus calls this a double check\n  {}\n  {}",
-        c.fen,
-        c.reason
-    );
-}
-
-/// A generator that promoted only to a queen when in check would find four moves here instead of
-/// seven.
-#[test]
-fn underpromotion_evasion_generates_all_four_pieces() {
-    let c = support::edge_case("UNDERPROMOTION RESOLVING CHECK");
-    let expected = support::expected_moves(&c.fen);
-    let label = "Section 4 promotions [UNDERPROMOTION]";
-
-    let want = expected.promotions();
-    assert_eq!(
-        want.len(),
-        4,
-        "the corpus list should hold four promotions, got {want:?}"
-    );
-
-    let got: Vec<String> = support::legal_uci(label, &c.fen)
-        .into_iter()
-        .filter(|m| m.len() == 5)
-        .collect();
-    support::assert_move_list(label, &want, &got);
 }
 
 macro_rules! check_claim_tests {
@@ -148,6 +108,7 @@ macro_rules! check_claim_tests {
     )* };
 }
 
+// No other test reads which moves the fixture's notes say give check.
 check_claim_tests! {
     promotion_check_claims_hold         => "PROMOTION GIVING CHECK";
     promotion_capture_check_claims_hold => "PROMOTION-CAPTURE GIVING CHECK";

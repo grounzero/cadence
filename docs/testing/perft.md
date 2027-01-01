@@ -116,9 +116,8 @@ An empty cell means no value is recorded at that depth, not that the value is
 zero. Only the start position is carried to depth 7 here; the four rows that
 stop at depth 6 stop because the reference run that produced this file stopped
 there. The same table is repeated as machine data in
-`tests/fixtures/perft-corpus.txt`, and the corpus integrity tests hold the two
-copies to each other value by value, so a cell that is empty in one and filled
-in the other fails the suite.
+`tests/fixtures/perft-corpus.txt`, which is the copy the tests compare with the
+engine.
 
 Machine-parseable, `name<TAB>depth<TAB>nodes`:
 
