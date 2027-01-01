@@ -206,6 +206,40 @@ fn check_both(fen_w: &str, uci: &str, expected: i32) {
     check(&board(&mirror_fen(fen_w)), &mirror_uci(uci), expected);
 }
 
+const WORKED_BY_HAND: &str = "\
+3rk3/8/8/3p4/8/3R4/8/3RK3 w - - 0 1      | d3d5  | 100  | a second rook behind the first
+3rk3/8/8/3p4/8/3R4/8/4K3 w - - 0 1       | d3d5  | -400 | and without it
+4k3/8/2n5/8/B2p4/5N2/8/6K1 w - - 0 1     | f3d4  | 100  | the knight that defends is pinned
+4k3/3p4/2n5/8/B2p4/5N2/8/6K1 w - - 0 1   | f3d4  | -200 | and is free with a pawn on the line
+7k/8/8/4b3/8/8/1B6/K2Q4 w - - 0 1        | d1d4  | -600 | a pinned bishop takes along its pin
+k6r/5nP1/8/8/8/8/8/K6R w - - 0 1         | h1h8  | 500  | taking back lets the pawn promote
+k6r/5nP1/8/8/8/8/8/K6R w - - 0 1         | g7h8q | 700  | the pawn takes first and promotes
+3r3k/8/8/3pP3/8/8/8/3R3K w - d6 0 1      | e5d6  | 100  | en passant opens the rook's file
+3r3k/8/8/3pP3/8/8/8/7K w - d6 0 1        | e5d6  | 0    | and with no rook
+6k1/2p5/8/3pP3/8/8/B7/4K3 w - d6 0 1     | e5d6  | 100  | and the bishop's line
+6k1/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1      | e5d6  | 0    | and with no bishop
+4k3/3n4/2P5/8/B7/8/8/7K w - - 0 1        | c6d7  | 300  | the pawn opens the bishop's line
+4k3/3n4/2P5/8/8/8/8/7K w - - 0 1         | c6d7  | 200  | and with no bishop the king takes
+4k3/2p5/3p4/8/4N3/8/8/4R2K w - - 0 1     | e4d6  | 100  | the rook's check stops the pawn
+4k3/2p5/3p4/8/4N3/8/8/7K w - - 0 1       | e4d6  | -200 | and with no rook
+4k3/4b3/4n3/2p5/1P6/1N6/8/4R2K w - - 0 1 | b3c5  | 100  | the knight's leaving pins the bishop
+3q3k/8/8/3n4/4P3/8/8/3R3K w - - 0 1      | d1d5  | 300  | the queen leaves a guarded rook
+3q3k/8/8/3n4/8/8/8/3R3K w - - 0 1        | d1d5  | -200 | and takes one with no guard
+3q3k/8/8/3n4/4P3/8/8/3R3K w - - 0 1      | e4d5  | 300  | and leaves a guarded pawn
+3q3k/8/8/8/4P3/8/8/3R3K w - - 0 1        | d1d5  | 0    | a quiet move to a guarded square
+3q3k/8/8/8/8/8/8/3R3K w - - 0 1          | d1d5  | -500 | and to one with no guard
+3q3k/8/8/8/8/8/8/3R3K w - - 0 1          | h1h2  | 0    | nothing takes a king
+4k3/8/8/3b4/8/8/8/3RK3 w - - 0 1         | d1d5  | 300  | a bishop for nothing";
+
+#[test]
+fn exchanges_worked_by_hand_are_worth_what_the_hand_says() {
+    for line in WORKED_BY_HAND.lines() {
+        let row: Vec<&str> = line.split('|').map(str::trim).collect();
+        println!("{}", row[3]);
+        check_both(row[0], row[1], row[2].parse().expect("a value"));
+    }
+}
+
 #[test]
 fn the_values_order_the_pieces_and_make_a_minor_for_a_minor_level() {
     use PieceType::{Bishop, King, Knight, Pawn, Queen, Rook};
