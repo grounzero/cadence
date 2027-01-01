@@ -133,12 +133,19 @@ class Machine:
             )
             said.seek(0)
             words = said.read().decode(errors="replace")
-        tests.said.append(f"$ {' '.join(args)}\n{words}(exit {done.returncode})")
+        tests.said.append(f"$ {' '.join(map(str, args))}\n{words}(exit {done.returncode})")
         return done.returncode
 
     def was_run(self, path):
         lines = self.starts.read_text().splitlines() if self.starts.exists() else []
         return any(os.path.samefile(path, line) for line in lines if os.path.exists(line))
+
+    def on_path(self):
+        """Whether the PATH of a new terminal holds the default folder."""
+        if WINDOWS:
+            return str(self.default) in (user_path()[0] or "").split(";")
+        profile = self.home / ".bashrc"
+        return profile.exists() and str(self.default) in profile.read_text()
 
     def left(self):
         """Every file and folder the installer left, by name."""
@@ -216,11 +223,14 @@ class Tests:
     # --- The checks -----------------------------------------------------------------------------
 
     def real_release(self):
-        """The real release installs, a second run changes nothing, and it uninstalls."""
+        """The real release installs, moves to another folder, changes nothing when run again, and uninstalls."""
         machine = Machine(self)
         before = user_path()
-        code = machine.run(gh=False)
-        want(code == 0 and machine.binary.exists(), f"the install gave exit {code}")
+        first = machine.home / "first"
+        for folder in (first, machine.default):
+            code = machine.run("--prefix", folder, gh=False)
+            want(code == 0 and (folder / machine.binary.name).exists(), f"the install in {folder} gave exit {code}")
+        want(not (first / machine.binary.name).exists(), "the move left the first copy behind")
         version = latest_release()
         listed = fetch(f"{RELEASES}/download/{version}/bench.txt").decode().strip()
         answers(machine.binary, f"Cadence {version}", listed)
@@ -329,6 +339,36 @@ class Tests:
         want(machine.binary.read_bytes() == held, "the file was replaced")
         subprocess.run([machine.binary, "bench"], env=os.environ | machine.env, check=True)
         want(machine.was_run(machine.binary), "a start of the file is not written down, so this shows nothing")
+        code = machine.run("--update", release="good")
+        want(code == 0 and self.is_version(machine, NEW), f"--update gave exit {code}")
+
+    def move(self, change=b""):
+        """Installs a version, adds to its binary if asked, and installs the next in another folder."""
+        machine = self.installed(OLD)
+        first = machine.binary
+        held = first.read_bytes() + change
+        first.write_bytes(held)
+        want(machine.on_path(), "the install added nothing to the PATH, so this shows nothing")
+        machine.binary = machine.home / "second" / first.name
+        code = machine.run("--prefix", machine.binary.parent, "--keep-log", release="good")
+        want(code == 0 and self.is_version(machine, NEW), f"the move gave exit {code}")
+        return machine, first, held
+
+    def moved(self):
+        """An install in another folder takes the place of the one before it, and keeps its log if asked."""
+        machine, first, _ = self.move()
+        want(not first.exists() and not machine.on_path(), "the first copy, or its PATH entry, is still there")
+        want(any(machine.home.rglob("install-*.log")), "--keep-log kept no log")
+        code = machine.run("--uninstall")
+        want(code == 0 and not machine.left(), f"the uninstall gave exit {code} and left {machine.left()}")
+
+    def kept(self):
+        """A copy changed since its install is kept when another takes its place, and at the uninstall."""
+        machine, first, held = self.move(change=b"x")
+        want(first.exists() and first.read_bytes() == held, "the move removed or wrote over the changed copy")
+        code = machine.run("--uninstall")
+        want(code == 0 and not machine.binary.exists(), f"the uninstall gave exit {code}, or left the new copy")
+        want(first.exists() and first.read_bytes() == held, "the uninstall removed or wrote over the changed copy")
 
     def failed_download(self):
         """A failed download is tried again, and one that goes on failing stops the run."""
@@ -509,7 +549,7 @@ def main():
         checks = [
             tests.real_release, tests.upgrade, tests.no_downgrade, tests.corrupt_binary, tests.damaged_sums,
             tests.wrong_bench, tests.attestation, tests.other_server, tests.cannot_run, tests.never_answers,
-            tests.foreign_file, tests.failed_download, tests.uninstall, tests.tables,
+            tests.foreign_file, tests.moved, tests.kept, tests.failed_download, tests.uninstall, tests.tables,
         ]
         checks += [tests.windows_path] if WINDOWS else []
         checks += [tests.cut_short, tests.other_shell] if script == "sh" else []
