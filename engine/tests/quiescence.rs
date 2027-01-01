@@ -16,25 +16,12 @@ mod order;
 mod bounds;
 
 use cadence_core::position::Board;
-use cadence_core::{Colour, Move, PieceType, generate_legal, parse_uci};
+use cadence_core::{Colour, Move, PieceType, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::position::Position;
 use cadence_engine::score::Score;
 use cadence_engine::score::points;
-
-fn mv(board: &Board, uci: &str) -> Move {
-    parse_uci(&generate_legal(board), uci)
-        .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
-}
-
-fn mirror_uci(uci: &str) -> String {
-    uci.chars()
-        .map(|c| match c {
-            '1'..='8' => char::from(b'9' - (c as u8 - b'0')),
-            other => other,
-        })
-        .collect()
-}
+use support::{mirror_uci, mv};
 
 fn both_colours(fen: &str, uci: &str) -> [(String, String); 2] {
     [

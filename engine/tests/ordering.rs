@@ -15,26 +15,13 @@ mod captures;
 #[path = "ordering/killers.rs"]
 mod killers;
 
-use std::sync::atomic::AtomicBool;
-
 use cadence_core::fen::FenStyle;
 use cadence_core::position::Board;
 use cadence_core::{Move, generate_legal};
 use cadence_engine::picker::{Tables, noisy_key, sort_from};
-use cadence_engine::position::Position;
-use cadence_engine::score::Score;
-use cadence_engine::search::Limits;
 use cadence_engine::static_exchange::see;
 use cadence_engine::transposition_table::{self, Table};
-use support::board;
-
-fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u64) {
-    let stop = AtomicBool::new(false);
-    let mut sink = Vec::new();
-    let mut s = support::search(Limits::depth(depth), &stop, tt);
-    let best = s.run(board, &mut sink);
-    (best, s.reported_score(), s.nodes())
-}
+use support::{board, search_with};
 
 /// The positions of `tests/transposition_table/search.rs`, and also the two that are left out there
 /// because neither side can win.

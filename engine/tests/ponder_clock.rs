@@ -11,13 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use cadence_core::position::Board;
 use cadence_core::{Colour, START_FEN};
 use cadence_engine::position::Position;
-use cadence_engine::search::{Limits, PonderHit};
+use cadence_engine::search::PonderHit;
 use cadence_engine::time::budget;
 use cadence_engine::transposition_table::Table;
-
-fn limits(s: &str) -> Limits {
-    Limits::parse(s.split_whitespace())
-}
+use support::limits;
 
 /// The `ponderhit` is given before the search starts, so the whole search runs on the clock and
 /// must end by itself, without `stop`.

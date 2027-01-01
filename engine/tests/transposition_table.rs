@@ -21,24 +21,12 @@ mod search;
 #[path = "transposition_table/bench_seam.rs"]
 mod bench_seam;
 
-use std::sync::atomic::AtomicBool;
-
-use cadence_core::Move;
 use cadence_core::position::Board;
 use cadence_engine::position::Position;
-use cadence_engine::score::Score;
-use cadence_engine::search::Limits;
 use cadence_engine::transposition_table::Table;
 use cadence_nnue::AnyNetwork;
 use cadence_nnue::net::EMBEDDED;
-
-fn search_with(board: &mut Position, depth: u32, tt: &Table) -> (Move, Score, u64) {
-    let stop = AtomicBool::new(false);
-    let mut sink = Vec::new();
-    let mut s = support::search(Limits::depth(depth), &stop, tt);
-    let best = s.run(board, &mut sink);
-    (best, s.reported_score(), s.nodes())
-}
+use support::search_with;
 
 /// As the bench builds it, scored by the net the build ships where it ships one.
 fn bench_position(fen: &str) -> Position {
