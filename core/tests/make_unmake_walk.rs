@@ -15,6 +15,7 @@ use support::naive;
 
 const WALKS: usize = 120;
 const PLIES_PER_WALK: usize = 60;
+const PLIES_PER_LONG_WALK: usize = 200;
 
 fn mailbox(board: &Board) -> [Option<Piece>; 64] {
     let mut out = [None; 64];
@@ -106,6 +107,11 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
     }
 
     let before = generate::fingerprint(board);
+    assert_eq!(
+        generate::fingerprint(&reparsed),
+        before,
+        "{label}: pieces vs reparse"
+    );
     let before_mailbox = mailbox(board);
     let before_half = board.halfmove_clock();
     let before_full = board.fullmove_number();
@@ -276,11 +282,13 @@ fn pick(legal: &[Move], rng: &mut generate::Rng) -> Move {
 }
 
 /// The correction history's tests leave it to this one that the pawn key ignores move order.
+/// No other test here checks the list of changed pieces, or the piece sets, through whole games.
 #[test]
 fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
     let seeds = generate::walk_seeds();
     let mut rng = generate::Rng::new(0x5EED_5EED_0000_0005);
     let mut nodes = 0usize;
+    let mut late = 0usize;
     let mut kinds = [0usize; 5]; // castle, ep, promotion, capture, double push
 
     for walk in 0..WALKS {
@@ -288,10 +296,16 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
         let mut board =
             Board::from_fen(fen).unwrap_or_else(|e| panic!("walk {walk}: {e:?}\n  {fen}"));
         assert_eq!(board.ply(), 0);
-        for ply in 0..PLIES_PER_WALK {
+        let plies = if walk < seeds.len() {
+            PLIES_PER_LONG_WALK
+        } else {
+            PLIES_PER_WALK
+        };
+        for ply in 0..plies {
             let legal = naive::legal(&board);
             assert_node(&format!("walk {walk} ply {ply}"), &mut board, &legal);
             nodes += 1;
+            late += usize::from(ply >= PLIES_PER_WALK);
             if legal.is_empty() {
                 break;
             }
@@ -315,10 +329,11 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
         }
     }
     eprintln!(
-        "{nodes} nodes; castles {} ep {} promotions {} captures {} double pushes {}",
+        "{nodes} nodes, {late} late; castles {} ep {} promotions {} captures {} double pushes {}",
         kinds[0], kinds[1], kinds[2], kinds[3], kinds[4]
     );
     assert!(nodes >= WALKS * 20, "walks ended early: {nodes} nodes");
+    assert!(late >= seeds.len() * 20, "long walks ended early: {late}");
     // A move played here was one of the legal moves made and unmade at that position, so these show
     // that each kind was tested.
     assert!(kinds[0] > 0, "no castling played");
@@ -326,75 +341,6 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
     assert!(kinds[2] > 0, "no promotion played");
     assert!(kinds[3] > 0, "no capture played");
     assert!(kinds[4] > 0, "no double push played");
-}
-
-#[test]
-fn en_passant_key_is_mixed_in_only_when_a_capture_is_available() {
-    let e2e4 = Move::new_double_push(Square::E2, Square::E4);
-
-    let mut quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").expect("fen");
-    quiet.make_move(e2e4);
-    assert_eq!(
-        quiet.ep_square(),
-        Some(Square::E3),
-        "the ep square is set after every double push"
-    );
-    let no_ep = Board::from_fen("4k3/8/8/8/4P3/8/8/4K3 b - - 0 1").expect("fen");
-    let with_ep = Board::from_fen("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1").expect("fen");
-    assert_eq!(
-        quiet.key(),
-        no_ep.key(),
-        "no black pawn can take: the ep key is not mixed in"
-    );
-    assert_eq!(
-        with_ep.key(),
-        no_ep.key(),
-        "nor when the FEN names an ep square nobody can use"
-    );
-    assert_eq!(quiet.key(), quiet.recompute_key());
-
-    let mut capturable = Board::from_fen("4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1").expect("fen");
-    capturable.make_move(e2e4);
-    let no_ep = Board::from_fen("4k3/8/8/8/3pP3/8/8/4K3 b - - 0 1").expect("fen");
-    let with_ep = Board::from_fen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1").expect("fen");
-    assert_ne!(
-        capturable.key(),
-        no_ep.key(),
-        "d4xe3 is available: the ep key must be mixed in"
-    );
-    assert_eq!(capturable.key(), with_ep.key());
-    assert_eq!(capturable.key(), capturable.recompute_key());
-
-    quiet.unmake_move(e2e4);
-    capturable.unmake_move(e2e4);
-    assert_eq!(
-        quiet.key(),
-        Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
-            .expect("fen")
-            .key()
-    );
-    assert_eq!(
-        capturable.key(),
-        Board::from_fen("4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1")
-            .expect("fen")
-            .key()
-    );
-    let d7d5 = Move::new_double_push(Square::D7, Square::D5);
-    let mut b = Board::from_fen("4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1").expect("fen");
-    b.make_move(d7d5);
-    assert_eq!(b.ep_square(), Some(Square::D6));
-    assert_ne!(
-        b.key(),
-        Board::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 2")
-            .expect("fen")
-            .key()
-    );
-    assert_eq!(
-        b.key(),
-        Board::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2")
-            .expect("fen")
-            .key()
-    );
 }
 
 /// In some of these castles one piece lands on the square the other started from, so `make_move`

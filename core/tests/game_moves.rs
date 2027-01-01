@@ -111,6 +111,7 @@ fn play_in_a_dfrc_game_records_castles_like_any_other_move() {
     }
 }
 
+/// No other test checks that a copy keeps the count of moves since a null move.
 #[test]
 fn duplicate_is_equal_and_independent() {
     let fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -126,6 +127,7 @@ fn duplicate_is_equal_and_independent() {
     assert_eq!(copy.game_history(), original.game_history());
     assert_eq!(copy.ply(), original.ply());
     assert_eq!(copy.halfmove_clock(), original.halfmove_clock());
+    assert_eq!(copy.plies_from_null(), original.plies_from_null());
     assert_eq!(copy.fullmove_number(), original.fullmove_number());
 
     let before = fingerprint(&original);
