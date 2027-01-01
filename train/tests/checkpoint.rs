@@ -54,24 +54,43 @@ fn save(out: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(out.join(name).join("quantised.bin"), bytes).expect("writes");
 }
 
-/// An output weight of 128 is more than the loader allows for one weight. The checkpoint before it
-/// must still be recorded.
+fn saved<const H: usize>(net: &Network<H>) -> Vec<u8> {
+    padded(&net.to_bytes()[HEADER_LEN..])
+}
+
+/// A refused checkpoint stops the run, and the one before it must still be recorded. At 256 lanes
+/// an output weight of 128 is more than the loader allows for one weight. At 512 a weight of 65 is
+/// small enough on its own, but 512 of them at the activation's ceiling could overflow an `i32`.
 #[test]
-fn a_checkpoint_the_loader_refuses_stops_the_run() {
-    let out = scratch("refused");
-    let good = padded(&Network::seeded(3, Provenance::SelfPlay).to_bytes()[HEADER_LEN..]);
-    save(&out, "net-10", &good);
-    save(&out, "net-20", &outputs_at(128));
-    let mut seen = BTreeSet::new();
-    let checked = check_saved(&out, "net", HIDDEN, PLAIN, &mut seen);
-    let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
-    let _ = std::fs::remove_dir_all(&out);
-    let sum = output_sum(&outputs_at(128), PLAIN);
-    assert_eq!(sum, 128 * 2 * HIDDEN as u64);
-    let error = checked.expect_err("a checkpoint the loader refuses passed");
-    assert!(error.contains("net-20"), "{error}");
-    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
-    assert_eq!(sums.expect("the sums file"), want);
+fn a_runs_checkpoints_are_judged_at_its_width() {
+    let narrow = saved(&Network::seeded(3, Provenance::SelfPlay));
+    let wide = saved(&Network::<WIDE>::generate(3, Provenance::SelfPlay));
+    let wider = saved(&Network::<WIDER>::generate(3, Provenance::SelfPlay));
+    for (hidden, good, refused) in [
+        (HIDDEN, narrow, Some(128)),
+        (WIDE, wide, Some(65)),
+        (WIDER, wider, None),
+    ] {
+        let weight: u8 = refused.unwrap_or(5);
+        let made = outputs_of_width(hidden, i16::from(weight));
+        let sum = u64::from(weight) * 2 * hidden as u64;
+        assert_eq!(output_sum(&made, PLAIN), sum, "{hidden}");
+        let out = scratch(&format!("width-{hidden}"));
+        save(&out, "net-10", &good);
+        if refused.is_some() {
+            save(&out, "net-20", &made);
+        }
+        let checked = check_saved(&out, "net", hidden, PLAIN, &mut BTreeSet::new());
+        let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
+        let _ = std::fs::remove_dir_all(&out);
+        match (checked, refused) {
+            (Err(error), Some(_)) => assert!(error.contains("net-20"), "{hidden}: {error}"),
+            (Ok(()), None) => {}
+            (checked, _) => panic!("{hidden}: {checked:?}"),
+        }
+        let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
+        assert_eq!(sums.ok(), Some(want), "{hidden}");
+    }
 }
 
 /// A file shorter than a whole checkpoint is taken to be one that is still being written.
@@ -113,26 +132,6 @@ fn an_expected_checkpoint_never_loaded_is_refused_after_training() {
     assert_eq!(checked.expect("both load"), 2);
 }
 
-/// An output weight of 65 is small enough on its own, but 512 of them at the activation's ceiling
-/// could overflow an `i32`.
-#[test]
-fn a_wide_runs_checkpoints_are_judged_at_its_width() {
-    let out = scratch("wide");
-    let good = padded(&Network::<WIDE>::generate(3, Provenance::SelfPlay).to_bytes()[HEADER_LEN..]);
-    save(&out, "net-10", &good);
-    save(&out, "net-20", &outputs_of_width(WIDE, 65));
-    let mut seen = BTreeSet::new();
-    let checked = check_saved(&out, "net", WIDE, PLAIN, &mut seen);
-    let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
-    let _ = std::fs::remove_dir_all(&out);
-    let sum = output_sum(&outputs_of_width(WIDE, 65), PLAIN);
-    assert_eq!(sum, 65 * 2 * WIDE as u64);
-    let error = checked.expect_err("a wide checkpoint whose sum could overflow passed");
-    assert!(error.contains("net-20"), "{error}");
-    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
-    assert_eq!(sums.expect("the sums file"), want);
-}
-
 /// A bucketed net has four times the input rows, so its file is longer and its output weights come
 /// later in it. A plain run must not take such a file for one of its own.
 #[test]
@@ -157,21 +156,4 @@ fn a_bucketed_runs_checkpoints_are_judged_by_its_layout() {
     assert_eq!(loaded, Ok(1));
     let why = as_plain.expect_err("a bucketed file passed as a plain run's");
     assert!(why.contains("net-10"), "{why}");
-}
-
-#[test]
-fn a_third_width_runs_checkpoints_are_judged_at_its_width() {
-    let out = scratch("wider");
-    let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);
-    let good = padded(&net.to_bytes()[HEADER_LEN..]);
-    save(&out, "net-10", &good);
-    let mut seen = BTreeSet::new();
-    let checked = check_saved(&out, "net", WIDER, PLAIN, &mut seen);
-    let sums = std::fs::read_to_string(out.join(OUTPUT_SUMS));
-    let _ = std::fs::remove_dir_all(&out);
-    checked.expect("a whole checkpoint of the third width loads");
-    let sum = output_sum(&outputs_of_width(WIDER, 5), PLAIN);
-    assert_eq!(sum, 5 * 2 * WIDER as u64);
-    let want = format!("net-10\t{}\n", output_sum(&good, PLAIN));
-    assert_eq!(sums.expect("the sums file"), want);
 }
