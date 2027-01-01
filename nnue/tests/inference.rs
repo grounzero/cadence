@@ -888,6 +888,7 @@ fn castles_update_as_the_oracle<const H: usize>(
     [crossings, buckets, alone]
 }
 
+/// No other test requires a mirrored net to follow a castle across the middle.
 #[test]
 fn a_mirrored_net_follows_each_castle_chess960s_among_them() {
     let narrow = castles_update_as_the_oracle(&mirrored::<HIDDEN>(), mirrored_sums);
@@ -895,6 +896,7 @@ fn a_mirrored_net_follows_each_castle_chess960s_among_them() {
     assert_eq!((narrow[0], wide[0]), (8, 8));
 }
 
+/// Other tests leave it to this one to count the castles that change a king's half, bucket or both.
 #[test]
 fn a_bucketed_net_follows_each_castle_chess960s_among_them() {
     let narrow = castles_update_as_the_oracle(&bucketed::<HIDDEN>(), bucketed_sums);
