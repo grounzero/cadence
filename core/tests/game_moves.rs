@@ -126,6 +126,7 @@ fn duplicate_is_equal_and_independent() {
     assert_eq!(copy.game_history(), original.game_history());
     assert_eq!(copy.ply(), original.ply());
     assert_eq!(copy.halfmove_clock(), original.halfmove_clock());
+    assert_eq!(copy.plies_from_null(), original.plies_from_null());
     assert_eq!(copy.fullmove_number(), original.fullmove_number());
 
     let before = fingerprint(&original);

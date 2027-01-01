@@ -15,6 +15,7 @@ use support::naive;
 
 const WALKS: usize = 120;
 const PLIES_PER_WALK: usize = 60;
+const PLIES_PER_LONG_WALK: usize = 200;
 
 fn mailbox(board: &Board) -> [Option<Piece>; 64] {
     let mut out = [None; 64];
@@ -106,6 +107,11 @@ fn assert_node(label: &str, board: &mut Board, legal: &[Move]) {
     }
 
     let before = generate::fingerprint(board);
+    assert_eq!(
+        generate::fingerprint(&reparsed),
+        before,
+        "{label}: pieces vs reparse"
+    );
     let before_mailbox = mailbox(board);
     let before_half = board.halfmove_clock();
     let before_full = board.fullmove_number();
@@ -281,6 +287,7 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
     let seeds = generate::walk_seeds();
     let mut rng = generate::Rng::new(0x5EED_5EED_0000_0005);
     let mut nodes = 0usize;
+    let mut late = 0usize;
     let mut kinds = [0usize; 5]; // castle, ep, promotion, capture, double push
 
     for walk in 0..WALKS {
@@ -288,10 +295,16 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
         let mut board =
             Board::from_fen(fen).unwrap_or_else(|e| panic!("walk {walk}: {e:?}\n  {fen}"));
         assert_eq!(board.ply(), 0);
-        for ply in 0..PLIES_PER_WALK {
+        let plies = if walk < seeds.len() {
+            PLIES_PER_LONG_WALK
+        } else {
+            PLIES_PER_WALK
+        };
+        for ply in 0..plies {
             let legal = naive::legal(&board);
             assert_node(&format!("walk {walk} ply {ply}"), &mut board, &legal);
             nodes += 1;
+            late += usize::from(ply >= PLIES_PER_WALK);
             if legal.is_empty() {
                 break;
             }
@@ -315,10 +328,11 @@ fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
         }
     }
     eprintln!(
-        "{nodes} nodes; castles {} ep {} promotions {} captures {} double pushes {}",
+        "{nodes} nodes, {late} late; castles {} ep {} promotions {} captures {} double pushes {}",
         kinds[0], kinds[1], kinds[2], kinds[3], kinds[4]
     );
     assert!(nodes >= WALKS * 20, "walks ended early: {nodes} nodes");
+    assert!(late >= seeds.len() * 20, "long walks ended early: {late}");
     // A move played here was one of the legal moves made and unmade at that position, so these show
     // that each kind was tested.
     assert!(kinds[0] > 0, "no castling played");
