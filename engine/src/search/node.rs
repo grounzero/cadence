@@ -3,6 +3,8 @@
 //! The main search's node: the checks that can end it early, then its loop over the moves. The
 //! modules below hold parts of it and call back into `negamax`.
 
+use std::cmp::Ordering;
+
 use cadence_core::position::Board;
 use cadence_core::{
     Colour, MAX_MOVES, MAX_PLY, Move, MoveList, append_quiet, generate_legal, generate_noisy,
@@ -26,7 +28,7 @@ use crate::picker::{Picker, Tables};
 use crate::position::Position;
 use crate::score::{self, DRAW, INFINITE, Score, TB_WIN_IN_MAX_PLY, mated_in};
 use crate::transposition_table::Bound;
-use exit::Exit;
+use exit::{Exit, NodeValue};
 use lookup::{Lookup, narrowed};
 
 mod exit;
@@ -120,7 +122,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         mut alpha: Score,
         mut beta: Score,
         kind: Expected,
-    ) -> Exit {
+    ) -> NodeValue {
         // Must come first, so that calls that return early are checked too.
         self.expect(ply, depth, kind, alpha, beta);
         // Must come before `visit`: the quiescence search counts this node itself, so counting it
@@ -130,23 +132,25 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 self.excluded.get(ply).is_none_or(|m| m.is_null()),
                 "ply {ply}: a move left out of a quiescence search"
             );
-            return Exit::even_with_a_move_left_out(self.quiesce(board, ply, alpha, beta));
+            let score = self.quiesce(board, ply, alpha, beta);
+            return Exit::even_with_a_move_left_out(score).before_the_tablebases();
         }
         self.visit(ply);
         self.table.clear(ply);
         // Checked at every node, so that `go nodes N` stops at N and not a whole subtree later.
         if self.out_of_time() {
-            return Exit::STOPPED;
+            return NodeValue::STOPPED;
         }
 
         if board.is_repetition() || board.is_insufficient_material() {
-            return Exit::even_with_a_move_left_out(DRAW);
+            return Exit::even_with_a_move_left_out(DRAW).before_the_tablebases();
         }
 
         // Extensions can take a line to `MAX_PLY`, where the arrays kept for each ply end, so this
         // must come before anything below reads them.
         if ply >= MAX_PLY {
-            return Exit::even_with_a_move_left_out(self.last_ply(board, ply));
+            let score = self.last_ply(board, ply);
+            return Exit::even_with_a_move_left_out(score).before_the_tablebases();
         }
         // Must come before the first child, which may be the null move's or ProbCut's.
         self.reach[ply] = self.reach_at(ply, depth);
@@ -154,7 +158,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let key = board.key();
         let found = match self.lookup(board, key, depth, ply, &mut alpha, &mut beta) {
             Lookup::Search(found) => found,
-            Lookup::Cutoff(exit) => return exit,
+            Lookup::Cutoff(value) => return value,
         };
 
         // The null move, ProbCut and the correction history read this node's evaluation later, from
@@ -177,17 +181,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
         if let Some(complete) = self.no_move_left_out(ply)
             && let Some(bound) = self.reverse_futility(board, depth, eval, alpha, beta)
         {
-            return unless_stalemate(board, complete.exit(bound));
+            let exit = unless_stalemate(board, complete.exit(bound));
+            return found.limits.hold(exit);
         }
 
         let refused = pass_refused(found.stored, beta);
         if let Some(exit) = self.null_move(board, depth, ply, alpha, beta, refused) {
-            return unless_stalemate(board, exit);
+            return found.limits.hold(unless_stalemate(board, exit));
         }
 
         // Must come after the exits above: they are cheaper, and this one searches real moves.
         if let Some(exit) = self.probcut(board, depth, ply, alpha, beta, kind) {
-            return exit;
+            return found.limits.hold(exit);
         }
 
         // Must be read before the loop raises `alpha`.
@@ -222,22 +227,24 @@ impl<S: crate::search::Settings> Search<'_, S> {
             }
             if legal.is_empty() {
                 let score = if in_check { mated_in(ply) } else { DRAW };
-                return Exit::even_with_a_move_left_out(score);
+                let exit = Exit::even_with_a_move_left_out(score);
+                return found.limits.hold(exit);
             }
         }
         // Must come after the mate check: checkmate on the hundredth half-move is still checkmate.
         if board.halfmove_clock() >= 100 {
-            return Exit::even_with_a_move_left_out(DRAW);
+            let exit = Exit::even_with_a_move_left_out(DRAW);
+            return found.limits.hold(exit);
         }
         // `singular_verdict` must come before the stored move is searched, because it decides
         // whether that move is extended. It must also come before the moves are sorted, because its
         // verification sorts into the same slots.
         let listed = !stored.is_null() || legal.contains(found.tt_move);
         let hit = found.hit.filter(|_| listed);
-        let window = (beta, found.bounds.1);
+        let window = (beta, found.limits.highest());
         let verdict = match self.singular_verdict(board, hit, depth, ply, kind, window) {
             Ok(verdict) => verdict,
-            Err(exit) => return exit,
+            Err(exit) => return found.limits.hold(exit),
         };
 
         let clock_open = board.halfmove_clock() < 99;
@@ -248,7 +255,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
 
         let original_alpha = alpha;
         // Must come after `original_alpha` is read, because that decides the stored bound.
-        (alpha, _) = narrowed(alpha, beta, found.bounds.0, INFINITE);
+        (alpha, _) = narrowed(alpha, beta, found.limits.lowest(), INFINITE);
         let mut best = -INFINITE;
         let mut best_move = Move::NULL;
         // Marked in one place, just before the move is made, so that every rule that skips a move
@@ -262,7 +269,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
             let score = self.own_window(board, child, ply, alpha, beta, kind, Via::First);
             board.unmake_move(stored);
             let Some(score) = score else {
-                return Exit::STOPPED;
+                return NodeValue::STOPPED;
             };
             best = score;
             best_move = stored;
@@ -375,7 +382,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 }
                 board.unmake_move(m);
                 let Some(score) = score else {
-                    return Exit::STOPPED;
+                    return NodeValue::STOPPED;
                 };
                 if score > best {
                     best = score;
@@ -412,18 +419,22 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // A score outside the tablebases' limits is replaced by the nearer limit before it is
         // stored. `TABLE_DEPTH` lets it be used only while the fifty-move count is zero, because at
         // any other count the tablebases' win or loss may be a draw.
-        let tabled = best < found.bounds.0 || best > found.bounds.1;
+        let exit = Exit::even_with_a_move_left_out(best);
+        let value = found.limits.hold(exit);
         // The score may lie outside the window, so the bound is worked out from the score. A
         // stopped search never gets here, so nothing half-finished is stored.
-        let (best, bound) = within(best, original_alpha, beta, found.bounds);
-        let depth_stored = if tabled {
-            lookup::TABLE_DEPTH
-        } else {
-            stored_depth(board, depth)
+        let (bound, depth_stored) = match value.score().cmp(&best) {
+            Ordering::Greater => (Bound::Lower, lookup::TABLE_DEPTH),
+            Ordering::Less => (Bound::Upper, lookup::TABLE_DEPTH),
+            Ordering::Equal => (
+                bound_for(best, original_alpha, beta),
+                stored_depth(board, depth),
+            ),
         };
+        let best = value.score();
         self.store(key, ply, depth_stored, best, best_move, bound, raw_eval);
         self.remember_correction(&keys, us, ply, best, best_move, bound, depth);
-        Exit::even_with_a_move_left_out(best)
+        value
     }
 
     fn order(
@@ -639,18 +650,6 @@ impl Heuristics {
             butterfly: self.history.side(us),
             continuation: contexts.map(|context| context.map(|c| self.conthist.row(c))),
         }
-    }
-}
-
-/// The tablebases set a lowest and a highest value for the node. A score outside them becomes the
-/// nearer of the two, with that limit's own bound.
-fn within(best: Score, original_alpha: Score, beta: Score, tb: (Score, Score)) -> (Score, Bound) {
-    if best < tb.0 {
-        (tb.0, Bound::Lower)
-    } else if best > tb.1 {
-        (tb.1, Bound::Upper)
-    } else {
-        (best, bound_for(best, original_alpha, beta))
     }
 }
 
