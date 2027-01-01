@@ -14,7 +14,7 @@ use cadence_core::{
     Bitboard, Colour, Move, Piece, PieceType, START_FEN, Square, generate_legal, parse_uci,
 };
 use cadence_engine::static_exchange::{VALUES, see, see_ge, value};
-use support::{Rng, board, mirror_fen};
+use support::{Rng, board, mirror_fen, mirror_uci};
 
 fn fen(b: &Board) -> String {
     b.to_fen(FenStyle::Shredder)
@@ -27,15 +27,6 @@ fn mv(b: &Board, uci: &str) -> Move {
 
 fn sq(s: &str) -> Square {
     Square::from_algebraic(s).unwrap_or_else(|| panic!("not a square: {s}"))
-}
-
-fn mirror_uci(uci: &str) -> String {
-    uci.chars()
-        .map(|c| match c {
-            '1'..='8' => char::from(b'9' - (c as u8 - b'0')),
-            other => other,
-        })
-        .collect()
 }
 
 fn piece_type_at(b: &Board, s: Square) -> PieceType {

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Helpers for the engine's integration tests. Positions come from the fixture file that `core`'s
-//! tests also read, through a small parser written here because this crate cannot use `core`'s test
-//! code.
+//! tests also read, through a small parser of its own.
 
 // Each test binary uses a different part of this module, and the rest would be reported as unused.
 #![allow(dead_code)]
 
+#[path = "../../../core/tests/support/random.rs"]
+mod random;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+pub use random::Rng;
 
 pub const FIXTURE: &str = include_str!("../../../tests/fixtures/perft-corpus.txt");
 
@@ -154,6 +158,10 @@ pub fn search<'a>(
     search
 }
 
+pub fn limits(s: &str) -> cadence_engine::search::Limits {
+    cadence_engine::search::Limits::parse(s.split_whitespace())
+}
+
 /// A new table for each search, so that a node count depends only on the position and the depth.
 /// `tests/transposition_table.rs` keeps its own across searches.
 ///
@@ -197,12 +205,29 @@ pub fn searched(
     }
 }
 
+pub fn search_with(
+    board: &mut cadence_engine::position::Position,
+    depth: u32,
+    tt: &cadence_engine::transposition_table::Table,
+) -> (Move, cadence_engine::score::Score, u64) {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut sink = Vec::new();
+    let mut s = search(cadence_engine::search::Limits::depth(depth), &stop, tt);
+    let best = s.run(board, &mut sink);
+    (best, s.reported_score(), s.nodes())
+}
+
 /// # Panics
 ///
 /// If `fen` does not parse.
 #[must_use]
 pub fn board(fen: &str) -> Board {
     Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"))
+}
+
+pub fn mv(board: &Board, uci: &str) -> Move {
+    parse_uci(&generate_legal(board), uci)
+        .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
 }
 
 /// A quiet middlegame with nothing en prise, where the same quiet moves come up at many nodes.
@@ -250,29 +275,6 @@ impl AsRef<std::ffi::OsStr> for Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// splitmix64 from a given seed, so that a failing run can be repeated.
-pub struct Rng(u64);
-
-impl Rng {
-    #[must_use]
-    pub fn new(seed: u64) -> Self {
-        Rng(seed)
-    }
-
-    pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    pub fn below(&mut self, n: usize) -> usize {
-        assert!(n > 0, "below(0)");
-        usize::try_from(self.next_u64() % n as u64).expect("fits")
     }
 }
 
@@ -364,6 +366,15 @@ pub fn bestmoves(out: &str) -> Vec<String> {
     out.lines()
         .filter_map(|l| l.strip_prefix("bestmove "))
         .map(|rest| rest.split_whitespace().next().unwrap_or("").to_string())
+        .collect()
+}
+
+pub fn mirror_uci(uci: &str) -> String {
+    uci.chars()
+        .map(|c| match c {
+            '1'..='8' => char::from(b'9' - (c as u8 - b'0')),
+            other => other,
+        })
         .collect()
 }
 
@@ -595,7 +606,7 @@ impl Drop for Engine {
 }
 
 use cadence_core::position::Board;
-use cadence_core::{Colour, Move, PieceType, generate_legal};
+use cadence_core::{Colour, Move, PieceType, generate_legal, parse_uci};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

@@ -6,18 +6,13 @@
 use std::sync::atomic::AtomicBool;
 
 use cadence_core::position::Board;
-use cadence_core::{Move, generate_legal, parse_uci};
+use cadence_core::{Move, generate_legal};
 use cadence_engine::eval;
 use cadence_engine::position::Position;
 use cadence_engine::score::{self, DRAW, MATE, mate_in, mated_in, points};
 use cadence_engine::search::Limits;
 
-use crate::support::{self, searched as search, table};
-
-fn mv(board: &Board, uci: &str) -> Move {
-    parse_uci(&generate_legal(board), uci)
-        .unwrap_or_else(|| panic!("{uci} is not legal in {board:?}"))
-}
+use crate::support::{self, mv, searched as search, table};
 
 fn is_mated(b: &Board) -> bool {
     b.in_check() && generate_legal(b).is_empty()

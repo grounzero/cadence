@@ -9,6 +9,7 @@
 
 pub mod generative;
 pub mod naive;
+pub mod random;
 
 use cadence_core::moves::Move;
 use cadence_core::position::Board;

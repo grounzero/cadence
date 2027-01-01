@@ -29,11 +29,7 @@ use cadence_engine::position::Position;
 use cadence_engine::search::{Limits, Search};
 use cadence_engine::time::{Budget, budget};
 use cadence_engine::transposition_table::Table;
-use support::HEDGEHOG;
-
-fn limits(s: &str) -> Limits {
-    Limits::parse(s.split_whitespace())
-}
+use support::{HEDGEHOG, limits};
 
 fn clock(time: u64, inc: u64, movestogo: Option<u32>) -> Budget {
     let mut l = limits(&format!("wtime {time} btime {time} winc {inc} binc {inc}"));
