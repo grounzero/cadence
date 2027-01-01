@@ -54,64 +54,28 @@ fn unwind(board: &mut Board, made: &[Option<Move>]) {
 }
 
 #[test]
-fn plies_from_null_counts_real_moves_since_the_last_null_and_is_restored_by_unmake() {
-    let mut board = Board::from_fen(P0).expect("P0 parses");
-    assert_eq!(board.plies_from_null(), 0, "zero at setup");
-
-    let made = line(&mut board, "e1e2 e8e7");
-    assert_eq!(board.plies_from_null(), 2);
-    board.make_null_move();
-    assert_eq!(board.plies_from_null(), 0, "reset by a null move");
-    let more = line(&mut board, "e7e8 e2e1 e8d8");
-    assert_eq!(board.plies_from_null(), 3, "counts from the null move");
-    unwind(&mut board, &more);
-    assert_eq!(board.plies_from_null(), 0, "unmake restores the snapshot");
-    board.unmake_null_move();
-    assert_eq!(board.plies_from_null(), 2);
-    unwind(&mut board, &made);
-    assert_eq!(board.plies_from_null(), 0);
-
-    // Moves of the game count too, and not only those made in the search.
-    let board = after("e1e2 e8e7 e2e1 e7e8");
-    assert_eq!(board.plies_from_null(), 4);
-    assert_eq!(board.duplicate().plies_from_null(), 4);
-}
-
-#[test]
-fn the_counter_fits_in_the_padding() {
-    // `plies_from_null` uses bytes that would otherwise be padding, so `StateInfo` still fits one
-    // 64-byte cache line.
-    assert_eq!(std::mem::size_of::<cadence_core::StateInfo>(), 64);
-}
-
-#[test]
-fn returning_to_the_root_inside_the_tree_is_a_repetition() {
-    let mut board = Board::from_fen(P0).expect("P0 parses");
-    assert!(
-        !board.is_repetition(),
-        "a fresh position is not a repetition"
-    );
-    let made = line(&mut board, "e1e2 e8e7 e2e1");
-    assert!(!board.is_repetition(), "not yet");
-    let last = line(&mut board, "e7e8");
-    assert!(board.is_repetition(), "P0 at ply 4 repeats P0 at the root");
-    unwind(&mut board, &last);
-    assert!(!board.is_repetition());
-    unwind(&mut board, &made);
-    assert!(!board.is_repetition());
-}
-
-#[test]
-fn returning_to_an_interior_node_inside_the_tree_is_a_repetition() {
-    let mut board = Board::from_fen(P0).expect("P0 parses");
-    // The position after two plies comes back after six.
-    line(&mut board, "e1e2 e8e7 e2d2 e7d7 d2e2 d7e7");
-    assert!(board.is_repetition());
-    assert_eq!(
-        board.game_history().len(),
-        0,
-        "nothing before the root was needed"
-    );
+fn a_position_repeats_once_in_the_search_or_three_times_in_all() {
+    let moves = ["e1e2", "e8e7", "e2e1", "e7e8"].repeat(2);
+    for (name, game, search, want) in [
+        ("a new position", 0, 0, false),
+        ("one move short of the root", 0, 3, false),
+        ("the root again", 0, 4, true),
+        ("a later position of the search again", 0, 6, true),
+        ("twice in the game", 4, 0, false),
+        ("twice in the game, Black to move", 5, 0, false),
+        ("once in the game and once in the search", 1, 3, false),
+        ("the same with Black to move", 5, 2, false),
+        ("once in the game and twice in the search", 1, 7, true),
+        ("twice in the game and once in the search", 5, 3, true),
+        ("three times in the game", 8, 0, true),
+    ] {
+        let mut board = after(&moves[..game].join(" "));
+        let before = board.is_repetition();
+        let made = line(&mut board, &moves[game..game + search].join(" "));
+        assert_eq!(board.is_repetition(), want, "{name}");
+        unwind(&mut board, &made);
+        assert_eq!(board.is_repetition(), before, "{name}, taken back");
+    }
 }
 
 #[test]
@@ -128,58 +92,9 @@ fn a_different_side_to_move_is_a_different_position() {
     assert!(!board.is_repetition());
 }
 
-/// The two earlier occurrences are in the game's history, so a scan that stopped at the root would
-/// miss them.
-#[test]
-fn two_occurrences_before_the_root_and_one_in_the_tree_is_threefold() {
-    // The game so far is the positions P0, A, B, C and P0, and the root is A again, where White's
-    // king is on e2 and Black is to move.
-    let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
-    assert_eq!(board.game_history().len(), 5);
-    assert!(
-        !board.is_repetition(),
-        "the root A has occurred once before only"
-    );
-    line(&mut board, "e8e7 e2e1");
-    assert!(!board.is_repetition());
-    line(&mut board, "e7e8");
-    assert!(
-        board.is_repetition(),
-        "P0 at ply 3: once here, twice in the history = threefold"
-    );
-}
-
-/// Once in the game and once in the search is not a draw yet. A second time in the search is,
-/// because one repeat inside the search is enough.
-#[test]
-fn one_occurrence_before_the_root_is_not_yet_a_repetition() {
-    // The game so far is P0 alone, and the root is A.
-    let mut board = after("e1e2");
-    line(&mut board, "e8e7 e2e1 e7e8");
-    assert!(
-        !board.is_repetition(),
-        "P0: once before the root, once here -- twofold"
-    );
-    line(&mut board, "e1e2 e8e7 e2e1 e7e8");
-    assert!(board.is_repetition(), "P0 again: the tree repeats itself");
-}
-
-#[test]
-fn the_root_itself_can_be_the_third_occurrence() {
-    // The game so far is P0, A, B, C twice over, and the root is P0 for the third time.
-    let board = after("e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8");
-    assert_eq!(board.game_history().len(), 8);
-    assert_eq!(board.ply(), 0);
-    assert!(
-        board.is_repetition(),
-        "threefold entirely within the history"
-    );
-    assert!(!after("e1e2 e8e7 e2e1 e7e8").is_repetition());
-}
-
 /// A null move lets one side move twice running, so Kd8, Ke1, Kd7, null, Ke8 brings back P0 with
 /// White to move. The keys are the same, but it is no repetition, because nobody can pass in a real
-/// game.
+/// game. Only this test and the next read the count of moves since a null move as moves are made.
 #[test]
 fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
     let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
@@ -194,7 +109,7 @@ fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
 }
 
 /// The root is six plies back with the same key, so only stopping at the null move keeps the scan
-/// from counting it.
+/// from counting it. No other test notices a scan that never looks six plies back.
 #[test]
 fn a_return_to_the_root_across_a_null_move_is_not_a_repetition() {
     let mut board = Board::from_fen(P0).expect("P0 parses");

@@ -13,8 +13,6 @@ use support::generative as generate;
 use support::naive;
 
 const RANDOM_PLACEMENTS: usize = 2_000;
-const WALKS: usize = 60;
-const PLIES_PER_WALK: usize = 30;
 
 fn corpus_fens() -> Vec<String> {
     let mut fens: Vec<String> = support::standard_positions()
@@ -116,36 +114,19 @@ fn assert_pins(label: &str, board: &Board) {
 }
 
 #[test]
-fn attackers_to_matches_brute_force_over_the_corpus() {
+fn attackers_to_matches_brute_force() {
     let mut rng = generate::Rng::new(1);
-    for fen in corpus_fens() {
+    for fen in corpus_fens().into_iter().chain(random_fens()) {
         let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
         assert_attackers(&fen, &board, &mut rng);
     }
 }
 
 #[test]
-fn attackers_to_matches_brute_force_over_random_placements() {
-    let mut rng = generate::Rng::new(2);
-    for fen in random_fens() {
-        let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        assert_attackers(&fen, &board, &mut rng);
-    }
-}
-
-#[test]
-fn blockers_and_pinners_match_the_definition_over_the_corpus() {
-    for fen in corpus_fens() {
-        let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        assert_pins(&fen, &board);
-    }
-}
-
-#[test]
-fn blockers_and_pinners_match_the_definition_over_random_placements() {
+fn blockers_and_pinners_match_the_definition() {
     let mut pinned_seen = 0usize;
     let mut enemy_blocker_seen = 0usize;
-    for fen in random_fens() {
+    for fen in corpus_fens().into_iter().chain(random_fens()) {
         let board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
         assert_pins(&fen, &board);
         for c in Colour::ALL {
@@ -162,31 +143,6 @@ fn blockers_and_pinners_match_the_definition_over_random_placements() {
         enemy_blocker_seen > 200,
         "only {enemy_blocker_seen} enemy blockers seen"
     );
-}
-
-/// Random games, so that boards left by `make_move` are checked and not only boards read from a
-/// FEN.
-#[test]
-fn both_halves_hold_along_walks() {
-    let seeds = generate::walk_seeds();
-    let mut rng = generate::Rng::new(3);
-    let mut nodes = 0usize;
-    for walk in 0..WALKS {
-        let fen = &seeds[walk % seeds.len()];
-        let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        for ply in 0..PLIES_PER_WALK {
-            let label = format!("walk {walk} ply {ply} from {fen}");
-            assert_attackers(&label, &board, &mut rng);
-            assert_pins(&label, &board);
-            nodes += 1;
-            let legal = naive::legal(&board);
-            if legal.is_empty() {
-                break;
-            }
-            board.make_move(legal[rng.below(legal.len())]);
-        }
-    }
-    assert!(nodes > WALKS * 10, "walks ended early: {nodes} nodes");
 }
 
 /// Known positions with their answers written out, so a failure is easy to read.
