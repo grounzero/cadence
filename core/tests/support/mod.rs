@@ -475,6 +475,7 @@ pub fn expected_move_lists() -> Vec<ExpectedMoves> {
     }
     for e in &mut out {
         e.annotation = e.annotation.trim().to_string();
+        assert_eq!(e.moves.len(), e.stated_count, "{}", e.fen);
     }
     out
 }

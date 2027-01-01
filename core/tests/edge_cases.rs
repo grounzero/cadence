@@ -120,6 +120,11 @@ macro_rules! check_claim_tests {
                  nothing to assert: the annotation format has changed\n  {}",
                 expected.annotation
             );
+            let legal = support::legal_uci(label, &c.fen);
+            assert!(
+                checking.iter().all(|m| legal.contains(m)),
+                "{label}: not every move of {checking:?} is legal"
+            );
 
             let board = cadence_core::Board::from_fen(&c.fen)
                 .unwrap_or_else(|e| panic!("{label}: FEN rejected ({e:?})\n  {}", c.fen));

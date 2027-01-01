@@ -16,6 +16,9 @@ const PINNED: &str = "7k/8/8/KPp4r/8/8/8/8 w - c6 0 2";
 /// The same with the king on a4, where the capture is legal.
 const FREE: &str = "7k/8/8/1Pp4r/K7/8/8/8 w - c6 0 2";
 
+/// Two pawns attack c6. The b-pawn is pinned on its file, so only the d-pawn may take.
+const ONE_OF_TWO: &str = "1r5k/8/8/1PpP4/8/8/1K6/8 w - c6 0 2";
+
 /// One move before `PINNED`, Black to play c7c5.
 const BEFORE: &str = "7k/2p5/8/KP5r/8/8/8/8 b - - 0 1";
 
@@ -42,7 +45,9 @@ fn a_pinned_capture_leaves_the_key_as_without_the_square() {
 
 #[test]
 fn a_legal_capture_puts_the_square_in_the_key() {
-    assert_ne!(board(FREE).key(), board(&without_square(FREE)).key());
+    for fen in [FREE, ONE_OF_TWO] {
+        assert_ne!(board(fen).key(), board(&without_square(fen)).key(), "{fen}");
+    }
 }
 
 #[test]
