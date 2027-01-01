@@ -369,6 +369,8 @@ class Tests:
         code = machine.run("--uninstall")
         want(code == 0 and not machine.binary.exists(), f"the uninstall gave exit {code}, or left the new copy")
         want(first.exists() and first.read_bytes() == held, "the uninstall removed or wrote over the changed copy")
+        want(machine.on_path(), "the uninstall took the kept copy off the PATH")
+        want(not machine.state.exists(), "the uninstall left its record")
 
     def failed_download(self):
         """A failed download is tried again, and one that goes on failing stops the run."""

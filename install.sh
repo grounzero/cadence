@@ -1598,7 +1598,6 @@ install_binary() {
         [ "$(checksum "$TARGET")" = "$want" ] || fail_as "$NOT_THE_RELEASE" "the binary at $TARGET does not match the one checked"
     fi
     state_set binary "$(shown "$TARGET")"
-    forget_kept "$TARGET"
     state_set version "$VERSION"
     state_set sha256 "$(checksum "$TARGET")"
     state_set build "${MADE:-$BUILD}"
@@ -1747,7 +1746,7 @@ remove_path_windows() {
 # Offers to remove a copy that an earlier run installed in another folder, with the PATH entry this
 # script added for it. The record then names one install, and the uninstall leaves nothing behind.
 retire_previous() {
-    local previous=$1 folder win sum default=y
+    local previous=$1 folder win sum default=y slot=1 key
     [ ! "$previous" -ef "$TARGET" ] || return 0
     folder=$(dirname "$previous")
     sum=$(state_get sha256)
@@ -1761,8 +1760,14 @@ retire_previous() {
         default=n
     fi
     if ! ask "Remove that copy, and the PATH entry this script added for it?" "$default"; then
-        keep_previous "$previous" "$folder" "$sum"
-        say "Kept it. The install record still names it, so an uninstall offers to remove it and its PATH entry."
+        while [ -n "$(state_get "kept${slot}_binary")" ]; do slot=$((slot + 1)); done
+        state_set "kept${slot}_binary" "$(shown "$previous")"
+        if [ "$(state_get path_line)" = "export PATH=\"$folder:\$PATH\"" ]; then
+            for key in path_rc path_line path_rc_made; do state_unset "$key"; done
+        fi
+        win=$(state_get path_windows)
+        if [ -n "$win" ] && same_file "$(cygpath -u "$win")" "$folder"; then state_unset path_windows; fi
+        say "Kept it, with its PATH entry if it has one. An uninstall will name this copy but not remove it, so delete it yourself when you no longer need it."
         return 0
     fi
     rm -f "$previous" || fail "could not remove $previous; if Cadence is running, close it and run this again"
@@ -1783,95 +1788,6 @@ retire_previous() {
 kept_slots() {
     [ -f "$STATE" ] || return 0
     state_lines | sed -n 's/^\(kept[0-9][0-9]*\)_binary=.*/\1/p'
-}
-
-is_kept() {
-    local slot
-    for slot in $(kept_slots); do
-        ! same_file "$(state_path "${slot}_binary")" "$1" || return 0
-    done
-    return 1
-}
-
-# Records a copy that the user keeps under a slot of its own, with the PATH entries this script
-# added for its folder. The uninstall can then still offer to remove them.
-keep_previous() {
-    local previous=$1 folder=$2 sum=$3 last slot win key
-    last=$(kept_slots | sed 's/^kept//' | sort -n | tail -n 1)
-    slot=kept$((${last:-0} + 1))
-    state_set "${slot}_binary" "$(shown "$previous")"
-    # The SHA-256 is recorded only while the copy matches it, because it marks the copy as the file
-    # that was installed.
-    [ -z "$sum" ] || [ "$(checksum "$previous")" != "$sum" ] || state_set "${slot}_sha256" "$sum"
-    if [ -n "$(state_get path_line)" ] && [ "$(state_get path_line)" = "export PATH=\"$folder:\$PATH\"" ]; then
-        for key in path_rc path_line path_rc_made; do
-            [ -z "$(state_get "$key")" ] || state_set "${slot}_$key" "$(state_get "$key")"
-            state_unset "$key"
-        done
-    fi
-    win=$(state_get path_windows)
-    if [ -n "$win" ] && same_file "$(cygpath -u "$win")" "$folder"; then
-        state_set "${slot}_path_windows" "$win"
-        state_unset path_windows
-    fi
-}
-
-# A kept copy that is installed over becomes the recorded install. Its PATH entries go back to the
-# keys that an install uses, where those are free.
-forget_kept() {
-    local slot key
-    for slot in $(kept_slots); do
-        same_file "$(state_path "${slot}_binary")" "$1" || continue
-        for key in path_rc path_line path_rc_made path_windows; do
-            [ -n "$(state_get "$key")" ] || [ -z "$(state_get "${slot}_$key")" ] \
-                || state_set "$key" "$(state_get "${slot}_$key")"
-        done
-        for key in binary sha256 path_rc path_line path_rc_made path_windows; do state_unset "${slot}_$key"; done
-    done
-}
-
-# Offers to remove a kept copy at the uninstall, with its PATH entries. The default is yes only
-# while it is still the file that was installed, and what stays is added to KEPT_LEFT.
-uninstall_kept() {
-    local slot=$1 bin sum rc line win default=n left=0 key
-    bin=$(state_path "${slot}_binary")
-    sum=$(state_get "${slot}_sha256")
-    if [ -e "$bin" ]; then
-        [ -z "$sum" ] || [ "$(checksum "$bin")" != "$sum" ] || default=y
-        [ "$default" = y ] || say "The copy kept at $(shown "$bin") has changed since it was installed, or has no SHA-256 recorded, so it may be your own."
-        if ask "Remove the copy kept at $(shown "$bin")?" "$default"; then
-            rm -f "$bin" || fail "could not remove $bin; if Cadence is running, close it and run this again"
-            say "Removed it."
-        else
-            KEPT_LEFT="$KEPT_LEFT, Cadence at $(shown "$bin")"
-            left=1
-        fi
-    else
-        say "There is no Cadence at $(shown "$bin") any more."
-    fi
-    rc=$(state_get "${slot}_path_rc")
-    line=$(state_get "${slot}_path_line")
-    if [ -n "$line" ]; then
-        if remove_path_line "$rc" "$line" ask; then
-            if [ -n "$(state_get "${slot}_path_rc_made")" ] && [ -f "$rc" ] && [ ! -s "$rc" ]; then
-                rm -f "$rc" && say "Removed $rc, which this installer made and which is now empty."
-            fi
-            for key in path_rc path_line path_rc_made; do state_unset "${slot}_$key"; done
-        else
-            KEPT_LEFT="$KEPT_LEFT, the PATH line in $rc"
-            left=1
-        fi
-    fi
-    win=$(state_get "${slot}_path_windows")
-    if [ -n "$win" ]; then
-        if remove_path_windows "$win" ask; then
-            state_unset "${slot}_path_windows"
-        else
-            KEPT_LEFT="$KEPT_LEFT, $win on your PATH"
-            left=1
-        fi
-    fi
-    [ "$left" = 1 ] || { state_unset "${slot}_binary"; state_unset "${slot}_sha256"; }
 }
 
 # Each command is printed on a line of its own, so that it can be copied whole.
@@ -1996,11 +1912,7 @@ uninstall() {
     bin=$(state_path binary)
     recorded=$bin
     [ -n "$bin" ] || bin="${PREFIX:-$DEFAULT_PREFIX}/cadence$EXE"
-    # A kept copy that stands where an install would be is offered further down, as the kept copy it
-    # is.
-    if [ -z "$recorded" ] && is_kept "$bin"; then
-        :
-    elif [ -e "$bin" ]; then
+    if [ -e "$bin" ]; then
         local remove=0
         if [ -n "$recorded" ]; then
             ! ask "Remove $(shown "$bin")?" y || remove=1
@@ -2038,9 +1950,10 @@ uninstall() {
     if [ -n "$win" ]; then
         if remove_path_windows "$win" ask; then state_unset path_windows; else kept="$kept, $win on your PATH"; fi
     fi
-    KEPT_LEFT=""
-    for key in $(kept_slots); do uninstall_kept "$key"; done
-    kept="$kept$KEPT_LEFT"
+    for key in $(kept_slots); do
+        bin=$(state_path "${key}_binary")
+        [ ! -e "$bin" ] || say "You also kept a copy of Cadence at $(shown "$bin"). It stays, with its PATH entry if it has one. Delete it yourself when you no longer need it."
+    done
     tables=$(state_path tables)
     if [ -n "$tables" ] && [ -d "$tables" ]; then
         if ask "Remove the tablebases at $(shown "$tables"), about 1 GB?" y; then
