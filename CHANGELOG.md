@@ -19,6 +19,10 @@ result.
 
 ## [Unreleased]
 
+### Changed
+
+- Install scripts: a copy installed before 0.6.0 is replaced only if you answer yes or use `--update`; `--yes` alone keeps it.
+
 ## [0.7.3-rc.1] - 2026-12-30
 
 ### Added

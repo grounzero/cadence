@@ -302,7 +302,7 @@ class Tests:
 
     def other_server(self):
         """Another download server is refused unless --test-urls allows it, and is never asked."""
-        for name in ("RELEASES", "LATEST", "API", "TABLES"):
+        for name in ("RELEASES", "LATEST", "TABLES"):
             self.server.asked.clear()
             machine = Machine(self)
             code = machine.run(**{f"CADENCE_{name}_URL": f"{self.server.url}/good"})
