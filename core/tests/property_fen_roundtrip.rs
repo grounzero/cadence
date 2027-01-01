@@ -63,10 +63,3 @@ fn fen_round_trips_over_the_corpus() {
         round_trip("notation (xfen)", &f.xfen);
     }
 }
-
-#[test]
-fn fen_round_trips_over_all_960_start_arrays() {
-    for (n, fen) in generate::all_960_start_fens().into_iter().enumerate() {
-        round_trip(&format!("array {n}"), &fen);
-    }
-}

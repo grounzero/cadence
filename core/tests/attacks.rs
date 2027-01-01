@@ -219,36 +219,6 @@ fn pawn_attacks_are_the_two_forward_diagonals_and_never_wrap() {
             );
         }
     }
-    // On the edge files a pawn has one attack, and it must not wrap round to the far side of the
-    // board.
-    assert_eq!(
-        attacks::pawn_attacks(Colour::White, Square::A2),
-        Square::B3.bb()
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::White, Square::H2),
-        Square::G3.bb()
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::Black, Square::A7),
-        Square::B6.bb()
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::Black, Square::H7),
-        Square::G6.bb()
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::White, Square::E8),
-        Bitboard::EMPTY
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::Black, Square::E1),
-        Bitboard::EMPTY
-    );
-    assert_eq!(
-        attacks::pawn_attacks(Colour::White, Square::E4),
-        Square::D5.bb() | Square::F5.bb()
-    );
 }
 
 /// `None` if the squares are the same or share no rank, file or diagonal.

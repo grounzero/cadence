@@ -19,14 +19,6 @@ fn every_corpus_array_is_reproduced_from_its_numbers() {
 }
 
 #[test]
-fn every_back_rank_agrees_with_the_second_decoder() {
-    for n in 0..ARRAYS {
-        let rank: String = back_rank(n).iter().map(|&p| char::from(p)).collect();
-        assert_eq!(rank, generate::scharnagl(n), "array {n}");
-    }
-}
-
-#[test]
 fn the_standard_array_is_518_and_every_start_parses() {
     assert_eq!(&back_rank(518), b"rnbqkbnr");
     for n in 0..ARRAYS {

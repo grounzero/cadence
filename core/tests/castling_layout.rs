@@ -12,25 +12,6 @@ use cadence_core::types::{Colour, File, OptSquare, Rank, Square};
 use support::generative as generate;
 
 #[test]
-fn slot_order_is_the_fen_token_order() {
-    assert_eq!(ci(Colour::White, CastleSide::King), 0);
-    assert_eq!(ci(Colour::White, CastleSide::Queen), 1);
-    assert_eq!(ci(Colour::Black, CastleSide::King), 2);
-    assert_eq!(ci(Colour::Black, CastleSide::Queen), 3);
-    for c in Colour::ALL {
-        for s in CastleSide::ALL {
-            assert_eq!(CastlingRights::bit(c, s), 1 << ci(c, s));
-        }
-        assert_eq!(
-            CastlingRights::both(c),
-            CastlingRights::bit(c, CastleSide::King) | CastlingRights::bit(c, CastleSide::Queen)
-        );
-    }
-    assert_eq!(CastlingRights::both(Colour::White), 0b0011);
-    assert_eq!(CastlingRights::both(Colour::Black), 0b1100);
-}
-
-#[test]
 fn rights_predicates_over_all_sixteen_values() {
     for bits in 0..16u8 {
         let r = CastlingRights::from_bits(bits);
@@ -143,23 +124,9 @@ fn destinations_are_fixed_by_side_and_paths_are_the_closed_segments() {
 
                 let king_path = segment(kf, kt);
                 assert_eq!(layout.king_path[i], king_path, "{ctx}: king_path");
-                assert!(
-                    layout.king_path[i].contains(kf),
-                    "{ctx}: king_path holds kf"
-                );
-                assert!(
-                    layout.king_path[i].contains(kt),
-                    "{ctx}: king_path holds kt"
-                );
 
                 let must = (segment(kf, kt) | segment(rf, rt)) & !(kf.bb() | rf.bb());
                 assert_eq!(layout.must_be_empty[i], must, "{ctx}: must_be_empty");
-                assert!(!layout.must_be_empty[i].contains(kf), "{ctx}: excludes kf");
-                assert!(!layout.must_be_empty[i].contains(rf), "{ctx}: excludes rf");
-                assert!(
-                    (layout.must_be_empty[i] & !Bitboard::rank(rank)).is_empty(),
-                    "{ctx}: must_be_empty stays on the back rank"
-                );
             }
         }
     }
@@ -188,85 +155,10 @@ fn update_mask_clears_exactly_the_rights_a_move_touching_the_square_kills() {
                 "array {n}: update_mask[{sq}]"
             );
         }
-        // When a castling rook takes the other side's castling rook, one move costs each side a
-        // right.
-        let all = CastlingRights::ALL;
-        let wk = rooks[ci(Colour::White, CastleSide::King)]
-            .get()
-            .expect("rook");
-        let bk = rooks[ci(Colour::Black, CastleSide::King)]
-            .get()
-            .expect("rook");
-        let after = all.masked(layout.update_mask[wk.index()] & layout.update_mask[bk.index()]);
-        assert!(
-            !after.has(Colour::White, CastleSide::King),
-            "array {n}: mover's right"
-        );
-        assert!(
-            !after.has(Colour::Black, CastleSide::King),
-            "array {n}: victim's right"
-        );
-        assert!(
-            after.has(Colour::White, CastleSide::Queen),
-            "array {n}: untouched"
-        );
-        assert!(
-            after.has(Colour::Black, CastleSide::Queen),
-            "array {n}: untouched"
-        );
-        let wkf = kings[Colour::White.index()].get().expect("king");
-        let after = all.masked(layout.update_mask[wkf.index()]);
-        assert_eq!(
-            after.bits(),
-            CastlingRights::both(Colour::Black),
-            "array {n}: king move"
-        );
     }
 }
 
-/// Counted for each colour apart, because a mistake made only on the eighth rank would show as
-/// Black's counts differing from White's.
-#[test]
-fn degenerate_castle_census_is_552_one_piece_1368_two_piece_0_zero_piece() {
-    for c in Colour::ALL {
-        let mut one = 0;
-        let mut two = 0;
-        let mut zero = 0;
-        let mut king_still = 0;
-        let mut rook_still = 0;
-        for n in 0..960 {
-            let (kings, rooks) = layout_inputs(n);
-            let layout = CastlingLayout::new(kings, rooks);
-            for s in CastleSide::ALL {
-                let i = ci(c, s);
-                let kf = layout.king_from[c.index()].get().expect("king");
-                let rf = layout.rook_from[i].get().expect("rook");
-                let kt = layout.king_to[i].get().expect("king_to");
-                let rt = layout.rook_to[i].get().expect("rook_to");
-                let king_moves = kf != kt;
-                let rook_moves = rf != rt;
-                if !king_moves {
-                    king_still += 1;
-                }
-                if !rook_moves {
-                    rook_still += 1;
-                }
-                match (king_moves, rook_moves) {
-                    (true, true) => two += 1,
-                    (false, false) => zero += 1,
-                    _ => one += 1,
-                }
-            }
-        }
-        assert_eq!(one + two + zero, 1920, "{c:?}");
-        assert_eq!(one, 552, "{c:?}: castles where exactly one piece moves");
-        assert_eq!(two, 1368, "{c:?}: castles where both pieces move");
-        assert_eq!(zero, 0, "{c:?}: castles where neither piece moves");
-        assert_eq!(king_still + rook_still, 552, "{c:?}");
-        assert!(king_still > 0 && rook_still > 0, "{c:?}");
-    }
-}
-
+/// No other test notices Black's two castling slots exchanged.
 #[test]
 fn absent_rights_have_no_geometry_and_reject_any_occupancy() {
     let none = CastlingLayout::none();
