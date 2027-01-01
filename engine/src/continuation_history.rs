@@ -144,6 +144,7 @@ mod proofs {
     }
 
     /// A frame stores the index as a `u16`, so it must fit that as well.
+    /// The tests leave this to the proof.
     #[kani::proof]
     fn every_piece_and_square_index_inside_the_table() {
         let piece = Piece::ALL[usize::from(kani::any::<u8>() % 12)];

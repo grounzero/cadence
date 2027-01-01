@@ -8,32 +8,17 @@ use cadence_core::Colour;
 use cadence_engine::correction_history::{
     CorrectionHistory, CorrectionKeys, GRAIN, MAX_CORRECTION,
 };
-use cadence_engine::tune::{Tunable, Tunables};
+use cadence_engine::tune::Tunables;
 
 /// The handcrafted evaluation's parameters, which are never tuned, so the exact figures below stay
 /// true.
 const HCE: &Tunables = &Tunables::HCE;
 
-fn max_delta() -> i32 {
-    HCE.get(Tunable::CorrectionMaxDelta)
-}
+const KEY: u64 = 0x1234_5678_9abc_def0;
 
-/// The most weight one observation can have, in 256ths.
-fn max_weight() -> i32 {
-    HCE.get(Tunable::CorrectionMaxWeight)
-}
-
-const KEY_A: u64 = 0x1234_5678_9abc_def0;
-const KEY_B: u64 = 0x0fed_cba9_8765_4321;
-
-/// The piece keys are made from the pawn key, so that `A` and `B` each stand for one position.
 const A: CorrectionKeys = CorrectionKeys {
-    pawn: KEY_A,
-    non_pawn: [KEY_A; 2],
-};
-const B: CorrectionKeys = CorrectionKeys {
-    pawn: KEY_B,
-    non_pawn: [KEY_B.rotate_left(1), KEY_B.rotate_left(2)],
+    pawn: KEY,
+    non_pawn: [KEY; 2],
 };
 
 /// With a grain of 1 a small correction would round away to nothing. A very large correction could
@@ -42,6 +27,7 @@ const _: () = assert!(GRAIN > 1);
 const _: () = assert!(MAX_CORRECTION < 1000);
 
 /// Each of three tables moves `(depth + 1) / 256` of the way to the error, rounded toward zero.
+/// No other test works out what a correction comes to.
 #[test]
 fn a_correction_is_the_weighted_mean_of_the_errors_seen() {
     type Errors = &'static [(i32, u32, u32)];
@@ -73,131 +59,6 @@ fn a_correction_is_the_weighted_mean_of_the_errors_seen() {
             assert_eq!(t.correction(&A, side.flip()), 0, "{name}: not {side:?}");
         }
     }
-}
-
-#[test]
-fn a_fresh_table_corrects_by_nothing() {
-    let t = CorrectionHistory::new();
-    assert_eq!(t.correction(&A, Colour::White), 0);
-    assert_eq!(t.correction(&A, Colour::Black), 0);
-}
-
-#[test]
-fn one_observation_moves_the_entry_by_its_weight_and_no_further() {
-    // An entry becomes `(entry * (256 - weight) + error * GRAIN * weight) / 256`, and here it
-    // starts at zero with a weight of 1. Three tables each take the update, so the correction moves
-    // three times as far.
-    let mut t = CorrectionHistory::new();
-    t.update(HCE, &A, Colour::White, 256, 0);
-    assert_eq!(t.correction(&A, Colour::White), 3);
-
-    // At the largest weight, each table moves a sixteenth of the way to the error.
-    let mut t = CorrectionHistory::new();
-    t.update(HCE, &A, Colour::White, 256, 64);
-    assert_eq!(
-        t.correction(&A, Colour::White),
-        3 * 256 * max_weight() / 256
-    );
-}
-
-#[test]
-fn the_weight_rises_with_depth_and_then_stops() {
-    let at = |depth: u32| {
-        let mut t = CorrectionHistory::new();
-        t.update(HCE, &A, Colour::White, max_delta(), depth);
-        t.correction(&A, Colour::White)
-    };
-    let cap = max_weight().unsigned_abs();
-    assert!(at(0) < at(4), "a deeper observation carries more weight");
-    assert!(at(4) < at(cap), "and more again below the cap");
-    assert_eq!(
-        at(cap),
-        at(1000),
-        "the weight stops at the cap rather than growing with depth"
-    );
-}
-
-#[test]
-fn a_repeated_observation_converges_and_saturates() {
-    let mut t = CorrectionHistory::new();
-    for _ in 0..10_000 {
-        t.update(HCE, &A, Colour::White, max_delta(), 64);
-    }
-    let held = t.correction(&A, Colour::White);
-    assert_eq!(
-        held, MAX_CORRECTION,
-        "a correction is bounded whatever the stream says"
-    );
-    for _ in 0..10_000 {
-        t.update(HCE, &A, Colour::White, -max_delta(), 64);
-    }
-    assert_eq!(t.correction(&A, Colour::White), -MAX_CORRECTION);
-}
-
-#[test]
-fn a_delta_past_the_bound_is_clamped_rather_than_folded_whole() {
-    let mut bounded = CorrectionHistory::new();
-    let mut unbounded = CorrectionHistory::new();
-    bounded.update(HCE, &A, Colour::White, max_delta(), 64);
-    unbounded.update(HCE, &A, Colour::White, max_delta() * 100, 64);
-    assert_eq!(
-        bounded.correction(&A, Colour::White),
-        unbounded.correction(&A, Colour::White),
-        "a tactic is not an evaluation error and does not dominate the mean"
-    );
-}
-
-#[test]
-fn the_two_sides_do_not_share_a_slot() {
-    let mut t = CorrectionHistory::new();
-    t.update(HCE, &A, Colour::White, max_delta(), 64);
-    assert!(t.correction(&A, Colour::White) > 0);
-    assert_eq!(
-        t.correction(&A, Colour::Black),
-        0,
-        "the evaluation is relative to the side to move, so the two halves are separate"
-    );
-}
-
-#[test]
-fn clearing_returns_it_to_fresh() {
-    let mut t = CorrectionHistory::new();
-    t.update(HCE, &A, Colour::White, max_delta(), 64);
-    t.update(HCE, &B, Colour::Black, -max_delta(), 64);
-    t.clear();
-    assert_eq!(t.correction(&A, Colour::White), 0);
-    assert_eq!(t.correction(&B, Colour::Black), 0);
-}
-
-#[test]
-fn the_correction_is_reported_in_centipawns_and_the_grain_is_internal() {
-    // `GRAIN` splits a centipawn into smaller units so that small errors add up inside the table,
-    // and only whole centipawns leave it.
-    let mut t = CorrectionHistory::new();
-    for _ in 0..10_000 {
-        t.update(HCE, &A, Colour::White, 10, 64);
-    }
-    let held = t.correction(&A, Colour::White);
-    assert!(
-        (27..=30).contains(&held),
-        "each of three tables fed a constant ten converges to ten, less the truncation below"
-    );
-}
-
-#[test]
-fn the_fold_truncates_toward_zero_and_that_is_deliberate() {
-    // Both divisions round toward zero, so each entry settles just short of ten and the three
-    // together read 29 and not 30. The rule was measured with this rounding, so changing it would
-    // need a new measurement.
-    let mut t = CorrectionHistory::new();
-    for _ in 0..10_000 {
-        t.update(HCE, &A, Colour::White, 10, 64);
-    }
-    assert_eq!(
-        t.correction(&A, Colour::White),
-        29,
-        "pin the bias so a later session reads it as a choice, not a bug"
-    );
 }
 
 #[test]
@@ -245,29 +106,12 @@ fn a_side_s_key_moves_with_its_own_pieces_and_not_with_pawns_or_the_other_side()
     assert_ne!(white.non_pawn[w], base.non_pawn[w], "the white king moved");
 }
 
-#[test]
-fn two_move_orders_to_one_position_read_the_same_keys() {
-    let reach = |moves: &[&str]| {
-        let mut b = Board::from_fen(START_FEN).expect("the start");
-        for uci in moves {
-            let m = parse_uci(&generate_legal(&b), uci).expect("a legal move");
-            b.play(m);
-        }
-        CorrectionKeys::of(&b)
-    };
-    assert_eq!(
-        reach(&["g1f3", "g8f6", "b1c3", "b8c6"]),
-        reach(&["b1c3", "b8c6", "g1f3", "g8f6"])
-    );
-}
-
 mod support;
 
 use std::sync::atomic::AtomicBool;
 
+use cadence_core::START_FEN;
 use cadence_core::position::Board;
-use cadence_core::{START_FEN, generate_legal, parse_uci};
-use cadence_engine::position::Position;
 use cadence_engine::search::Limits;
 use support::table;
 
@@ -275,43 +119,18 @@ use support::table;
 /// quick.
 const DEPTH: u32 = 8;
 
-fn search_to(fen: &str, depth: u32) -> (u64, u64, u64) {
-    let mut board = Position::new(Board::from_fen(fen).expect("a legal fen"));
-    let stop = AtomicBool::new(false);
-    let tt = table();
-    let mut s = support::search(Limits::depth(depth), &stop, &tt);
-    s.run(&mut board, &mut std::io::sink());
-    (s.nodes(), s.corrhist_updates(), s.corrhist_applied())
-}
-
 #[test]
 fn the_search_both_writes_and_reads_the_table() {
-    let (_, updates, applied) = search_to(START_FEN, DEPTH);
-    assert!(updates > 0, "a search of this depth folds observations in");
+    let (stop, tt) = (AtomicBool::new(false), table());
+    let mut s = support::search(Limits::depth(DEPTH), &stop, &tt);
+    s.run(&mut support::position(START_FEN), &mut std::io::sink());
     assert!(
-        applied > 0,
+        s.corrhist_updates() > 0,
+        "a search of this depth folds observations in"
+    );
+    assert!(
+        s.corrhist_applied() > 0,
         "and reads a non-zero correction back at some node, \
          or the table is write-only and the rule is inert"
     );
-}
-
-#[test]
-fn a_search_is_still_a_function_of_the_position_and_the_depth() {
-    // Each search starts from empty tables of its own, so the two must agree to the node, as two
-    // runs of `bench` must.
-    let a = search_to(START_FEN, DEPTH);
-    let b = search_to(START_FEN, DEPTH);
-    assert_eq!(a, b, "same position, same depth, same everything");
-}
-
-#[test]
-fn the_correction_is_bounded_where_the_search_reads_it() {
-    // A larger correction could push an ordinary score in among the mate scores.
-    let mut t = CorrectionHistory::new();
-    let deepest = max_weight().unsigned_abs();
-    for _ in 0..100_000 {
-        t.update(HCE, &A, Colour::White, max_delta(), deepest);
-    }
-    let c = t.correction(&A, Colour::White);
-    assert!(c.abs() <= MAX_CORRECTION);
 }

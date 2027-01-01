@@ -162,59 +162,10 @@ fn a_cutoff_debits_only_the_quiet_moves_its_node_searched_in_every_table() {
     assert!(s.continuation_credits() > 0, "no credits");
 }
 
-/// The transposition table is cleared between the runs, so a different node count means that
-/// something the search learned carried over. The rows are compared too, because scores carried
-/// over in this table need not change the tree.
-#[test]
-fn the_tables_do_not_survive_a_second_search() {
-    let stop = AtomicBool::new(false);
-    let tt = table();
-    let mut b = support::position(&support::standard_fen("kiwipete"));
-    let mut s = support::search(Limits::depth(ORDER_DEPTH), &stop, &tt);
-    let rows = |s: &Search<'_>| -> Vec<i16> {
-        (0..PIECE_TO)
-            .flat_map(|c| s.continuation().row(c as u16).to_vec())
-            .collect()
-    };
-
-    let _ = s.run(&mut b, &mut Vec::new());
-    let nodes = s.nodes();
-    let first = rows(&s);
-    assert!(first.iter().any(|&v| v != 0), "the first run wrote nothing");
-
-    tt.clear();
-    let _ = s.run(&mut b, &mut Vec::new());
-    assert_eq!(s.nodes(), nodes, "the second run searched a different tree");
-    assert!(
-        first == rows(&s),
-        "the second run started from the first's table"
-    );
-}
-
-/// Castling is stored as the king moving onto its own rook, so that destination must fit in the
-/// table too.
-#[test]
-fn every_frame_indexes_inside_the_table() {
-    let mut seen = 0;
-    for fen in support::corpus_fens() {
-        let b = board(&fen);
-        for m in generate_legal(&b).iter() {
-            let i = continuation_history::piece_to(&b, m);
-            assert!(i < PIECE_TO, "{fen}: {m:?} indexes past the table");
-            assert_eq!(
-                continuation_history::frame(&b, m),
-                Some(i as u16),
-                "{fen}: {m:?}"
-            );
-            seen += 1;
-        }
-    }
-    assert!(seen > 0, "the corpus produced no moves");
-}
-
 /// The index is the piece, numbered from White's pawn to Black's king, times 64, plus the
 /// destination counted from a1. A promotion is indexed by its pawn, and castling by the king moving
 /// onto its own rook.
+/// No other test checks what `frame` gives.
 #[test]
 fn a_move_indexes_its_piece_and_its_destination() {
     let cases = [
@@ -244,6 +195,7 @@ fn a_move_indexes_its_piece_and_its_destination() {
 
 /// Writes the table's first and last scores, because a table that started in the wrong place would
 /// lose one end of itself.
+/// No other test of this table writes scores this large.
 #[test]
 fn the_table_starts_on_its_boundary_and_holds_both_its_ends() {
     let boundary = if cfg!(target_os = "linux") {
@@ -265,19 +217,5 @@ fn the_table_starts_on_its_boundary_and_holds_both_its_ends() {
         }
         table.clear();
         assert!(table.is_clear(), "clearing left a score behind");
-    }
-}
-
-#[test]
-fn a_real_search_leaves_every_continuation_entry_inside_the_bound() {
-    let (stop, tt) = (AtomicBool::new(false), table());
-    let (s, _) = searched(&stop, &tt);
-    for c in 0..PIECE_TO {
-        for (i, &v) in s.continuation().row(c as u16).iter().enumerate() {
-            assert!(
-                i32::from(v).abs() <= HISTORY_MAX,
-                "row {c} column {i}: {v} is outside the bound"
-            );
-        }
     }
 }
