@@ -46,6 +46,7 @@ fn from_bitboards(board: &Board, white_score: i16, white_result: u8) -> Vec<u8> 
     bytes(built.unwrap_or_else(|e| panic!("from bitboards: {e}")))
 }
 
+/// No other test builds the trainer's own record and compares the converter's bytes with it.
 #[test]
 fn each_record_is_the_trainers_byte_for_byte() {
     let mut compared = 0;

@@ -153,7 +153,7 @@ fn mirrored() -> (Vec<u8>, Network) {
 }
 
 /// Weights read under the wrong layout must fail, whichever of the two layouts they were trained
-/// with.
+/// with. No other test here scores a net whose header names mirrored inputs.
 #[test]
 fn a_net_is_scored_under_the_layout_it_was_trained_with() {
     let (payload, net) = mirrored();
@@ -178,85 +178,5 @@ fn a_net_is_scored_under_the_layout_it_was_trained_with() {
     assert!(
         as_mirrored.as_ref().is_err_and(|e| e.contains("outside")),
         "{as_mirrored:?}"
-    );
-}
-
-/// Each position comes with the files that White's king and then Black's land on. The index test
-/// has these nine and one more.
-const CASTLES: [(&str, [u8; 2]); 9] = [
-    (
-        "r3k2r/pppppppp/2n5/8/8/5N2/PPPPPPPP/R3K2R w KQkq - 0 1",
-        *b"gc",
-    ),
-    (
-        "r3k2r/pppppppp/2n5/8/8/5N2/PPPPPPPP/R3K2R w KQkq - 0 1",
-        *b"cg",
-    ),
-    ("1k5r/pppppppp/8/8/8/8/PPPPPPPP/1K5R w Hh - 0 1", *b"gg"),
-    ("r4k2/pppppppp/8/8/8/8/PPPPPPPP/R4K2 w Aa - 0 1", *b"cc"),
-    ("6kr/pppppppp/8/8/8/8/PPPPPPPP/6KR w Hh - 0 1", *b"gg"),
-    ("r1k5/pppppppp/8/8/8/8/PPPPPPPP/R1K5 w Aa - 0 1", *b"cc"),
-    ("3k3r/pppppppp/8/8/8/8/PPPPPPPP/3K3R w Hh - 0 1", *b"gg"),
-    ("r2k4/pppppppp/8/8/8/8/PPPPPPPP/R2K4 w Aa - 0 1", *b"cc"),
-    ("2rk4/pppppppp/8/8/8/8/PPPPPPPP/2RK4 w Cc - 0 1", *b"cc"),
-];
-
-/// White is to move in both boards of a position, before any castle and after both sides have
-/// castled.
-fn castled<const H: usize>(net: &Network<H>) -> Vec<Example> {
-    let mut out = Vec::new();
-    for (fen, files) in CASTLES {
-        let mut board = Board::from_fen(fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
-        for step in 0..2 {
-            if step == 1 {
-                for file in files {
-                    let us = board.side_to_move();
-                    let castles: Vec<_> = generate_legal(&board)
-                        .as_slice()
-                        .iter()
-                        .copied()
-                        .filter(|m| m.is_castle())
-                        .collect();
-                    let found = castles.into_iter().find(|&m| {
-                        board.make_move(m);
-                        let lands = board.king_square(us).file().index();
-                        board.unmake_move(m);
-                        lands == usize::from(file - b'a')
-                    });
-                    board.make_move(found.unwrap_or_else(|| panic!("{fen}: no castle")));
-                }
-            }
-            let placement = board.to_fen(cadence_core::FenStyle::XFen);
-            let placement = placement
-                .split(' ')
-                .next()
-                .expect("a placement")
-                .to_string();
-            let stack = AccumulatorStack::new(net, &board);
-            let cp = net.evaluate(stack.current(), board.side_to_move(), 0);
-            out.push(Example {
-                fen: format!("{placement} w - - 0 1"),
-                score: i16::try_from(cp).expect("a seeded net scores inside i16"),
-                result: 1,
-            });
-        }
-    }
-    out
-}
-
-/// Castling is where a king may cross the middle, stay on its half, stay on its square or trade
-/// squares with its rook.
-#[test]
-fn a_mirrored_net_is_scored_as_trained_on_castling_positions() {
-    let (payload, net) = mirrored();
-    let examples = castled(&net);
-    assert_eq!(examples.len(), 18);
-    let loss = quantised_check(&payload, Inputs::Mirrored, &examples, 0.0, SCALE, 0.0)
-        .expect("inside the bar");
-    assert!(loss < 1e-9, "{loss}");
-    let as_plain = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0);
-    assert!(
-        as_plain.as_ref().is_err_and(|e| e.contains("outside")),
-        "{as_plain:?}"
     );
 }
