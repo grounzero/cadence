@@ -56,6 +56,11 @@ fn a_search_given_the_learned_tables_plays_as_one_that_is_lent_them() {
     let fen = support::standard_fen("kiwipete");
     let mut lent = Learned::new();
     let wanted = [nodes_with(&fen, &mut lent), nodes_with(&fen, &mut lent)];
+    assert_eq!(
+        wanted[0],
+        fresh_nodes(&fen),
+        "{fen}: empty tables differ from none"
+    );
     assert_ne!(
         wanted[0], wanted[1],
         "{fen}: the learned tables change nothing"
@@ -70,6 +75,8 @@ fn a_search_given_the_learned_tables_plays_as_one_that_is_lent_them() {
         assert_eq!(search.nodes(), nodes, "{fen}");
         given = search.into_learned();
     }
+    given.clear();
+    assert_eq!(nodes_with(&fen, &mut given), wanted[0], "{fen}: cleared");
 }
 
 /// `swap_learned` exchanges the two sets, so after the second call the search has its own empty
@@ -207,40 +214,40 @@ fn a_search_with_lent_tables_still_clears_its_per_ply_state() {
 /// first thread's.
 #[test]
 fn every_thread_s_histories_come_back_for_the_next_go() {
-    let go = format!("go depth {UCI_DEPTH}");
-    let mut engine = support::Engine::spawn();
-    engine.send("setoption name Threads value 2");
-    engine.sync();
-    let mut reports = Vec::new();
-    for between in [None, None, Some("ucinewgame")] {
-        if let Some(line) = between {
-            engine.send(line);
+    for threads in [1, 2] {
+        let mut engine = support::Engine::spawn();
+        for (before, written) in [
+            (format!("setoption name Threads value {threads}"), false),
+            ("isready".to_string(), true),
+            ("ucinewgame".to_string(), false),
+            ("setoption name Clear Hash".to_string(), false),
+        ] {
+            engine.send(&before);
+            let wanted: Vec<String> = (0..threads)
+                .map(|thread| format!("{thread} {:?}", [written; 3]))
+                .collect();
+            let mut held = Vec::new();
+            // A second thread can start too late to learn anything from a short search.
+            for deeper in [0, 2, 4] {
+                engine.send("position startpos");
+                engine.send(&format!("go depth {}", UCI_DEPTH + deeper));
+                held = engine
+                    .read_until("bestmove ")
+                    .iter()
+                    .filter_map(|l| l.strip_prefix("info string search learned "))
+                    .map(str::to_string)
+                    .collect();
+                held.sort_unstable();
+                if !written || held == wanted {
+                    break;
+                }
+            }
+            assert_eq!(held, wanted, "{threads} threads, after {before}");
         }
-        engine.send("position startpos");
-        engine.send(&go);
-        let lines = engine.read_until("bestmove ");
-        let mut held: Vec<String> = lines
-            .iter()
-            .filter_map(|l| l.strip_prefix("info string search learned "))
-            .map(str::to_string)
-            .collect();
-        held.sort_unstable();
-        reports.push(held);
+        // An answer here shows that no search thread brought the session down.
+        engine.sync();
+        engine.quit();
     }
-    // An answer here shows that no search thread brought the session down.
-    engine.sync();
-    engine.quit();
-    let empty = ["0 [false, false, false]", "1 [false, false, false]"];
-    let written = ["0 [true, true, true]", "1 [true, true, true]"];
-    assert_eq!(
-        reports[0], empty,
-        "the first search was lent written tables"
-    );
-    assert_eq!(
-        reports[1], written,
-        "a thread's set did not come back from the first search"
-    );
-    assert_eq!(reports[2], empty, "ucinewgame left a thread's set written");
 }
 
 /// `between` is the line sent before the third search.

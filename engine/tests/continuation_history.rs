@@ -237,6 +237,8 @@ fn a_move_indexes_its_piece_and_its_destination() {
         let b = board(fen);
         let m = parse_uci(&generate_legal(&b), uci).unwrap_or_else(|| panic!("{fen}: no {uci}"));
         assert_eq!(continuation_history::piece_to(&b, m), index, "{fen}: {uci}");
+        let frame = continuation_history::frame(&b, m);
+        assert_eq!(frame, Some(index as u16), "{fen}: {uci}");
     }
 }
 
@@ -254,10 +256,13 @@ fn the_table_starts_on_its_boundary_and_holds_both_its_ends() {
         let mut table = ContinuationHistory::new();
         assert!(table.is_clear(), "a new table holds a score");
         assert_eq!(table.row(0).as_ptr().addr() % boundary, 0);
-        table.update(first as u16, first, 100);
-        table.update(last as u16, last, 100);
-        assert!(table.row(first as u16)[first] > 0, "the first score");
-        assert!(table.row(last as u16)[last] > 0, "the last score");
+        for (end, bonus) in [(first, HISTORY_MAX / 2), (last, -HISTORY_MAX / 2)] {
+            for _ in 0..2 {
+                table.update(end as u16, end, bonus);
+            }
+            let score = i32::from(table.row(end as u16)[end]);
+            assert_eq!(score, bonus * 3 / 2, "{bonus} given twice at {end}");
+        }
         table.clear();
         assert!(table.is_clear(), "clearing left a score behind");
     }

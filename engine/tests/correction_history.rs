@@ -29,7 +29,7 @@ const KEY_B: u64 = 0x0fed_cba9_8765_4321;
 /// The piece keys are made from the pawn key, so that `A` and `B` each stand for one position.
 const A: CorrectionKeys = CorrectionKeys {
     pawn: KEY_A,
-    non_pawn: [KEY_A.rotate_left(1), KEY_A.rotate_left(2)],
+    non_pawn: [KEY_A; 2],
 };
 const B: CorrectionKeys = CorrectionKeys {
     pawn: KEY_B,
@@ -40,6 +40,40 @@ const B: CorrectionKeys = CorrectionKeys {
 /// make an ordinary score look like a forced mate.
 const _: () = assert!(GRAIN > 1);
 const _: () = assert!(MAX_CORRECTION < 1000);
+
+/// Each of three tables moves `(depth + 1) / 256` of the way to the error, rounded toward zero.
+#[test]
+fn a_correction_is_the_weighted_mean_of_the_errors_seen() {
+    type Errors = &'static [(i32, u32, u32)];
+    let rows: [(&str, Errors, i32); 10] = [
+        ("depth 0 weighs 1", &[(256, 0, 1)], 3),
+        ("depth 4 weighs 5", &[(256, 4, 1)], 15),
+        ("depth 14 weighs 15", &[(256, 14, 1)], 45),
+        ("depth 15 weighs 16", &[(256, 15, 1)], 48),
+        ("no depth weighs more", &[(256, 1_000, 1)], 48),
+        ("a large error counts as 1,024", &[(102_400, 64, 1)], 192),
+        ("ten settles at 27 and not 30", &[(10, 0, 10_000)], 27),
+        ("and minus ten at -27", &[(-10, 0, 10_000)], -27),
+        ("the limit", &[(1_024, 64, 10_000)], MAX_CORRECTION),
+        (
+            "from one limit to the other",
+            &[(1_024, 64, 10_000), (-1_024, 64, 10_000)],
+            -MAX_CORRECTION,
+        ),
+    ];
+    for (name, errors, read) in rows {
+        for side in Colour::ALL {
+            let mut t = CorrectionHistory::new();
+            for &(error, depth, times) in errors {
+                for _ in 0..times {
+                    t.update(HCE, &A, side, error, depth);
+                }
+            }
+            assert_eq!(t.correction(&A, side), read, "{name}: {side:?}");
+            assert_eq!(t.correction(&A, side.flip()), 0, "{name}: not {side:?}");
+        }
+    }
+}
 
 #[test]
 fn a_fresh_table_corrects_by_nothing() {
@@ -166,24 +200,27 @@ fn the_fold_truncates_toward_zero_and_that_is_deliberate() {
     );
 }
 
-/// The pawns and the kings are the same here but the other pieces are not, so the position with
-/// rooks must not read back the whole of the error learned with knights.
 #[test]
 fn an_error_learned_with_one_set_of_pieces_is_not_read_whole_with_another() {
-    let knights = Board::from_fen("4k3/pp3ppp/2n5/8/8/2N5/PP3PPP/4K3 w - - 0 1").expect("a fen");
-    let rooks = Board::from_fen("4k3/pp3ppp/2r5/8/8/2R5/PP3PPP/4K3 w - - 0 1").expect("a fen");
-    assert_eq!(knights.pawn_key(), rooks.pawn_key(), "the same pawns");
+    let board = |black: char, white: char| {
+        let fen = format!("4k3/pp3ppp/2{black}5/8/8/2{white}5/PP3PPP/4K3 w - - 0 1");
+        Board::from_fen(&fen).expect("a fen")
+    };
+    let knights = board('n', 'N');
     let mut t = CorrectionHistory::new();
     for _ in 0..10_000 {
         let left = 100 - t.correction_at(&knights);
         t.update_at(HCE, &knights, left, 64);
     }
-    let (learned, read) = (t.correction_at(&knights), t.correction_at(&rooks));
+    let learned = t.correction_at(&knights);
     assert!(learned > 0, "the error was not learned with knights");
-    assert!(
-        read < learned,
-        "rooks read {read} of the {learned} learned with knights"
-    );
+    for (black, white) in [('r', 'N'), ('n', 'R')] {
+        let read = t.correction_at(&board(black, white));
+        assert!(
+            read < learned,
+            "{black} and {white} read {read} of the {learned} learned with knights"
+        );
+    }
 }
 
 #[test]
