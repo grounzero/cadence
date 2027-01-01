@@ -16,7 +16,7 @@ use cadence_core::position::Board;
 use cadence_core::{generate_legal, perft};
 use std::collections::BTreeMap;
 
-pub const FIXTURE: &str = include_str!("../../../tests/fixtures/perft-corpus.txt");
+const FIXTURE: &str = include_str!("../../../tests/fixtures/perft-corpus.txt");
 
 /// # Panics
 ///
@@ -66,13 +66,6 @@ fn block(name: &str) -> String {
     hits.pop().expect("checked above").1.clone()
 }
 
-pub fn block_names() -> Vec<String> {
-    blocks()
-        .into_iter()
-        .filter_map(|(info, _)| info.split_whitespace().nth(1).map(str::to_string))
-        .collect()
-}
-
 fn tsv(name: &str) -> Vec<Vec<String>> {
     block(name)
         .lines()
@@ -96,7 +89,7 @@ pub struct StandardPosition {
     pub nodes: Vec<(u32, u64)>,
 }
 
-/// Keys are in lower case, because the tables write `Kiwipete` and the TSV block writes `kiwipete`.
+/// Keys are in lower case, because the table writes `Kiwipete` and the TSV block writes `kiwipete`.
 fn standard_fens() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for line in FIXTURE.lines() {
@@ -116,38 +109,6 @@ fn standard_fens() -> BTreeMap<String, String> {
             continue;
         };
         out.insert(cells[1].to_ascii_lowercase(), fen.to_string());
-    }
-    out
-}
-
-/// Read only to check that the fixture's two copies of these counts agree. The tests compare
-/// against the TSV block.
-pub fn standard_summary_table() -> Vec<(String, u32, u64)> {
-    let mut out = Vec::new();
-    for line in FIXTURE.lines() {
-        let line = line.trim();
-        if !line.starts_with('|') {
-            continue;
-        }
-        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
-        if cells.len() < 7 || cells.len() > 8 {
-            continue;
-        }
-        let name = cells[0].to_ascii_lowercase();
-        if !standard_fens().contains_key(&name) {
-            continue;
-        }
-        for (i, cell) in cells[1..].iter().enumerate() {
-            // An empty cell means that no count is recorded at that depth.
-            if cell.is_empty() {
-                continue;
-            }
-            out.push((
-                name.clone(),
-                u32::try_from(i).expect("depth fits") + 1,
-                number(cell),
-            ));
-        }
     }
     out
 }
@@ -277,11 +238,6 @@ pub enum Stm {
 }
 
 impl Stm {
-    #[must_use]
-    pub fn of_case(case: &CastlingCase) -> Self {
-        Self::of(&case.fen)
-    }
-
     fn of(fen: &str) -> Self {
         match fen.split_whitespace().nth(1) {
             Some("w") => Stm::White,
@@ -305,13 +261,6 @@ pub fn castling_case(keyword: &str, stm: Stm) -> CastlingCase {
         hits.len()
     );
     hits.pop().expect("checked above")
-}
-
-pub fn castling_pair(keyword: &str) -> Vec<CastlingCase> {
-    castling_cases()
-        .into_iter()
-        .filter(|c| c.reason.contains(keyword))
-        .collect()
 }
 
 /// Positions where the king can castle or simply step to the square castling would take it to, so
@@ -381,9 +330,8 @@ pub fn edge_case(keyword: &str) -> EdgeCase {
 #[derive(Clone, Debug)]
 pub struct ExpectedMoves {
     pub fen: String,
-    /// The count written beside the list, which `corpus_integrity.rs` checks against the list
-    /// itself.
-    pub stated_count: usize,
+    /// The count written beside the list.
+    stated_count: usize,
     pub moves: Vec<String>,
     /// The notes under the list, which start with `--`.
     pub annotation: String,
@@ -400,14 +348,6 @@ impl ExpectedMoves {
             .split_whitespace()
             .filter(|w| is_uci_move(w))
             .map(str::to_string)
-            .collect()
-    }
-
-    pub fn promotions(&self) -> Vec<String> {
-        self.moves
-            .iter()
-            .filter(|m| m.len() == 5)
-            .cloned()
             .collect()
     }
 }
@@ -475,6 +415,7 @@ pub fn expected_move_lists() -> Vec<ExpectedMoves> {
     }
     for e in &mut out {
         e.annotation = e.annotation.trim().to_string();
+        assert_eq!(e.moves.len(), e.stated_count, "{}", e.fen);
     }
     out
 }

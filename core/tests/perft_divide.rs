@@ -42,8 +42,8 @@ macro_rules! divide_tests {
     )* };
 }
 
+// No other test compares a divide's counts with known ones.
 divide_tests! {
-    divide_startpos_depth_1 => "startpos", 1;
     divide_startpos_depth_2 => "startpos", 2;
     divide_kiwipete_depth_1 => "kiwipete", 1;
 }

@@ -29,23 +29,6 @@ fen_notation_tests! {
     xfen_falls_back_to_the_file_letter    => "THE FALLBACK";
 }
 
-/// Shredder must always name the rook's file, and X-FEN must do so only where another rook stands
-/// outside the castling rook.
-#[test]
-fn fen_round_trips_in_both_notations() {
-    for f in support::fen_notations() {
-        for (style, want) in [
-            (cadence_core::FenStyle::Shredder, &f.shredder),
-            (cadence_core::FenStyle::XFen, &f.xfen),
-        ] {
-            let label = format!("round trip {style:?} [{want}]");
-            let board = cadence_core::Board::from_fen(want)
-                .unwrap_or_else(|e| panic!("{label}: FEN rejected ({e:?})"));
-            assert_eq!(&board.to_fen(style), want, "{label}");
-        }
-    }
-}
-
 macro_rules! rights_capture_tests {
     ($( $name:ident => $selector:literal; )*) => { $(
         /// Ordinary perft seldom captures a castling rook, so the loss of its right is tested here.

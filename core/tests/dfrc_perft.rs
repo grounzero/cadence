@@ -21,6 +21,7 @@ macro_rules! dfrc_perft_tests {
 }
 
 dfrc_perft_tests! {
+    // The standard start position, which no other test counts as a Chess960 array.
     perft_dfrc_518_518 => 518, 518;
     perft_dfrc_0_0     => 0, 0;
     perft_dfrc_959_959 => 959, 959;
