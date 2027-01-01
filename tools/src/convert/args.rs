@@ -17,7 +17,8 @@ pub(super) const USAGE: &str = "usage: cadence-tools convert [--manifest FILE]..
      [--values DIR [--values-scale PERMILLE] [--disagreement-keep FLOOR,FULL] \
      [--disagreement-copy N]] [--proven DIR] [--researched DIR] [--proven-score N] \
      [--binpack960 FILE [--binpack960 FILE]... --binpack960-take N --binpack960-scale q|plain] \
-     [--binpack FILE [--binpack FILE]... --binpack-take N|matched] [--threads N] [--copy-shards N]";
+     [--binpack FILE [--binpack FILE]... --binpack-take N|matched] \
+     [--binpack-every 200] [--threads N] [--copy-shards N]";
 
 const NEEDS_VALUES: &str =
     "--values-scale, --disagreement-keep and --disagreement-copy need --values";
@@ -32,6 +33,7 @@ fn blank() -> Request {
         manifests: Vec::new(),
         out: PathBuf::new(),
         every: 10,
+        binpack_every: None,
         shuffle_seed: 0,
         standard_share: None,
         score_cap: None,
@@ -66,6 +68,16 @@ fn count(arg: &str, value: &str, most: usize) -> Result<usize, String> {
         Ok(n) if (1..=most).contains(&n) => Ok(n),
         _ if most == usize::MAX => Err(format!("bad {arg} `{value}`: 1 or more")),
         _ => Err(format!("bad {arg} `{value}`: 1 to {most}")),
+    }
+}
+
+fn one_in(arg: &str, value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(n) if n >= 2 => Ok(n),
+        Ok(_) => Err(format!(
+            "{arg} {value} is refused: 0 holds out nothing and 1 trains on nothing"
+        )),
+        Err(_) => Err(format!("bad {arg} `{value}`")),
     }
 }
 
@@ -131,6 +143,9 @@ fn paired(request: &Request) -> Result<(), String> {
         || request.proven.is_some()
         || request.copy_shards > 1;
     let binpacked = !request.binpacks.is_empty() || !request.binpacks960.is_empty();
+    if request.binpack_every.is_some() && !binpacked {
+        return Err("--binpack-every goes with --binpack or --binpack960".to_string());
+    }
     if binpacked && whole_games {
         return Err(BINPACK_ALONE.to_string());
     }
@@ -176,14 +191,8 @@ pub(super) fn request_from(args: &[String]) -> Result<Request, String> {
         match arg.as_str() {
             "--manifest" => request.manifests.push(PathBuf::from(value)),
             "--out" => out = Some(PathBuf::from(value)),
-            "--every" => {
-                request.every = value.parse().map_err(|_| bad())?;
-                if request.every < 2 {
-                    return Err(format!(
-                        "--every {value} is refused: 0 holds out nothing and 1 trains on nothing"
-                    ));
-                }
-            }
+            "--every" => request.every = one_in(arg, value)?,
+            "--binpack-every" => request.binpack_every = Some(one_in(arg, value)?),
             "--shuffle-seed" => seed = Some(parse_seed(value).ok_or_else(bad)?),
             "--standard-share" => {
                 let share: u8 = value.parse().map_err(|_| bad())?;
@@ -321,58 +330,34 @@ fn read_piece_keep(path: &Path) -> Result<([u8; PIECE_ROWS], String), String> {
 mod tests {
     use cadence_dataset::constants::DECIDED_BOUND;
 
-    use super::{Scale, Take, request_from};
+    use super::{Request, Scale, Take, request_from};
+
+    fn ask(extra: &[&str]) -> Result<Request, String> {
+        let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
+        args.extend_from_slice(extra);
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        request_from(&args)
+    }
 
     #[test]
     fn the_copies_cap_takes_one_to_255() {
-        let ask = |cap: &str| {
-            let args: Vec<String> = [
-                "--manifest",
-                "m",
-                "--out",
-                "o",
-                "--shuffle-seed",
-                "1",
-                "--max-copies",
-                cap,
-            ]
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-            request_from(&args).map(|r| r.max_copies)
-        };
-        assert_eq!(ask("32"), Ok(Some(32)));
-        assert_eq!(ask("255"), Ok(Some(255)));
-        assert!(ask("0").is_err_and(|e| e.contains("trains on nothing")));
-        assert!(ask("256").is_err_and(|e| e.contains("1 to 255")));
-        let none: Vec<String> = ["--manifest", "m", "--out", "o", "--shuffle-seed", "1"]
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(request_from(&none).map(|r| r.max_copies), Ok(None));
+        let cap = |n: &str| ask(&["--max-copies", n]).map(|r| r.max_copies);
+        assert_eq!(cap("32"), Ok(Some(32)));
+        assert_eq!(cap("255"), Ok(Some(255)));
+        assert!(cap("0").is_err_and(|e| e.contains("trains on nothing")));
+        assert!(cap("256").is_err_and(|e| e.contains("1 to 255")));
+        assert_eq!(ask(&[]).map(|r| r.max_copies), Ok(None));
     }
 
     #[test]
     fn the_mate_score_stays_below_the_decided_scores() {
-        let ask = |n: i16| {
-            let n = n.to_string();
-            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
-            args.extend_from_slice(&["--mate-score", n.as_str()]);
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            request_from(&args).map(|r| r.mate_score)
-        };
-        assert_eq!(ask(DECIDED_BOUND - 1), Ok(Some(DECIDED_BOUND - 1)));
-        assert!(ask(DECIDED_BOUND).is_err_and(|e| e.contains("1 to 31486")));
+        let mate = |n: i16| ask(&["--mate-score", &n.to_string()]).map(|r| r.mate_score);
+        assert_eq!(mate(DECIDED_BOUND - 1), Ok(Some(DECIDED_BOUND - 1)));
+        assert!(mate(DECIDED_BOUND).is_err_and(|e| e.contains("1 to 31486")));
     }
 
     #[test]
     fn the_disagreement_flags_need_values_and_hold_their_ranges() {
-        let ask = |extra: &[&str]| {
-            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
-            args.extend_from_slice(extra);
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            request_from(&args)
-        };
         let plain = ask(&["--values", "v"]).expect("values alone");
         assert_eq!(plain.values_scale, 1_000);
         assert_eq!(
@@ -410,12 +395,6 @@ mod tests {
 
     #[test]
     fn the_proven_results_come_with_the_score_a_win_is_held_at() {
-        let ask = |extra: &[&str]| {
-            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
-            args.extend_from_slice(extra);
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            request_from(&args)
-        };
         let both = ask(&["--proven", "p", "--proven-score", "1500"]);
         assert_eq!(both.as_ref().map(|r| r.proven_score), Ok(Some(1_500)));
         assert!(both.is_ok_and(|r| r.proven.is_some()));
@@ -443,12 +422,6 @@ mod tests {
 
     #[test]
     fn binpacks_come_with_a_count_and_without_the_whole_game_filters() {
-        let ask = |extra: &[&str]| {
-            let mut args = vec!["--manifest", "m", "--out", "o", "--shuffle-seed", "1"];
-            args.extend_from_slice(extra);
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            request_from(&args)
-        };
         let flags = ["--binpack", "b", "--binpack-take", "matched"];
         assert_eq!(ask(&flags).map(|r| r.binpack_take), Ok(Some(Take::Matched)));
         let flags = ["--binpack", "b", "--binpack", "c", "--binpack-take", "7"];
@@ -458,6 +431,7 @@ mod tests {
         for alone in [["--binpack", "b"], ["--binpack-take", "7"]] {
             assert!(ask(&alone).is_err_and(|e| e.contains("go together")));
         }
+        assert!(ask(&["--binpack-every", "9"]).is_err_and(|e| e.contains("goes with")));
         for bad in ["0", "-1", "some"] {
             let args = ["--binpack", "b", "--binpack-take", bad];
             assert!(ask(&args).is_err_and(|e| e.contains("bad --")), "{bad}");

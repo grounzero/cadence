@@ -8,7 +8,7 @@ use std::fs;
 use cadence_core::random::Rng;
 use cadence_dataset::chunk::{Chunk, GameRecord, Header, game_key};
 
-use super::counts::Game;
+use super::counts::{Game, check_holdout};
 use super::dataset::{Dataset, check_provenance};
 use super::shuffle::shuffle;
 use super::values::Sources;
@@ -21,6 +21,7 @@ const REPEAT_BAR: u64 = 1_000;
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Repeats {
     pub(super) read: u64,
+    pub(super) held: u64,
     pub(super) dropped: u64,
 }
 
@@ -71,6 +72,7 @@ pub(super) fn plan_games(
                 kinds.push(record.kind);
                 let number = game_number(&chunk.header, record.index);
                 let held = every > 0 && number.is_multiple_of(u64::from(every));
+                kind.held += u64::from(held);
                 trains.push(if held { 0 } else { record.moves.len() as u64 });
                 if let Some(&(first, index, seed)) = keys.get(&key) {
                     if seed == record.seed {
@@ -96,6 +98,7 @@ pub(super) fn plan_games(
                 kind.dropped, kind.read
             ));
         }
+        check_holdout(kind.read, kind.held, every).map_err(|e| format!("{name} games: {e}"))?;
     }
     subsample(&mut chosen, &kinds, share);
     let train_moves = chosen

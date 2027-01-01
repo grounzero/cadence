@@ -76,6 +76,8 @@ pub struct Request {
     pub manifests: Vec<PathBuf>,
     pub out: PathBuf,
     pub every: u32,
+    /// Binpacks hold out one chain in this many, or one in `BINPACK_EVERY` if it is not given.
+    pub binpack_every: Option<u32>,
     pub shuffle_seed: u64,
     pub standard_share: Option<u8>,
     pub score_cap: Option<i16>,
@@ -136,6 +138,8 @@ pub struct Request {
 /// Each thread reads this many games before the batch is written out. That is a few hundred
 /// thousand positions at most, so a batch stays small beside the converter's tables.
 const BATCH_GAMES: usize = 256;
+
+const BINPACK_EVERY: u32 = 200;
 
 const NO_COMMIT: &str =
     "this binary was built with no commit known; convert runs only from a git checkout";
@@ -589,6 +593,7 @@ mod tests {
             manifests: vec![manifest],
             out,
             every: 10,
+            binpack_every: None,
             shuffle_seed: 1,
             standard_share: None,
             score_cap: None,
@@ -618,61 +623,35 @@ mod tests {
         }
     }
 
-    /// A manifest names the stand pat only when it fails soft, so a missing line means it fails
-    /// hard.
+    /// A manifest names a switch only when it is on, so a missing line means that it is off.
     #[test]
-    fn a_header_and_its_manifest_agree_on_the_stand_pat() {
-        let dir =
-            std::env::temp_dir().join(format!("cadence-convert-stand-pat-{}", std::process::id()));
-        let request = fixture(&dir);
-        let manifest = &request.manifests[0];
-        let hard = read_manifest(manifest).expect("reads");
-        let text = std::fs::read_to_string(manifest).expect("reads");
-        let named = text.replace("chunk-games\t", "stand-pat\tfail-soft\nchunk-games\t");
-        std::fs::write(manifest, named).expect("writes");
-        let soft = read_manifest(manifest).expect("reads");
-        let _ = std::fs::remove_dir_all(&dir);
-        let soft_header = Header {
+    fn a_header_and_its_manifest_agree_on_each_switch() {
+        let soft = Header {
             stand_pat_fail_soft: 1,
             ..test_header()
         };
-        check_provenance(&hard, "c", &test_header()).expect("both fail hard");
-        check_provenance(&soft, "c", &soft_header).expect("both fail soft");
-        for (set, header) in [(&hard, &soft_header), (&soft, &test_header())] {
-            let refused = check_provenance(set, "c", header);
-            assert!(
-                refused.is_err_and(|e| e.contains("stand-pat")),
-                "a header and its manifest disagreeing on the stand pat were taken"
-            );
-        }
-    }
-
-    /// A manifest names the margins only when they read the table, so a missing line means they are
-    /// static.
-    #[test]
-    fn a_header_and_its_manifest_agree_on_the_margins() {
-        let dir =
-            std::env::temp_dir().join(format!("cadence-convert-margins-{}", std::process::id()));
-        let request = fixture(&dir);
-        let manifest = &request.manifests[0];
-        let fixed = read_manifest(manifest).expect("reads");
-        let text = std::fs::read_to_string(manifest).expect("reads");
-        let named = text.replace("chunk-games\t", "margins\ttable\nchunk-games\t");
-        std::fs::write(manifest, named).expect("writes");
-        let table = read_manifest(manifest).expect("reads");
-        let _ = std::fs::remove_dir_all(&dir);
-        let table_header = Header {
+        let table = Header {
             table_margins: 1,
             ..test_header()
         };
-        check_provenance(&fixed, "c", &test_header()).expect("both static");
-        check_provenance(&table, "c", &table_header).expect("both read the table");
-        for (set, header) in [(&fixed, &table_header), (&table, &test_header())] {
-            let refused = check_provenance(set, "c", header);
-            assert!(
-                refused.is_err_and(|e| e.contains("margins")),
-                "a header and its manifest disagreeing on the margins were taken"
-            );
+        for (line, header_on) in [("stand-pat\tfail-soft", soft), ("margins\ttable", table)] {
+            let name = line.split('\t').next().expect("a name");
+            let dir = format!("cadence-convert-{name}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(dir);
+            let request = fixture(&dir);
+            let manifest = &request.manifests[0];
+            let off = read_manifest(manifest).expect("reads");
+            let text = std::fs::read_to_string(manifest).expect("reads");
+            let named = text.replace("chunk-games\t", &format!("{line}\nchunk-games\t"));
+            std::fs::write(manifest, named).expect("writes");
+            let on = read_manifest(manifest).expect("reads");
+            let _ = std::fs::remove_dir_all(&dir);
+            check_provenance(&off, "c", &test_header()).expect("both off");
+            check_provenance(&on, "c", &header_on).expect("both on");
+            for (set, header) in [(&off, &header_on), (&on, &test_header())] {
+                let refused = check_provenance(set, "c", header);
+                assert!(refused.is_err_and(|e| e.contains(name)), "{name}");
+            }
         }
     }
 

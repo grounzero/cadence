@@ -12,12 +12,12 @@ use cadence_core::Colour;
 use cadence_core::random::splitmix64;
 use cadence_dataset::constants::RANDOM_MOVES;
 use cadence_dataset::filter::{dropped, ply_band};
-use cadence_dataset::sha256::{Sha256, hex};
+use cadence_dataset::sha256::{Sha256, hex, sha256};
 use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
 
-use super::counts::{Counts, Kept, KeySet, PIECE_ROWS};
+use super::counts::{Counts, Kept, KeySet, PIECE_ROWS, check_holdout};
 use super::filter::{Candidate, copy_key, count_dropped, input_key, keep};
-use super::{Request, Scale};
+use super::{BINPACK_EVERY, Request, Scale};
 
 mod format;
 
@@ -31,8 +31,6 @@ pub(super) const READ_PLAIN: &str = "read as the plain conversion's centipawns, 
 
 /// On the `Q` scale, a score of this size is an expected score of one, a certain win.
 const FULL: i16 = 32_000;
-/// Mixed into the shuffle seed, so that which chains the holdout takes is independent of the other
-/// seeded choices.
 const HOLD_SALT: u64 = 0x6269_6e5f_686f_6c64;
 const BLOCKS_PER_THREAD: usize = 2;
 /// The index the games' Chess960 starts are counted under, so that a Chess960 file's positions join
@@ -49,6 +47,31 @@ const CHECKS: usize = 6;
 struct Reading {
     kind: usize,
     scale: Scale,
+    draw: Draw,
+}
+
+/// Chooses a chain by its place in its file, because most chains may open on one position and a
+/// choice by position would then take all of them or none.
+#[derive(Clone, Copy)]
+struct Draw {
+    seed: u64,
+    every: u32,
+}
+
+impl Draw {
+    fn new(shuffle_seed: u64, every: u32, first_block: &[u8]) -> Draw {
+        let mut file = [0; 8];
+        file.copy_from_slice(&sha256(first_block)[..8]);
+        Draw {
+            seed: splitmix64(shuffle_seed ^ HOLD_SALT).0 ^ u64::from_le_bytes(file),
+            every,
+        }
+    }
+
+    fn holds(self, block: u64, chain: u64) -> bool {
+        let place = splitmix64(self.seed ^ block).0 ^ chain;
+        splitmix64(place).0.is_multiple_of(u64::from(self.every))
+    }
 }
 
 pub(super) struct Read {
@@ -197,9 +220,8 @@ pub(super) fn visit(
 ) -> Result<Vec<Read>, String> {
     let mut reads = Vec::new();
     let kind = if chess960 { UNIFORM } else { STANDARD };
-    let reading = Reading { kind, scale };
     for path in files {
-        let read = read_file(request, (path, chess960, reading), want, counts, kept, seen)?;
+        let read = read_file(request, (path, kind, scale), want, counts, kept, seen)?;
         let stopped = read.stopped;
         reads.push(read);
         if stopped {
@@ -211,7 +233,7 @@ pub(super) fn visit(
 
 fn read_file(
     request: &Request,
-    (path, chess960, reading): (&Path, bool, Reading),
+    (path, kind, scale): (&Path, usize, Scale),
     want: u64,
     counts: &mut Counts,
     kept: &mut Kept,
@@ -222,7 +244,7 @@ fn read_file(
     let mut hash = Sha256::new();
     let mut read = Read {
         path: path.to_path_buf(),
-        chess960,
+        chess960: kind == UNIFORM,
         sha256: String::new(),
         bytes: 0,
         cut: 0,
@@ -232,7 +254,9 @@ fn read_file(
         checks: [0; CHECKS],
     };
     let full = request.threads.max(1) * BLOCKS_PER_THREAD;
+    let every = request.binpack_every.unwrap_or(BINPACK_EVERY);
     let mut ended = false;
+    let (mut number, mut draw) = (0, None);
     while !ended && !read.stopped {
         let mut blocks = Vec::with_capacity(full);
         while blocks.len() < full {
@@ -240,7 +264,9 @@ fn read_file(
                 Block::Whole(bytes) => {
                     hash.update(&bytes);
                     read.bytes += bytes.len() as u64;
-                    blocks.push(bytes);
+                    draw.get_or_insert_with(|| Draw::new(request.shuffle_seed, every, &bytes));
+                    blocks.push((number, bytes));
+                    number += 1;
                 }
                 Block::Cut(bytes) => {
                     read.cut = bytes;
@@ -253,6 +279,10 @@ fn read_file(
                 }
             }
         }
+        let Some(draw) = draw else {
+            break;
+        };
+        let reading = Reading { kind, scale, draw };
         for (local, found, checks) in decode_batch(request, reading, &blocks)? {
             counts.add(&local);
             read.chains += local.games;
@@ -271,6 +301,8 @@ fn read_file(
                 break;
             }
         }
+        check_holdout(counts.games, counts.held_games, every)
+            .map_err(|e| format!("{shown}: {e}"))?;
         read.stopped |= counts.train + counts.holdout >= want;
     }
     read.sha256 = hex(&hash.finish());
@@ -285,7 +317,7 @@ type Decoded = Result<Found, String>;
 fn decode_batch(
     request: &Request,
     reading: Reading,
-    blocks: &[Vec<u8>],
+    blocks: &[(u64, Vec<u8>)],
 ) -> Result<Vec<Found>, String> {
     let per = blocks.len().div_ceil(request.threads.max(1)).max(1);
     let decoded: Vec<std::thread::Result<Vec<Decoded>>> = std::thread::scope(|scope| {
@@ -308,21 +340,23 @@ fn decode_batch(
     Ok(all)
 }
 
-fn decode_all(request: &Request, reading: Reading, blocks: &[Vec<u8>]) -> Vec<Decoded> {
-    blocks.iter().map(|b| decode(request, reading, b)).collect()
+fn decode_all(request: &Request, reading: Reading, blocks: &[(u64, Vec<u8>)]) -> Vec<Decoded> {
+    let each = blocks.iter();
+    each.map(|(number, block)| decode(request, reading, *number, block))
+        .collect()
 }
 
-fn decode(request: &Request, reading: Reading, block: &[u8]) -> Decoded {
+fn decode(request: &Request, reading: Reading, number: u64, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
     let (mut found, mut checks) = (Vec::new(), [0; CHECKS]);
     let (mut held, mut this_chain, mut previous) = (false, BTreeSet::new(), None);
     format::walk(block, &mut |p: &Position| {
         if p.first {
+            held = reading.draw.holds(number, counts.games);
             counts.games += 1;
+            counts.held_games += u64::from(held);
             this_chain.clear();
             previous = None;
-            let draw = splitmix64(request.shuffle_seed ^ HOLD_SALT ^ p.board.key()).0;
-            held = request.every > 0 && draw.is_multiple_of(u64::from(request.every));
         }
         check(&mut checks, p, previous);
         previous = (p.score != format::NO_SCORE).then_some(p.score);
@@ -408,8 +442,41 @@ mod tests {
     use cadence_core::fen::START_FEN;
     use cadence_core::position::Board;
 
-    use super::format::{NO_SCORE, Position};
-    use super::{CHECKS, FULL, Scale, check, label, ln, plain, plain_q, score_of};
+    use super::super::args::request_from;
+    use super::super::counts::check_holdout;
+    use super::format::{EXAMPLE, NO_SCORE, Position};
+    use super::{CHECKS, Draw, FULL, Reading, STANDARD, Scale};
+    use super::{check, decode, label, ln, plain, plain_q, score_of};
+
+    #[test]
+    fn chains_from_one_start_are_held_out_at_the_share_asked_for() {
+        let mut block = EXAMPLE[..8].to_vec();
+        block.extend(EXAMPLE[8..].repeat(500));
+        for seed in [0x5332_0000_0000_0002, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+            let flags = format!("--manifest m --out o --shuffle-seed {seed:x}");
+            let flags: Vec<String> = flags.split(' ').map(String::from).collect();
+            let request = request_from(&flags).expect("a request");
+            let reading = Reading {
+                kind: STANDARD,
+                scale: Scale::Q,
+                draw: Draw::new(seed, 10, &block),
+            };
+            let held = (0..4).map(|number| {
+                let (counts, ..) = decode(&request, reading, number, &block).expect("decodes");
+                counts.held_games
+            });
+            assert_eq!(check_holdout(2_000, held.sum(), 10), Ok(()), "{seed:x}");
+        }
+    }
+
+    #[test]
+    fn two_files_hold_out_chains_at_different_places() {
+        let held = |file: &[u8]| -> Vec<bool> {
+            let draw = Draw::new(5, 10, file);
+            (0..1_000).map(|n| draw.holds(n / 100, n % 100)).collect()
+        };
+        assert_ne!(held(b"one"), held(b"two"));
+    }
 
     #[test]
     fn a_file_s_checks_count_each_sign_scale_and_skip_value() {

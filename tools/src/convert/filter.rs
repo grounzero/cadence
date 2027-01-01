@@ -204,6 +204,7 @@ pub(super) fn candidates(
     let mut board = record.start()?;
     counts.games += 1;
     let held = request.every > 0 && game.number.is_multiple_of(u64::from(request.every));
+    counts.held_games += u64::from(held);
     let white_first = board.side_to_move() == cadence_core::Colour::White;
     let cut_at = cut_ply(request, record, white_first, counts);
     let mut decided = false;

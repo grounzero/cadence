@@ -20,7 +20,7 @@ use super::binpack::{READ_AS, READ_PLAIN, Read};
 use super::dataset::Dataset;
 use super::plan::GamePlan;
 use super::values::{SLOPE, TOP, percentile};
-use super::{Scale, Take};
+use super::{BINPACK_EVERY, Scale, Take};
 
 pub(super) struct Beside<'a> {
     pub(super) values: Option<String>,
@@ -49,6 +49,11 @@ fn kind_lines(
         c.train + c.holdout,
         c.train,
         c.holdout
+    );
+    let _ = writeln!(
+        text,
+        "  {name} games held out {} of {}",
+        c.held_games, c.games
     );
     let _ = writeln!(
         text,
@@ -483,6 +488,13 @@ pub(super) fn manifest(
         "holdout\tgame number in its run modulo {}",
         request.every
     );
+    if !beside.binpacks.is_empty() {
+        let every = request.binpack_every.unwrap_or(BINPACK_EVERY);
+        let _ = writeln!(
+            text,
+            "holdout-binpack\tone chain in {every}, drawn by its place in its file"
+        );
+    }
     let share = request
         .standard_share
         .map_or_else(|| "as generated".to_string(), |s| s.to_string());

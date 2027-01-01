@@ -103,7 +103,6 @@ pub(super) fn walk(block: &[u8], each: &mut dyn FnMut(&Position)) -> Result<(), 
     Ok(())
 }
 
-/// Returns the number of bytes the chain took.
 fn chain(bytes: &[u8], each: &mut dyn FnMut(&Position)) -> Result<usize, String> {
     let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
     let (mut ply, mut result) = (word(28) & 0x3fff, result_of(word(28) >> 14)?);
@@ -545,6 +544,15 @@ fn pawn_targets(board: &Board, from: Square, passed: Option<Square>) -> Bitboard
     candidates
 }
 
+/// The format note's worked example: the start, e2 to e4 scored 30 in a game White won, then
+/// e7 to e5 scored -25 from Black's side.
+#[cfg(test)]
+pub(super) const EXAMPLE: [u8; 44] = [
+    0x42, 0x49, 0x4E, 0x50, 0x24, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+    0x2D, 0x84, 0x4A, 0xD2, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x3E, 0x95, 0x5B, 0xE3,
+    0x0C, 0x70, 0x00, 0x3C, 0x80, 0x00, 0x00, 0x00, 0x00, 0x01, 0x42, 0x80,
+];
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -553,7 +561,9 @@ mod tests {
     use cadence_core::position::Board;
     use cadence_core::{Colour, Square};
 
-    use super::{Bits, Block, NO_SCORE, next_block, next_score, unmap, varint, walk, width};
+    use super::{
+        Bits, Block, EXAMPLE, NO_SCORE, next_block, next_score, unmap, varint, walk, width,
+    };
 
     /// Packs `fen` as a stem: `coded` holds the squares of the rooks with a castling right, `raw`
     /// is the move and `count` is how many moves follow. The score is 0, the ply 20 and the game a
@@ -664,14 +674,6 @@ mod tests {
         assert_eq!(moves, vec![(5, 13), (60, 51), (13, 5)]);
         assert_eq!(seen[0].0, none.key());
     }
-
-    /// The format note's worked example: the start, e2 to e4 scored 30 in a game White won, then
-    /// e7 to e5 scored -25 from Black's side.
-    const EXAMPLE: [u8; 44] = [
-        0x42, 0x49, 0x4E, 0x50, 0x24, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF,
-        0xFF, 0x2D, 0x84, 0x4A, 0xD2, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x3E, 0x95,
-        0x5B, 0xE3, 0x0C, 0x70, 0x00, 0x3C, 0x80, 0x00, 0x00, 0x00, 0x00, 0x01, 0x42, 0x80,
-    ];
 
     #[test]
     fn the_worked_example_decodes_to_its_two_positions() {

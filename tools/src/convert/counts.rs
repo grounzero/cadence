@@ -42,6 +42,7 @@ pub(super) struct Game {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Counts {
     pub(super) games: u64,
+    pub(super) held_games: u64,
     pub(super) visited: u64,
     pub(super) outside: u64,
     pub(super) in_check: u64,
@@ -112,6 +113,7 @@ impl Counts {
     pub(super) fn add(&mut self, other: &Counts) {
         let Counts {
             games,
+            held_games,
             visited,
             outside,
             in_check,
@@ -150,6 +152,7 @@ impl Counts {
         } = other;
         for (sum, n) in [
             (&mut self.games, games),
+            (&mut self.held_games, held_games),
             (&mut self.visited, visited),
             (&mut self.outside, outside),
             (&mut self.in_check, in_check),
@@ -206,6 +209,18 @@ impl Counts {
             *sum += n;
         }
     }
+}
+
+const JUDGED: u64 = 100;
+
+pub(super) fn check_holdout(games: u64, held: u64, every: u32) -> Result<(), String> {
+    let asked = games / u64::from(every.max(1));
+    if asked < JUDGED || (asked / 2..=asked * 2).contains(&held) {
+        return Ok(());
+    }
+    Err(format!(
+        "the holdout took {held} of {games} games, where one in {every} was asked for"
+    ))
 }
 
 pub(super) fn bucket(score: i16) -> usize {
@@ -502,7 +517,22 @@ pub(super) fn copies(sorted: &[u64]) -> [u64; 5] {
 mod tests {
     use cadence_core::random::Rng;
 
-    use super::{BUCKETS, CopyCounts, KeySet, bucket, copies};
+    use super::{BUCKETS, CopyCounts, KeySet, bucket, check_holdout, copies};
+
+    #[test]
+    fn a_holdout_far_from_the_share_asked_for_is_refused() {
+        for (games, held, every) in [(1_000, 955, 10), (1_000, 5, 10), (40_000, 401, 200)] {
+            let refused = check_holdout(games, held, every).expect_err("far from the share");
+            assert!(
+                refused.contains(&format!("took {held} of {games}")),
+                "{refused}"
+            );
+        }
+        for (games, held, every) in [(1_000, 50, 10), (1_000, 200, 10), (40_000, 200, 200)] {
+            assert_eq!(check_holdout(games, held, every), Ok(()));
+        }
+        assert_eq!(check_holdout(990, 990, 10), Ok(()), "too few to judge");
+    }
 
     #[test]
     fn a_score_lands_in_its_hundred_and_the_tails_hold_the_rest() {
