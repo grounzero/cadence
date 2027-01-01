@@ -332,10 +332,6 @@ jobs:
           done
           echo "$(ls .githooks | wc -l) hooks parsed, every one executable"
 
-      - name: build
-        if: env.CI_FULL == 'true'
-        run: cargo build --locked --workspace --all-targets $CONFIG_ARG
-
       # The number of tests that passed goes into the summary, so that it can be seen without
       # opening the log. A run below a floor fails, because a mistake that compiled tests out would
       # pass with whatever was left.
