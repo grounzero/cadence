@@ -262,6 +262,85 @@ fn a_score_equal_to_the_table_win_is_stored_as_exact() {
 }
 
 #[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_score_past_a_table_limit_is_stored_as_that_limit() {
+    let only = fixture_set("past-limit");
+    let tables = loaded(&only.display().to_string());
+    let (won, lost) = (tb_win_in(1), score::tb_loss_in(1));
+    let past_the_win = (points(0), score::above(won));
+    let unlimited = (-score::INFINITE, score::INFINITE);
+    let cases = [
+        (
+            "8/8/8/4k3/8/8/8/R3K3 w - - 0 1",
+            past_the_win,
+            won,
+            Bound::Lower,
+        ),
+        (
+            "8/8/8/8/8/8/1K2R3/6k1 b - - 0 1",
+            unlimited,
+            lost,
+            Bound::Upper,
+        ),
+    ];
+    for (fen, (alpha, beta), limit, bound) in cases {
+        let stop = AtomicBool::new(false);
+        let tt = table();
+        let mut search = support::search(Limits::depth(1), &stop, &tt);
+        search.set_tables(&tables, false);
+        let value = search.node_window(&mut support::position(fen), 1, 1, alpha, beta);
+        assert_eq!(value, limit, "{fen}");
+        let hit = tt.probe(board(fen).key()).expect("the node was stored");
+        assert_eq!(hit.score.read(1), Some(limit), "{fen}");
+        assert_eq!((hit.bound, hit.depth), (bound, 49), "{fen}");
+    }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_stored_score_answers_before_the_tablebases_are_asked() {
+    let only = fixture_set("stored-first");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    let stop = AtomicBool::new(false);
+    let tt = table();
+    tt.store(board(fen).key(), Move::NULL, 100, 1, Bound::Exact);
+    let mut search = support::search(Limits::depth(1), &stop, &tt);
+    search.set_tables(&tables, false);
+    let (alpha, beta) = (-score::INFINITE, score::INFINITE);
+    let value = search.node_window(&mut support::position(fen), 1, 1, alpha, beta);
+    assert_eq!(value, points(100));
+    assert_eq!(tables.hits(), 0);
+    let _ = std::fs::remove_dir_all(only);
+}
+
+#[test]
+#[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
+fn a_stopped_verification_returns_the_marker_past_a_table_limit() {
+    let only = fixture_set("stopped-verification");
+    let tables = loaded(&only.display().to_string());
+    let fen = "8/8/8/4k3/8/8/8/R3K3 w - - 0 1";
+    for nodes in [2, 5] {
+        let stop = AtomicBool::new(false);
+        let tt = table();
+        let mut node = support::netted(fen);
+        let rook = parse_uci(&generate_legal(&node), "a1a4").expect("a legal rook move");
+        tt.store(node.key(), rook, 300, 7, Bound::Lower);
+        let limits = Limits {
+            nodes: Some(nodes),
+            ..Limits::default()
+        };
+        let mut search = support::search(limits, &stop, &tt);
+        search.set_tables(&tables, false);
+        let value = search.node_window(&mut node, 8, 1, -score::INFINITE, score::INFINITE);
+        assert_eq!(search.singular_tests(), 1, "the question was not asked");
+        assert_eq!(value, score::ABORTED, "stopped at {nodes} nodes");
+    }
+    let _ = std::fs::remove_dir_all(only);
+}
+
+#[test]
 #[cfg(debug_assertions)]
 #[ignore = "reads the Syzygy fixtures from CADENCE_SYZYGY_PATH"]
 fn a_table_loss_leaves_every_move_to_be_searched() {
