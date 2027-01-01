@@ -647,18 +647,19 @@ fn scripted(index: u32, plies: &[&str], moves: &[&str]) -> GameRecord {
 fn an_every_below_two_is_refused() {
     let dir = scratch("every");
     let manifest = dataset(&dir.join("data"), 61, &[games(61, 12, |_| 0)]);
-    let tried: Vec<_> = ["0", "1"]
-        .iter()
-        .map(|every| {
-            let out = dir.join(format!("out-{every}"));
-            let args = ["--shuffle-seed", "1", "--every", every];
-            (*every, convert(&[&manifest], &out, &args))
-        })
-        .collect();
+    let tried =
+        [("--every", "0"), ("--every", "1"), ("--binpack-every", "1")].map(|(flag, every)| {
+            let out = dir.join(format!("out{flag}-{every}"));
+            let args = ["--shuffle-seed", "1", flag, every];
+            (
+                format!("{flag} {every}"),
+                convert(&[&manifest], &out, &args),
+            )
+        });
     let _ = std::fs::remove_dir_all(&dir);
     for (every, (ok, text, units)) in tried {
-        assert!(!ok && units.is_empty(), "--every {every} published: {text}");
-        assert!(text.contains(&format!("--every {every} ")), "{text}");
+        assert!(!ok && units.is_empty(), "{every} published: {text}");
+        assert!(text.contains(&format!("{every} is refused")), "{text}");
     }
 }
 
@@ -1856,7 +1857,7 @@ fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() 
     let flags = [
         "--shuffle-seed",
         "5",
-        "--every",
+        "--binpack-every",
         "2",
         "--binpack960",
         chess960.to_str().expect("a path"),
@@ -1887,6 +1888,8 @@ fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() 
     assert_eq!(kept("uniform"), 20, "{written}");
     assert_eq!(kept("standard"), 2, "{written}");
     assert!(written.contains("\nbinpack960\t"), "{written}");
+    let rule = "\nholdout-binpack\tone chain in 2, ";
+    assert!(written.contains(rule), "{written}");
     assert!(
         written.contains("undone to the expected-score difference Q"),
         "{written}"

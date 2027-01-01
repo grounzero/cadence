@@ -30,7 +30,7 @@ usage: cadence-tools convert [--manifest FILE]... --out DIR
            [--binpack960 FILE [--binpack960 FILE]... --binpack960-take N
            --binpack960-scale q|plain]
            [--binpack FILE [--binpack FILE]... --binpack-take N|matched]
-           [--threads N] [--copy-shards N]
+           [--binpack-every N] [--threads N] [--copy-shards N]
 
 Turns datasets of packed chunks into the trainer's position records, split by
 game and shuffled, and publishes them under DIR as one directory named by its
@@ -145,6 +145,9 @@ binpack positions as they are.
   --binpack-take N|matched
       keep at most N binpack positions, or as many as the games and any Chess960
       binpacks gave
+  --binpack-every N
+      send one chain in N of every binpack file to the holdout (by default 200),
+      drawn by its place in its file
 
 Chess960 binpack files are read the same way, after the games and before the
 other binpacks, and their positions are counted with the games' Chess960 starts.
