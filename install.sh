@@ -24,7 +24,6 @@ REPO=grounzero/cadence
 REPO_URL="https://github.com/$REPO.git"
 ISSUES_URL="https://github.com/$REPO/issues"
 # A test can put servers of its own in place of those below, but only as check_urls allows.
-API_URL="https://api.github.com/repos/$REPO/releases"
 # GitHub redirects this to the page of the latest stable release, whose address ends in its tag.
 LATEST_URL="https://github.com/$REPO/releases/latest"
 RELEASES_URL="https://github.com/$REPO/releases/download"
@@ -71,9 +70,6 @@ UP_TO_DATE=0
 REPLACE=0
 INSTALLED=""
 HELD=""
-EARLIER=0
-RELEASED=""
-UNLISTED=""
 TAGGED=""
 LATEST=""
 ID=""
@@ -110,7 +106,7 @@ compiler or Rust, replacing an install, changing your PATH or downloading tableb
   --tables         download the 3-4-5 piece tablebases without asking
   --yes            take every default without asking
   --keep-log       keep the log even when everything succeeds
-  --test-urls      for tests: let CADENCE_RELEASES_URL, CADENCE_LATEST_URL, CADENCE_API_URL and
+  --test-urls      for tests: let CADENCE_RELEASES_URL, CADENCE_LATEST_URL and
                    CADENCE_TABLES_URL name servers of their own; without it, CADENCE_RELEASES_URL
                    must be this repository's releases on github.com and the others are refused
   --help           show this and stop
@@ -468,30 +464,19 @@ checksum() {
 
 # A quiet wget says nothing when it fails, so its exit status is put into words that said can read.
 download() {
-    local rc=0 header=""
+    local rc=0
     rm -f "$OUT.headers"
-    # GitHub's API limits requests by address unless they carry a token, so GITHUB_TOKEN is sent
-    # there and nowhere else.
-    case "$1" in https://api.github.com/*) [ -z "${GITHUB_TOKEN:-}" ] || header="Authorization: Bearer $GITHUB_TOKEN" ;; esac
     # curl may not follow an https address to a plain one, nor use TLS older than 1.2 for it. The
     # wget branch below sets no such limit.
     local secure=""
     case "$1" in https://*) secure="--proto =https --tlsv1.2" ;; esac
     if command -v curl > /dev/null 2>&1; then
-        if [ -n "$header" ]; then
-            curl -fsSL $secure -D "$OUT.headers" -H "$header" -o "$2" "$1"
-        else
-            curl -fsSL $secure -D "$OUT.headers" -o "$2" "$1"
-        fi
+        curl -fsSL $secure -D "$OUT.headers" -o "$2" "$1"
     elif command -v wget > /dev/null 2>&1; then
         # wget's exit status does not tell a 404 from a 500, so the status line is read from what -S
         # prints.
         local code
-        if [ -n "$header" ]; then
-            wget -q -S --header="$header" -O "$2" "$1" 2> "$OUT.wget" || rc=$?
-        else
-            wget -q -S -O "$2" "$1" 2> "$OUT.wget" || rc=$?
-        fi
+        wget -q -S -O "$2" "$1" 2> "$OUT.wget" || rc=$?
         cat "$OUT.wget" >&2
         code=$(grep -oE 'HTTP/[0-9.]+ [0-9]{3}' "$OUT.wget" | tail -n 1 | grep -oE '[0-9]{3}$')
         rm -f "$OUT.wget"
@@ -636,11 +621,6 @@ check_urls() {
         [ "$TEST_URLS" = 1 ] || fail "CADENCE_LATEST_URL is set, which only a test may do, with --test-urls"
         LATEST_URL=$CADENCE_LATEST_URL
         say "GitHub's latest release is read from $LATEST_URL, as CADENCE_LATEST_URL and --test-urls ask."
-    fi
-    if [ -n "${CADENCE_API_URL:-}" ]; then
-        [ "$TEST_URLS" = 1 ] || fail "CADENCE_API_URL is set, which only a test may do, with --test-urls"
-        API_URL=$CADENCE_API_URL
-        say "GitHub's API is replaced by $API_URL, as CADENCE_API_URL and --test-urls ask."
     fi
     if [ -n "${CADENCE_TABLES_URL:-}" ]; then
         [ "$TEST_URLS" = 1 ] || fail "CADENCE_TABLES_URL is set, which only a test may do, with --test-urls"
@@ -822,27 +802,17 @@ find_release() {
     [ -n "$LATEST" ] || fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one"
     VERSION=$LATEST
     say "The latest stable release is $VERSION."
-    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
-    if [ "$VERSION" != "$INSTALLER_VERSION" ]; then
-        if fetch "$ASSETS_URL/$INSTALLER_VERSION/SHA256SUMS" "$WORK/installer-sums"; then
-            say "This installer comes with Cadence $INSTALLER_VERSION; --version $INSTALLER_VERSION installs that one instead."
-        else
-            log "release $INSTALLER_VERSION is not offered$TROUBLE"
-        fi
-    fi
 }
 
 # Downloads the release's SHA256SUMS into the work folder, once. A release without one has no binary
-# that can be checked, so the run stops, unless the caller passes "tolerant" because it only wants
-# to name a file.
+# that can be checked, so the run stops.
 release_sums() {
     [ ! -s "$WORK/SHA256SUMS" ] || return 0
     local rc=0
     fetch "$ASSETS_URL/$VERSION/SHA256SUMS" "$WORK/SHA256SUMS" || rc=$?
-    [ "$rc" != 2 ] || [ "${1:-}" = tolerant ] || offline "release $VERSION's SHA256SUMS"
+    [ "$rc" != 2 ] || offline "release $VERSION's SHA256SUMS"
     if [ "$rc" != 0 ]; then
         rm -f "$WORK/SHA256SUMS"
-        [ "${1:-}" != tolerant ] || return 1
         fail_as "$NOT_THE_RELEASE" "release $VERSION publishes no checksum file$TROUBLE, so none of its binaries can be checked; if the release exists, --source builds it from source at its tag"
     fi
 }
@@ -863,11 +833,6 @@ sums_entry() {
 # Whether this version's releases have AVX-512 builds, which begin with 0.7.0.
 avx512_released() {
     [ "$(version_order "$VERSION" 0.7.0)" != -1 ]
-}
-
-# Prints the file that has this SHA-256 in SHA256SUMS, or nothing.
-listed_as() {
-    awk -v s="$1" '$1 == s {f = $2; sub(/^\*/, "", f); print f; exit}' "$WORK/SHA256SUMS"
 }
 
 # The release workflow attests every binary, which is a signed statement of where it was built, and
@@ -1544,16 +1509,6 @@ version_order() {
         {for (i = 1; i <= 5; i++) if (a[i] != $i + 0) {print (a[i] < $i + 0) ? -1 : 1; exit}; print 0}'
 }
 
-# Prints which build a release binary is, from its name.
-build_of() {
-    case "$1" in
-        *-avx512 | *-avx512.exe) printf avx512 ;;
-        *-avx2 | *-avx2.exe | *-macos-x86-64) printf avx2 ;;
-        *-generic | *-generic.exe) printf generic ;;
-        *) printf native ;;
-    esac
-}
-
 # Leaves in INSTALLED the version recorded for TARGET, and in HELD its build and whether it came
 # from a release or from source. The record is trusted only while the file has the SHA-256 recorded
 # with it, and the file itself is never run.
@@ -1561,77 +1516,11 @@ installed_version() {
     local sum
     INSTALLED=""
     HELD=""
-    EARLIER=0
     [ -f "$TARGET" ] && same_file "$(state_path binary)" "$TARGET" || return 0
     sum=$(state_get sha256)
-    if [ -z "$sum" ]; then
-        EARLIER=1
-        return 0
-    fi
     [ "$(checksum "$TARGET")" = "$sum" ] || return 0
     INSTALLED=$(state_get version)
     HELD="$(state_get build) $(state_get from)"
-}
-
-# Leaves in RELEASED the published binary with this SHA-256, from the digests that GitHub's API
-# lists for the newest 100 releases. It fails, with the reason in UNLISTED, if that list cannot be
-# read.
-released_as() {
-    RELEASED=""
-    UNLISTED=""
-    if ! fetch "$API_URL?per_page=100" "$WORK/every-release.json"; then
-        UNLISTED=$TROUBLE
-        return 1
-    fi
-    RELEASED=$(tr ',{}[]' '\n\n\n\n\n' < "$WORK/every-release.json" | awk -v d="\"sha256:$1\"" '
-        /^[[:space:]]*"name":[[:space:]]*"/ {n = $0}
-        index($0, d) && n != "" {sub(/^[[:space:]]*"name":[[:space:]]*"/, "", n); sub(/".*/, "", n); print n; exit}')
-}
-
-# Earlier installers recorded only the binary's path, so their install is recognised by its SHA-256
-# among the release's binaries and then recorded in full. Any other file there may be replaced.
-earlier_install() {
-    local sum name="" default=n
-    step "The installed Cadence"
-    sum=$(checksum "$TARGET")
-    case "$VERSION" in *+*) name="" ;; *) release_sums tolerant && name=$(listed_as "$sum") ;; esac
-    case "$name" in
-        "cadence-$VERSION-"*)
-            say "An earlier installer put Cadence at $(shown "$TARGET") without recording its version; its SHA-256 is release $VERSION's $name."
-            INSTALLED=$VERSION
-            HELD="$(build_of "$name") release"
-            state_set version "$INSTALLED"
-            state_set sha256 "$sum"
-            state_set build "${HELD% *}"
-            state_set from release
-            ;;
-        *)
-            if [ -s "$WORK/SHA256SUMS" ]; then
-                say "An earlier installer put Cadence at $(shown "$TARGET") without recording its version, and its SHA-256 is none of release $VERSION's."
-            else
-                say "An earlier installer put Cadence at $(shown "$TARGET") without recording its version."
-            fi
-            # The version is unknown, so the file is replaced by default only with the newest
-            # release, and only if it is another release's binary and not one put there by hand.
-            if [ -z "$ASKED_VERSION" ]; then
-                if ! released_as "$sum"; then
-                    say "The list of published releases could not be read$UNLISTED, so whether it is a release's binary is not known."
-                elif [ -n "$RELEASED" ]; then
-                    say "Its SHA-256 is that of $RELEASED, another release's binary."
-                    default=y
-                else
-                    say "Its SHA-256 is that of no published release's binary."
-                fi
-            fi
-            # --yes with --version installs that version over whatever is there.
-            if [ "$YES" = 1 ] && [ -n "$ASKED_VERSION" ]; then
-                say "Replacing it with Cadence $VERSION, as --yes and --version $VERSION ask."
-            else
-                ask "Replace it with Cadence $VERSION?" "$default" || stop "Kept the one there; nothing was installed."
-            fi
-            REPLACE=1
-            ;;
-    esac
 }
 
 # If the same version is installed the run stops as up to date, unless another build or a build from
@@ -1640,9 +1529,8 @@ earlier_install() {
 compare_installed() {
     target_path
     installed_version
-    [ "$EARLIER" = 0 ] || earlier_install
     [ -n "$INSTALLED" ] || return 0
-    [ "$EARLIER" = 1 ] || step "The installed Cadence"
+    step "The installed Cadence"
     case "$(version_order "$INSTALLED" "$VERSION")" in
         0)
             local build=${HELD% *}
@@ -1693,7 +1581,7 @@ install_binary() {
         say "There is already a file at $(shown "$TARGET"), whose version this script has no record of."
         local default=n
         [ "$MODE" != update ] || default=y
-        ask "Replace it?" "$default" || stop "Kept the one there; nothing was installed."
+        ask "Replace it?" "$default" || stop "Kept the one there; nothing was installed. To replace it, run this again with --update."
     fi
     { cp "$BUILT" "$TARGET.new" && chmod 755 "$TARGET.new" && mv -f "$TARGET.new" "$TARGET"; } \
         || { rm -f "$TARGET.new"; fail "could not write $TARGET; if Cadence is running, close it and run this again"; }
@@ -1710,7 +1598,6 @@ install_binary() {
         [ "$(checksum "$TARGET")" = "$want" ] || fail_as "$NOT_THE_RELEASE" "the binary at $TARGET does not match the one checked"
     fi
     state_set binary "$(shown "$TARGET")"
-    forget_kept "$TARGET"
     state_set version "$VERSION"
     state_set sha256 "$(checksum "$TARGET")"
     state_set build "${MADE:-$BUILD}"
@@ -1859,7 +1746,7 @@ remove_path_windows() {
 # Offers to remove a copy that an earlier run installed in another folder, with the PATH entry this
 # script added for it. The record then names one install, and the uninstall leaves nothing behind.
 retire_previous() {
-    local previous=$1 folder win sum default=y
+    local previous=$1 folder win sum default=y slot=1 key
     [ ! "$previous" -ef "$TARGET" ] || return 0
     folder=$(dirname "$previous")
     sum=$(state_get sha256)
@@ -1873,8 +1760,14 @@ retire_previous() {
         default=n
     fi
     if ! ask "Remove that copy, and the PATH entry this script added for it?" "$default"; then
-        keep_previous "$previous" "$folder" "$sum"
-        say "Kept it. The install record still names it, so an uninstall offers to remove it and its PATH entry."
+        while [ -n "$(state_get "kept${slot}_binary")" ]; do slot=$((slot + 1)); done
+        state_set "kept${slot}_binary" "$(shown "$previous")"
+        if [ "$(state_get path_line)" = "export PATH=\"$folder:\$PATH\"" ]; then
+            for key in path_rc path_line path_rc_made; do state_unset "$key"; done
+        fi
+        win=$(state_get path_windows)
+        if [ -n "$win" ] && same_file "$(cygpath -u "$win")" "$folder"; then state_unset path_windows; fi
+        say "Kept it, with its PATH entry if it has one. An uninstall will name this copy but not remove it, so delete it yourself when you no longer need it."
         return 0
     fi
     rm -f "$previous" || fail "could not remove $previous; if Cadence is running, close it and run this again"
@@ -1895,95 +1788,6 @@ retire_previous() {
 kept_slots() {
     [ -f "$STATE" ] || return 0
     state_lines | sed -n 's/^\(kept[0-9][0-9]*\)_binary=.*/\1/p'
-}
-
-is_kept() {
-    local slot
-    for slot in $(kept_slots); do
-        ! same_file "$(state_path "${slot}_binary")" "$1" || return 0
-    done
-    return 1
-}
-
-# Records a copy that the user keeps under a slot of its own, with the PATH entries this script
-# added for its folder. The uninstall can then still offer to remove them.
-keep_previous() {
-    local previous=$1 folder=$2 sum=$3 last slot win key
-    last=$(kept_slots | sed 's/^kept//' | sort -n | tail -n 1)
-    slot=kept$((${last:-0} + 1))
-    state_set "${slot}_binary" "$(shown "$previous")"
-    # The SHA-256 is recorded only while the copy matches it, because it marks the copy as the file
-    # that was installed.
-    [ -z "$sum" ] || [ "$(checksum "$previous")" != "$sum" ] || state_set "${slot}_sha256" "$sum"
-    if [ -n "$(state_get path_line)" ] && [ "$(state_get path_line)" = "export PATH=\"$folder:\$PATH\"" ]; then
-        for key in path_rc path_line path_rc_made; do
-            [ -z "$(state_get "$key")" ] || state_set "${slot}_$key" "$(state_get "$key")"
-            state_unset "$key"
-        done
-    fi
-    win=$(state_get path_windows)
-    if [ -n "$win" ] && same_file "$(cygpath -u "$win")" "$folder"; then
-        state_set "${slot}_path_windows" "$win"
-        state_unset path_windows
-    fi
-}
-
-# A kept copy that is installed over becomes the recorded install. Its PATH entries go back to the
-# keys that an install uses, where those are free.
-forget_kept() {
-    local slot key
-    for slot in $(kept_slots); do
-        same_file "$(state_path "${slot}_binary")" "$1" || continue
-        for key in path_rc path_line path_rc_made path_windows; do
-            [ -n "$(state_get "$key")" ] || [ -z "$(state_get "${slot}_$key")" ] \
-                || state_set "$key" "$(state_get "${slot}_$key")"
-        done
-        for key in binary sha256 path_rc path_line path_rc_made path_windows; do state_unset "${slot}_$key"; done
-    done
-}
-
-# Offers to remove a kept copy at the uninstall, with its PATH entries. The default is yes only
-# while it is still the file that was installed, and what stays is added to KEPT_LEFT.
-uninstall_kept() {
-    local slot=$1 bin sum rc line win default=n left=0 key
-    bin=$(state_path "${slot}_binary")
-    sum=$(state_get "${slot}_sha256")
-    if [ -e "$bin" ]; then
-        [ -z "$sum" ] || [ "$(checksum "$bin")" != "$sum" ] || default=y
-        [ "$default" = y ] || say "The copy kept at $(shown "$bin") has changed since it was installed, or has no SHA-256 recorded, so it may be your own."
-        if ask "Remove the copy kept at $(shown "$bin")?" "$default"; then
-            rm -f "$bin" || fail "could not remove $bin; if Cadence is running, close it and run this again"
-            say "Removed it."
-        else
-            KEPT_LEFT="$KEPT_LEFT, Cadence at $(shown "$bin")"
-            left=1
-        fi
-    else
-        say "There is no Cadence at $(shown "$bin") any more."
-    fi
-    rc=$(state_get "${slot}_path_rc")
-    line=$(state_get "${slot}_path_line")
-    if [ -n "$line" ]; then
-        if remove_path_line "$rc" "$line" ask; then
-            if [ -n "$(state_get "${slot}_path_rc_made")" ] && [ -f "$rc" ] && [ ! -s "$rc" ]; then
-                rm -f "$rc" && say "Removed $rc, which this installer made and which is now empty."
-            fi
-            for key in path_rc path_line path_rc_made; do state_unset "${slot}_$key"; done
-        else
-            KEPT_LEFT="$KEPT_LEFT, the PATH line in $rc"
-            left=1
-        fi
-    fi
-    win=$(state_get "${slot}_path_windows")
-    if [ -n "$win" ]; then
-        if remove_path_windows "$win" ask; then
-            state_unset "${slot}_path_windows"
-        else
-            KEPT_LEFT="$KEPT_LEFT, $win on your PATH"
-            left=1
-        fi
-    fi
-    [ "$left" = 1 ] || { state_unset "${slot}_binary"; state_unset "${slot}_sha256"; }
 }
 
 # Each command is printed on a line of its own, so that it can be copied whole.
@@ -2108,11 +1912,7 @@ uninstall() {
     bin=$(state_path binary)
     recorded=$bin
     [ -n "$bin" ] || bin="${PREFIX:-$DEFAULT_PREFIX}/cadence$EXE"
-    # A kept copy that stands where an install would be is offered further down, as the kept copy it
-    # is.
-    if [ -z "$recorded" ] && is_kept "$bin"; then
-        :
-    elif [ -e "$bin" ]; then
+    if [ -e "$bin" ]; then
         local remove=0
         if [ -n "$recorded" ]; then
             ! ask "Remove $(shown "$bin")?" y || remove=1
@@ -2150,9 +1950,10 @@ uninstall() {
     if [ -n "$win" ]; then
         if remove_path_windows "$win" ask; then state_unset path_windows; else kept="$kept, $win on your PATH"; fi
     fi
-    KEPT_LEFT=""
-    for key in $(kept_slots); do uninstall_kept "$key"; done
-    kept="$kept$KEPT_LEFT"
+    for key in $(kept_slots); do
+        bin=$(state_path "${key}_binary")
+        [ ! -e "$bin" ] || say "You also kept a copy of Cadence at $(shown "$bin"). It stays, with its PATH entry if it has one. Delete it yourself when you no longer need it."
+    done
     tables=$(state_path tables)
     if [ -n "$tables" ] && [ -d "$tables" ]; then
         if ask "Remove the tablebases at $(shown "$tables"), about 1 GB?" y; then

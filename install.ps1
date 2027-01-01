@@ -19,7 +19,6 @@ $Repo = 'grounzero/cadence'
 $RepoUrl = "https://github.com/$Repo.git"
 $IssuesUrl = "https://github.com/$Repo/issues"
 # A test can put servers of its own in place of those below, but only as Test-Urls allows.
-$ApiUrl = "https://api.github.com/repos/$Repo/releases"
 # GitHub redirects this to the page of the latest stable release, whose address ends in its tag.
 $LatestUrl = "https://github.com/$Repo/releases/latest"
 $ReleasesUrl = "https://github.com/$Repo/releases/download"
@@ -67,9 +66,6 @@ $script:Replace = $false
 $script:Installed = ''
 $script:HeldBuild = ''
 $script:HeldFrom = ''
-$script:Released = ''
-$script:Unlisted = ''
-$script:Earlier = $false
 $script:Tagged = ''
 $script:Fault = ''
 $script:CleanDirs = $false
@@ -99,7 +95,7 @@ compiler or Rust, replacing an install, changing your PATH or downloading tableb
   --tables         download the 3-4-5 piece tablebases without asking
   --yes            take every default without asking
   --keep-log       keep the log even when everything succeeds
-  --test-urls      for tests: let CADENCE_RELEASES_URL, CADENCE_LATEST_URL, CADENCE_API_URL and
+  --test-urls      for tests: let CADENCE_RELEASES_URL, CADENCE_LATEST_URL and
                    CADENCE_TABLES_URL name servers of their own; without it, CADENCE_RELEASES_URL
                    must be this repository's releases on github.com and the others are refused
   --help           show this and stop
@@ -412,11 +408,6 @@ function Test-Urls {
         $script:LatestUrl = $env:CADENCE_LATEST_URL
         Say "GitHub's latest release is read from $($script:LatestUrl), as CADENCE_LATEST_URL and --test-urls ask."
     }
-    if ($env:CADENCE_API_URL) {
-        if (-not $script:TestUrls) { Fail 'CADENCE_API_URL is set, which only a test may do, with --test-urls' }
-        $script:ApiUrl = $env:CADENCE_API_URL
-        Say "GitHub's API is replaced by $($script:ApiUrl), as CADENCE_API_URL and --test-urls ask."
-    }
     if ($env:CADENCE_TABLES_URL) {
         if (-not $script:TestUrls) { Fail 'CADENCE_TABLES_URL is set, which only a test may do, with --test-urls' }
         $script:TablesUrl = $env:CADENCE_TABLES_URL
@@ -605,15 +596,6 @@ function Find-Release {
     if ($tag -notmatch '^\d+\.\d+\.\d+$') { Fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one" }
     $script:Version = $tag
     Say "The latest stable release is $tag."
-    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
-    if ($script:Version -ne $InstallerVersion) {
-        $own = Invoke-Fetch "$AssetsUrl/$InstallerVersion/SHA256SUMS" (Join-Path $Work 'installer-sums')
-        if ($own.Rc -eq 0) {
-            Say "This installer comes with Cadence $InstallerVersion; --version $InstallerVersion installs that one instead."
-        } else {
-            Write-Log "release $InstallerVersion is not offered$($own.Trouble)"
-        }
-    }
 }
 
 # Returns why a download failed, in plain words and in parentheses. The exception's own text goes to
@@ -637,18 +619,12 @@ function Get-DownloadTrouble($Failure) {
 
 # Downloads a file, trying up to four times unless the server refuses with a 4xx status. Trouble
 # holds the reason, and Rc is 1 for a refusal and 2 for the network or any other server error.
-#
-# Without OutFile the answer is read as Invoke-RestMethod reads it, into Answer.
-function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{}) {
+function Invoke-Fetch([string]$Uri, [string]$OutFile) {
     return Invoke-RetryOnce '' {
         Write-Log "downloading $Uri"
         try {
-            if ($OutFile) {
-                Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -Headers $Headers -ErrorAction Stop
-                return @{ Rc = 0; Trouble = ''; Failure = $null; Answer = $null }
-            }
-            $answer = Invoke-RestMethod -UseBasicParsing -Uri $Uri -Headers $Headers -ErrorAction Stop
-            return @{ Rc = 0; Trouble = ''; Failure = $null; Answer = $answer }
+            Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -ErrorAction Stop
+            return @{ Rc = 0; Trouble = ''; Failure = $null }
         } catch {
             $failure = $_
             $trouble = Get-DownloadTrouble $failure
@@ -666,7 +642,7 @@ function Invoke-Fetch([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{})
             } catch { }
         }
         $refused = $trouble -eq ' (not found)' -or $trouble -like ' (the server answered 4*'
-        return @{ Rc = $(if ($refused) { 1 } else { 2 }); Trouble = $trouble; Failure = $failure; Answer = $null }
+        return @{ Rc = $(if ($refused) { 1 } else { 2 }); Trouble = $trouble; Failure = $failure }
     }
 }
 
@@ -707,29 +683,15 @@ function Save-Asset([string]$Name) {
 }
 
 # Downloads the release's SHA256SUMS into the work folder, once. A release without one has no binary
-# that can be checked, so the run stops, unless Tolerant is given because the caller only wants to
-# recognise an earlier install.
-function Get-ReleaseSums([switch]$Tolerant) {
+# that can be checked, so the run stops.
+function Get-ReleaseSums {
     $sums = Join-Path $Work 'SHA256SUMS'
     if ((Test-Path -LiteralPath $sums) -and (Get-Item -LiteralPath $sums).Length -gt 0) { return $true }
     $fetched = Save-Asset 'SHA256SUMS'
     if ($fetched.Rc -eq 0) { return $true }
     Remove-Item -Force -LiteralPath $sums -ErrorAction SilentlyContinue
-    if ($Tolerant) {
-        Write-Log "release $($script:Version)'s SHA256SUMS was not read$($fetched.Trouble)"
-        return $false
-    }
     if ($fetched.Rc -eq 2) { Stop-Offline "release $($script:Version)'s SHA256SUMS" $fetched.Trouble }
     Fail "release $($script:Version) publishes no checksum file$($fetched.Trouble), so none of its binaries can be checked; if the release exists, --source builds it from source at its tag" $NotTheRelease
-}
-
-# Returns the file that has this SHA-256 in SHA256SUMS, or an empty string.
-function Get-ListedAs([string]$Sum) {
-    foreach ($line in Get-Content -Path (Join-Path $Work 'SHA256SUMS')) {
-        $parts = @("$line".Trim() -split '\s+')
-        if ($parts.Count -ge 2 -and $parts[0] -eq $Sum) { return $parts[1].TrimStart('*') }
-    }
-    return ''
 }
 
 # Every release has each x86-64 build for Windows, except for AVX-512 before 0.7.0, which
@@ -1394,92 +1356,13 @@ function Get-InstalledVersion {
     $script:Installed = ''
     $script:HeldBuild = ''
     $script:HeldFrom = ''
-    $script:Earlier = $false
     if (-not (Test-Path -LiteralPath $script:Target -PathType Leaf)) { return }
     if (-not (Test-SameFile (Get-StatePath 'binary') $script:Target)) { return }
     $sum = Get-StateValue 'sha256'
-    if (-not $sum) {
-        $script:Earlier = $true
-        return
-    }
     if ((Get-Sha256 $script:Target) -ne $sum) { return }
     $script:Installed = Get-StateValue 'version'
     $script:HeldBuild = Get-StateValue 'build'
     $script:HeldFrom = Get-StateValue 'from'
-}
-
-# Leaves in Released the published binary with this SHA-256, from the digests that GitHub's API
-# lists for the newest 100 releases. It returns false, with the reason in Unlisted, if that list
-# cannot be read.
-function Find-ReleasedAs([string]$Sum) {
-    $script:Released = ''
-    $script:Unlisted = ''
-    $headers = @{}
-    if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-    $fetched = Invoke-Fetch "${ApiUrl}?per_page=100" '' $headers
-    if ($fetched.Rc -ne 0) {
-        $script:Unlisted = $fetched.Trouble
-        return $false
-    }
-    $releases = $fetched.Answer
-    foreach ($release in @($releases)) {
-        foreach ($asset in @($release.assets)) {
-            if ($asset -and $asset.PSObject.Properties['digest'] -and "$($asset.digest)" -eq "sha256:$Sum") {
-                $script:Released = "$($asset.name)"
-                return $true
-            }
-        }
-    }
-    return $true
-}
-
-# Earlier installers recorded only the binary's path, so their install is recognised by its SHA-256
-# among the release's binaries and then recorded in full. Any other file there may be replaced.
-function Find-EarlierInstall {
-    Step 'The installed Cadence'
-    $sum = Get-Sha256 $script:Target
-    $name = ''
-    $sums = $false
-    if (-not $script:Version.Contains('+') -and (Get-ReleaseSums -Tolerant)) {
-        $sums = $true
-        $name = Get-ListedAs $sum
-    }
-    if ($name.StartsWith("cadence-$($script:Version)-")) {
-        Say "An earlier installer put Cadence at $($script:Target) without recording its version; its SHA-256 is release $($script:Version)'s $name."
-        $script:Installed = $script:Version
-        $script:HeldBuild = if ($name -match '-generic(\.exe)?$') { 'generic' } elseif ($name -match '-avx512(\.exe)?$') { 'avx512' } elseif ($name -match '-avx2(\.exe)?$') { 'avx2' } else { 'native' }
-        $script:HeldFrom = 'release'
-        Set-StateValue 'version' $script:Installed
-        Set-StateValue 'sha256' $sum
-        Set-StateValue 'build' $script:HeldBuild
-        Set-StateValue 'from' 'release'
-        return
-    }
-    if ($sums) {
-        Say "An earlier installer put Cadence at $($script:Target) without recording its version, and its SHA-256 is none of release $($script:Version)'s."
-    } else {
-        Say "An earlier installer put Cadence at $($script:Target) without recording its version."
-    }
-    # The version is unknown, so the file is replaced by default only with the newest release, and
-    # only if it is another release's binary and not one put there by hand.
-    $default = $false
-    if (-not $script:AskedVersion) {
-        if (-not (Find-ReleasedAs $sum)) {
-            Say "The list of published releases could not be read$($script:Unlisted), so whether it is a release's binary is not known."
-        } elseif ($script:Released) {
-            Say "Its SHA-256 is that of $($script:Released), another release's binary."
-            $default = $true
-        } else {
-            Say "Its SHA-256 is that of no published release's binary."
-        }
-    }
-    # --yes with --version installs that version over whatever is there.
-    if ($script:Yes -and $script:AskedVersion) {
-        Say "Replacing it with Cadence $($script:Version), as --yes and --version $($script:Version) ask."
-    } elseif (-not (Ask "Replace it with Cadence $($script:Version)?" $default)) {
-        Stop-Install 'Kept the one there; nothing was installed.'
-    }
-    $script:Replace = $true
 }
 
 # If the same version is installed the run stops as up to date, unless another build or a build from
@@ -1488,9 +1371,8 @@ function Find-EarlierInstall {
 function Compare-Installed {
     Get-TargetPath
     Get-InstalledVersion
-    if ($script:Earlier) { Find-EarlierInstall }
     if (-not $script:Installed) { return }
-    if (-not $script:Earlier) { Step 'The installed Cadence' }
+    Step 'The installed Cadence'
     $order = Compare-Version $script:Installed $script:Version
     if ($order -eq 0) {
         # A baseline build was made for a target with no AVX2 or generic settings, so any build
@@ -1535,7 +1417,7 @@ function Install-Binary {
     # Cadence.
     if ((Test-Path -LiteralPath $script:Target) -and -not $script:Replace) {
         Say "There is already a file at $($script:Target), whose version this script has no record of."
-        if (-not (Ask 'Replace it?' ($script:Mode -eq 'update'))) { Stop-Install 'Kept the one there; nothing was installed.' }
+        if (-not (Ask 'Replace it?' ($script:Mode -eq 'update'))) { Stop-Install 'Kept the one there; nothing was installed. To replace it, run this again with --update.' }
     }
     try {
         Copy-Item -Force -Path $script:Built -Destination $script:Target -ErrorAction Stop
@@ -1556,7 +1438,6 @@ function Install-Binary {
         if ((Get-Sha256 $script:Target) -ne $want) { Fail "the binary at $($script:Target) does not match the one checked" $NotTheRelease }
     }
     Set-StateValue 'binary' $script:Target
-    Clear-KeptAt $script:Target
     Set-StateValue 'version' $script:Version
     Set-StateValue 'sha256' (Get-Sha256 $script:Target)
     Set-StateValue 'build' $(if ($script:Made) { $script:Made } else { $script:Build })
@@ -1628,8 +1509,12 @@ function Remove-Previous([string]$Previous) {
         $default = $false
     }
     if (-not (Ask 'Remove that copy, and the PATH entry this script added for it?' $default)) {
-        Save-Kept $Previous $folder $sum
-        Say 'Kept it. The install record still names it, so an uninstall offers to remove it and its PATH entry.'
+        $slot = 1
+        while (Get-StateValue "kept$($slot)_binary") { $slot++ }
+        Set-StateValue "kept$($slot)_binary" $Previous
+        $added = Get-StateValue 'path_windows'
+        if ($added -and (Test-SameFile $added $folder)) { Remove-StateValue 'path_windows' }
+        Say 'Kept it, with its PATH entry if it has one. An uninstall will name this copy but not remove it, so delete it yourself when you no longer need it.'
         return
     }
     try {
@@ -1648,70 +1533,6 @@ function Remove-Previous([string]$Previous) {
 # Returns the slot name of each kept copy in the record.
 function Get-KeptSlots {
     return @(Get-StateLines | Where-Object { $_ -match '^(kept[0-9]+)_binary=' } | ForEach-Object { ($_ -split '_binary=')[0] })
-}
-
-# Records a copy that the user keeps under a slot of its own, with the PATH entry this script added
-# for its folder. The uninstall can then still offer to remove them.
-function Save-Kept([string]$Previous, [string]$Folder, [string]$Sum) {
-    $last = @(Get-KeptSlots | ForEach-Object { [int]$_.Substring(4) } | Sort-Object | Select-Object -Last 1)
-    $slot = 'kept' + $(if ($last.Count -gt 0) { $last[0] + 1 } else { 1 })
-    Set-StateValue "$($slot)_binary" $Previous
-    # The SHA-256 is recorded only while the copy matches it, because it marks the copy as the file
-    # that was installed.
-    if ($Sum -and (Get-Sha256 $Previous) -eq $Sum) { Set-StateValue "$($slot)_sha256" $Sum }
-    $added = Get-StateValue 'path_windows'
-    if ($added -and (Test-SameFile $added $Folder)) {
-        Set-StateValue "$($slot)_path_windows" $added
-        Remove-StateValue 'path_windows'
-    }
-}
-
-# A kept copy that is installed over becomes the recorded install. Its PATH entry goes back to the
-# key that an install uses, where that is free.
-function Clear-KeptAt([string]$Target) {
-    foreach ($slot in Get-KeptSlots) {
-        if (-not (Test-SameFile (Get-StatePath "$($slot)_binary") $Target)) { continue }
-        $added = Get-StateValue "$($slot)_path_windows"
-        if ($added -and -not (Get-StateValue 'path_windows')) { Set-StateValue 'path_windows' $added }
-        foreach ($key in @('binary', 'sha256', 'path_rc', 'path_line', 'path_rc_made', 'path_windows')) { Remove-StateValue "$($slot)_$key" }
-    }
-}
-
-# Offers to remove a kept copy at the uninstall, with its PATH entry, and returns what stays. The
-# default is yes only while it is still the file that was installed.
-function Uninstall-Kept([string]$Slot) {
-    $left = @()
-    $bin = Get-StatePath "$($Slot)_binary"
-    $sum = Get-StateValue "$($Slot)_sha256"
-    if (Test-Path -LiteralPath $bin) {
-        $default = [bool]($sum -and (Get-Sha256 $bin) -eq $sum)
-        if (-not $default) { Say "The copy kept at $bin has changed since it was installed, or has no SHA-256 recorded, so it may be your own." }
-        if (Ask "Remove the copy kept at $($bin)?" $default) {
-            try {
-                Remove-Item -Force -LiteralPath $bin -ErrorAction Stop
-            } catch {
-                Fail "could not remove $($bin); if Cadence is running, close it and run this again"
-            }
-            Say 'Removed it.'
-        } else {
-            $left += "Cadence at $bin"
-        }
-    } else {
-        Say "There is no Cadence at $bin any more."
-    }
-    # install.sh writes a PATH line to a profile only outside Windows, so this key is not expected
-    # here. If the record has one, only install.sh can remove the line, so it is only named.
-    $rc = Get-StateValue "$($Slot)_path_rc"
-    if ($rc) { $left += "the PATH line in $rc" }
-    $added = Get-StateValue "$($Slot)_path_windows"
-    if ($added) {
-        if (Remove-FromPath $added) { Remove-StateValue "$($Slot)_path_windows" } else { $left += "$added on your PATH" }
-    }
-    if ($left.Count -eq 0) {
-        Remove-StateValue "$($Slot)_binary"
-        Remove-StateValue "$($Slot)_sha256"
-    }
-    return $left
 }
 
 # A folder other than the default is the user's own to manage, so the offer defaults to no there.
@@ -1856,11 +1677,7 @@ function Uninstall-Cadence {
         $folder = if ($script:Prefix) { $script:Prefix } else { $DefaultPrefix }
         $bin = Join-Path $folder 'cadence.exe'
     }
-    # A kept copy that stands where an install would be is offered further down, as the kept copy it
-    # is.
-    $keptThere = (-not $recorded) -and @(Get-KeptSlots | Where-Object { Test-SameFile (Get-StatePath "$($_)_binary") $bin }).Count -gt 0
-    if ($keptThere) {
-    } elseif (Test-Path $bin) {
+    if (Test-Path $bin) {
         $remove = $false
         if ($recorded) {
             $remove = Ask "Remove $($bin)?" $true
@@ -1891,7 +1708,10 @@ function Uninstall-Cadence {
     if ($added) {
         if (Remove-FromPath $added) { Remove-StateValue 'path_windows' } else { $kept += "$added on your PATH" }
     }
-    foreach ($slot in Get-KeptSlots) { $kept += @(Uninstall-Kept $slot) }
+    foreach ($slot in Get-KeptSlots) {
+        $bin = Get-StatePath "$($slot)_binary"
+        if (Test-Path -LiteralPath $bin) { Say "You also kept a copy of Cadence at $($bin). It stays, with its PATH entry if it has one. Delete it yourself when you no longer need it." }
+    }
     $tables = Get-StatePath 'tables'
     if ($tables -and (Test-Path -LiteralPath $tables)) {
         if (Ask "Remove the tablebases at $tables, about 1 GB?" $true) {
