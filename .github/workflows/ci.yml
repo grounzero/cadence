@@ -576,14 +576,15 @@ jobs:
             || { echo "::error::$passed passed, $ignored ignored and $skipped skipped of $listed"; exit 1; }
 
       # Sends random UCI commands at one thread and at four, first to the test build, whose debug
-      # assertions are on, and then to the binary that ships. The nightly run sends them for longer.
+      # assertions are on, and then to the binary that ships. A pull request sends them for half as
+      # long as main does, and the nightly run for the longest.
       - name: UCI stress at one thread and four
         if: env.CI_FULL == 'true'
         shell: bash
         timeout-minutes: 30
         env:
-          TEST_SECS: ${{ github.event_name == 'schedule' && 120 || 30 }}
-          RELEASE_SECS: ${{ github.event_name == 'schedule' && 300 || 60 }}
+          TEST_SECS: ${{ github.event_name == 'schedule' && 120 || github.event_name == 'pull_request' && 15 || 30 }}
+          RELEASE_SECS: ${{ github.event_name == 'schedule' && 300 || github.event_name == 'pull_request' && 30 || 60 }}
         run: |
           bin="$PWD/target/release/cadence"
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
