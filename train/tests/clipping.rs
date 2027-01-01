@@ -39,45 +39,22 @@ fn the_clip_holds_each_weight_and_lane_inside_the_loader() {
     assert!(lane <= i64::from(i16::MAX), "a lane could reach {lane}");
 }
 
-/// With every weight at the limit, one perspective's sum fits in an `i32` and both together do not.
-/// That is why the evaluation adds the two in `i64`.
+/// One perspective's sum must fit in an `i32`. The evaluation adds the two in `i64`, because both
+/// together do not. At 256 lanes the optimiser's own limit of 1.98 keeps the sum inside. From 512
+/// lanes it would not, so the recipe's limit of 1.0 quantises to 64. The engine sums a wider net in
+/// blocks of 512 lanes, so the limit that holds one block holds them all.
 #[test]
-fn the_clip_holds_each_perspectives_output_sum() {
-    let clip = AdamWParams::default().max_weight;
-    let weights = i64::try_from(HIDDEN).expect("a count");
-    let one = weights * quantised(clip, QB) * i64::from(QA * QA);
-    assert!(one <= i64::from(i32::MAX), "one perspective reaches {one}");
-    assert!(
-        2 * one > i64::from(i32::MAX),
-        "both together fit i32 at {}",
-        2 * one
-    );
-}
-
-/// At 512 lanes the optimiser's own limit of 1.98 would let a perspective's sum overflow an `i32`.
-/// The recipe's limit of 1.0 quantises to 64, which keeps it inside.
-#[test]
-fn the_wide_clip_holds_each_perspectives_output_sum() {
-    assert_eq!(output_clip(HIDDEN), None);
-    let clip = output_clip(WIDE).expect("the wide recipe clips its output layer");
-    assert_eq!(quantised(clip, QB), 64);
-    let weights = i64::try_from(WIDE).expect("a count");
-    let one = weights * quantised(clip, QB) * i64::from(QA * QA);
-    assert!(one <= i64::from(i32::MAX), "one perspective reaches {one}");
-    let unclipped = weights * quantised(AdamWParams::default().max_weight, QB) * i64::from(QA * QA);
-    assert!(
-        unclipped > i64::from(i32::MAX),
-        "the optimiser's own clip fits at {unclipped}"
-    );
-}
-
-/// The engine sums a wider net's output layer in blocks of 512 lanes, so the limit that holds one
-/// block holds them all.
-#[test]
-fn the_third_width_takes_the_wide_clip_for_each_block() {
+fn the_clip_holds_each_perspectives_output_sum_at_each_width() {
+    let own = quantised(AdamWParams::default().max_weight, QB);
+    for (hidden, recipe) in [(HIDDEN, None), (WIDE, Some(64)), (WIDER, Some(64))] {
+        let limit = output_clip(hidden).map(|c| quantised(c, QB));
+        assert_eq!(limit, recipe, "{hidden}");
+        let lanes = i64::try_from(OUTPUT_BLOCK.min(hidden)).expect("a count");
+        let sum = |weight: i64| lanes * weight * i64::from(QA * QA);
+        let one = sum(recipe.unwrap_or(own));
+        assert!(one <= i64::from(i32::MAX), "{hidden}: {one}");
+        let over = if recipe.is_some() { sum(own) } else { 2 * one };
+        assert!(over > i64::from(i32::MAX), "{hidden}: {over} fits");
+    }
     assert_eq!(output_clip(WIDER), output_clip(WIDE));
-    let clip = output_clip(WIDER).expect("the third width clips its output layer");
-    let block = i64::try_from(OUTPUT_BLOCK.min(WIDER)).expect("a count");
-    let one = block * quantised(clip, QB) * i64::from(QA * QA);
-    assert!(one <= i64::from(i32::MAX), "one block reaches {one}");
 }

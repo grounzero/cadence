@@ -60,14 +60,18 @@ fn swapped(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-#[test]
-fn a_net_read_as_trained_passes_the_bar() {
-    let net = Network::seeded(5, Provenance::SelfPlay);
-    let examples = labelled(&net);
+fn passes_the_bar<const H: usize>(net: &Network<H>) {
+    let examples = labelled(net);
     let payload = net.to_bytes()[HEADER_LEN..].to_vec();
-    let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0)
-        .expect("inside the bar");
-    assert!(loss < 1e-6, "{loss}");
+    let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0);
+    assert!(loss.as_ref().is_ok_and(|&l| l < 1e-6), "{H}: {loss:?}");
+}
+
+#[test]
+fn a_net_read_as_trained_passes_the_bar_at_each_width() {
+    passes_the_bar(&Network::seeded(5, Provenance::SelfPlay));
+    passes_the_bar(&Network::<WIDE>::generate(5, Provenance::SelfPlay));
+    passes_the_bar(&Network::<WIDER>::generate(5, Provenance::SelfPlay));
 }
 
 #[test]
@@ -78,26 +82,6 @@ fn an_export_read_with_its_perspectives_swapped_fails_the_bar() {
     let refused = quantised_check(&misread, Inputs::Plain, &examples, 0.0, SCALE, 0.0);
     let error = refused.expect_err("a misread export passed the bar");
     assert!(error.contains("outside"), "{error}");
-}
-
-#[test]
-fn a_wide_net_read_as_trained_passes_the_bar() {
-    let net = Network::<WIDE>::generate(5, Provenance::SelfPlay);
-    let examples = labelled(&net);
-    let payload = net.to_bytes()[HEADER_LEN..].to_vec();
-    let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0)
-        .expect("inside the bar");
-    assert!(loss < 1e-6, "{loss}");
-}
-
-#[test]
-fn a_third_width_net_read_as_trained_passes_the_bar() {
-    let net = Network::<WIDER>::generate(5, Provenance::SelfPlay);
-    let examples = labelled(&net);
-    let payload = net.to_bytes()[HEADER_LEN..].to_vec();
-    let loss = quantised_check(&payload, Inputs::Plain, &examples, 0.0, SCALE, 0.0)
-        .expect("inside the bar");
-    assert!(loss < 1e-6, "{loss}");
 }
 
 fn read_scored_and_exported<const H: usize>(net: &Network<H>) {

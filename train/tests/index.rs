@@ -60,11 +60,11 @@ fn with_kings(pieces: [(Piece, Square); 3], mover: Colour) -> ChessBoard {
 
 /// Every pair of king squares is tried, because the index depends on where a perspective's own king
 /// stands. The trainer lists a position's features in its own order, so both lists are sorted
-/// before they are compared. No other test reads the trainer's mirrored inputs without buckets.
-#[test]
-fn every_mirrored_feature_index_is_the_trainers() {
-    let inputs = ChessBucketsMirrored::default();
-    assert_eq!(inputs.num_inputs(), NUM_INPUTS);
+/// before they are compared.
+fn every_index_is_the_trainers(
+    inputs: &ChessBucketsMirrored,
+    index: fn(Colour, Square, Piece, Square) -> usize,
+) {
     let mut compared = 0_u64;
     for mover in [Colour::White, Colour::Black] {
         for white in 0..64 {
@@ -76,11 +76,11 @@ fn every_mirrored_feature_index_is_the_trainers() {
                         if kind == PieceType::King {
                             continue;
                         }
-                        for index in (0..64).filter(|&i| i != white && i != black) {
+                        for at in (0..64).filter(|&i| i != white && i != black) {
                             let pieces = [
                                 (Piece::WKing, kings[0]),
                                 (Piece::BKing, kings[1]),
-                                (Piece::new(colour, kind), Square::new(index)),
+                                (Piece::new(colour, kind), Square::new(at)),
                             ];
                             let mut trainer = Vec::new();
                             inputs.map_features(&with_kings(pieces, mover), |stm, ntm| {
@@ -89,8 +89,8 @@ fn every_mirrored_feature_index_is_the_trainers() {
                             let mut engine = pieces.map(|(piece, sq)| {
                                 let other = mover.flip();
                                 (
-                                    mirrored_feature_index(mover, own(mover), piece, sq),
-                                    mirrored_feature_index(other, own(other), piece, sq),
+                                    index(mover, own(mover), piece, sq),
+                                    index(other, own(other), piece, sq),
                                 )
                             });
                             trainer.sort_unstable();
@@ -106,49 +106,19 @@ fn every_mirrored_feature_index_is_the_trainers() {
     assert_eq!(compared, 2 * 64 * 63 * 2 * 5 * 62);
 }
 
+/// No other test reads the trainer's mirrored inputs without buckets.
+#[test]
+fn every_mirrored_feature_index_is_the_trainers() {
+    let inputs = ChessBucketsMirrored::default();
+    assert_eq!(inputs.num_inputs(), NUM_INPUTS);
+    every_index_is_the_trainers(&inputs, mirrored_feature_index);
+}
+
 /// The trainer is given the engine's own bucket table, and each king stands in every bucket on each
 /// half. No other test here compares the buckets with the trainer.
 #[test]
 fn every_bucketed_feature_index_is_the_trainers() {
     let inputs = ChessBucketsMirrored::new(KING_BUCKET);
     assert_eq!(inputs.num_inputs(), KING_BUCKETS * NUM_INPUTS);
-    let mut compared = 0_u64;
-    for mover in [Colour::White, Colour::Black] {
-        for white in 0..64 {
-            for black in (0..64).filter(|&black| black != white) {
-                let kings = [Square::new(white), Square::new(black)];
-                let own = |persp: Colour| kings[persp.index()];
-                for colour in [Colour::White, Colour::Black] {
-                    for kind in PieceType::ALL {
-                        if kind == PieceType::King {
-                            continue;
-                        }
-                        for index in (0..64).filter(|&i| i != white && i != black) {
-                            let pieces = [
-                                (Piece::WKing, kings[0]),
-                                (Piece::BKing, kings[1]),
-                                (Piece::new(colour, kind), Square::new(index)),
-                            ];
-                            let mut trainer = Vec::new();
-                            inputs.map_features(&with_kings(pieces, mover), |stm, ntm| {
-                                trainer.push((stm, ntm));
-                            });
-                            let mut engine = pieces.map(|(piece, sq)| {
-                                let other = mover.flip();
-                                (
-                                    bucketed_feature_index(mover, own(mover), piece, sq),
-                                    bucketed_feature_index(other, own(other), piece, sq),
-                                )
-                            });
-                            trainer.sort_unstable();
-                            engine.sort_unstable();
-                            assert_eq!(trainer, engine, "{pieces:?}, {mover:?} to move");
-                            compared += 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert_eq!(compared, 2 * 64 * 63 * 2 * 5 * 62);
+    every_index_is_the_trainers(&inputs, bucketed_feature_index);
 }
