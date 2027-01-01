@@ -6,7 +6,7 @@
 use cadence_core::Move;
 use cadence_core::position::Board;
 
-use super::exit::{Exit, NoMoveLeftOut};
+use super::exit::{NoMoveLeftOut, NodeValue, TableLimits};
 use crate::score::{self, DRAW, INFINITE, Score, mated_in};
 use crate::search::Search;
 use crate::search::depth::line_plies;
@@ -156,15 +156,14 @@ impl<S: crate::search::Settings> Search<'_, S> {
 }
 
 pub(super) enum Lookup {
-    Cutoff(Exit),
+    Cutoff(NodeValue),
     Search(Found),
 }
 
-/// `bounds` is the lowest and highest value the tablebases allow the node. `hit` is the whole entry
-/// that `stored` was read from.
+/// `hit` is the whole entry that `stored` was read from.
 pub(super) struct Found {
     pub(super) tt_move: Move,
-    pub(super) bounds: (Score, Score),
+    pub(super) limits: TableLimits,
     pub(super) eval: Option<Score>,
     pub(super) stored: Option<Stored>,
     pub(super) hit: Option<(Hit, NoMoveLeftOut)>,
@@ -187,7 +186,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let Some(complete) = self.no_move_left_out(ply) else {
             return Lookup::Search(Found {
                 tt_move: Move::NULL,
-                bounds: (-INFINITE, INFINITE),
+                limits: TableLimits::none(),
                 eval: None,
                 stored: None,
                 hit: None,
@@ -198,30 +197,30 @@ impl<S: crate::search::Settings> Search<'_, S> {
         let repeats = ply > 0 && *alpha < DRAW && board.has_upcoming_repetition();
         if repeats {
             if DRAW >= *beta {
-                return Lookup::Cutoff(complete.exit(DRAW));
+                return Lookup::Cutoff(complete.exit(DRAW).before_the_tablebases());
             }
             (*alpha, *beta) = narrowed(*alpha, *beta, DRAW, INFINITE);
         }
         (*alpha, *beta) = match mate_window(ply, *alpha, *beta) {
             Ok(window) => window,
-            Err(score) => return Lookup::Cutoff(complete.exit(score)),
+            Err(score) => return Lookup::Cutoff(complete.exit(score).before_the_tablebases()),
         };
         let (alpha, beta) = (*alpha, *beta);
         let (tt_move, cutoff, eval, stored) = self.probe(board, key, depth, ply, alpha, beta);
         if let Some(score) = cutoff.filter(|_| !repeats) {
-            return Lookup::Cutoff(complete.exit(score));
+            return Lookup::Cutoff(complete.exit(score).before_the_tablebases());
         }
         // After the transposition table, so that a hit there saves the slower probe, and before the
         // static evaluation, which means nothing once the tablebases have answered.
         match self.tablebase(board, key, depth, ply, alpha, beta, tt_move) {
-            Ok(bounds) => Lookup::Search(Found {
+            Ok(limits) => Lookup::Search(Found {
                 tt_move,
-                bounds,
+                limits,
                 eval,
                 stored: stored.filter(|_| !repeats).map(|(stored, _)| stored),
                 hit: stored.filter(|_| !repeats).map(|(_, hit)| (hit, complete)),
             }),
-            Err(score) => Lookup::Cutoff(complete.exit(score)),
+            Err(score) => Lookup::Cutoff(complete.exit(score).answered_by_the_tablebases()),
         }
     }
 }
@@ -242,8 +241,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         alpha: Score,
         beta: Score,
         tt_move: Move,
-    ) -> Result<(Score, Score), Score> {
-        let open = (-INFINITE, INFINITE);
+    ) -> Result<TableLimits, Score> {
+        let open = TableLimits::none();
         let Some(tables) = self.probing else {
             return Ok(open);
         };
@@ -280,8 +279,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // result as a limit.
         Ok(match bound {
             _ if score::is_null_window(alpha, beta) => open,
-            Bound::Lower => (score, INFINITE),
-            _ => (-INFINITE, score),
+            Bound::Lower => TableLimits::at_least(score),
+            _ => TableLimits::at_most(score),
         })
     }
 }
