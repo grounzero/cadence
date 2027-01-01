@@ -16,6 +16,7 @@ const SEAM_DEPTH: u32 = 9;
 
 /// Each position must cost what it costs alone. The second half shows that a table left uncleared
 /// really does change the count, so the first half can fail.
+/// The correction history's tests leave it to this one that a search repeats itself exactly.
 #[test]
 fn the_bench_clears_the_table_between_positions() {
     let report = bench::bench();

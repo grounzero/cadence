@@ -275,6 +275,7 @@ fn pick(legal: &[Move], rng: &mut generate::Rng) -> Move {
     }
 }
 
+/// The correction history's tests leave it to this one that the pawn key ignores move order.
 #[test]
 fn make_unmake_and_the_key_hold_at_every_node_of_the_walks() {
     let seeds = generate::walk_seeds();

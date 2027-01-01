@@ -51,11 +51,17 @@ fn nodes_with(fen: &str, learned: &mut Learned) -> u64 {
 
 /// A game gives its tables to each search and takes them back, where the other tests lend them. The
 /// second search shows that they came back, because it plays differently from the first.
+/// No other test in this file shows that a later search uses what an earlier one learned.
 #[test]
 fn a_search_given_the_learned_tables_plays_as_one_that_is_lent_them() {
     let fen = support::standard_fen("kiwipete");
     let mut lent = Learned::new();
     let wanted = [nodes_with(&fen, &mut lent), nodes_with(&fen, &mut lent)];
+    assert_eq!(
+        wanted[0],
+        fresh_nodes(&fen),
+        "{fen}: empty tables differ from none"
+    );
     assert_ne!(
         wanted[0], wanted[1],
         "{fen}: the learned tables change nothing"
@@ -70,57 +76,12 @@ fn a_search_given_the_learned_tables_plays_as_one_that_is_lent_them() {
         assert_eq!(search.nodes(), nodes, "{fen}");
         given = search.into_learned();
     }
-}
-
-/// `swap_learned` exchanges the two sets, so after the second call the search has its own empty
-/// tables again.
-#[test]
-fn a_search_returns_what_it_learned_to_the_caller() {
-    let fen = support::standard_fen("kiwipete");
-    let mut learned = Learned::new();
-    let stop = AtomicBool::new(false);
-    let tt = table();
-    let mut board = support::position(&fen);
-    let us = board.side_to_move();
-    let mut search = support::search(Limits::depth(DEPTH), &stop, &tt);
-    search.swap_learned(&mut learned);
-    search.run(&mut board, &mut Vec::new());
-    assert!(
-        search.history().side(us).iter().any(|&v| v != 0),
-        "{fen}: the search wrote no history"
-    );
-    search.swap_learned(&mut learned);
-    assert!(
-        search.history().side(us).iter().all(|&v| v == 0),
-        "{fen}: the written history stayed with the search"
-    );
-}
-
-/// `begin` clears a search's own tables but must leave lent ones as they are.
-#[test]
-fn a_search_given_learned_histories_starts_from_them() {
-    let fen = support::standard_fen("kiwipete");
-    let mut learned = Learned::new();
-    let first = nodes_with(&fen, &mut learned);
-    assert_eq!(first, fresh_nodes(&fen), "empty tables differ from none");
-    let second = nodes_with(&fen, &mut learned);
-    assert_ne!(
-        second, first,
-        "{fen}: the second search spent what an empty one does, so nothing carried over"
-    );
-}
-
-/// `ucinewgame` clears every thread's set in this way.
-#[test]
-fn cleared_histories_search_as_a_fresh_engine_does() {
-    let fen = support::standard_fen("kiwipete");
-    let mut learned = Learned::new();
-    nodes_with(&fen, &mut learned);
-    learned.clear();
-    assert_eq!(nodes_with(&fen, &mut learned), fresh_nodes(&fen));
+    given.clear();
+    assert_eq!(nodes_with(&fen, &mut given), wanted[0], "{fen}: cleared");
 }
 
 /// Each table is checked by name, because a node count would not show which of them was lost.
+/// The correction history's own tests leave `clear` to this one.
 #[test]
 fn each_history_outlives_a_search_and_is_emptied_by_clear() {
     let fen = support::standard_fen("kiwipete");
@@ -156,6 +117,7 @@ fn each_history_outlives_a_search_and_is_emptied_by_clear() {
 
 /// Once the lent set is handed back the search must stop treating its tables as lent, or it would
 /// never clear its own.
+/// The continuation history's own tests leave a second search's clean start to this one.
 #[test]
 fn a_search_that_handed_its_tables_back_clears_its_own() {
     let fen = support::standard_fen("kiwipete");
@@ -205,75 +167,41 @@ fn a_search_with_lent_tables_still_clears_its_per_ply_state() {
 
 /// Each thread has a set of its own, and every one must be kept for the next `go`, not only the
 /// first thread's.
+/// No other test looks at what a session has learned after `ucinewgame` or `Clear Hash`.
 #[test]
 fn every_thread_s_histories_come_back_for_the_next_go() {
-    let go = format!("go depth {UCI_DEPTH}");
-    let mut engine = support::Engine::spawn();
-    engine.send("setoption name Threads value 2");
-    engine.sync();
-    let mut reports = Vec::new();
-    for between in [None, None, Some("ucinewgame")] {
-        if let Some(line) = between {
-            engine.send(line);
+    for threads in [1, 2] {
+        let mut engine = support::Engine::spawn();
+        for (before, written) in [
+            (format!("setoption name Threads value {threads}"), false),
+            ("isready".to_string(), true),
+            ("ucinewgame".to_string(), false),
+            ("setoption name Clear Hash".to_string(), false),
+        ] {
+            engine.send(&before);
+            let wanted: Vec<String> = (0..threads)
+                .map(|thread| format!("{thread} {:?}", [written; 3]))
+                .collect();
+            let mut held = Vec::new();
+            // A second thread can start too late to learn anything from a short search.
+            for deeper in [0, 2, 4] {
+                engine.send("position startpos");
+                engine.send(&format!("go depth {}", UCI_DEPTH + deeper));
+                held = engine
+                    .read_until("bestmove ")
+                    .iter()
+                    .filter_map(|l| l.strip_prefix("info string search learned "))
+                    .map(str::to_string)
+                    .collect();
+                held.sort_unstable();
+                if !written || held == wanted {
+                    break;
+                }
+            }
+            assert_eq!(held, wanted, "{threads} threads, after {before}");
         }
-        engine.send("position startpos");
-        engine.send(&go);
-        let lines = engine.read_until("bestmove ");
-        let mut held: Vec<String> = lines
-            .iter()
-            .filter_map(|l| l.strip_prefix("info string search learned "))
-            .map(str::to_string)
-            .collect();
-        held.sort_unstable();
-        reports.push(held);
+        // An answer here shows that no search thread brought the session down.
+        engine.sync();
+        engine.quit();
     }
-    // An answer here shows that no search thread brought the session down.
-    engine.sync();
-    engine.quit();
-    let empty = ["0 [false, false, false]", "1 [false, false, false]"];
-    let written = ["0 [true, true, true]", "1 [true, true, true]"];
-    assert_eq!(
-        reports[0], empty,
-        "the first search was lent written tables"
-    );
-    assert_eq!(
-        reports[1], written,
-        "a thread's set did not come back from the first search"
-    );
-    assert_eq!(reports[2], empty, "ucinewgame left a thread's set written");
-}
-
-/// `between` is the line sent before the third search.
-fn three_searches(between: &str) -> Vec<u64> {
-    let go = format!("go depth {UCI_DEPTH}");
-    let mut engine = support::Engine::spawn();
-    engine.sync();
-    let mut counts = Vec::new();
-    for round in 0..3 {
-        if round == 2 {
-            engine.send(between);
-        }
-        engine.send("position startpos");
-        engine.send(&go);
-        let lines = engine.read_until("bestmove ");
-        let info = lines
-            .iter()
-            .rfind(|l| l.starts_with(&format!("info depth {UCI_DEPTH} ")))
-            .unwrap_or_else(|| panic!("no completed iteration in {lines:?}"));
-        let toks: Vec<&str> = info.split_whitespace().collect();
-        let at = toks.iter().position(|t| *t == "nodes").expect("nodes");
-        counts.push(toks[at + 1].parse().expect("a node count"));
-    }
-    engine.quit();
-    counts
-}
-
-/// `Clear Hash` empties the transposition table, and the histories must go with it.
-#[test]
-fn clear_hash_empties_the_histories() {
-    let counts = three_searches("setoption name Clear Hash");
-    assert_eq!(
-        counts[2], counts[0],
-        "the search after Clear Hash did not start as a fresh engine: {counts:?}"
-    );
 }
