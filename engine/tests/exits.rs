@@ -35,19 +35,21 @@ enum Exit {
     Multicut,
     Futility,
     LateMove,
+    LosingCapture,
     Stored,
     QuiescenceStored,
     StandPat,
     LastPly,
 }
 
-const EXITS: [Exit; 10] = [
+const EXITS: [Exit; 11] = [
     Exit::ReverseFutility,
     Exit::NullMove,
     Exit::CaptureProbe,
     Exit::Multicut,
     Exit::Futility,
     Exit::LateMove,
+    Exit::LosingCapture,
     Exit::Stored,
     Exit::QuiescenceStored,
     Exit::StandPat,
@@ -85,13 +87,14 @@ enum Value {
 
 /// The counts that show a rule answered a node or gave up a move. Must be in the order of
 /// [`Asked::counts`], which is matched to this list by position.
-const ANSWERS: [(&str, Exit); 7] = [
+const ANSWERS: [(&str, Exit); 8] = [
     ("reverse_futility_cutoffs", Exit::ReverseFutility),
     ("null_cutoffs", Exit::NullMove),
     ("probcut_cutoffs", Exit::CaptureProbe),
     ("multicut_cutoffs", Exit::Multicut),
     ("futility_skipped", Exit::Futility),
     ("lmp_skipped", Exit::LateMove),
+    ("losing_captures_skipped", Exit::LosingCapture),
     ("quiescence_table_cutoffs", Exit::QuiescenceStored),
 ];
 
@@ -134,6 +137,7 @@ const OTHERS: &[&str] = &[
     "probcut_exchanges",
     "quiescence_exchanges",
     "evasion_exchanges",
+    "loss_exchanges",
     "static_evals",
     "table_evals",
 ];
@@ -199,6 +203,16 @@ const BISHOPS_PAWN: Line = ("6k1/8/8/8/3b4/8/2P5/1K4B1 b - - 0 60", &["g8h8"]);
 const BARE: Line = ("8/8/4k3/8/8/3B4/8/1K6 w - - 0 60", &["b1a1"]);
 const BARE_PAWN: Line = ("8/8/4k3/8/8/3B4/1P6/1K6 w - - 0 60", &["b1a1"]);
 
+const ROOK_FOR_PAWN: Line = ("6k1/6p1/7p/8/8/8/8/K2Q3R b - - 0 60", &["g8f8"]);
+const ROOK_FOR_PAWN_99: Line = ("6k1/6p1/7p/8/8/8/8/K2Q3R b - - 98 60", &["g8f8"]);
+const ROOK_FOR_PAWN_100: Line = ("6k1/6p1/7p/8/8/8/8/K2Q3R b - - 99 60", &["g8f8"]);
+const ROOK_FOR_PAWN_FEN: &str = "5k2/6p1/7p/8/8/8/8/K2Q3R w - - 0 60";
+const ROOK_FOR_PAWN_REPEATED: Line = (ROOK_FOR_PAWN_FEN, &["a1a2", "f8g8", "a2a1", "g8f8"]);
+const ROOK_FOR_PAWN_HALF: Line = (ROOK_FOR_PAWN_FEN, &["a1a2", "f8g8"]);
+const QUEEN_FOR_PAWN: &str = "4r2k/p7/8/8/8/8/Q4PPP/6K1 b - - 0 60";
+const QUEEN_FOR_PAWN_MATED: Line = (QUEEN_FOR_PAWN, &["e8e1"]);
+const QUEEN_FOR_PAWN_QUIET: Line = (QUEEN_FOR_PAWN, &["e8e7"]);
+
 /// What the test expects of one rule in one state.
 enum Cell {
     /// The node to ask, a similar node where the rules of chess settle nothing, and the score at
@@ -216,27 +230,29 @@ enum Cell {
 /// written here.
 fn cell(state: State, exit: Exit) -> Cell {
     use Exit::{
-        CaptureProbe, Futility, LastPly, LateMove, Multicut, NullMove, QuiescenceStored,
-        ReverseFutility, StandPat, Stored,
+        CaptureProbe, Futility, LastPly, LateMove, LosingCapture, Multicut, NullMove,
+        QuiescenceStored, ReverseFutility, StandPat, Stored,
     };
     match state {
         State::Mated => match exit {
             // Multicut needs a legal table move, and a mated side has none.
             Multicut => Cell::Never,
             CaptureProbe => Cell::Row(MATED, MATED_HANGS, Value::Mated),
+            LosingCapture => Cell::Row(QUEEN_FOR_PAWN_MATED, QUEEN_FOR_PAWN_QUIET, Value::Mated),
             ReverseFutility | NullMove | Futility | LateMove | Stored | QuiescenceStored
             | StandPat | LastPly => Cell::Row(MATED, MATED_QUIET, Value::Mated),
         },
         State::Stalemated => match exit {
             // A side without a move has no capture to probe, no move to give up and no table move
             // to ask about.
-            CaptureProbe | Multicut | Futility | LateMove => Cell::Never,
+            CaptureProbe | Multicut | Futility | LateMove | LosingCapture => Cell::Never,
             ReverseFutility | NullMove | Stored | QuiescenceStored | StandPat | LastPly => {
                 Cell::Row(STALEMATED, STALEMATE_FREE, Value::Drawn)
             }
         },
         State::Hundredth => match exit {
             CaptureProbe => Cell::Row(TAKE_100, TAKE, Value::Drawn),
+            LosingCapture => Cell::Row(ROOK_FOR_PAWN_100, ROOK_FOR_PAWN, Value::Drawn),
             Futility | LateMove => Cell::Row(PAWNS_100, PAWNS, Value::Drawn),
             ReverseFutility | NullMove | Multicut | Stored | QuiescenceStored | StandPat
             | LastPly => Cell::Row(QUEEN_100, QUEEN, Value::Drawn),
@@ -246,6 +262,7 @@ fn cell(state: State, exit: Exit) -> Cell {
             // never decided by this rule.
             CaptureProbe => Cell::Never,
             Futility => Cell::Row(CAPTURE_99, CAPTURE, Value::Drawn),
+            LosingCapture => Cell::Row(ROOK_FOR_PAWN_99, ROOK_FOR_PAWN, Value::AboveDraw),
             LateMove => Cell::Row(QUEEN_PAWN_99, QUEEN_PAWN, Value::AboveDraw),
             LastPly => Cell::Open(
                 QUEEN_99,
@@ -258,6 +275,7 @@ fn cell(state: State, exit: Exit) -> Cell {
         },
         State::Repeated => match exit {
             CaptureProbe => Cell::Row(TAKE_REPEATED, TAKE_HALF, Value::Drawn),
+            LosingCapture => Cell::Row(ROOK_FOR_PAWN_REPEATED, ROOK_FOR_PAWN_HALF, Value::Drawn),
             Futility | LateMove => Cell::Row(PAWNS_REPEATED, PAWNS_HALF, Value::Drawn),
             // The similar node must be the same position before it repeats, so that the table holds
             // an answer for it.
@@ -268,6 +286,8 @@ fn cell(state: State, exit: Exit) -> Cell {
         },
         State::Insufficient => match exit {
             CaptureProbe => Cell::Row(BISHOPS, BISHOPS_PAWN, Value::Drawn),
+            // With only kings, knights and bishops left, no capture loses material.
+            LosingCapture => Cell::Never,
             Futility | LateMove => Cell::Row(BARE, BARE_PAWN, Value::Drawn),
             ReverseFutility | NullMove | Multicut | Stored | QuiescenceStored | StandPat
             | LastPly => Cell::Row(BISHOP, BISHOP_PAWN, Value::Drawn),
@@ -284,11 +304,11 @@ struct Asked {
     ply: usize,
     nodes: u64,
     /// Must be in the order of [`ANSWERS`].
-    counts: [u64; 7],
+    counts: [u64; 8],
 }
 
 /// Chooses the depth, ply and window at which the rule would act, from the node's static
-/// evaluation. For the two rules that skip moves, alpha is just under the true score where they can
+/// evaluation. For the rules that skip moves, alpha is just under the true score where they can
 /// still act there, so that a move wrongly skipped shows as a score too low.
 fn question(
     exit: Exit,
@@ -318,8 +338,10 @@ fn question(
         Exit::Futility if decided == Some(Value::Drawn) => {
             (1, Some(score::above(futile.max(score::below(DRAW)))))
         }
-        Exit::Futility => (1, Some(score::above(futile))),
-        Exit::LateMove if decided == Some(Value::AboveDraw) => (1, Some(score::above(DRAW))),
+        Exit::LateMove | Exit::LosingCapture if decided == Some(Value::AboveDraw) => {
+            (1, Some(score::above(DRAW)))
+        }
+        Exit::Futility | Exit::LosingCapture => (1, Some(score::above(futile))),
         // One point below the alpha at which the futility margin skips moves, so that only late
         // move pruning does.
         Exit::LateMove => (1, Some(futile)),
@@ -376,6 +398,7 @@ fn ask(exit: Exit, (fen, moves): Line, decided: Option<Value>, tt: &Table) -> As
             search.multicut_cutoffs(),
             search.futility_skipped(),
             search.lmp_skipped(),
+            search.losing_captures_skipped(),
             search.quiescence_table_cutoffs(),
         ],
     }
@@ -392,9 +415,11 @@ fn counted(rule: Exit, asked: &Asked) -> bool {
 /// node without visiting any other.
 fn fired(exit: Exit, first: &Asked, second: &Asked) -> bool {
     match exit {
-        Exit::ReverseFutility | Exit::NullMove | Exit::CaptureProbe | Exit::Futility => {
-            counted(exit, first)
-        }
+        Exit::ReverseFutility
+        | Exit::NullMove
+        | Exit::CaptureProbe
+        | Exit::Futility
+        | Exit::LosingCapture => counted(exit, first),
         // The node and its verification count as two nodes. A third shows that the verification
         // searched a move, so the cut does not rest on a margin alone.
         Exit::Multicut => counted(exit, first) && first.nodes > 2,
@@ -427,7 +452,7 @@ fn each_rule_answers_as_the_game_does_in_each_decided_state() {
         for exit in EXITS {
             let at = format!("{state:?} with {exit:?}");
             let shared = matches!(exit, Exit::Stored | Exit::QuiescenceStored);
-            let skips = matches!(exit, Exit::Futility | Exit::LateMove);
+            let skips = matches!(exit, Exit::Futility | Exit::LateMove | Exit::LosingCapture);
             let twice = |line: Line, decided: Option<Value>, tt: &Table| {
                 [ask(exit, line, decided, tt), ask(exit, line, decided, tt)]
             };

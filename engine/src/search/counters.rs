@@ -87,6 +87,7 @@ pub(super) struct Stats {
     pub(super) lmp_nodes: Counter,
     pub(super) lmp_skipped: Counter,
     pub(super) lmp_kept_check: Counter,
+    pub(super) losing_captures_skipped: Counter,
     /// The last lets a test see that an open window refuses the rule.
     pub(super) reverse_futility_cutoffs: Counter,
     pub(super) reverse_futility_refused_window: Counter,
@@ -113,6 +114,7 @@ pub(super) struct Stats {
     pub(super) probcut_exchanges: Counter,
     pub(super) quiescence_exchanges: Counter,
     pub(super) evasion_exchanges: Counter,
+    pub(super) loss_exchanges: Counter,
     /// Counted so that the cost of an evaluation for each node can be worked out from a timing.
     pub(super) static_evals: Counter,
     pub(super) table_evals: Counter,
@@ -167,6 +169,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         corrhist_applied => corrhist_applied;
         lmp_skipped => lmp_skipped;
         lmp_kept_check => lmp_kept_check;
+        losing_captures_skipped => losing_captures_skipped;
         reverse_futility_cutoffs => reverse_futility_cutoffs;
         reverse_futility_refused_by_window => reverse_futility_refused_window;
         probcut_attempts => probcut_attempts;
@@ -184,6 +187,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         probcut_exchanges => probcut_exchanges;
         quiescence_exchanges => quiescence_exchanges;
         evasion_exchanges => evasion_exchanges;
+        loss_exchanges => loss_exchanges;
     }
 
     /// Counted from when the `Search` was made, because the cache outlives each search.

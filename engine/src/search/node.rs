@@ -17,7 +17,7 @@ use super::depth::{
     asks_singular, child_depth, counted, extension, granted, iir_reduction, line_plies,
     losing_capture, move_history, reduction, within_reach,
 };
-use super::pruning::{SkipGate, futile_node, lmp_index, margin_eval, pass_refused};
+use super::pruning::{SkipGate, futile_node, lmp_index, loss_allowed, margin_eval, pass_refused};
 use super::{
     Expected, Heuristics, NODE_PUBLISH_INTERVAL, Search, Via, bound_for, order_first,
     remember_killer,
@@ -316,6 +316,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                 clock_open,
                 futile,
                 late_from,
+                loss_allowed: loss_allowed(in_check, pv, depth, alpha),
                 killers,
             };
             let mut skipped = false;
@@ -344,7 +345,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
                     continue;
                 }
                 // Asked before the move is made, because not making it is what these rules save.
-                if self.skips(board, &gate, best, m, i, quiet_index) {
+                if self.skips(board, &gate, best, m, i, quiet_index, picker.lost()) {
                     skipped = true;
                     continue;
                 }

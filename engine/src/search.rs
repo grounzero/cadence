@@ -59,8 +59,8 @@ pub(crate) use limits::KEYWORDS;
 use principal_variation::PvTable;
 pub use pruning::{
     futile_node, futility_margin, futility_skips, has_non_pawn_material, lmp_count, lmp_index,
-    lmp_skips, margin_eval, pass_refused, probcut_bound, probcut_depth, reverse_futile,
-    reverse_futility_margin,
+    lmp_skips, loss_allowed, margin_eval, pass_refused, probcut_bound, probcut_depth,
+    reverse_futile, reverse_futility_margin,
 };
 pub use stop::PonderHit;
 

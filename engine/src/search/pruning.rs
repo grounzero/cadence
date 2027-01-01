@@ -9,6 +9,7 @@ use cadence_core::{Move, PieceType};
 use super::Search;
 use super::depth::{REDUCTION_INDEX, line_plies};
 use crate::score::{self, Score};
+use crate::static_exchange;
 use crate::transposition_table::Bound;
 use crate::tune::{MILLI, Tunable, Tunables};
 
@@ -64,6 +65,7 @@ pub(super) struct SkipGate {
     pub(super) clock_open: bool,
     pub(super) futile: bool,
     pub(super) late_from: Option<usize>,
+    pub(super) loss_allowed: Option<i32>,
     pub(super) killers: [Move; 2],
 }
 
@@ -126,6 +128,16 @@ pub fn futility_skips(futile: bool, m: Move, index: usize) -> bool {
     futile && index > 0 && !m.is_noisy()
 }
 
+const LOSS_PER_PLY: i32 = 300;
+
+const LOSS_DEPTH: u32 = 2;
+
+#[must_use]
+pub fn loss_allowed(in_check: bool, pv: bool, depth: u32, alpha: Score) -> Option<i32> {
+    let acts = !in_check && !pv && depth <= LOSS_DEPTH && !score::is_decisive(alpha);
+    acts.then_some(LOSS_PER_PLY.saturating_mul(depth.cast_signed()))
+}
+
 #[must_use]
 pub fn reverse_futility_margin(tunables: &Tunables, depth: u32) -> i32 {
     // Saturating, for the same reason as [`futility_margin`].
@@ -174,6 +186,10 @@ pub fn probcut_depth(tunables: &Tunables, depth: u32) -> u32 {
 impl<S: crate::search::Settings> Search<'_, S> {
     /// Every rule that skips a move must be asked here and nowhere else, so that none can miss the
     /// two checks that come first.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the last four are facts about the move that only the loop has"
+    )]
     pub(super) fn skips(
         &mut self,
         board: &Board,
@@ -182,6 +198,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         m: Move,
         index: usize,
         quiet_index: usize,
+        lost: bool,
     ) -> bool {
         // While every move so far loses by force, nothing is skipped. The node would otherwise
         // return that loss without having tried the moves that might avoid it.
@@ -191,6 +208,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         // Two rules can skip the same move, and their order changes only which counter goes up.
         self.futile(board, gate.futile, m, index)
             || self.given_up(board, gate.late_from, m, gate.killers, quiet_index)
+            || self.loses_more(board, gate.loss_allowed, m, lost)
     }
 
     /// Whether the move gives check is asked last: it is slow to work out, and only a move about to
@@ -224,6 +242,18 @@ impl<S: crate::search::Settings> Search<'_, S> {
             return false;
         }
         self.stats.lmp_skipped.add_one();
+        true
+    }
+
+    fn loses_more(&mut self, board: &Board, allowed: Option<i32>, m: Move, lost: bool) -> bool {
+        let Some(allowed) = allowed.filter(|_| lost && m.is_capture()) else {
+            return false;
+        };
+        self.stats.loss_exchanges.add_one();
+        if static_exchange::see_ge(board, m, -allowed) || board.gives_check(m) {
+            return false;
+        }
+        self.stats.losing_captures_skipped.add_one();
         true
     }
 
