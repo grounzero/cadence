@@ -658,15 +658,6 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           CADENCE_BIN="$bin" cargo test --locked -p cadence-engine --test tune $CONFIG_ARG
 
-      # Kept with the run, so that the Windows binary can be tried without a toolchain.
-      - name: Upload the Windows binary
-        if: matrix.target == 'x86_64-pc-windows-msvc' && matrix.config == '' && env.CI_FULL == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cadence-${{ matrix.target }}-${{ github.sha }}
-          path: target/release/cadence.exe
-          if-no-files-found: error
-
   # Intel macOS on GitHub's x86-64 image, which builds what the macos-x86-64 release ships, through
   # the check job's own steps. Its runners are slow and unreliable, so it runs nightly or when asked
   # for by hand, and no pull request or merge waits for it.
