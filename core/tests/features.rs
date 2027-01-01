@@ -137,31 +137,28 @@ fn the_bucket_table_is_the_stated_split_for_every_king() {
 }
 
 #[test]
-fn the_bucketed_index_is_the_mirrored_index_in_its_buckets_block() {
-    let mut compared = 0;
+fn the_mirrored_and_bucketed_indices_are_the_stated_ones_for_every_king() {
     for persp in Colour::ALL {
         for king in Square::all() {
-            let block = king_bucket(persp, king) * NUM_INPUTS;
+            let bucket = stated_bucket(persp, king);
             for piece in Piece::ALL {
                 for sq in Square::all() {
-                    let got = bucketed_feature_index(persp, king, piece, sq);
-                    assert!(got < KING_BUCKETS * NUM_INPUTS);
+                    let seen = if king.index() % 8 > 3 { across(sq) } else { sq };
+                    let want = stated(persp, piece, seen);
                     assert_eq!(
-                        got,
-                        block + mirrored_feature_index(persp, king, piece, sq),
+                        mirrored_feature_index(persp, king, piece, sq),
+                        want,
                         "{persp:?} king {king} {piece:?} {sq}"
                     );
                     assert_eq!(
-                        got,
-                        bucketed_feature_index(persp, across(king), piece, across(sq)),
+                        bucketed_feature_index(persp, king, piece, sq),
+                        bucket * NUM_INPUTS + want,
                         "{persp:?} king {king} {piece:?} {sq}"
                     );
-                    compared += 1;
                 }
             }
         }
     }
-    assert_eq!(compared, 2 * 64 * 12 * 64);
 }
 
 #[test]

@@ -304,4 +304,11 @@ fn absent_rights_have_no_geometry_and_reject_any_occupancy() {
     assert_eq!(partial.update_mask[Square::E1.index()] & 0b1111, 0b1100);
     assert_eq!(partial.update_mask[Square::H1.index()] & 0b1111, 0b1110);
     assert_eq!(partial.update_mask[Square::A1.index()] & 0b1111, 0b1111);
+    let none = OptSquare::NONE;
+    let black = CastlingLayout::new(
+        [none, OptSquare::some(Square::E8)],
+        [none, none, OptSquare::some(Square::H8), none],
+    );
+    assert_eq!(black.king_to[2].get(), Some(Square::G8));
+    assert_eq!(black.update_mask[Square::H8.index()] & 0b1111, 0b1011);
 }
