@@ -293,25 +293,6 @@ jobs:
             exit 1
           fi
 
-      # rustc only warns about a `target-feature` it does not know, and `-D warnings` does not catch
-      # that warning. Printing the features in effect shows a typing mistake or a flag in the wrong
-      # section.
-      - name: Show the target features actually in effect
-        shell: bash
-        run: |
-          flags=$(sed -n '/^\[target\.${{ matrix.target }}\]/,/^$/p' .cargo/config.toml \
-                  | sed -n 's/.*"-C", "\(.*\)".*/\1/p')
-          set -- -C "$flags"
-          if [ -n "${{ matrix.config }}" ]; then
-            more=$(sed -n '/^\[target\.${{ matrix.target }}\]/,/^$/p' "${{ matrix.config }}" \
-                   | sed -n 's/.*"-C", "\(.*\)".*/\1/p')
-            set -- "$@" -C "$more"
-          fi
-          echo "rustflags: $*"
-          rustc --print cfg --target ${{ matrix.target }} "$@" \
-            | grep target_feature | tr '\n' ' '
-          echo
-
       - name: fmt --check
         run: |
           cargo fmt --all -- --check
@@ -354,26 +335,6 @@ jobs:
       - name: build
         if: env.CI_FULL == 'true'
         run: cargo build --locked --workspace --all-targets $CONFIG_ARG
-
-      # The compiler works out the attack tables during the build. The time is recorded on every
-      # full run, so that a change in it can be seen.
-      - name: Time a clean build of the const-evaluated tables
-        if: env.CI_FULL == 'true'
-        shell: bash
-        run: |
-          # Perl gives the clock, because not every `date` knows `%N`.
-          now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-          cargo clean -p cadence-core
-          start=$(now)
-          cargo build --locked -p cadence-core --quiet $CONFIG_ARG
-          dev=$(awk -v a="$(now)" -v b="$start" 'BEGIN { print a - b }')
-          cargo clean -p cadence-core --release
-          start=$(now)
-          cargo build --locked -p cadence-core --release --quiet $CONFIG_ARG
-          rel=$(awk -v a="$(now)" -v b="$start" 'BEGIN { print a - b }')
-          printf 'cadence-core clean build: dev %.2f s, release %.2f s\n' "$dev" "$rel"
-          printf '### const-eval clean build (%s)\ndev %.2f s · release %.2f s\n' \
-            "${{ matrix.name }}" "$dev" "$rel" >> "$GITHUB_STEP_SUMMARY"
 
       # The number of tests that passed goes into the summary, so that it can be seen without
       # opening the log. A run below a floor fails, because a mistake that compiled tests out would
