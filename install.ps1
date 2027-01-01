@@ -605,15 +605,6 @@ function Find-Release {
     if ($tag -notmatch '^\d+\.\d+\.\d+$') { Fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one" }
     $script:Version = $tag
     Say "The latest stable release is $tag."
-    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
-    if ($script:Version -ne $InstallerVersion) {
-        $own = Invoke-Fetch "$AssetsUrl/$InstallerVersion/SHA256SUMS" (Join-Path $Work 'installer-sums')
-        if ($own.Rc -eq 0) {
-            Say "This installer comes with Cadence $InstallerVersion; --version $InstallerVersion installs that one instead."
-        } else {
-            Write-Log "release $InstallerVersion is not offered$($own.Trouble)"
-        }
-    }
 }
 
 # Returns why a download failed, in plain words and in parentheses. The exception's own text goes to

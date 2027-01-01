@@ -822,14 +822,6 @@ find_release() {
     [ -n "$LATEST" ] || fail "GitHub's latest release named no version of Cadence; --version X.Y.Z names one"
     VERSION=$LATEST
     say "The latest stable release is $VERSION."
-    # The installer's own version is offered only where a release of it publishes a SHA256SUMS.
-    if [ "$VERSION" != "$INSTALLER_VERSION" ]; then
-        if fetch "$ASSETS_URL/$INSTALLER_VERSION/SHA256SUMS" "$WORK/installer-sums"; then
-            say "This installer comes with Cadence $INSTALLER_VERSION; --version $INSTALLER_VERSION installs that one instead."
-        else
-            log "release $INSTALLER_VERSION is not offered$TROUBLE"
-        fi
-    fi
 }
 
 # Downloads the release's SHA256SUMS into the work folder, once. A release without one has no binary
