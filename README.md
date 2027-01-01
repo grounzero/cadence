@@ -141,7 +141,7 @@ options, and its `cadence spsa` prints their defaults and ranges.
 
 Every strength change is tested against the current version on [OpenBench](https://github.com/AndyGrant/OpenBench), usually over thousands of games. It is kept only if it wins, though a correctness fix need only show that it costs no strength. Every SPRT, passed or failed, is in the [log](docs/testing/sprt-log.csv), which is brought up to date about once a week. Gains are relative to the previous version and do not add up to a rating; for ratings, see the [strength page](docs/calibration/strength.md).
 
-The project runs these tests itself. For worker setup, run `python3 openbench/setup-worker.py --help`.
+The project runs these tests itself.
 
 ## For developers
 
