@@ -792,7 +792,8 @@ jobs:
         run: cargo test --locked -p cadence-engine --test syzygy_sweep -- --ignored
 
   # A change elsewhere can break what the installers rely on, so this runs on every change. It
-  # checks the version both installers name, the options in the README and the worker setup's tests.
+  # checks the version both installers name, the options in the README and the script that restores
+  # an OpenBench backup.
   installer-checks:
     name: the installers' version, options and worker setup
     runs-on: ubuntu-latest
@@ -825,7 +826,7 @@ jobs:
           done
           echo "the README names every option a user gives"
 
-      - name: The worker setup's tests
+      - name: The OpenBench restore script's test
         run: python3 -m unittest discover -s openbench/tests -v
 
       # Runs both installers' readers of a release's rustflags on six forms of config file. A form
