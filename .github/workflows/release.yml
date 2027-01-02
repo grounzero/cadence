@@ -411,7 +411,7 @@ jobs:
         id: cpu
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            echo "processor: $PROCESSOR_IDENTIFIER"
+            kind=$(powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()" | tr -d '\r')
             # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows has no flag for AVX-512BW, so
             # AVX-512F stands for it, as in install.ps1, and a processor with F alone would fail the
             # bench.
@@ -427,7 +427,7 @@ jobs:
               *) echo "::error::Windows gave no answer for AVX-512F"; exit 1 ;;
             esac
           else
-            sed -n 's/^model name[[:space:]]*: /processor: /p' /proc/cpuinfo | head -n 1
+            kind=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
             flags=$(sed -n 's/^flags[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
             [ -n "$flags" ] || { echo "::error::/proc/cpuinfo names no flags"; exit 1; }
             lacks=""
@@ -436,6 +436,8 @@ jobs:
             done
             lacks=$(printf '%s' "$lacks" | tr '[:lower:]' '[:upper:]' | sed 's/AVX512/AVX-512/g; s/, / and /')
           fi
+          echo "processor: $kind"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
           if [ -z "$lacks" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "this processor has AVX-512F and AVX-512BW, so the binary is checked here"
@@ -461,7 +463,7 @@ jobs:
           name: ${{ matrix.file }}
           path: dist
 
-      - name: Check the built file
+      - name: Check the built file on ${{ steps.cpu.outputs.kind }}
         if: steps.cpu.outputs.run == 'true'
         timeout-minutes: 45
         run: |
