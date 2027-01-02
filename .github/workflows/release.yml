@@ -2,9 +2,9 @@
 # each, which says from which commit and by which workflow it was built. The release is only drafted
 # here, and a person publishes it.
 #
-# A manual run, or a change to this file, only builds and checks. A manual run at an existing tag
-# (`--ref <tag>`) may ask for the draft, which repeats a failed release with the tag's own workflow,
-# because the installers accept an attestation from no other.
+# A manual run, or a change to this file or a script, only builds and checks. A manual run at an
+# existing tag (`--ref <tag>`) may ask for the draft, which repeats a failed release with the tag's
+# own workflow, because the installers accept an attestation from no other.
 
 name: release
 
@@ -14,7 +14,7 @@ on:
     # releases, so it must not match.
     tags: ['[0-9]+.[0-9]+.[0-9]+', '[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
   pull_request:
-    paths: ['.github/workflows/release.yml']
+    paths: ['.github/workflows/release.yml', '.github/*.sh']
   workflow_dispatch:
     inputs:
       tag:
@@ -25,6 +25,11 @@ on:
         description: Run at the tag (--ref <tag>), attest the binaries and draft its release, replacing an earlier draft
         type: boolean
         default: false
+      plain:
+        description: The binaries to build without a recorded profile; avx512 is for when no machine with AVX-512 came
+        type: choice
+        options: [none, avx512, all]
+        default: none
 
 permissions:
   contents: read
@@ -136,6 +141,7 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             features: +avx2,+bmi1,+popcnt,+lzcnt,+crt-static
+            profile: ${{ inputs.plain != 'all' && 'yes' || '' }}
             exe: .exe
           - name: windows-x86-64-generic
             os: windows-latest
@@ -143,19 +149,20 @@ jobs:
             config: .cargo/x86-64-generic.toml
             features: +popcnt,+crt-static
             exe: .exe
-          # The AVX-512 builds are run here only where the runner's processor has AVX-512, which a
-          # step below finds out.
+          # The next job runs the AVX-512 builds, because this one's processor may lack AVX-512.
           - name: windows-x86-64-avx512
             os: windows-latest
             target: x86_64-pc-windows-msvc
             config: .cargo/x86-64-avx512.toml
             features: +avx2,+bmi1,+popcnt,+lzcnt,+crt-static,+avx512f,+avx512bw
+            profile: ${{ (!inputs.plain || inputs.plain == 'none') && 'yes' || '' }}
             exe: .exe
           # Built on 22.04 and not on the latest, so that the binaries ask for an older glibc.
           - name: linux-x86-64-avx2
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             features: +avx2,+bmi1,+popcnt,+lzcnt
+            profile: ${{ inputs.plain != 'all' && 'yes' || '' }}
           - name: linux-x86-64-generic
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -166,10 +173,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             config: .cargo/x86-64-avx512.toml
             features: +avx2,+bmi1,+popcnt,+lzcnt,+avx512f,+avx512bw
+            profile: ${{ (!inputs.plain || inputs.plain == 'none') && 'yes' || '' }}
           - name: linux-aarch64
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             features: +neon
+            profile: ${{ inputs.plain != 'all' && 'yes' || '' }}
           # Linked statically, for a system without glibc 2.34, though install.sh still takes the
           # glibc build. `host` is the runner's own triple where the target is another.
           - name: linux-aarch64-musl
@@ -191,8 +200,8 @@ jobs:
       # Without `--target` the flags reach the build scripts too, which run on the runner. An
       # AVX-512 build names its target so that its build scripts run on any processor, and so does a
       # build for another triple than the runner's.
-      TARGET_ARG: ${{ (contains(matrix.features, '+avx512f') || matrix.host) && format('--target {0}', matrix.target) || '' }}
-      BIN: ${{ (contains(matrix.features, '+avx512f') || matrix.host) && format('target/{0}/release', matrix.target) || 'target/release' }}
+      TARGET_ARG: ${{ (contains(matrix.features, '+avx512f') || matrix.host || matrix.profile) && format('--target {0}', matrix.target) || '' }}
+      BIN: ${{ (contains(matrix.features, '+avx512f') || matrix.host || matrix.profile) && format('target/{0}/release', matrix.target) || 'target/release' }}
       EXPECTED: ${{ needs.version.outputs.expected }}
       COMMIT: ${{ needs.version.outputs.commit }}
     defaults:
@@ -237,8 +246,30 @@ jobs:
             exit 1
           fi
 
+      # $TARGET_ARG must be the later build's, as cargo puts it into the functions' names. It leaves
+      # out $CONFIG_ARG, so that an AVX-512 binary's record can be made on any processor.
+      - name: Record a profile from the bench
+        if: matrix.profile
+        run: |
+          rustup component add llvm-tools
+          dir="$RUNNER_TEMP/profile"
+          if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
+          mkdir "$dir"
+          printf '[target.${{ matrix.target }}]\nrustflags = ["-Cprofile-generate=%s/raw"]\n' "$dir" > "$dir/record.toml"
+          printf '[target.${{ matrix.target }}]\nrustflags = ["-Cprofile-use=%s/bench.profdata", "-Cllvm-args=-pgo-warn-missing-function"]\n' \
+            "$dir" > "$dir/use.toml"
+          cargo build --locked --release -p cadence-engine --bin cadence $TARGET_ARG --target-dir "$dir/target" \
+            --config "$dir/record.toml"
+          last=$("$dir/target/${{ matrix.target }}/release/cadence" bench | tail -n 1 | tr -d '\r')
+          echo "the bench recorded: $last"
+          [ "${last%% *}" = "$(tr -d '[:space:]' < bench.txt)" ] \
+            || { echo "::error::the recorded bench is not the count in bench.txt"; exit 1; }
+          tool=$(find "$(rustc --print sysroot | tr -d '\r')" -type f -name 'llvm-profdata*' | head -n 1)
+          "$tool" merge -o "$dir/bench.profdata" "$dir"/raw/*.profraw
+          echo "PROFILE_ARG=--config $dir/use.toml" >> "$GITHUB_ENV"
+
       - name: build --release
-        run: cargo build --locked --release -p cadence-engine --bin cadence $CONFIG_ARG $TARGET_ARG
+        run: cargo build --locked --release -p cadence-engine --bin cadence $CONFIG_ARG $PROFILE_ARG $TARGET_ARG 2>&1 | tee build.log
 
       # As in CI, every crate's rustc command line must carry flags that come to the target's
       # baseline with the build's features. A binary then never ships under a name that its code
@@ -246,78 +277,43 @@ jobs:
       - name: Assert the features every crate was built with
         run: |
           cargo clean --release -p cadence-core $TARGET_ARG
-          cargo build --locked --release -p cadence-engine --bin cadence -v --color never $CONFIG_ARG $TARGET_ARG \
+          cargo build --locked --release -p cadence-engine --bin cadence -v --color never $CONFIG_ARG $PROFILE_ARG $TARGET_ARG \
             > release.log 2>&1 || { cat release.log; exit 1; }
           bash .github/check-features.sh ${{ matrix.target }} ${{ matrix.features }} release.log
 
-      # The runner's processor may lack AVX-512, and an AVX-512 binary stops at its first such
-      # instruction there. The two steps that run the binary are then skipped, with a notice.
-      - name: Whether the runner's processor runs the AVX-512 build
-        id: cpu
-        if: contains(matrix.features, '+avx512f')
+      # The planted program has no record, so a compiler that words the warning anew fails here.
+      - name: Every function found its record
+        if: matrix.profile
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            echo "processor: $PROCESSOR_IDENTIFIER"
-            # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows has no flag for AVX-512BW, so
-            # AVX-512F stands for it, as in install.ps1, and a processor with F alone would fail the
-            # bench.
-            tmp=$(cygpath -u "$RUNNER_TEMP")
-            printf '%s\n' \
-              "Add-Type -Namespace Release -Name Cpu -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(uint feature);'" \
-              '[Release.Cpu]::IsProcessorFeaturePresent(41)' > "$tmp/avx512.ps1"
-            answer=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$tmp/avx512.ps1")" | tr -d '\r')
-            echo "IsProcessorFeaturePresent(41): $answer"
-            case "$answer" in
-              True) lacks="" ;;
-              False) lacks="AVX-512F" ;;
-              *) echo "::error::Windows gave no answer for AVX-512F"; exit 1 ;;
-            esac
-          else
-            sed -n 's/^model name[[:space:]]*: /processor: /p' /proc/cpuinfo | head -n 1
-            flags=$(sed -n 's/^flags[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
-            [ -n "$flags" ] || { echo "::error::/proc/cpuinfo names no flags"; exit 1; }
-            lacks=""
-            for f in avx512f avx512bw; do
-              case " $flags " in *" $f "*) ;; *) lacks="${lacks:+$lacks, }$f" ;; esac
-            done
-            lacks=$(printf '%s' "$lacks" | tr '[:lower:]' '[:upper:]' | sed 's/AVX512/AVX-512/g; s/, / and /')
-          fi
-          if [ -z "$lacks" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "this runner's processor has AVX-512F and AVX-512BW, so the binary is run as every build is"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            why="this runner's processor lacks $lacks, so the binary was built and its features checked, and its UCI id and its bench against bench.txt were not run"
-            echo "::notice title=${{ matrix.name }} not run::$why"
-            printf '### %s\nNot run: %s.\n' "${{ matrix.name }}" "$why" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          dir="$RUNNER_TEMP/profile"
+          if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
+          missing='no profile data available for function|hash mismatch'
+          echo 'fn main() { println!("planted") }' > "$dir/planted.rs"
+          rustc -O "-Cprofile-use=$dir/bench.profdata" -Cllvm-args=-pgo-warn-missing-function \
+            -o "$dir/planted.exe" "$dir/planted.rs" 2> "$dir/planted.log"
+          grep -qE "$missing" "$dir/planted.log" \
+            || { cat "$dir/planted.log"; echo "::error::the compiler named no function of a program without a record"; exit 1; }
+          grep -q -- '-Cprofile-use=' release.log || { echo "::error::the build used no profile"; exit 1; }
+          n=$(cat build.log release.log | grep -cE "$missing" || true)
+          [ "$n" -eq 0 ] || { echo "::error::$n functions have no record that fits"; exit 1; }
 
-      # A build that calls itself anything but the expected version, or that lists a tune's options,
-      # must not ship.
-      - name: The UCI id names the version
-        if: steps.cpu.outputs.run != 'false'
+      - name: The accumulator update is vector code with a profile too
+        if: ${{ matrix.profile && runner.os == 'Linux' && !contains(matrix.features, '+avx512f') }}
         run: |
-          out=$(printf 'uci\nisready\nquit\n' | "./$BIN/cadence")
-          echo "$out"
-          echo "$out" | grep -Fqx "id name Cadence $EXPECTED" \
-            || { echo "::error::the binary does not call itself Cadence $EXPECTED"; exit 1; }
-          echo "$out" | grep -qx 'uciok' || { echo "::error::no uciok"; exit 1; }
-          echo "$out" | grep -qx 'readyok' || { echo "::error::no readyok"; exit 1; }
-          bash .github/check-uci-options.sh "./$BIN/cadence"
-          grep -qx 'TUNE := 0' Makefile || { echo "::error::the tagged Makefile holds a tune's switch"; exit 1; }
+          objdump -d --no-show-raw-insn "$BIN/cadence" > update.dis
+          bash .github/check-vector-update.sh ${{ startsWith(matrix.features, '+neon') && 'neon' || 'avx2' }} update.dis
 
-      - name: bench against bench.txt
-        if: steps.cpu.outputs.run != 'false'
+      - name: The name, the options and the bench
+        if: ${{ !contains(matrix.features, '+avx512f') }}
+        run: bash .github/check-release-binary.sh "./$BIN/cadence" "$EXPECTED"
+
+      # CI ran these on a build without a profile, and the compiler makes other code with one.
+      - name: The engine's tests and random commands on the binary
+        if: ${{ matrix.profile && !contains(matrix.features, '+avx512f') }}
+        timeout-minutes: 45
         run: |
-          last=$("./$BIN/cadence" bench | tail -n 1)
-          echo "$last"
-          got=$(echo "$last" | awk '{print $1}')
-          expected=$(tr -d '[:space:]' < bench.txt)
-          if [ "$got" != "$expected" ]; then
-            echo "::error::cadence bench is $got nodes but bench.txt says $expected"
-            exit 1
-          fi
-          printf '### %s\n%s\n' "${{ matrix.name }}" "$last" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/test-release-binary.sh tests "$PWD/$BIN/cadence" started
+          bash .github/test-release-binary.sh stress 60 "$PWD/$BIN/cadence"
 
       # A static binary asks for no interpreter and no shared library, so it starts on a system
       # without glibc.
@@ -381,6 +377,10 @@ jobs:
           cp "$BIN/cadence${{ matrix.exe }}" "dist/$file"
           if command -v sha256sum > /dev/null; then hash=sha256sum; else hash="shasum -a 256"; fi
           (cd dist && $hash "$file" > "digests/$file.sha256")
+          if [ -n "$PROFILE_ARG" ]; then
+            mkdir dist/profiles
+            cp "$RUNNER_TEMP/profile/bench.profdata" "dist/profiles/$file.profdata"
+          fi
           ls -l dist dist/digests
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -389,12 +389,109 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Checks the very file that an AVX-512 build job made, on a processor that can run it. No job can
+  # ask GitHub for one, so each file gets four machines, and those without AVX-512 check nothing.
+  avx512:
+    name: ${{ matrix.file }}, machine ${{ matrix.machine }}
+    needs: [version, build]
+    runs-on: ${{ startsWith(matrix.file, 'windows') && 'windows-latest' || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [linux-x86-64-avx512, windows-x86-64-avx512]
+        machine: [1, 2, 3, 4]
+    env:
+      EXPECTED: ${{ needs.version.outputs.expected }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Whether this processor has AVX-512
+        id: cpu
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "processor: $PROCESSOR_IDENTIFIER"
+            # Feature 41 is PF_AVX512F_INSTRUCTIONS_AVAILABLE. Windows has no flag for AVX-512BW, so
+            # AVX-512F stands for it, as in install.ps1, and a processor with F alone would fail the
+            # bench.
+            tmp=$(cygpath -u "$RUNNER_TEMP")
+            printf '%s\n' \
+              "Add-Type -Namespace Release -Name Cpu -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(uint feature);'" \
+              '[Release.Cpu]::IsProcessorFeaturePresent(41)' > "$tmp/avx512.ps1"
+            answer=$(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$tmp/avx512.ps1")" | tr -d '\r')
+            echo "IsProcessorFeaturePresent(41): $answer"
+            case "$answer" in
+              True) lacks="" ;;
+              False) lacks="AVX-512F" ;;
+              *) echo "::error::Windows gave no answer for AVX-512F"; exit 1 ;;
+            esac
+          else
+            sed -n 's/^model name[[:space:]]*: /processor: /p' /proc/cpuinfo | head -n 1
+            flags=$(sed -n 's/^flags[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
+            [ -n "$flags" ] || { echo "::error::/proc/cpuinfo names no flags"; exit 1; }
+            lacks=""
+            for f in avx512f avx512bw; do
+              case " $flags " in *" $f "*) ;; *) lacks="${lacks:+$lacks, }$f" ;; esac
+            done
+            lacks=$(printf '%s' "$lacks" | tr '[:lower:]' '[:upper:]' | sed 's/AVX512/AVX-512/g; s/, / and /')
+          fi
+          if [ -z "$lacks" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "this processor has AVX-512F and AVX-512BW, so the binary is checked here"
+          else
+            echo "this processor lacks $lacks, so NOTHING is checked here"
+            printf '### Nothing checked here\nThis processor lacks %s.\n' "$lacks" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - name: The commit the version job checked
+        if: steps.cpu.outputs.run == 'true'
+        run: |
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ] \
+            || { echo "::error::checked out $(git rev-parse HEAD) and not $COMMIT"; exit 1; }
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          name: ${{ matrix.file }}
+          path: dist
+
+      - name: Check the built file
+        if: steps.cpu.outputs.run == 'true'
+        timeout-minutes: 45
+        run: |
+          (cd dist && cat digests/*.sha256 | sha256sum -c)
+          bin=$(ls "$PWD"/dist/cadence-*)
+          chmod +x "$bin"
+          bash .github/check-release-binary.sh "$bin" "$EXPECTED"
+          bash .github/test-release-binary.sh tests "$bin" started
+          bash .github/test-release-binary.sh stress 60 "$bin"
+          mkdir -p ran/checked
+          (cd dist && sha256sum cadence-*) > "ran/checked/${{ matrix.file }}-${{ matrix.machine }}.txt"
+          cat ran/checked/*.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          name: checked-${{ matrix.file }}-${{ matrix.machine }}
+          path: ran/
+          if-no-files-found: error
+          overwrite: true
+
   # Puts the ten together with bench.txt, the install scripts and SOURCE on every run, so that a dry
   # run checks what a release would hold.
   assemble:
     name: the ten together
-    needs: [version, build]
+    needs: [version, build, avx512]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -419,6 +516,8 @@ jobs:
         shell: bash
         env:
           COMMIT: ${{ needs.version.outputs.commit }}
+          PLAIN: ${{ inputs.plain || 'none' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
           ls -l
@@ -427,6 +526,7 @@ jobs:
           n=$(ls digests/*.sha256 | wc -l)
           [ "$n" -eq 10 ] || { echo "::error::$n digests and not ten"; exit 1; }
           cat digests/*.sha256 | sha256sum -c
+          bash ../.github/check-avx512-ran.sh "$RUNNER_TEMP/not-run"
           cp ../install.sh ../install.ps1 ../bench.txt .
           printf '%s\n' "$COMMIT" > SOURCE
           grep -Eqx '[0-9a-f]{40}' SOURCE || { echo "::error::SOURCE does not hold one commit"; exit 1; }
@@ -521,6 +621,8 @@ jobs:
         shell: bash
         env:
           COMMIT: ${{ needs.version.outputs.commit }}
+          PLAIN: ${{ inputs.plain || 'none' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
           n=$(ls cadence-* | wc -l)
@@ -528,6 +630,7 @@ jobs:
           n=$(ls digests/*.sha256 | wc -l)
           [ "$n" -eq 10 ] || { echo "::error::$n digests and not ten"; exit 1; }
           cat digests/*.sha256 | sha256sum -c
+          bash ../.github/check-avx512-ran.sh "$RUNNER_TEMP/not-run"
           cp ../install.sh ../install.ps1 ../bench.txt .
           printf '%s\n' "$COMMIT" > SOURCE
           grep -Eqx '[0-9a-f]{40}' SOURCE || { echo "::error::SOURCE does not hold one commit"; exit 1; }
@@ -551,6 +654,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           COMMIT: ${{ needs.version.outputs.commit }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          PLAIN: ${{ inputs.plain || 'none' }}
         run: |
           set -eu
           found=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
@@ -568,7 +672,18 @@ jobs:
               echo "A release candidate, published as a pre-release."
             fi
             echo
-            echo "Ten binaries: Windows and Linux x86-64, each in an AVX-512 build for processors with AVX-512F and AVX-512BW, an AVX2 build and a generic one for processors without AVX2 (it still needs POPCNT), Linux aarch64, also in a static build (musl) for a system without glibc 2.34, macOS arm64, and macOS x86-64 in an AVX2 build. SHA256SUMS lists their checksums, with those of the install scripts, of bench.txt, which holds the bench count each binary was checked against where its build machine could run it, and of SOURCE, which holds the commit the tag names; the install scripts check the bench again on the machine they install on. Each binary and SOURCE carries a build provenance attestation: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+            echo "Ten binaries: Windows and Linux x86-64, each in an AVX-512 build for processors with AVX-512F and AVX-512BW, an AVX2 build and a generic one for processors without AVX2 (it still needs POPCNT), Linux aarch64, also in a static build (musl) for a system without glibc 2.34, macOS arm64, and macOS x86-64 in an AVX2 build. SHA256SUMS lists their checksums, with those of the install scripts, of bench.txt, which holds the bench count that every binary must give, and of SOURCE, which holds the commit the tag names; the install scripts check the bench again on the machine they install on. Each binary and SOURCE carries a build provenance attestation: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+            if [ "$PLAIN" != all ]; then
+              echo
+              fast="The Windows and Linux AVX2 and AVX-512 binaries, and"
+              [ "$PLAIN" = none ] || fast="The Windows and Linux AVX2 binaries, and"
+              echo "$fast the Linux aarch64 one that needs glibc, are compiled with a profile recorded from \`cadence bench\`. They give the same bench count as a build from source and run somewhat faster."
+            fi
+            if [ "$PLAIN" != none ]; then
+              echo
+              [ "$PLAIN" = all ] || echo "The AVX-512 binaries of this release have no such profile."
+              [ ! -s "$RUNNER_TEMP/not-run" ] || echo "No machine with AVX-512 was free, so these were built and not run: $(paste -sd ' ' "$RUNNER_TEMP/not-run")."
+            fi
             echo
             echo "The macOS binaries are not notarized. Before running one, make it executable and clear its quarantine flag: \`chmod +x <file>\`, then \`xattr -d com.apple.quarantine <file>\`. Or build from source."
             echo
