@@ -444,6 +444,7 @@ fn run(flags: &Flags) -> Result<(), String> {
         .map(|d| d.iter().map(String::as_str).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
     let id = one(flags, "--id")?;
+    let holdout_name = one(flags, "--holdout")?;
     record_run(Path::new(out), &verified, share_end, layout)?;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -451,7 +452,7 @@ fn run(flags: &Flags) -> Result<(), String> {
         let (stop, out, id) = (Arc::clone(&stop), PathBuf::from(out), id.to_string());
         std::thread::spawn(move || watch(&out, &id, hidden, layout, &stop))
     };
-    println!("settings: data {data:?}, manifests {verified:?}, holdout {holdout:?}");
+    println!("settings: data {data:?}, manifests {verified:?}, holdout {holdout_name:?}");
     let (inputs, outputs) = (layout.inputs, layout.outputs);
     println!("settings: hidden {hidden}, inputs {inputs:?}, outputs {outputs:?}, from {from:?}");
     println!("settings: validation positions {positions}");
