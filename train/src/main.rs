@@ -74,6 +74,47 @@ const USAGE: &str =
        cadence-train overfit --out DIR [--data FILE... --manifest FILE... [--verify stamp|full]]
        cadence-train eval --checkpoint DIR --fens FILE";
 
+const RUN_OPTIONS: &[&str] = &[
+    "--data",
+    "--manifest",
+    "--holdout",
+    "--out",
+    "--id",
+    "--superbatches",
+    "--batches",
+    "--result-share",
+    "--validation-positions",
+    "--hidden",
+    "--lr-schedule",
+    "--result-share-end",
+    "--from",
+    "--lr-start",
+    "--inputs",
+    "--outputs",
+    "--threads",
+    "--verify",
+];
+const VALIDATE_OPTIONS: &[&str] = &[
+    "--checkpoint",
+    "--holdout",
+    "--manifest",
+    "--validation-positions",
+    "--result-share",
+    "--score-share",
+    "--verify",
+];
+const EXPORT_OPTIONS: &[&str] = &[
+    "--checkpoint",
+    "--manifest",
+    "--provenance",
+    "--out",
+    "--scale-factor",
+];
+const BOOK_OPTIONS: &[&str] = &["--in", "--out", "--seed", "--every"];
+const OVERFIT_OPTIONS: &[&str] = &["--out", "--data", "--manifest", "--verify"];
+const EVAL_OPTIONS: &[&str] = &["--checkpoint", "--fens"];
+const REPEATED_OPTIONS: &[&str] = &["--data", "--manifest", "--checkpoint"];
+
 /// Every trainer is built from these macros, so that a checkpoint is read back by the same
 /// definition that wrote it. The order and the scales of the saved weights must be the ones the
 /// engine's loader expects.
@@ -241,13 +282,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let done = match args.split_first() {
-        Some((command, rest)) if command == "run" => flags(rest).and_then(|f| run(&f)),
-        Some((command, rest)) if command == "export" => flags(rest).and_then(|f| export(&f)),
-        Some((command, rest)) if command == "book" => flags(rest).and_then(|f| book(&f)),
-        Some((command, rest)) if command == "eval" => flags(rest).and_then(|f| eval(&f)),
-        Some((command, rest)) if command == "validate" => flags(rest).and_then(|f| validate(&f)),
-        Some((command, rest)) if command == "overfit" => flags(rest).and_then(|f| overfit(&f)),
-        _ => Err(USAGE.to_string()),
+        Some((name, words)) => dispatch(name, words),
+        None => Err(USAGE.to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -258,10 +294,21 @@ fn main() -> ExitCode {
     }
 }
 
+fn dispatch(name: &str, words: &[String]) -> Result<(), String> {
+    match name {
+        "run" => run(&flags(name, RUN_OPTIONS, words)?),
+        "export" => export(&flags(name, EXPORT_OPTIONS, words)?),
+        "book" => book(&flags(name, BOOK_OPTIONS, words)?),
+        "eval" => eval(&flags(name, EVAL_OPTIONS, words)?),
+        "validate" => validate(&flags(name, VALIDATE_OPTIONS, words)?),
+        "overfit" => overfit(&flags(name, OVERFIT_OPTIONS, words)?),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
 type Flags = BTreeMap<String, Vec<String>>;
 
-/// A name given twice keeps both values, in order.
-fn flags(args: &[String]) -> Result<Flags, String> {
+fn flags(command: &str, known: &[&str], args: &[String]) -> Result<Flags, String> {
     let mut out = Flags::new();
     let mut words = args.iter();
     while let Some(name) = words.next() {
@@ -269,7 +316,14 @@ fn flags(args: &[String]) -> Result<Flags, String> {
             .next()
             .filter(|_| name.starts_with("--"))
             .ok_or_else(|| format!("`{name}` is not a flag with a value\n{USAGE}"))?;
-        out.entry(name.clone()).or_default().push(value.clone());
+        if !known.contains(&name.as_str()) {
+            return Err(format!("`{command}` has no option `{name}`\n{USAGE}"));
+        }
+        let values = out.entry(name.clone()).or_default();
+        if !values.is_empty() && !REPEATED_OPTIONS.contains(&name.as_str()) {
+            return Err(format!("{name} is given more than once\n{USAGE}"));
+        }
+        values.push(value.clone());
     }
     Ok(out)
 }
@@ -390,6 +444,7 @@ fn run(flags: &Flags) -> Result<(), String> {
         .map(|d| d.iter().map(String::as_str).collect())
         .ok_or_else(|| format!("run needs --data\n{USAGE}"))?;
     let id = one(flags, "--id")?;
+    let holdout_name = one(flags, "--holdout")?;
     record_run(Path::new(out), &verified, share_end, layout)?;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -397,6 +452,10 @@ fn run(flags: &Flags) -> Result<(), String> {
         let (stop, out, id) = (Arc::clone(&stop), PathBuf::from(out), id.to_string());
         std::thread::spawn(move || watch(&out, &id, hidden, layout, &stop))
     };
+    println!("settings: data {data:?}, manifests {verified:?}, holdout {holdout_name:?}");
+    let (inputs, outputs) = (layout.inputs, layout.outputs);
+    println!("settings: hidden {hidden}, inputs {inputs:?}, outputs {outputs:?}, from {from:?}");
+    println!("settings: validation positions {positions}");
     println!("loader threads: {threads}");
     let settings = LocalSettings {
         threads,
@@ -852,6 +911,9 @@ fn overfit(flags: &Flags) -> Result<(), String> {
     };
     let out = PathBuf::from(one(flags, "--out")?);
     let real: Option<Vec<String>> = match (flags.get("--data"), flags.get("--manifest")) {
+        (None, None) if flags.contains_key("--verify") => {
+            return Err(format!("overfit reads --verify only with --data\n{USAGE}"));
+        }
         (None, None) => None,
         (Some(data), Some(manifests)) => {
             let paths: Vec<&Path> = data.iter().map(Path::new).collect();
