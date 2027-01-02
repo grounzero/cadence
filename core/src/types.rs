@@ -205,17 +205,6 @@ impl PromoPiece {
     pub const fn to_char(self) -> char {
         self.piece_type().to_char()
     }
-
-    #[must_use]
-    pub const fn from_char(c: char) -> Option<PromoPiece> {
-        Some(match c {
-            'n' => PromoPiece::Knight,
-            'b' => PromoPiece::Bishop,
-            'r' => PromoPiece::Rook,
-            'q' => PromoPiece::Queen,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -468,15 +457,6 @@ impl OptSquare {
     #[must_use]
     pub const fn some(sq: Square) -> OptSquare {
         OptSquare(sq.0)
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn from_option(sq: Option<Square>) -> OptSquare {
-        match sq {
-            Some(sq) => OptSquare::some(sq),
-            None => OptSquare::NONE,
-        }
     }
 
     #[inline]

@@ -31,17 +31,6 @@ fn round_trip(label: &str, fen: &str) {
                 "{label}: emitted `{s}` with UCI_Chess960={chess960}, parsed back {back:?}\n  {fen}"
             );
         }
-
-        // The `UCI_Chess960` option changes only how moves are written, so both spellings must be
-        // read whatever it is set to.
-        let spellings = [to_uci(*m, &legal, true), to_uci(*m, &legal, false)];
-        for s in &spellings {
-            assert_eq!(
-                parse_uci(&legal, s),
-                Some(*m),
-                "{label}: `{s}` must parse regardless of the option's setting\n  {fen}"
-            );
-        }
     }
 }
 

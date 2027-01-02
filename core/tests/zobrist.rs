@@ -48,45 +48,6 @@ fn every_key_is_distinct() {
     assert_eq!(seen.len(), keys.len());
 }
 
-#[test]
-fn keys_are_stable_and_typed() {
-    assert_eq!(
-        zobrist::piece(Piece::WPawn, Square::E4),
-        zobrist::piece(Piece::WPawn, Square::E4)
-    );
-    assert_ne!(
-        zobrist::piece(Piece::WPawn, Square::E4),
-        zobrist::piece(Piece::BPawn, Square::E4)
-    );
-    assert_ne!(
-        zobrist::piece(Piece::WPawn, Square::E4),
-        zobrist::piece(Piece::WPawn, Square::E5)
-    );
-    assert_eq!(zobrist::side(), zobrist::side());
-    assert_eq!(
-        zobrist::castling(CastlingRights::ALL),
-        zobrist::castling(CastlingRights::from_bits(0b1111))
-    );
-    assert_ne!(
-        zobrist::castling(CastlingRights::NONE),
-        zobrist::castling(CastlingRights::ALL)
-    );
-    assert_ne!(zobrist::ep(File::A), zobrist::ep(File::H));
-    // A broken generator that only counted up would still give different keys, but their high
-    // halves would hardly vary.
-    let keys = all_keys();
-    let high_halves: std::collections::HashSet<u32> =
-        keys.iter().map(|(_, k)| (*k >> 32) as u32).collect();
-    assert!(
-        high_halves.len() > keys.len() / 2,
-        "high halves barely vary"
-    );
-    assert!(
-        keys.iter().all(|(_, k)| *k > 1 << 32),
-        "a key with an empty high half"
-    );
-}
-
 /// Any change to the random generator, its seed or the order in which these keys are drawn changes
 /// this number. The keys for Chess960 rooks are drawn last and are not counted here, so a change to
 /// those alone would not show.

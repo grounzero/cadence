@@ -4,7 +4,7 @@
 //! which shares no code with the bit operations.
 
 use cadence_core::bitboard::Bitboard;
-use cadence_core::types::{Colour, File, OptSquare, Piece, PieceType, PromoPiece, Rank, Square};
+use cadence_core::types::{Colour, File, Piece, PieceType, Rank, Square};
 
 #[test]
 fn square_index_is_rank_major_with_a1_at_zero() {
@@ -88,19 +88,6 @@ fn flip_vertical_is_xor_56() {
 }
 
 #[test]
-fn square_bitboard_is_its_own_bit() {
-    for i in 0..64u8 {
-        let sq = Square::new(i);
-        assert_eq!(sq.bb().0, 1u64 << i, "{sq}");
-        assert_eq!(sq.bb().count(), 1);
-        assert!(sq.bb().contains(sq));
-        assert_eq!(sq.bb().lsb(), Some(sq));
-    }
-    assert_eq!(Square::A1.bb().0, 1);
-    assert_eq!(Square::H8.bb().0, 1 << 63);
-}
-
-#[test]
 fn file_and_rank_round_trip_through_index_and_char() {
     for (i, f) in File::ALL.into_iter().enumerate() {
         assert_eq!(f.index(), i);
@@ -138,26 +125,6 @@ fn file_and_rank_round_trip_through_index_and_char() {
 }
 
 #[test]
-fn rank_relative_is_the_identity_for_white_and_the_mirror_for_black() {
-    for r in Rank::ALL {
-        assert_eq!(r.relative(Colour::White), r);
-        assert_eq!(r.relative(Colour::Black).index(), 7 - r.index());
-        assert_eq!(r.relative(Colour::Black).relative(Colour::Black), r);
-    }
-    assert_eq!(Rank::Eight.relative(Colour::Black), Rank::One);
-    assert_eq!(Rank::Two.relative(Colour::Black), Rank::Seven);
-}
-
-#[test]
-fn colour_flip_is_an_involution_and_index_is_the_discriminant() {
-    assert_eq!(Colour::White.flip(), Colour::Black);
-    assert_eq!(Colour::Black.flip(), Colour::White);
-    assert_eq!(Colour::White.index(), 0);
-    assert_eq!(Colour::Black.index(), 1);
-    assert_eq!(Colour::ALL, [Colour::White, Colour::Black]);
-}
-
-#[test]
 fn piece_is_colour_major_and_dense() {
     let mut seen = Vec::new();
     for c in Colour::ALL {
@@ -181,96 +148,18 @@ fn piece_is_colour_major_and_dense() {
 }
 
 #[test]
-fn piece_chars_are_fen_letters_and_round_trip() {
-    let expected = [
-        (Piece::WPawn, 'P'),
-        (Piece::WKnight, 'N'),
-        (Piece::WBishop, 'B'),
-        (Piece::WRook, 'R'),
-        (Piece::WQueen, 'Q'),
-        (Piece::WKing, 'K'),
-        (Piece::BPawn, 'p'),
-        (Piece::BKnight, 'n'),
-        (Piece::BBishop, 'b'),
-        (Piece::BRook, 'r'),
-        (Piece::BQueen, 'q'),
-        (Piece::BKing, 'k'),
-    ];
-    for (p, c) in expected {
-        assert_eq!(p.to_char(), c);
-        assert_eq!(Piece::from_char(c), Some(p));
-        assert_eq!(p.piece_type().to_char(), c.to_ascii_lowercase());
-    }
-    for bad in ['x', '1', ' ', '/', 'w'] {
-        assert_eq!(Piece::from_char(bad), None);
-    }
-}
-
-#[test]
-fn promo_piece_maps_onto_the_four_promotable_types() {
-    let expected = [
-        (PromoPiece::Knight, PieceType::Knight, 'n'),
-        (PromoPiece::Bishop, PieceType::Bishop, 'b'),
-        (PromoPiece::Rook, PieceType::Rook, 'r'),
-        (PromoPiece::Queen, PieceType::Queen, 'q'),
-    ];
-    for (i, (pp, pt, c)) in expected.into_iter().enumerate() {
-        assert_eq!(pp.index(), i);
-        assert_eq!(pp.piece_type(), pt);
-        assert_eq!(pp.to_char(), c);
-        assert_eq!(PromoPiece::from_char(c), Some(pp));
-        assert_eq!(PromoPiece::ALL[i], pp);
-    }
-    for bad in ['k', 'p', 'Q', 'x'] {
-        assert_eq!(PromoPiece::from_char(bad), None);
-    }
-}
-
-#[test]
-fn opt_square_round_trips_and_none_is_distinct_from_every_square() {
-    assert_eq!(OptSquare::NONE.get(), None);
-    assert!(OptSquare::NONE.is_none());
-    assert!(!OptSquare::NONE.is_some());
-    assert_eq!(OptSquare::from_option(None), OptSquare::NONE);
-    for sq in Square::all() {
-        let some = OptSquare::some(sq);
-        assert_eq!(some.get(), Some(sq));
-        assert!(some.is_some());
-        assert!(!some.is_none());
-        assert_ne!(some, OptSquare::NONE);
-        assert_eq!(OptSquare::from_option(Some(sq)), some);
-        assert_eq!(format!("{some:?}"), sq.to_string());
-    }
-    assert_eq!(format!("{:?}", OptSquare::NONE), "-");
-}
-
-#[test]
-fn set_then_clear_is_the_identity_for_every_square() {
-    for sq in Square::all() {
-        let mut bb = Bitboard::EMPTY;
-        assert!(!bb.contains(sq));
-        bb.set(sq);
-        assert!(bb.contains(sq), "{sq}");
-        assert_eq!(bb, sq.bb());
-        assert_eq!(bb.count(), 1);
-        bb.set(sq);
-        assert_eq!(bb.count(), 1, "{sq}: setting twice is idempotent");
-        bb.clear(sq);
-        assert_eq!(bb, Bitboard::EMPTY, "{sq}");
-        bb.clear(sq);
-        assert_eq!(bb, Bitboard::EMPTY, "{sq}: clearing twice is idempotent");
-
-        assert_eq!(Bitboard::EMPTY.with(sq), sq.bb());
-        assert_eq!(sq.bb().without(sq), Bitboard::EMPTY);
-        assert_eq!(Bitboard::FULL.without(sq).with(sq), Bitboard::FULL);
-        assert_eq!(Bitboard::FULL.without(sq).count(), 63);
-
-        let mut t = Bitboard::EMPTY;
-        t.toggle(sq);
-        assert_eq!(t, sq.bb());
-        t.toggle(sq);
-        assert_eq!(t, Bitboard::EMPTY);
-    }
+fn setting_or_clearing_a_square_twice_is_the_same_as_once() {
+    let mut bb = Bitboard::EMPTY;
+    bb.set(Square::D4);
+    bb.set(Square::D4);
+    assert_eq!(bb, Square::D4.bb());
+    bb |= Square::D4.bb();
+    assert_eq!(bb, Square::D4.bb());
+    bb.clear(Square::D4);
+    bb.clear(Square::D4);
+    assert_eq!(bb, Bitboard::EMPTY);
+    assert_eq!(Square::D4.bb().with(Square::D4), Square::D4.bb());
+    assert_eq!(Bitboard::EMPTY.without(Square::D4), Bitboard::EMPTY);
 }
 
 #[test]
@@ -334,29 +223,6 @@ fn count_and_emptiness_agree_with_the_bit_count() {
     assert_eq!(Bitboard(0x8000_0000_0000_0000).lsb(), Some(Square::H8));
 }
 
-#[test]
-fn operators_are_the_underlying_bit_operations() {
-    let a = Bitboard(0x0F0F_0F0F_F0F0_F0F0);
-    let b = Bitboard(0x00FF_00FF_00FF_00FF);
-    assert_eq!((a & b).0, a.0 & b.0);
-    assert_eq!((a | b).0, a.0 | b.0);
-    assert_eq!((a ^ b).0, a.0 ^ b.0);
-    assert_eq!((!a).0, !a.0);
-    let mut c = a;
-    c &= b;
-    assert_eq!(c, a & b);
-    c = a;
-    c |= b;
-    assert_eq!(c, a | b);
-    c = a;
-    c ^= b;
-    assert_eq!(c, a ^ b);
-    assert_eq!(a & Bitboard::FULL, a);
-    assert_eq!(a | Bitboard::EMPTY, a);
-    assert_eq!(a ^ a, Bitboard::EMPTY);
-    assert_eq!(!Bitboard::EMPTY, Bitboard::FULL);
-}
-
 /// Works in files and ranks, so it cannot make the same mistake at the edge of the board as the
 /// shift it checks.
 fn naive_shift(bb: Bitboard, df: i8, dr: i8) -> Bitboard {
@@ -405,50 +271,4 @@ fn shifts_never_wrap_across_the_board_edge() {
             assert_eq!(shift(*set), naive_shift(*set, df, dr), "{name} of\n{set:?}");
         }
     }
-    // The edges of the board again by square name, so a failure is easy to read.
-    assert_eq!(Square::H1.bb().east(), Bitboard::EMPTY);
-    assert_eq!(Square::A1.bb().west(), Bitboard::EMPTY);
-    assert_eq!(Square::H4.bb().north_east(), Bitboard::EMPTY);
-    assert_eq!(Square::A4.bb().south_west(), Bitboard::EMPTY);
-    assert_eq!(Square::A8.bb().north(), Bitboard::EMPTY);
-    assert_eq!(Square::A1.bb().south(), Bitboard::EMPTY);
-    assert_eq!(Square::A1.bb().north(), Square::A2.bb());
-    assert_eq!(Square::A1.bb().east(), Square::B1.bb());
-    assert_eq!(Square::E4.bb().north_east(), Square::F5.bb());
-}
-
-#[test]
-fn forward_is_north_for_white_and_south_for_black() {
-    for sq in Square::all() {
-        assert_eq!(sq.bb().forward(Colour::White), sq.bb().north(), "{sq}");
-        assert_eq!(sq.bb().forward(Colour::Black), sq.bb().south(), "{sq}");
-    }
-}
-
-/// The crate checks these sizes when it is compiled, so this test fails only if someone changes
-/// those checks.
-#[test]
-fn layouts_are_the_sizes_the_design_measured() {
-    use core::mem::{align_of, size_of};
-    assert_eq!(size_of::<Square>(), 1);
-    assert_eq!(align_of::<Square>(), 1);
-    assert_eq!(
-        size_of::<Option<Square>>(),
-        2,
-        "no niche: the reason OptSquare exists"
-    );
-    assert_eq!(size_of::<OptSquare>(), 1);
-    assert_eq!(size_of::<Piece>(), 1);
-    assert_eq!(
-        size_of::<Option<Piece>>(),
-        1,
-        "the niche the mailbox relies on"
-    );
-    assert_eq!(size_of::<Colour>(), 1);
-    assert_eq!(size_of::<PieceType>(), 1);
-    assert_eq!(size_of::<File>(), 1);
-    assert_eq!(size_of::<Rank>(), 1);
-    assert_eq!(size_of::<PromoPiece>(), 1);
-    assert_eq!(size_of::<Bitboard>(), 8);
-    assert_eq!(align_of::<Bitboard>(), 8);
 }

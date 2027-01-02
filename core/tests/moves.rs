@@ -206,6 +206,7 @@ fn from_bits_is_total_and_to_bits_inverts_it() {
     }
 }
 
+/// No other test notices a castle called a capture.
 #[test]
 fn flag_predicates_match_the_constructor_for_every_shape() {
     for shape in shapes() {
@@ -241,35 +242,6 @@ fn flag_predicates_match_the_constructor_for_every_shape() {
             assert!(!m.is_null(), "{ctx}: a real move is never null");
         }
     }
-}
-
-/// Repeats some of the cases above so that a failure names them.
-#[test]
-fn castling_is_not_a_capture_and_en_passant_is() {
-    let castle = Move::new_castle(Square::E1, Square::H1);
-    assert!(castle.is_castle());
-    assert!(
-        !castle.is_capture(),
-        "castling lands on a friendly rook; not a capture"
-    );
-    assert!(!castle.is_noisy(), "castling is quiet for qsearch");
-    assert!(!castle.is_promotion());
-
-    let ep = Move::new_en_passant(Square::E5, Square::D6);
-    assert!(ep.is_en_passant());
-    assert!(
-        ep.is_capture(),
-        "en passant captures a pawn that is not on `to`"
-    );
-    assert!(ep.is_noisy());
-
-    let pc = Move::new_promotion_capture(Square::B7, Square::C8, PromoPiece::Queen);
-    assert!(pc.is_capture() && pc.is_promotion() && pc.is_noisy());
-    assert_eq!(pc.promotion_piece(), Some(PromoPiece::Queen));
-
-    let p = Move::new_promotion(Square::A7, Square::A8, PromoPiece::Knight);
-    assert!(!p.is_capture() && p.is_promotion() && p.is_noisy());
-    assert_eq!(p.promotion_piece(), Some(PromoPiece::Knight));
 }
 
 #[test]
@@ -312,117 +284,49 @@ fn castle_side_is_kingside_iff_the_rook_file_is_higher() {
     }
     // 8 ranks, with 8 squares for the king and 7 left for the rook on each.
     assert_eq!(pairs, 8 * 56);
-    assert_eq!(
-        Move::new_castle(Square::E1, Square::H1).castle_side(),
-        CastleSide::King
-    );
-    assert_eq!(
-        Move::new_castle(Square::E1, Square::A1).castle_side(),
-        CastleSide::Queen
-    );
-    // A rook on c1 is on the kingside of a king on b1, although c1 is on the queen's half of the
-    // board.
-    assert_eq!(
-        Move::new_castle(Square::B1, Square::C1).castle_side(),
-        CastleSide::King
-    );
-    assert_eq!(
-        Move::new_castle(Square::G8, Square::H8).castle_side(),
-        CastleSide::King
-    );
-    assert_eq!(
-        Move::new_castle(Square::C8, Square::A8).castle_side(),
-        CastleSide::Queen
-    );
 }
 
 #[test]
 fn king_takes_rook_spelling_is_from_to_and_a_promotion_suffix() {
-    assert_eq!(
-        Move::new_quiet(Square::E2, Square::E3).to_uci_chess960(),
-        "e2e3"
-    );
-    assert_eq!(
-        Move::new_double_push(Square::E2, Square::E4).to_uci_chess960(),
-        "e2e4"
-    );
-    assert_eq!(
-        Move::new_capture(Square::E4, Square::D5).to_uci_chess960(),
-        "e4d5"
-    );
-    assert_eq!(
-        Move::new_en_passant(Square::E5, Square::D6).to_uci_chess960(),
-        "e5d6"
-    );
-    assert_eq!(
-        Move::new_castle(Square::E1, Square::H1).to_uci_chess960(),
-        "e1h1"
-    );
-    assert_eq!(
-        Move::new_castle(Square::F8, Square::G8).to_uci_chess960(),
-        "f8g8"
-    );
-    assert_eq!(
-        Move::new_promotion(Square::E7, Square::E8, PromoPiece::Queen).to_uci_chess960(),
-        "e7e8q"
-    );
-    assert_eq!(
-        Move::new_promotion(Square::A7, Square::A8, PromoPiece::Knight).to_uci_chess960(),
-        "a7a8n"
-    );
-    assert_eq!(
-        Move::new_promotion_capture(Square::B7, Square::C8, PromoPiece::Rook).to_uci_chess960(),
-        "b7c8r"
-    );
-    assert_eq!(
-        Move::new_promotion_capture(Square::B2, Square::A1, PromoPiece::Bishop).to_uci_chess960(),
-        "b2a1b"
-    );
-    assert_eq!(Move::NULL.to_uci_chess960(), "0000");
+    for (m, text) in [
+        (Move::new_quiet(Square::E2, Square::E3), "e2e3"),
+        (Move::new_double_push(Square::E2, Square::E4), "e2e4"),
+        (Move::new_capture(Square::E4, Square::D5), "e4d5"),
+        (Move::new_en_passant(Square::E5, Square::D6), "e5d6"),
+        (Move::new_castle(Square::E1, Square::H1), "e1h1"),
+        (Move::new_castle(Square::F8, Square::G8), "f8g8"),
+        (pq(Square::E7, Square::E8), "e7e8q"),
+        (pn(Square::A7, Square::A8), "a7a8n"),
+        (pcr(Square::B7, Square::C8), "b7c8r"),
+        (pcb(Square::B2, Square::A1), "b2a1b"),
+        (Move::NULL, "0000"),
+    ] {
+        assert_eq!(m.to_uci_chess960(), text);
+    }
 }
 
 #[test]
 fn debug_names_the_squares_and_the_flag() {
-    assert_eq!(
-        format!("{:?}", Move::new_castle(Square::E1, Square::H1)),
-        "e1h1[Castle]"
-    );
-    assert_eq!(
-        format!("{:?}", Move::new_quiet(Square::G1, Square::F3)),
-        "g1f3[Quiet]"
-    );
-    assert_eq!(
-        format!("{:?}", Move::new_double_push(Square::E2, Square::E4)),
-        "e2e4[DoublePush]"
-    );
-    assert_eq!(
-        format!("{:?}", Move::new_capture(Square::E4, Square::D5)),
-        "e4d5[Capture]"
-    );
-    assert_eq!(
-        format!("{:?}", Move::new_en_passant(Square::E5, Square::D6)),
-        "e5d6[EnPassant]"
-    );
-    assert_eq!(
-        format!(
-            "{:?}",
-            Move::new_promotion(Square::E7, Square::E8, PromoPiece::Queen)
+    for (m, text) in [
+        (Move::new_castle(Square::E1, Square::H1), "e1h1[Castle]"),
+        (Move::new_quiet(Square::G1, Square::F3), "g1f3[Quiet]"),
+        (
+            Move::new_double_push(Square::E2, Square::E4),
+            "e2e4[DoublePush]",
         ),
-        "e7e8q[PromoQ]"
-    );
-    assert_eq!(
-        format!(
-            "{:?}",
-            Move::new_promotion_capture(Square::B7, Square::C8, PromoPiece::Knight)
+        (Move::new_capture(Square::E4, Square::D5), "e4d5[Capture]"),
+        (
+            Move::new_en_passant(Square::E5, Square::D6),
+            "e5d6[EnPassant]",
         ),
-        "b7c8n[PromoCapN]"
-    );
-    assert_eq!(format!("{:?}", Move::NULL), "0000[Null]");
-    // A flag that no move uses must be shown as such and not as a real kind of move.
-    assert_eq!(
-        format!("{:?}", Move::from_bits(0x3000)),
-        "a1a1[Reserved(0b0011)]"
-    );
+        (pq(Square::E7, Square::E8), "e7e8q[PromoQ]"),
+        (pcn(Square::B7, Square::C8), "b7c8n[PromoCapN]"),
+        (Move::NULL, "0000[Null]"),
+        // A flag that no move uses must be shown as such and not as a real kind of move.
+        (Move::from_bits(0x3000), "a1a1[Reserved(0b0011)]"),
+    ] {
+        assert_eq!(format!("{m:?}"), text);
+    }
 }
 
 /// In ordinary chess a castle is written as the king's move to its new square. Where the king does

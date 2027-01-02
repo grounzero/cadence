@@ -4,7 +4,7 @@
 
 use core::fmt;
 use core::mem::{align_of, size_of};
-use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
+use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXorAssign, Not};
 
 use crate::types::{Colour, File, Rank, Square};
 
@@ -112,11 +112,6 @@ impl Bitboard {
     }
 
     #[inline]
-    pub fn toggle(&mut self, sq: Square) {
-        self.0 ^= sq.bb().0;
-    }
-
-    #[inline]
     pub fn pop_lsb(&mut self) -> Option<Square> {
         if self.0 == 0 {
             return None;
@@ -199,14 +194,6 @@ impl BitOr for Bitboard {
     #[inline]
     fn bitor(self, rhs: Bitboard) -> Bitboard {
         Bitboard(self.0 | rhs.0)
-    }
-}
-
-impl BitXor for Bitboard {
-    type Output = Bitboard;
-    #[inline]
-    fn bitxor(self, rhs: Bitboard) -> Bitboard {
-        Bitboard(self.0 ^ rhs.0)
     }
 }
 

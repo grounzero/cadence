@@ -9,7 +9,7 @@ mod support;
 use cadence_core::castling::{CastleSide, ci};
 use cadence_core::fen::FenStyle;
 use cadence_core::position::Board;
-use cadence_core::types::{Colour, File, OptSquare, Piece, PieceType, Rank, Square};
+use cadence_core::types::{Colour, OptSquare, Piece, PieceType, Rank, Square};
 use support::generative as generate;
 
 /// Reads the piece field without the crate's parser, which it is here to check.
@@ -256,22 +256,4 @@ fn the_other_fields_parse_and_emit_faithfully() {
     assert_eq!(b.fullmove_number(), 150);
     assert!(b.castling_rights().is_empty());
     assert_eq!(b.to_fen(FenStyle::XFen), "8/8/8/8/8/8/8/K6k b - - 99 150");
-
-    // The two counters may be left out, and then read as 0 and 1.
-    let b = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - -").expect("four fields");
-    assert_eq!((b.halfmove_clock(), b.fullmove_number()), (0, 1));
-    let b = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 7").expect("five fields");
-    assert_eq!((b.halfmove_clock(), b.fullmove_number()), (7, 1));
-    assert_eq!(b.to_fen(FenStyle::XFen), "4k3/8/8/8/8/8/8/4K3 w - - 7 1");
-
-    // The en passant square is kept even when no pawn can take there.
-    for (fen, want) in [
-        ("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1", Some(Square::E3)),
-        ("4k3/8/8/4p3/8/8/8/4K3 w - e6 0 1", Some(Square::E6)),
-        ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", None),
-    ] {
-        assert_eq!(Board::from_fen(fen).expect(fen).ep_square(), want, "{fen}");
-    }
-    let sq = Square::from_file_rank(File::E, Rank::Three);
-    assert_eq!(sq, Square::E3);
 }

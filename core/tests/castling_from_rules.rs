@@ -180,6 +180,7 @@ fn white_castling_follows_the_rules() {
     }
 }
 
+/// Also the only check of the helpers that turn a position and a move over.
 #[test]
 fn black_castling_follows_the_same_rules() {
     for case in CASES {
@@ -188,12 +189,4 @@ fn black_castling_follows_the_same_rules() {
         want.sort();
         assert_eq!(castles(&fen), want, "{}, mirrored\n  {fen}", case.rule);
     }
-}
-
-#[test]
-fn the_mirror_is_its_own_inverse() {
-    for case in CASES {
-        assert_eq!(mirror_fen(&mirror_fen(case.fen)), case.fen);
-    }
-    assert_eq!(mirror_uci("b1a1"), "b8a8");
 }

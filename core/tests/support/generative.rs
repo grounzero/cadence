@@ -24,7 +24,7 @@ const KNIGHT_PLACEMENTS: [(usize, usize); 10] = [
 ];
 
 /// The back rank of start array `n` in Scharnagl's numbering, where 518 is the ordinary one.
-/// `scharnagl_matches_the_corpus` checks it against the perft corpus.
+/// `chess960.rs` compares it with the engine's own for every array.
 #[must_use]
 pub fn scharnagl(n: u32) -> String {
     assert!(n < 960, "{n} is not a Chess960 start position");

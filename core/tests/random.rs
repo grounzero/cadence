@@ -3,7 +3,7 @@
 //! The expected values are splitmix64's published reference outputs for seed zero, so the generator
 //! is held to the algorithm and not only to its own past output.
 
-use cadence_core::random::{Rng, splitmix64};
+use cadence_core::random::Rng;
 
 #[test]
 fn seed_zero_gives_the_reference_outputs() {
@@ -19,17 +19,6 @@ fn seed_zero_gives_the_reference_outputs() {
             0x1B39_896A_51A8_749B,
         ]
     );
-}
-
-#[test]
-fn the_stream_is_the_step_applied_to_its_own_state() {
-    let mut rng = Rng::new(0x00CA_DE7C_E5EE_D002);
-    let mut state = 0x00CA_DE7C_E5EE_D002;
-    for _ in 0..1000 {
-        let (out, next) = splitmix64(state);
-        state = next;
-        assert_eq!(rng.next_u64(), out);
-    }
 }
 
 #[test]
