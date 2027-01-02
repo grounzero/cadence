@@ -528,81 +528,25 @@ jobs:
           echo "$out" | grep -qx 'readyok' || { echo "::error::no readyok"; exit 1; }
           bash .github/check-uci-options.sh ./target/release/cadence
 
-      # Runs the engine's tests again, and those that start the engine now start the binary that
-      # ships and not the test build, which has the counters on. The tests that read a line only the
-      # counters print are skipped by name, and the number of skips is checked below.
+      # Those that start the engine now start the binary that ships, and not the test build.
       - name: Engine tests against the release binary
         if: env.CI_FULL == 'true'
-        shell: bash
         timeout-minutes: 30
-        run: |
-          bin="$PWD/target/release/cadence"
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
-          # All three read lines that only a test build prints.
-          skip=go::every_search_thread_is_given_the_primary_s_limits_and_tunables
-          skip2=every_thread_s_histories_come_back_for_the_next_go
-          skip3=go::one_thread_s_search_is_given_what_a_group_s_primary_is
-          # Here a pull request runs only the slow files and those that start the engine, so that no
-          # other test runs twice. Main and the nightly run every file, which catches one that this
-          # misses.
-          targets=(--lib --bins)
-          [ "$GITHUB_EVENT_NAME" != pull_request ] || targets=()
-          for f in engine/tests/*.rs; do
-            n=$(basename "$f" .rs)
-            # This file needs a build that lists the tunables, and runs against one further down.
-            [ "$n" != tune ] || continue
-            # A test file split into parts keeps them in a directory of its own name.
-            if [ "$GITHUB_EVENT_NAME" != pull_request ] \
-              || grep -qsE 'binary\(\)|talk(_bytes)?\(|Engine::|Command::new' "$f" "engine/tests/$n"/*.rs \
-              || case " $SLOW_TESTS " in *" $n "*) true ;; *) false ;; esac; then
-              targets+=(--test "$n")
-            fi
-          done
-          echo "release-binary pass: ${targets[*]}"
-          listed=$(cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG -- --list 2>/dev/null \
-            | grep -c ': test$')
-          CADENCE_BIN="$bin" cargo test --locked -p cadence-engine "${targets[@]}" $CONFIG_ARG \
-            -- --exact --skip "$skip" --skip "$skip2" --skip "$skip3" 2>&1 | tee release-uci.log
-          status=${PIPESTATUS[0]}
-          read -r passed ignored skipped < <(grep -h '^test result:' release-uci.log \
-            | awk '{p += $4; i += $8; s += $12} END {print p + 0, i + 0, s + 0}')
-          echo "### Engine tests on the release binary" >> "$GITHUB_STEP_SUMMARY"
-          echo "$passed passed, $ignored ignored, $skipped skipped, of $listed" >> "$GITHUB_STEP_SUMMARY"
-          [ "$status" -eq 0 ] || exit "$status"
-          [ "$skipped" -eq 3 ] || { echo "::error::the skips matched $skipped tests and not three"; exit 1; }
-          [ $((passed + ignored + skipped)) -eq "$listed" ] \
-            || { echo "::error::$passed passed, $ignored ignored and $skipped skipped of $listed"; exit 1; }
+        run: >-
+          bash .github/test-release-binary.sh tests "$PWD/target/release/cadence"
+          ${{ github.event_name == 'pull_request' && 'started' || 'every' }}
 
-      # Sends random UCI commands at one thread and at four, first to the test build, whose debug
-      # assertions are on, and then to the binary that ships. A pull request sends them for half as
-      # long as main does, and the nightly run for the longest.
+      # The test build comes first because its debug assertions are on.
       - name: UCI stress at one thread and four
         if: env.CI_FULL == 'true'
-        shell: bash
         timeout-minutes: 30
         env:
           TEST_SECS: ${{ github.event_name == 'schedule' && 120 || github.event_name == 'pull_request' && 15 || 30 }}
           RELEASE_SECS: ${{ github.event_name == 'schedule' && 300 || github.event_name == 'pull_request' && 30 || 60 }}
         run: |
-          bin="$PWD/target/release/cadence"
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin.exe"); fi
           echo "### UCI stress" >> "$GITHUB_STEP_SUMMARY"
-          for build in test release; do
-            if [ "$build" = release ]; then
-              export CADENCE_BIN="$bin" CADENCE_STRESS_SECS="$RELEASE_SECS"
-            else
-              unset CADENCE_BIN
-              export CADENCE_STRESS_SECS="$TEST_SECS"
-            fi
-            cargo test --locked -p cadence-engine --test uci_stream $CONFIG_ARG \
-              -- --ignored --test-threads 1 --nocapture 2>&1 | tee "stress-$build.log"
-            status=${PIPESTATUS[0]}
-            grep -h -e ' streams, ' -e '^test result:' "stress-$build.log" \
-              | sed "s/^/$build build: /" >> "$GITHUB_STEP_SUMMARY" || true
-            [ "$status" -eq 0 ] || exit "$status"
-            grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored' "stress-$build.log" \
-              || { echo "::error::the $build build's stress run did not pass both thread counts"; exit 1; }
-          done
+          bash .github/test-release-binary.sh stress "$TEST_SECS"
+          bash .github/test-release-binary.sh stress "$RELEASE_SECS" "$PWD/target/release/cadence"
 
       # The bench's node count depends on the code alone, so every runner must give the one in
       # bench.txt. A commit that changes bench.txt must also declare it in a `Bench: <n>` line,
