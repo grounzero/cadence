@@ -76,7 +76,7 @@ pub struct Request {
     pub manifests: Vec<PathBuf>,
     pub out: PathBuf,
     pub every: u32,
-    /// Binpacks hold out one chain in this many, or one in `BINPACK_EVERY` if it is not given.
+    /// Binpacks hold out one block in every run of this many, or of `BINPACK_EVERY` if not given.
     pub binpack_every: Option<u32>,
     pub shuffle_seed: u64,
     pub standard_share: Option<u8>,

@@ -1846,10 +1846,13 @@ fn stem960(fen: &str) -> Vec<u8> {
 #[test]
 fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() {
     let dir = scratch("binpack960");
-    let stems: Vec<u8> = (0..24).flat_map(|n| stem960(&dfrc_fen(n, n))).collect();
-    let mut bytes = b"BINP".to_vec();
-    bytes.extend(u32::try_from(stems.len()).expect("small").to_le_bytes());
-    bytes.extend(stems);
+    let mut bytes: Vec<u8> = Vec::new();
+    for half in [0..12, 12..24] {
+        let stems: Vec<u8> = half.flat_map(|n| stem960(&dfrc_fen(n, n))).collect();
+        bytes.extend(b"BINP");
+        bytes.extend(u32::try_from(stems.len()).expect("small").to_le_bytes());
+        bytes.extend(stems);
+    }
     let chess960 = dir.join("starts.c960.binpack");
     std::fs::write(&chess960, bytes).expect("writes");
     let standard = dir.join("example.binpack");
@@ -1888,7 +1891,7 @@ fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() 
     assert_eq!(kept("uniform"), 20, "{written}");
     assert_eq!(kept("standard"), 2, "{written}");
     assert!(written.contains("\nbinpack960\t"), "{written}");
-    let rule = "\nholdout-binpack\tone chain in 2, ";
+    let rule = "\nholdout-binpack\tone block of each 2 in a row, ";
     assert!(written.contains(rule), "{written}");
     assert!(
         written.contains("undone to the expected-score difference Q"),
@@ -1898,6 +1901,7 @@ fn chess960_binpack_positions_stand_in_for_the_games_beside_a_matched_binpack() 
         text.contains("chains 24 positions 24, stopped once the count was kept"),
         "{text}"
     );
+    assert!(text.contains("; blocks held out 1 of 2"), "{text}");
 }
 
 /// Every filter whose choices depend on the order of the games is on, because those are the ones

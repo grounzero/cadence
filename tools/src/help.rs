@@ -146,8 +146,9 @@ binpack positions as they are.
       keep at most N binpack positions, or as many as the games and any Chess960
       binpacks gave
   --binpack-every N
-      send one chain in N of every binpack file to the holdout (by default 200),
-      drawn by its place in its file
+      send one whole block of each N in a row to the holdout, in every binpack
+      file (by default 200), its place drawn from the seed and the file; a file
+      or a read that ends before that block gives the holdout nothing
 
 Chess960 binpack files are read the same way, after the games and before the
 other binpacks, and their positions are counted with the games' Chess960 starts.

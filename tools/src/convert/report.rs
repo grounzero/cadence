@@ -492,7 +492,7 @@ pub(super) fn manifest(
         let every = request.binpack_every.unwrap_or(BINPACK_EVERY);
         let _ = writeln!(
             text,
-            "holdout-binpack\tone chain in {every}, drawn by its place in its file"
+            "holdout-binpack\tone block of each {every} in a row, drawn from the seed and the file"
         );
     }
     let share = request

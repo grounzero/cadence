@@ -15,7 +15,7 @@ use cadence_dataset::filter::{dropped, ply_band};
 use cadence_dataset::sha256::{Sha256, hex, sha256};
 use cadence_dataset::trainer::{self, DRAW, LOSS, WIN};
 
-use super::counts::{Counts, Kept, KeySet, PIECE_ROWS, check_holdout};
+use super::counts::{Counts, Kept, KeySet, PIECE_ROWS};
 use super::filter::{Candidate, copy_key, count_dropped, input_key, keep};
 use super::{BINPACK_EVERY, Request, Scale};
 
@@ -50,8 +50,8 @@ struct Reading {
     draw: Draw,
 }
 
-/// Chooses a chain by its place in its file, because most chains may open on one position and a
-/// choice by position would then take all of them or none.
+/// Chooses one whole block of each `every` in a row, because a game's chains stand together and a
+/// choice chain by chain would train on part of a game whose other part is held out.
 #[derive(Clone, Copy)]
 struct Draw {
     seed: u64,
@@ -68,10 +68,20 @@ impl Draw {
         }
     }
 
-    fn holds(self, block: u64, chain: u64) -> bool {
-        let place = splitmix64(self.seed ^ block).0 ^ chain;
-        splitmix64(place).0.is_multiple_of(u64::from(self.every))
+    fn holds(self, block: u64) -> bool {
+        let every = u64::from(self.every);
+        block % every == splitmix64(self.seed ^ (block / every)).0 % every
     }
+}
+
+fn check_blocks(blocks: u64, held: u64, every: u32) -> Result<(), String> {
+    let each = u64::from(every);
+    if (blocks / each..=blocks.div_ceil(each)).contains(&held) {
+        return Ok(());
+    }
+    Err(format!(
+        "the holdout took {held} of {blocks} blocks, where one of each {every} was asked for"
+    ))
 }
 
 pub(super) struct Read {
@@ -84,6 +94,8 @@ pub(super) struct Read {
     cut: u64,
     chains: u64,
     positions: u64,
+    blocks: u64,
+    held: u64,
     /// Set when enough positions were kept, even if the file ended at the same time.
     stopped: bool,
     /// In the order `CHECKS` gives. Score differences read with the wrong sign raise the second,
@@ -102,7 +114,7 @@ impl Read {
             "{} {} sha256 of the bytes read {} bytes {} cut-block-bytes-unread {} chains {} \
              positions {}, {end}; scores leaning to a decided result {} and against it {}, \
              past the full scale {}; consecutive scores of opposite sign or zero {} and of the \
-             same sign {}; positions holding the skip value {}",
+             same sign {}; positions holding the skip value {}; blocks held out {} of {}",
             self.tag(),
             self.path.display(),
             self.sha256,
@@ -115,7 +127,9 @@ impl Read {
             self.checks[2],
             self.checks[3],
             self.checks[4],
-            self.checks[5]
+            self.checks[5],
+            self.held,
+            self.blocks
         )
     }
 
@@ -250,13 +264,15 @@ fn read_file(
         cut: 0,
         chains: 0,
         positions: 0,
+        blocks: 0,
+        held: 0,
         stopped: false,
         checks: [0; CHECKS],
     };
     let full = request.threads.max(1) * BLOCKS_PER_THREAD;
     let every = request.binpack_every.unwrap_or(BINPACK_EVERY);
     let mut ended = false;
-    let (mut number, mut draw) = (0, None);
+    let (mut number, mut held, mut draw) = (0, 0, None);
     while !ended && !read.stopped {
         let mut blocks = Vec::with_capacity(full);
         while blocks.len() < full {
@@ -264,7 +280,8 @@ fn read_file(
                 Block::Whole(bytes) => {
                     hash.update(&bytes);
                     read.bytes += bytes.len() as u64;
-                    draw.get_or_insert_with(|| Draw::new(request.shuffle_seed, every, &bytes));
+                    let first = || Draw::new(request.shuffle_seed, every, &bytes);
+                    held += u64::from(draw.get_or_insert_with(first).holds(number));
                     blocks.push((number, bytes));
                     number += 1;
                 }
@@ -301,11 +318,11 @@ fn read_file(
                 break;
             }
         }
-        check_holdout(counts.games, counts.held_games, every)
-            .map_err(|e| format!("{shown}: {e}"))?;
+        check_blocks(number, held, every).map_err(|e| format!("{shown}: {e}"))?;
         read.stopped |= counts.train + counts.holdout >= want;
     }
     read.sha256 = hex(&hash.finish());
+    (read.blocks, read.held) = (number, held);
     Ok(read)
 }
 
@@ -349,10 +366,10 @@ fn decode_all(request: &Request, reading: Reading, blocks: &[(u64, Vec<u8>)]) ->
 fn decode(request: &Request, reading: Reading, number: u64, block: &[u8]) -> Decoded {
     let mut counts = Counts::new();
     let (mut found, mut checks) = (Vec::new(), [0; CHECKS]);
-    let (mut held, mut this_chain, mut previous) = (false, BTreeSet::new(), None);
+    let held = reading.draw.holds(number);
+    let (mut this_chain, mut previous) = (BTreeSet::new(), None);
     format::walk(block, &mut |p: &Position| {
         if p.first {
-            held = reading.draw.holds(number, counts.games);
             counts.games += 1;
             counts.held_games += u64::from(held);
             this_chain.clear();
@@ -443,39 +460,52 @@ mod tests {
     use cadence_core::position::Board;
 
     use super::super::args::request_from;
-    use super::super::counts::check_holdout;
     use super::format::{EXAMPLE, NO_SCORE, Position};
     use super::{CHECKS, Draw, FULL, Reading, STANDARD, Scale};
-    use super::{check, decode, label, ln, plain, plain_q, score_of};
+    use super::{check, check_blocks, decode, label, ln, plain, plain_q, score_of};
 
     #[test]
-    fn chains_from_one_start_are_held_out_at_the_share_asked_for() {
+    fn one_block_of_each_run_is_held_out_with_every_chain_in_it() {
+        let mut chain = EXAMPLE[8..].to_vec();
+        chain[29] = 20;
         let mut block = EXAMPLE[..8].to_vec();
-        block.extend(EXAMPLE[8..].repeat(500));
+        block.extend(chain.repeat(5));
         for seed in [0x5332_0000_0000_0002, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
             let flags = format!("--manifest m --out o --shuffle-seed {seed:x}");
             let flags: Vec<String> = flags.split(' ').map(String::from).collect();
             let request = request_from(&flags).expect("a request");
+            let draw = Draw::new(seed, 10, &block);
             let reading = Reading {
                 kind: STANDARD,
                 scale: Scale::Q,
-                draw: Draw::new(seed, 10, &block),
+                draw,
             };
-            let held = (0..4).map(|number| {
-                let (counts, ..) = decode(&request, reading, number, &block).expect("decodes");
-                counts.held_games
-            });
-            assert_eq!(check_holdout(2_000, held.sum(), 10), Ok(()), "{seed:x}");
+            for run in 0..4 {
+                let held = (run * 10..run * 10 + 10).filter(|&n| draw.holds(n));
+                assert_eq!(held.count(), 1, "{seed:x} {run}");
+            }
+            let mut blocks = 0;
+            for n in 0..35 {
+                let (counts, found, _) = decode(&request, reading, n, &block).expect("decodes");
+                let held = draw.holds(n);
+                blocks += u64::from(held);
+                assert_eq!(counts.held_games, u64::from(held) * 5, "{seed:x} {n}");
+                assert_eq!(found.len(), 10, "{seed:x} {n}");
+                assert!(found.iter().all(|c| c.held == held), "{seed:x} {n}");
+            }
+            assert_eq!(check_blocks(35, blocks, 10), Ok(()), "{seed:x}");
+            assert!(check_blocks(35, blocks + 2, 10).is_err(), "{seed:x}");
         }
     }
 
     #[test]
-    fn two_files_hold_out_chains_at_different_places() {
-        let held = |file: &[u8]| -> Vec<bool> {
-            let draw = Draw::new(5, 10, file);
-            (0..1_000).map(|n| draw.holds(n / 100, n % 100)).collect()
+    fn the_block_held_out_differs_by_file_and_by_seed() {
+        let held = |seed: u64, file: &[u8]| -> Vec<bool> {
+            let draw = Draw::new(seed, 10, file);
+            (0..1_000).map(|n| draw.holds(n)).collect()
         };
-        assert_ne!(held(b"one"), held(b"two"));
+        assert_ne!(held(5, b"one"), held(5, b"two"));
+        assert_ne!(held(5, b"one"), held(6, b"one"));
     }
 
     #[test]
