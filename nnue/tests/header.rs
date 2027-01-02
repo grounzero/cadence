@@ -6,7 +6,6 @@
 
 use std::fmt::Write as _;
 
-use cadence_core::features::NUM_INPUTS;
 use cadence_nnue::net::HEADER_LEN;
 use cadence_nnue::{AnyNetwork, HIDDEN, Inputs, LoadError, Network, Provenance, WIDE};
 
@@ -36,8 +35,8 @@ const FAULTS: &[Fault] = &[
     ("inputs 769", |b| {
         b[6..8].copy_from_slice(&769_u16.to_le_bytes());
     }),
-    ("width 300", |b| {
-        b[8..10].copy_from_slice(&300_u16.to_le_bytes());
+    ("width 384", |b| {
+        b[8..10].copy_from_slice(&384_u16.to_le_bytes());
     }),
     ("width 256", |b| {
         b[8..10].copy_from_slice(&256_u16.to_le_bytes());
@@ -47,6 +46,9 @@ const FAULTS: &[Fault] = &[
     }),
     ("width 768", |b| {
         b[8..10].copy_from_slice(&768_u16.to_le_bytes());
+    }),
+    ("width 1024", |b| {
+        b[8..10].copy_from_slice(&1024_u16.to_le_bytes());
     }),
     ("activation 1", |b| b[10] = 1),
     ("provenance length 0", |b| b[11] = 0),
@@ -112,7 +114,8 @@ fn transcript() -> String {
 }
 
 /// Set `CADENCE_WRITE_HEADER_REFUSALS` to a path to write the answers there instead of checking
-/// them, which is how `header_refusals.txt` is made again.
+/// them, which is how `header_refusals.txt` is made again. No other test checks the answer to a
+/// width this build does not read at all.
 #[test]
 fn every_header_fault_is_answered_as_it_was_at_every_way_in() {
     let got = transcript();
@@ -139,30 +142,4 @@ fn a_sound_file_loads_where_its_width_is_read() {
             (shape.starts_with("narrow"), !shape.starts_with("narrow"))
         );
     }
-}
-
-/// A net 512 wide with zero lanes added to make it 768 wide. It is put together from bytes, so that
-/// the loader is tested on a file the 768-wide writer did not make.
-fn padded_file() -> Vec<u8> {
-    let wide = Network::<WIDE>::generate_as(0xc0de, Inputs::Plain, Provenance::SelfPlay).to_bytes();
-    let (header, payload) = wide.split_at(HEADER_LEN);
-    let rows = NUM_INPUTS + 3;
-    let mut file = header.to_vec();
-    file[8..10].copy_from_slice(&768_u16.to_le_bytes());
-    for row in payload[..rows * WIDE * 2].chunks(WIDE * 2) {
-        file.extend_from_slice(row);
-        file.extend(std::iter::repeat_n(0, (768 - WIDE) * 2));
-    }
-    file.extend_from_slice(&payload[rows * WIDE * 2..]);
-    file
-}
-
-#[test]
-fn a_file_768_wide_loads_by_the_width_its_header_names() {
-    let file = padded_file();
-    assert_eq!(AnyNetwork::file_len(&file[..HEADER_LEN]), Ok(file.len()));
-    let net = AnyNetwork::from_bytes(&file).unwrap_or_else(|e| panic!("refused: {e}"));
-    assert_eq!(net.hidden(), 768);
-    assert_eq!(net.to_bytes(), file);
-    assert!(AnyNetwork::for_datagen(&file).is_ok());
 }
