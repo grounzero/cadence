@@ -114,8 +114,8 @@ fn transcript() -> String {
 }
 
 /// Set `CADENCE_WRITE_HEADER_REFUSALS` to a path to write the answers there instead of checking
-/// them, which is how `header_refusals.txt` is made again. No other test checks the answer to a
-/// width this build does not read at all.
+/// them, which is how `header_refusals.txt` is made again. Also checks the answer to a width this
+/// build does not read.
 #[test]
 fn every_header_fault_is_answered_as_it_was_at_every_way_in() {
     let got = transcript();
