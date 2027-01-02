@@ -342,6 +342,7 @@ fn an_export_writes_the_layout_its_run_recorded() {
     );
 }
 
+/// Only this test loads a 768-wide net for data generation whatever net the engine plays with.
 #[test]
 fn a_third_width_checkpoint_exports_at_its_width() {
     let net = Network::<WIDER>::generate(3, Provenance::SelfPlay);

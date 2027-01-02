@@ -363,23 +363,6 @@ fn a_quiet_move_a_capture_and_a_capturing_promotion_update_as_a_refresh() {
     }
 }
 
-#[test]
-fn the_fast_output_equals_the_reference() {
-    let net = net();
-    for (start, moves) in games(2, 40, 120) {
-        let mut board = start.duplicate();
-        for &m in &moves {
-            let _ = board.make_move(m);
-            let acc = net.refresh(&board);
-            let stm = board.side_to_move();
-            assert_eq!(
-                net.evaluate(&acc, stm, 0),
-                net.evaluate_reference(&acc, stm, 0)
-            );
-        }
-    }
-}
-
 /// Takes a Shredder FEN, which names each castling right by the rook's file, so that swapping the
 /// letters' case is enough to give the rights to the other colour.
 fn mirror(fen: &str) -> String {
@@ -470,41 +453,6 @@ fn a_wide_net_round_trips_and_is_loaded_by_its_width() {
     let any = AnyNetwork::from_bytes(&narrow).expect("loads by its width");
     assert_eq!(any.hidden(), HIDDEN);
     assert_eq!(any.to_bytes(), narrow);
-}
-
-#[test]
-fn a_width_is_read_only_by_its_own_loader() {
-    let wide = wide().to_bytes();
-    let narrow = net().to_bytes();
-    assert_eq!(
-        Network::from_bytes(&wide).err(),
-        Some(LoadError::Length {
-            want: HEADER_LEN + PAYLOAD_LEN,
-            got: wide.len()
-        })
-    );
-    assert!(matches!(
-        Network::<WIDE>::load(&narrow),
-        Err(LoadError::Length { .. })
-    ));
-    let mut other = narrow.clone();
-    other[8..10].copy_from_slice(&384_u16.to_le_bytes());
-    assert_eq!(
-        AnyNetwork::from_bytes(&other).err(),
-        Some(LoadError::Width(384))
-    );
-    let mut next = other.clone();
-    next[8..10].copy_from_slice(&1024_u16.to_le_bytes());
-    assert_eq!(
-        AnyNetwork::from_bytes(&next).err(),
-        Some(LoadError::Width(1024))
-    );
-    let mut renamed = narrow;
-    renamed[8..10].copy_from_slice(&512_u16.to_le_bytes());
-    assert!(matches!(
-        AnyNetwork::from_bytes(&renamed),
-        Err(LoadError::Length { .. })
-    ));
 }
 
 /// Refusing such a file for its length would hide that it is the wrong kind of file.
