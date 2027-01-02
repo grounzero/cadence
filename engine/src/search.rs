@@ -47,10 +47,10 @@ mod stop;
 
 use counters::Stats;
 pub use depth::{
-    EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, SINGULAR_OFF, asks_singular, checks_from_ahead,
-    child_depth, counted, cut_node_reduction, extension, granted, headroom, history_reduction,
-    iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction, pv_reduction,
-    reduced_depth, reduction, singular_admission, singular_beta, verification_depth,
+    EXTEND_FEW, EXTEND_LEAD, REDUCTION_INDEX, REDUCTION_PLY, SINGULAR_OFF, asks_singular,
+    checks_from_ahead, child_depth, counted, cut_node_reduction, extension, granted, headroom,
+    history_reduction, iir_reduction, lmr_reduction, losing_capture, move_history, null_reduction,
+    pv_reduction, reduced_depth, reduction, singular_admission, singular_beta, verification_depth,
 };
 #[cfg(debug_assertions)]
 pub use expected::Call;

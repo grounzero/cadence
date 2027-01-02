@@ -195,6 +195,8 @@ pub fn null_reduction(tunables: &Tunables, depth: u32) -> u32 {
 /// further than the reduction, which can.
 pub const REDUCTION_INDEX: usize = 3;
 
+pub const REDUCTION_PLY: u32 = MILLI.unsigned_abs();
+
 /// Which moves are exempt is decided in [`reduction`].
 #[must_use]
 pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
@@ -204,7 +206,7 @@ pub fn lmr_reduction(tunables: &Tunables, depth: u32, index: usize) -> u32 {
     let logs = u64::from(depth.ilog2()) * u64::from(index.ilog2());
     let milli = u64::from(tunables.unsigned(Tunable::LmrBase))
         + logs * u64::from(tunables.unsigned(Tunable::LmrFactor));
-    u32::try_from(milli / u64::from(MILLI.unsigned_abs())).unwrap_or(u32::MAX)
+    u32::try_from(milli).unwrap_or(u32::MAX)
 }
 
 /// `losing` must be worked out before the move is made.
@@ -229,7 +231,8 @@ pub fn reduction(
     if m.is_noisy() {
         // This reduces a losing capture by one ply at most, and only where a quiet move would be
         // reduced too. `cut_node_reduction` can add to it.
-        return u32::from(losing).min(lmr_reduction(tunables, depth, index));
+        let quiet = lmr_reduction(tunables, depth, index) / REDUCTION_PLY;
+        return REDUCTION_PLY * u32::from(losing).min(quiet);
     }
     lmr_reduction(tunables, depth, index)
 }
@@ -250,10 +253,10 @@ pub fn move_history(m: Move, history: i32) -> i32 {
 /// after all.
 #[must_use]
 pub fn history_reduction(tunables: &Tunables, base: u32, history: i32) -> u32 {
-    if base == 0 {
+    if base < REDUCTION_PLY {
         return 0;
     }
-    base.saturating_add_signed(-history::shift(tunables, history))
+    base.saturating_add_signed(-history::shift(tunables, history)) / REDUCTION_PLY
 }
 
 /// Must never turn no reduction into one, or a move that [`reduction`] exempts could be reduced
@@ -303,12 +306,12 @@ mod proofs {
             assert!(base == 0);
         }
         if m.is_noisy() {
-            assert!(base <= u32::from(losing));
+            assert!(base <= REDUCTION_PLY * u32::from(losing));
         }
         let (history, pv, cut): (i32, bool, bool) = (kani::any(), kani::any(), kani::any());
         let shifted = history_reduction(&tunables, base, history);
         let r = cut_node_reduction(pv_reduction(shifted, pv), cut);
-        assert!(base > 0 || r == 0);
+        assert!(base >= REDUCTION_PLY || r == 0);
     }
 
     #[kani::proof]

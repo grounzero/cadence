@@ -6,7 +6,7 @@
 
 use cadence_core::{Colour, Move};
 
-use crate::tune::{Tunable, Tunables};
+use crate::tune::{MILLI, Tunable, Tunables};
 
 /// The largest size a score can have. The bonus scale and the reduction divisor are tuned against
 /// it, so it cannot be changed alone.
@@ -41,12 +41,13 @@ pub fn apply(entry: i32, bonus: i32) -> i32 {
     (e + b - e * b.abs() / HISTORY_MAX).clamp(-HISTORY_MAX, HISTORY_MAX)
 }
 
-/// The plies to take off a reduction: positive after a good history and negative after a bad one.
+/// Thousandths of a ply to take off a reduction: negative after a bad history.
 #[must_use]
 pub fn shift(tunables: &Tunables, history: i32) -> i32 {
     // At least one, so that no tuned value can cause a division by zero.
     let ply = tunables.get(Tunable::LmrHistoryDivisor).max(1);
-    (history / ply).clamp(-SHIFT_MAX, SHIFT_MAX)
+    let widest = SHIFT_MAX * ply;
+    history.clamp(-widest, widest) * MILLI / ply
 }
 
 /// Kept on the heap because it is 16 KiB, and `Search`, which holds it, is returned by value.

@@ -197,19 +197,19 @@ fn the_root_answers_at_the_window_depth_are_pinned() {
 /// Measured from the search itself at `WINDOW_DEPTH` with no table, so they show a change and do
 /// not prove a move good.
 const ROOT_ANSWERS: [(&str, Score); 14] = [
-    ("e2e3", points(17)),
+    ("e2e3", points(15)),
     ("d5e6", points(-25)),
     ("b4f4", points(53)),
     ("c4c5", points(-332)),
-    ("d7c8q", points(510)),
+    ("d7c8q", points(509)),
     ("c3d5", points(80)),
-    ("e2e3", points(17)),
-    ("c2c4", points(47)),
+    ("e2e3", points(15)),
+    ("c2c4", points(48)),
     ("g2g3", points(15)),
     ("b2b3", points(107)),
     ("h1h7", points(513)),
     ("f1f5", points(541)),
-    ("g1g3", points(541)),
+    ("g1g3", points(542)),
     ("a1a7", points(543)),
 ];
 

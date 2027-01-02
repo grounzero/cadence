@@ -13,7 +13,7 @@ use crate::score::{self, INFINITE, MATE_IN_MAX_PLY, Score, mate_in, mated_in, po
 use crate::search::{Play, Search, Settings, StoredInLoop};
 // Calls are recorded only in debug builds, so the tests that read them exist only there too.
 #[cfg(debug_assertions)]
-use crate::search::{Call, Expected, Via};
+use crate::search::{Call, Expected, REDUCTION_PLY, Via};
 use crate::transposition_table::{Bound, Hit, Table};
 
 const MIDDLEGAME: &str = "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/2N1PN2/PPQ2PPP/2R2RK1 w - - 4 14";
@@ -106,7 +106,7 @@ fn a_reduced_late_moves_child_is_a_cut_node_and_its_re_search_flips_the_parent()
         ),
     ];
     for (alpha, parent, expected) in cases {
-        let read: Vec<(Via, Expected, u32)> = late_move_alone(2, alpha, parent)
+        let read: Vec<(Via, Expected, u32)> = late_move_alone(2 * REDUCTION_PLY, alpha, parent)
             .iter()
             .map(|c| {
                 let (from, via) = c.asked.expect("a derived kind");
