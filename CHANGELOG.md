@@ -21,6 +21,7 @@ result.
 
 ### Changed
 
+- Releases: the AVX2 and AVX-512 binaries for Windows and Linux, and the Linux aarch64 one, take about 3% to 8% less time for the same search, because a record of the bench guides the compiler.
 - Install scripts: a copy installed before 0.6.0 is replaced only if you answer yes or use `--update`; `--yes` alone keeps it.
 - Install scripts: a second copy of Cadence that you keep is yours to manage. `--uninstall` names it but no longer offers to remove it.
 
