@@ -195,7 +195,7 @@ fn a_move_indexes_its_piece_and_its_destination() {
 
 /// Writes the table's first and last scores, because a table that started in the wrong place would
 /// lose one end of itself.
-/// No other test of this table writes scores this large.
+/// Also checks that an update ages the old score.
 #[test]
 fn the_table_starts_on_its_boundary_and_holds_both_its_ends() {
     let boundary = if cfg!(target_os = "linux") {

@@ -42,7 +42,7 @@ macro_rules! divide_tests {
     )* };
 }
 
-// No other test compares a divide's counts with known ones.
+// These compare the count under each first move with the known one.
 divide_tests! {
     divide_startpos_depth_2 => "startpos", 2;
     divide_kiwipete_depth_1 => "kiwipete", 1;

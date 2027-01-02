@@ -167,7 +167,7 @@ fn a_search_with_lent_tables_still_clears_its_per_ply_state() {
 
 /// Each thread has a set of its own, and every one must be kept for the next `go`, not only the
 /// first thread's.
-/// No other test looks at what a session has learned after `ucinewgame` or `Clear Hash`.
+/// Also checks that `ucinewgame` and `Clear Hash` empty what was learned.
 #[test]
 fn every_thread_s_histories_come_back_for_the_next_go() {
     for threads in [1, 2] {

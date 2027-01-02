@@ -206,7 +206,7 @@ fn from_bits_is_total_and_to_bits_inverts_it() {
     }
 }
 
-/// No other test notices a castle called a capture.
+/// Also checks that castling is not a capture.
 #[test]
 fn flag_predicates_match_the_constructor_for_every_shape() {
     for shape in shapes() {

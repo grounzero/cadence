@@ -5,7 +5,7 @@
 
 mod support;
 
-/// No other test notices that a position has lost its deepest count.
+/// Also checks that each position keeps its deepest count.
 #[test]
 fn corpus_section_1_is_six_positions_with_contiguous_depths() {
     let positions = support::standard_positions();

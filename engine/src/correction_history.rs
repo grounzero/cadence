@@ -199,7 +199,7 @@ mod proofs {
 
     /// No three slots can add up to a correction that turns an evaluation into a mate or a
     /// tablebase score.
-    /// The tests leave this to the proof.
+    /// Also checks the correction limit.
     #[kani::proof]
     fn a_corrected_evaluation_is_never_decisive() {
         let slot = || {
