@@ -24,6 +24,10 @@ result.
 - Install scripts: a copy installed before 0.6.0 is replaced only if you answer yes or use `--update`; `--yes` alone keeps it.
 - Install scripts: a second copy of Cadence that you keep is yours to manage. `--uninstall` names it but no longer offers to remove it.
 
+### Fixed
+
+- Training: `cadence-train` stops at an option its command does not read, and a run prints more of its settings.
+
 ## [0.7.3-rc.1] - 2026-12-30
 
 ### Added

@@ -236,3 +236,22 @@ fn run_and_validate_refuse_before_building_a_trainer() {
     assert!(!text.contains("Training Preamble"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_command_refuses_an_option_it_does_not_read() {
+    for command in ["run", "validate", "export", "book", "overfit", "eval"] {
+        let (ok, text) = train(&[command, "--result-shaer", "0.3"]);
+        let named = text.contains("has no option `--result-shaer`");
+        assert!(!ok && named, "{command}: {text}");
+    }
+    let (ok, text) = train(&["run", "--score-share", "0.3"]);
+    let named = text.contains("`run` has no option `--score-share`");
+    assert!(!ok && named, "{text}");
+    let (ok, text) = train(&["run", "--from", "a", "--from", "b"]);
+    let named = text.contains("--from is given more than once");
+    assert!(!ok && named, "{text}");
+    let out = path(&std::env::temp_dir().join("cadence-overfit-unread"));
+    let (ok, text) = train(&["overfit", "--out", &out, "--verify", "full"]);
+    let named = text.contains("overfit reads --verify only with --data");
+    assert!(!ok && named, "{text}");
+}

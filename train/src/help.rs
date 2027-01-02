@@ -89,7 +89,8 @@ a GPU and the cuda feature. The checkpoints must come from runs at one result
 share. A bucketed checkpoint gets its folded.bin, as `run` writes it.
 
   --validation-positions N   holdout records each checkpoint is scored over
-  --result-share F           the result share for a run that did not record one
+  --result-share F           must equal the result share each run recorded, or
+                             the command stops
   --score-share F            score the loss at this result share instead of the
                              run's, to compare nets trained at different blends
   --verify stamp|full        as `run`: full reads and hashes the holdout";
