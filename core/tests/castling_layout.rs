@@ -158,7 +158,7 @@ fn update_mask_clears_exactly_the_rights_a_move_touching_the_square_kills() {
     }
 }
 
-/// No other test notices Black's two castling slots exchanged.
+/// The last lines check that Black's two castling slots aren't exchanged.
 #[test]
 fn absent_rights_have_no_geometry_and_reject_any_occupancy() {
     let none = CastlingLayout::none();

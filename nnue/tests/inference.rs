@@ -844,7 +844,7 @@ fn a_mirrored_net_follows_each_castle_chess960s_among_them() {
     assert_eq!((narrow[0], wide[0]), (8, 8));
 }
 
-/// Other tests leave it to this one to count the castles that change a king's half, bucket or both.
+/// The three counts are the castles that change a king's half, its bucket, and its bucket alone.
 #[test]
 fn a_bucketed_net_follows_each_castle_chess960s_among_them() {
     let narrow = castles_update_as_the_oracle(&bucketed::<HIDDEN>(), bucketed_sums);

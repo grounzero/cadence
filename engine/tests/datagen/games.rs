@@ -155,7 +155,7 @@ fn labels(game: &Played) -> (Vec<Option<Score>>, Ending, Outcome) {
 /// A game's searches share what they learn, the quiet-move histories and the correction history.
 /// The game is searched again with and without sharing, to show that sharing changes the labels and
 /// that datagen shares.
-/// No other test follows what is learned through a whole game.
+/// Also checks that later searches use what was learned.
 #[test]
 fn a_games_searches_carry_one_set_of_histories_from_move_to_move() {
     let played = game::play(

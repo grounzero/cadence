@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Other tests check at most the sign of an exchange, so each value is compared with a second
-//! implementation that plays the exchange out through the legal move generator. Both take with the
-//! least valuable piece first: by value, then `PieceType` order, then square, with the king at zero
-//! so that it goes first.
+//! Each value is compared with a second implementation that plays the exchange out through the
+//! legal move generator. Both take with the least valuable piece first: by value, then `PieceType`
+//! order, then square, with the king at zero so that it goes first.
 
 mod support;
 
@@ -219,7 +218,7 @@ k6r/5nP1/8/8/8/8/8/K6R w - - 0 1         | g7h8q | 700  | the pawn takes first a
 3q3k/8/8/8/8/8/8/3R3K w - - 0 1          | h1h2  | 0    | nothing takes a king
 4k3/8/8/3b4/8/8/8/3RK3 w - - 0 1         | d1d5  | 300  | a bishop for nothing";
 
-/// No other test knows what a piece is worth: the play-out reads that from the code it checks.
+/// Also checks what pieces are worth, which the play-out reads from the code it checks.
 #[test]
 fn exchanges_worked_by_hand_are_worth_what_the_hand_says() {
     for line in WORKED_BY_HAND.lines() {

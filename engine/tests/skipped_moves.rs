@@ -52,8 +52,7 @@ fn counts(fen: &str, table_move: Option<&str>) -> (Rule, Rule) {
     (futility, late)
 }
 
-/// Which rule is asked first changes no search, only which count goes up, so nothing else would
-/// notice if the two changed places.
+/// Which rule is asked first changes no search, only which count goes up.
 #[test]
 fn a_move_that_both_rules_would_skip_is_counted_for_futility_alone() {
     let (futility, late) = counts(MIDDLEGAME, None);

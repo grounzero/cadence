@@ -94,7 +94,7 @@ fn a_different_side_to_move_is_a_different_position() {
 
 /// A null move lets one side move twice running, so Kd8, Ke1, Kd7, null, Ke8 brings back P0 with
 /// White to move. The keys are the same, but it is no repetition, because nobody can pass in a real
-/// game. Only this test and the next read the count of moves since a null move as moves are made.
+/// game. Also checks the count of moves since a null move.
 #[test]
 fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
     let mut board = after("e1e2 e8e7 e2e1 e7e8 e1e2");
@@ -109,7 +109,7 @@ fn occurrences_separated_by_a_null_move_are_not_a_repetition() {
 }
 
 /// The root is six plies back with the same key, so only stopping at the null move keeps the scan
-/// from counting it. No other test notices a scan that never looks six plies back.
+/// from counting it. Also checks that the scan looks six plies back.
 #[test]
 fn a_return_to_the_root_across_a_null_move_is_not_a_repetition() {
     let mut board = Board::from_fen(P0).expect("P0 parses");

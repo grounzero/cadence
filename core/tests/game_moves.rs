@@ -111,7 +111,7 @@ fn play_in_a_dfrc_game_records_castles_like_any_other_move() {
     }
 }
 
-/// No other test checks that a copy keeps the count of moves since a null move.
+/// Also checks that a copy keeps the count of moves since a null move.
 #[test]
 fn duplicate_is_equal_and_independent() {
     let fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
