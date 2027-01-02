@@ -6,7 +6,7 @@
 use crate::position::Position;
 use crate::score::{self, Score};
 use crate::search::depth::{cut_node_reduction, history_reduction, pv_reduction, reduced_depth};
-use crate::search::{Expected, Search, Via};
+use crate::search::{Expected, REDUCTION_PLY, Search, Via};
 
 impl<S: crate::search::Settings> Search<'_, S> {
     /// A reduced search that beats alpha is repeated at full depth before it is believed.
@@ -18,7 +18,7 @@ impl<S: crate::search::Settings> Search<'_, S> {
         &mut self,
         board: &mut Position,
         child: u32,
-        base: u32,
+        milli: u32,
         history: i32,
         ply: usize,
         alpha: Score,
@@ -27,7 +27,8 @@ impl<S: crate::search::Settings> Search<'_, S> {
     ) -> Option<Score> {
         // The order matters: each step adjusts what the one before left, and none may create a
         // reduction where there was none.
-        let shifted = history_reduction(&self.tunables, base, history);
+        let shifted = history_reduction(&self.tunables, milli, history);
+        let base = milli / REDUCTION_PLY;
         self.stats.history_reduced_less.add_if(shifted < base);
         self.stats.history_reduced_more.add_if(shifted > base);
         let lessened = pv_reduction(shifted, pv);

@@ -10,9 +10,9 @@ use std::sync::atomic::AtomicBool;
 
 use cadence_core::{Colour, Move, MoveList, START_FEN, generate_legal};
 use cadence_engine::datagen;
-use cadence_engine::history::{self, HISTORY_MAX, History, SHIFT_MAX, SPAN};
+use cadence_engine::history::{self, HISTORY_MAX, History, SPAN};
 use cadence_engine::picker::{Tables, sort_from};
-use cadence_engine::search::{Limits, history_reduction, lmr_reduction};
+use cadence_engine::search::{Limits, history_reduction};
 use cadence_engine::tune::Tunables;
 use support::{board, table};
 
@@ -265,67 +265,22 @@ fn the_update_is_bounded_and_its_return_diminishes() {
     assert!(e <= HISTORY_MAX, "credits passed the cap: {e}");
 }
 
-/// The shift is how many plies a history score takes off a reduction.
 #[test]
-fn the_shift_is_bounded_and_monotone() {
-    assert_eq!(history::shift(HCE, 0), 0, "a move with no score was moved");
-    let mut previous = -SHIFT_MAX - 1;
-    for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(97) {
-        let s = history::shift(HCE, h);
-        assert!(s.abs() <= SHIFT_MAX, "history {h}: shift {s}");
-        assert!(s >= previous, "history {h}: the shift fell to {s}");
-        assert_eq!(history::shift(HCE, -h), -s, "history {h}: not symmetric");
-        previous = s;
-    }
-    assert_eq!(
-        history::shift(HCE, HISTORY_MAX),
-        SHIFT_MAX,
-        "the cap is the top"
-    );
-    assert_eq!(
-        history::shift(HCE, -HISTORY_MAX),
-        -SHIFT_MAX,
-        "the floor is the bottom"
-    );
-}
-
-/// `reduction` returns 0 for a move that must not be reduced, so a history score must leave a 0 as
-/// it is.
-#[test]
-fn history_never_creates_a_reduction() {
-    for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(31) {
-        assert_eq!(
-            history_reduction(HCE, 0, h),
-            0,
-            "history {h} created a reduction"
-        );
-    }
-}
-
-#[test]
-fn history_moves_a_reduction_by_the_shift() {
-    for depth in [3u32, 4, 8, 16, 31] {
-        for index in [3usize, 4, 8, 16, 32, 64] {
-            let base = lmr_reduction(HCE, depth, index);
-            assert!(base > 0, "depth {depth} index {index}: no base to move");
-            for h in (-HISTORY_MAX..=HISTORY_MAX).step_by(97) {
-                let r = history_reduction(HCE, base, h);
-                let want = base.saturating_add_signed(-history::shift(HCE, h));
-                assert_eq!(r, want, "depth {depth} index {index} history {h}");
-                assert!(
-                    i64::from(r) <= i64::from(base) + i64::from(SHIFT_MAX),
-                    "depth {depth} index {index} history {h}: {r} against {base}"
-                );
-            }
-            assert!(
-                history_reduction(HCE, base, HISTORY_MAX) <= base,
-                "a credited move was reduced more"
-            );
-            assert!(
-                history_reduction(HCE, base, -HISTORY_MAX) >= base,
-                "a refuted move was reduced less"
-            );
-        }
+fn history_changes_a_reduction_in_fractions_and_by_two_plies_at_most() {
+    for (name, thousandths, history, plies) in [
+        ("no history changes nothing", 3_250, 0, 3),
+        ("a fraction can take a ply off", 3_250, 300, 2),
+        ("a fraction can add a ply", 3_250, -800, 4),
+        ("at most two plies off", 20_000, HISTORY_MAX, 18),
+        ("at most two plies on", 20_000, -HISTORY_MAX, 22),
+        ("a small one can gain two plies", 1_250, -HISTORY_MAX, 3),
+        ("never below zero", 1_250, HISTORY_MAX, 0),
+        ("exactly one ply stays one", 1_000, 0, 1),
+        ("no reduction stays none", 0, -HISTORY_MAX, 0),
+        ("less than a ply stays none", 999, -HISTORY_MAX, 0),
+    ] {
+        let reduced = history_reduction(HCE, thousandths, history);
+        assert_eq!(reduced, plies, "{name}");
     }
 }
 

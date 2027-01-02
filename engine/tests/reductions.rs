@@ -12,8 +12,8 @@ use cadence_core::position::Board;
 use cadence_core::{Move, START_FEN, generate_legal, parse_uci};
 use cadence_engine::history::HISTORY_MAX;
 use cadence_engine::search::{
-    Limits, REDUCTION_INDEX, cut_node_reduction, history_reduction, lmr_reduction, losing_capture,
-    move_history, pv_reduction, reduced_depth, reduction,
+    Limits, REDUCTION_INDEX, REDUCTION_PLY, cut_node_reduction, history_reduction, lmr_reduction,
+    losing_capture, move_history, pv_reduction, reduced_depth, reduction,
 };
 use cadence_engine::static_exchange::see;
 use cadence_engine::tune::Tunables;
@@ -94,7 +94,10 @@ fn the_reduction_is_monotone_past_the_thresholds() {
     for depth in 3..64 {
         for index in 3..128 {
             let r = lmr_reduction(HCE, depth, index);
-            assert!(r >= 1, "depth {depth} index {index}: no reduction");
+            assert!(
+                r >= REDUCTION_PLY,
+                "depth {depth} index {index}: no reduction"
+            );
             assert!(
                 lmr_reduction(HCE, depth + 1, index) >= r,
                 "depth {depth} index {index}: shrank with depth"
@@ -164,7 +167,7 @@ fn the_documented_table_is_the_table() {
     for (depth, cells) in table {
         for &(index, expected) in cells {
             assert_eq!(
-                lmr_reduction(HCE, depth, index),
+                lmr_reduction(HCE, depth, index) / REDUCTION_PLY,
                 expected,
                 "depth {depth} index {index}"
             );
@@ -206,7 +209,7 @@ fn the_pv_term_never_creates_a_reduction() {
         HISTORY_MAX / 4,
         HISTORY_MAX,
     ];
-    for base in 0..16 {
+    for base in (0..16 * REDUCTION_PLY).step_by(500) {
         for history in scores {
             let shifted = history_reduction(HCE, base, history);
             for pv in [false, true] {
@@ -287,7 +290,7 @@ fn a_losing_capture_is_reduced_one_ply_where_a_quiet_move_would_be() {
     let none = [Move::NULL; 2];
     for depth in 0..24 {
         for index in 0..64 {
-            let quiet = u32::from(lmr_reduction(HCE, depth, index) > 0);
+            let quiet = REDUCTION_PLY * u32::from(lmr_reduction(HCE, depth, index) > 0);
             assert_eq!(
                 reduction(HCE, false, false, m, true, none, depth, index),
                 quiet,
